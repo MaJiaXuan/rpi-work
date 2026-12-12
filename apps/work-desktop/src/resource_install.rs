@@ -466,6 +466,12 @@ impl Shell {
         {
             return;
         }
+        // A path install still requires a project for source authorization.
+        let scope = if !fixed_project && self.resource_project_target().is_none() {
+            NativeScope::Global
+        } else {
+            NativeScope::Project
+        };
         let project = if fixed_project {
             let Some(project) = self.resource_management_target() else {
                 return;
@@ -478,7 +484,7 @@ impl Shell {
         self.resource_settings.install_form = Some(Form {
             project,
             kind,
-            scope: NativeScope::Project,
+            scope,
             action: Action::Install,
             previous: None,
             values: Default::default(),
@@ -1207,7 +1213,18 @@ impl Shell {
                 self.text(form.action.label(form.kind), 22.0, palette.text)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .children(self.resource_destination(cx))
+            .children(self.resource_destination_with_scope(None,
+                if form.action == Action::Install && form.scope == NativeScope::Global {
+                    self.tr("来源项目","Source project")
+                } else {
+                    self.tr("目标项目","Target project")
+                }, cx))
+            .when(form.action == Action::Install && form.scope == NativeScope::Global, |body| {
+                body.child(self.text(self.tr(
+                    "资源将安装到节点全局。按路径安装时，项目用于解析和授权来源路径。",
+                    "Installs globally on this node. The project identifies the source path and its permissions.",
+                ), 13., palette.muted))
+            })
             .when(form.action.edits_source(), |body| {
                 body.child(self.text(
                     match form.kind {

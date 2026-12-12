@@ -8,7 +8,7 @@ use std::{path::PathBuf, sync::atomic::Ordering, time::Instant};
 pub(super) fn schema() -> StableToolSchema {
     StableToolSchema {
         name: StbString::from_string("desktop-tools".into()),
-        description: StbString::from_string("Operate the current WorkrPi workbench. Call capabilities first for the action catalog, arguments, command IDs, and settings sections. Use files.open for project files, browser.screenshot to see the visible webpage, browser.click with screenshot coordinates or browser.scroll to interact, resources.install for an installation review, and mcp.add to save a local HTTP MCP server. Report returned status accurately.".into()),
+        description: StbString::from_string("Operate the current WorkrPi workbench. Call capabilities first for the action catalog, arguments, command IDs, and settings sections. Use files.open for project files, browser.create_profile to create a named account container, browser.profiles and browser.open to choose an existing container, browser.elements to discover visible controls and CSS selectors, browser.wait_for, browser.fill and browser.click_element to interact with the selected tab, browser.screenshot for its viewport, resources.install for an installation review, and mcp.add to save a local HTTP MCP server. Report returned status accurately.".into()),
         parameters: StbString::from_string(json!({"type":"object","required":["action"],"properties":{"action":{"type":"string","description":"capabilities, or an action ID returned by capabilities"},"arguments":{"type":"object","description":"Named arguments from the action catalog"}},"additionalProperties":false}).to_string())
     }
 }

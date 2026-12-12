@@ -1,11 +1,11 @@
 //! Edit the node's projected provider definitions using the workbench text input.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{ClipboardItem, Context, Div, FontWeight, Task, Window, div, prelude::*, px};
 use work_core::api::{
-    ProviderAction, ProviderApi, ProviderDefinition, ProviderEntry, ProviderModel,
-    ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest,
+    DiscoveredProviderModel, ProviderAction, ProviderApi, ProviderDefinition, ProviderEntry,
+    ProviderModel, ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest,
 };
 
 use super::{Panel, ProviderSearch, Shell, quick_setup};
@@ -26,6 +26,7 @@ pub(super) enum Editor {
 }
 
 pub(super) struct Draft {
+    model_capabilities: bool,
     original: Option<ProviderDefinition>,
     preset_id: Option<String>,
     value: ProviderDefinition,
@@ -42,7 +43,7 @@ pub(super) struct Draft {
     only_selected: bool,
     error: Option<&'static str>,
     key: String,
-    discovered: Vec<String>,
+    discovered: BTreeMap<String, DiscoveredProviderModel>,
     selected: BTreeSet<String>,
     probe: Option<ProbeJob>,
     probe_status: Option<Result<ProbeStatus, String>>,
@@ -128,12 +129,13 @@ impl Draft {
             models: Vec::new(),
         });
         Self {
+            model_capabilities: true,
             connection_expanded: original.is_none(),
             saved_models: value.models.len(),
             confirm_model_removal: false,
             removed_model: None,
             batch: None,
-            hide_configured: true,
+            hide_configured: false,
             last_edited: None,
             switch_on_save: None,
             discovered_page: 0,
@@ -144,7 +146,7 @@ impl Draft {
             model: None,
             error: None,
             key: String::new(),
-            discovered: Vec::new(),
+            discovered: BTreeMap::new(),
             selected: BTreeSet::new(),
             probe: None,
             probe_status: None,
@@ -195,56 +197,110 @@ impl Draft {
         Ok(ProbeRoute::Desktop)
     }
 
+    fn probe_action(&self, list: bool) -> Result<ProviderProbeAction, &'static str> {
+        if list {
+            return Ok(ProviderProbeAction::ModelsWithCapabilities);
+        }
+        self.model
+            .and_then(|index| self.value.models.get(index))
+            .filter(|model| !model.id.trim().is_empty())
+            .map(|model| ProviderProbeAction::Test(model.id.clone()))
+            .ok_or("请先填写模型 ID。")
+    }
+
     fn has_model(&self, id: &str) -> bool {
         self.value.models.iter().any(|model| model.id == id)
     }
 
     fn model_count(&self) -> usize {
-        self.value.models.len() + self.selected.len()
+        self.value.models.len()
+            + self
+                .selected
+                .iter()
+                .filter(|id| !self.has_model(id))
+                .count()
     }
 
     fn discovery_matches(&self, query: &str) -> Vec<&String> {
         self.discovered
-            .iter()
+            .keys()
             .filter(|id| !self.hide_configured || !self.has_model(id))
             .filter(|id| !self.only_selected || self.selected.contains(id.as_str()))
             .filter(|id| id.to_lowercase().contains(query))
             .collect()
     }
 
-    fn replace_discovered(&mut self, mut models: Vec<String>) -> bool {
-        models.retain(|id| !id.is_empty() && id.trim() == id && valid_text(id, 200));
-        let found = !models.is_empty();
-        models.extend(self.selected.iter().cloned());
-        models.sort_unstable();
-        models.dedup();
-        self.discovered = models;
+    fn replace_discovered(&mut self, models: Vec<DiscoveredProviderModel>) -> bool {
+        let mut fetched = BTreeMap::new();
+        for mut model in models {
+            if !self.model_capabilities {
+                model.input = None;
+                model.supported_thinking_levels = None;
+            }
+            let id = &model.id;
+            if !id.is_empty() && id.trim() == id && valid_text(id, 200) {
+                fetched.entry(id.clone()).or_insert(model);
+            }
+        }
+        let found = !fetched.is_empty();
+        // Keep pending selections across pages/refetches, but ask the user to
+        // select again if the endpoint changes the details they chose.
+        self.selected.retain(|id| {
+            let Some(previous) = self.discovered.remove(id) else {
+                return false;
+            };
+            if let Some(latest) = fetched.get(id) {
+                return *latest == previous;
+            }
+            fetched.insert(id.clone(), previous);
+            true
+        });
+        self.finish_discovery_selection();
+        self.discovered = fetched;
         self.discovered_page = 0;
         found
     }
 
+    fn discovery_status(&mut self, models: Vec<DiscoveredProviderModel>) -> ProbeStatus {
+        if self.replace_discovered(models) {
+            ProbeStatus::ModelsFetched
+        } else {
+            ProbeStatus::NoModels
+        }
+    }
+
+    fn can_select_discovered(&self, id: &str, can_add: bool) -> bool {
+        let Some(discovered) = self.discovered.get(id) else {
+            return false;
+        };
+        match self.value.models.iter().find(|model| model.id == id) {
+            Some(model) => merged_model(discovered, Some(model)) != *model,
+            None => can_add,
+        }
+    }
+
     fn toggle_discovered(&mut self, id: &str) {
-        if !self.selected.remove(id) && self.model_count() < MAX_MODELS && !self.has_model(id) {
+        if !self.selected.remove(id)
+            && self.can_select_discovered(id, self.model_count() < MAX_MODELS)
+        {
             self.selected.insert(id.to_owned());
         }
         self.finish_discovery_selection();
     }
 
     fn toggle_matching_models(&mut self, query: &str) {
-        let ids: Vec<_> = self
-            .discovery_matches(query)
-            .into_iter()
-            .filter(|id| !self.has_model(id))
-            .cloned()
-            .collect();
-        if self.model_count() >= MAX_MODELS || ids.iter().all(|id| self.selected.contains(id)) {
-            for id in ids {
+        let mut slots = MAX_MODELS.saturating_sub(self.model_count());
+        let matches = self.discovery_matches(query);
+        let select = matches.iter().any(|id| {
+            !self.selected.contains(id.as_str()) && self.can_select_discovered(id, slots > 0)
+        });
+        let ids: Vec<_> = matches.into_iter().cloned().collect();
+        for id in ids {
+            if !select {
                 self.selected.remove(&id);
-            }
-        } else {
-            for id in ids {
-                if self.model_count() == MAX_MODELS {
-                    break;
+            } else if !self.selected.contains(&id) && self.can_select_discovered(&id, slots > 0) {
+                if !self.has_model(&id) {
+                    slots -= 1;
                 }
                 self.selected.insert(id);
             }
@@ -277,15 +333,6 @@ impl Draft {
         }
     }
 
-    fn stage_selected_models(&mut self) {
-        self.only_selected = false;
-        self.value.models.extend(
-            std::mem::take(&mut self.selected)
-                .into_iter()
-                .map(new_model),
-        );
-    }
-
     fn stage_model_inputs(&mut self, values: [String; 4]) {
         let mut error = None;
         for (field, value) in Field::MODEL.into_iter().zip(values) {
@@ -297,6 +344,8 @@ impl Draft {
     }
 
     fn remove_model(&mut self, index: usize) {
+        self.selected.remove(&self.value.models[index].id);
+        self.finish_discovery_selection();
         let saved = index < self.saved_models;
         let model = self.value.models.remove(index);
         if saved {
@@ -321,7 +370,7 @@ impl Draft {
                 return;
             }
             self.selected.remove(&model.id);
-            self.only_selected &= !self.selected.is_empty();
+            self.finish_discovery_selection();
             self.value.models.insert(index, model);
             if saved {
                 self.saved_models += 1;
@@ -412,8 +461,16 @@ impl Draft {
         self.reset_probe();
     }
 
-    fn validate(&self) -> Result<(), &'static str> {
-        let definition = &self.value;
+    fn submission_definition(&self) -> Result<ProviderDefinition, &'static str> {
+        let mut definition = self.value.clone();
+        for id in &self.selected {
+            let discovered = &self.discovered[id];
+            if let Some(model) = definition.models.iter_mut().find(|model| &model.id == id) {
+                *model = merged_model(discovered, Some(model));
+            } else {
+                definition.models.push(merged_model(discovered, None));
+            }
+        }
         if definition.id.is_empty()
             || definition.id.len() > 96
             || matches!(definition.id.as_str(), "." | "..")
@@ -427,7 +484,7 @@ impl Draft {
         if !valid_text(&definition.name, 160) {
             return Err("服务商名称最多 160 字节，且不能包含控制字符。");
         }
-        if self.model_count() > MAX_MODELS {
+        if definition.models.len() > MAX_MODELS {
             return Err("每个服务商最多可配置 128 个模型。");
         }
         let url = &definition.base_url;
@@ -462,7 +519,19 @@ impl Draft {
         }) {
             return Err("最大输出 Token 不能超过上下文窗口。");
         }
-        Ok(())
+        if !self.model_capabilities {
+            if definition
+                .models
+                .iter()
+                .any(|m| m.input.is_some() || m.supported_thinking_levels.is_some())
+            {
+                return Err("请更新节点后再保存模型输入类型或思考等级。");
+            }
+            for model in &mut definition.models {
+                model.reasoning.get_or_insert(false);
+            }
+        }
+        Ok(definition)
     }
 }
 
@@ -470,9 +539,46 @@ fn new_model(id: String) -> ProviderModel {
     ProviderModel {
         id,
         name: String::new(),
-        reasoning: false,
+        reasoning: None,
+        input: None,
+        supported_thinking_levels: None,
         context_window: None,
         max_tokens: None,
+    }
+}
+
+fn discovered_id(id: String) -> DiscoveredProviderModel {
+    DiscoveredProviderModel {
+        id,
+        ..Default::default()
+    }
+}
+
+fn merged_model(
+    discovered: &DiscoveredProviderModel,
+    existing: Option<&ProviderModel>,
+) -> ProviderModel {
+    let mut model = existing
+        .cloned()
+        .unwrap_or_else(|| new_model(discovered.id.clone()));
+    if let Some(input) = &discovered.input {
+        model.input = Some(input.clone());
+    }
+    if let Some(levels) = &discovered.supported_thinking_levels {
+        model.supported_thinking_levels = Some(levels.clone());
+    }
+    model.reasoning = discovered.reasoning.or(model.reasoning);
+    model.context_window = discovered.context_window.or(model.context_window);
+    model.max_tokens = discovered.max_tokens.or(model.max_tokens);
+    model
+}
+
+fn toggle_image_input(model: &mut ProviderModel) {
+    let modalities = model.input.get_or_insert_with(|| vec!["text".to_owned()]);
+    if modalities.iter().any(|input| input == "image") {
+        modalities.retain(|input| input != "image");
+    } else {
+        modalities.push("image".to_owned());
     }
 }
 
@@ -544,6 +650,9 @@ fn provider_form_error(error: &'static str, locale: Locale) -> &'static str {
         }
         "此 ID 已有服务商配置，请从目录打开对应条目。" => {
             "This provider ID is already configured. Open its existing entry in the catalog."
+        }
+        "请更新节点后再保存模型输入类型或思考等级。" => {
+            "Update the node to save input modalities or thinking levels."
         }
         "请先填写模型 ID。" => "Enter a model ID first.",
         _ => error,
@@ -749,11 +858,16 @@ impl Shell {
 
     fn open_provider_editor(
         &mut self,
-        editor: Editor,
+        mut editor: Editor,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let panel = &mut self.provider_settings;
+        if let Editor::Definition(draft) = &mut editor {
+            draft.model_capabilities = panel
+                .writable_catalog()
+                .is_some_and(|catalog| catalog.model_capabilities);
+        }
         panel.init_search(ProviderSearch::Configured, cx);
         panel.definition = Some(editor);
         panel.notice = None;
@@ -808,7 +922,14 @@ impl Shell {
             return;
         };
         let index = match selection {
-            ModelSelection::Existing(index) if index < draft.value.models.len() => index,
+            ModelSelection::Existing(index) if index < draft.value.models.len() => {
+                let model = &mut draft.value.models[index];
+                if draft.selected.remove(&model.id) {
+                    *model = merged_model(&draft.discovered[&model.id], Some(model));
+                    draft.only_selected &= !draft.selected.is_empty();
+                }
+                index
+            }
             ModelSelection::Manual if draft.model_count() < MAX_MODELS => {
                 draft.value.models.push(new_model(String::new()));
                 draft.value.models.len() - 1
@@ -914,35 +1035,36 @@ impl Shell {
         let Some(Editor::Definition(draft)) = &panel.definition else {
             return;
         };
-        let error = draft.validate().err().or_else(|| {
-            (draft.original.is_none()
-                && catalog
-                    .providers
-                    .iter()
-                    .any(|entry| entry.id == draft.value.id && entry.configured))
-            .then_some("此 ID 已有服务商配置，请从目录打开对应条目。")
-        });
-        if let Some(error) = error {
-            if let Some(draft) = panel.definition_draft() {
-                draft.error = Some(error);
-            }
-            cx.notify();
-            return;
-        }
+        let id_in_use = draft.original.is_none()
+            && catalog
+                .providers
+                .iter()
+                .any(|entry| entry.id == draft.value.id && entry.configured);
         let Some(draft) = panel.definition_draft() else {
             return;
         };
+        if id_in_use {
+            draft.error = Some("此 ID 已有服务商配置，请从目录打开对应条目。");
+            cx.notify();
+            return;
+        }
         if draft.original.is_some() && !draft.changed() {
             return;
         }
+        let definition = match draft.submission_definition() {
+            Ok(definition) => definition,
+            Err(error) => {
+                draft.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         if switch {
             let Some(id) = draft.switch_candidate() else {
                 return;
             };
             draft.switch_on_save = Some((draft.value.id.clone(), id.to_owned()));
         }
-        draft.stage_selected_models();
-        let definition = draft.value.clone();
         let key = draft.key_to_save();
         let with_key = key.is_some();
         let action = if let Some(key) = key {
@@ -998,17 +1120,13 @@ impl Shell {
                 return;
             }
         };
-        let action = if list {
-            ProviderProbeAction::Models
-        } else {
-            let Some(index) = draft.model else { return };
-            let model = draft.value.models[index].id.clone();
-            if model.trim().is_empty() {
-                draft.error = Some("请先填写模型 ID。");
+        let action = match draft.probe_action(list) {
+            Ok(action) => action,
+            Err(error) => {
+                draft.error = Some(error);
                 cx.notify();
                 return;
             }
-            ProviderProbeAction::Test(model)
         };
         draft.clear_probe_feedback();
         let runtime = node.provider_request_runtime();
@@ -1048,11 +1166,10 @@ impl Shell {
                 draft.probe = None;
                 draft.probe_status = Some(match result {
                     Ok(ProviderProbeOutput::Models(models)) => {
-                        Ok(if draft.replace_discovered(models) {
-                            ProbeStatus::ModelsFetched
-                        } else {
-                            ProbeStatus::NoModels
-                        })
+                        Ok(draft.discovery_status(models.into_iter().map(discovered_id).collect()))
+                    }
+                    Ok(ProviderProbeOutput::ModelsWithCapabilities(models)) => {
+                        Ok(draft.discovery_status(models))
                     }
                     Ok(ProviderProbeOutput::Tested) => Ok(ProbeStatus::ModelPassed),
                     Ok(ProviderProbeOutput::Failed(error)) | Err(error) => Err(error),
@@ -1191,13 +1308,14 @@ impl Shell {
             .search_query(ProviderSearch::Discovery);
         let results = draft.discovery_matches(&query);
         let can_add = draft.model_count() < MAX_MODELS;
-        let eligible = results.iter().filter(|id| !draft.has_model(id)).count();
-        let selected_here = results
-            .iter()
-            .filter(|id| draft.selected.contains(id.as_str()))
-            .count();
-        let clear_matching = selected_here > 0 && (selected_here == eligible || !can_add);
-        let can_toggle = clear_matching || can_add && eligible > 0;
+        let can_select_more = results.iter().any(|id| {
+            !draft.selected.contains(id.as_str()) && draft.can_select_discovered(id, can_add)
+        });
+        let clear_matching = !can_select_more
+            && results
+                .iter()
+                .any(|id| draft.selected.contains(id.as_str()));
+        let can_toggle = clear_matching || can_select_more;
         let pages = results.len().div_ceil(DISCOVERY_PAGE);
         let page = draft.discovered_page.min(pages.saturating_sub(1));
         div()
@@ -1243,7 +1361,7 @@ impl Shell {
                                     results.len(),
                                     self.tr("个结果", "results"),
                                     draft.selected.len(),
-                                    self.tr("个待添加", "to add")
+                                    self.tr("个已选", "selected")
                                 )
                             },
                             12.0,
@@ -1337,14 +1455,16 @@ impl Shell {
                     .map(|id| {
                         let added = draft.has_model(id);
                         let selected = draft.selected.contains(id.as_str());
-                        let enabled = !added && (selected || can_add);
+                        let enabled = selected || draft.can_select_discovered(id, can_add);
                         let id = (*id).clone();
                         let row_id =
                             gpui::SharedString::from(format!("discovered-provider-model-{id}"));
                         let row = self
                             .button(row_id.clone(), "")
                             .w_full()
-                            .h(px(32.0))
+                            .h_auto()
+                            .min_h(px(32.0))
+                            .py_1()
                             .justify_start()
                             .gap_2()
                             .border_1()
@@ -1358,7 +1478,11 @@ impl Shell {
                             .when(!enabled, |button| button.opacity(0.65))
                             .child(
                                 crate::icons::icon(
-                                    if selected || added { "check" } else { "square" },
+                                    if selected || added && !enabled {
+                                        "check"
+                                    } else {
+                                        "square"
+                                    },
                                     14.0,
                                     if selected {
                                         palette.text
@@ -1368,16 +1492,22 @@ impl Shell {
                                 )
                                 .flex_none(),
                             )
-                            .child(
-                                self.text(id.clone(), 13.0, palette.text)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
+                            .child(self.provider_model_identity(&merged_model(
+                                &draft.discovered[&id],
+                                None,
+                            )))
                             .when(added, |row| {
                                 row.child(
-                                    self.text(self.tr("已添加", "Added"), 12.0, palette.muted)
-                                        .flex_none(),
+                                    self.text(
+                                        if enabled {
+                                            self.tr("更新参数", "Update details")
+                                        } else {
+                                            self.tr("已添加", "Added")
+                                        },
+                                        12.0,
+                                        palette.muted,
+                                    )
+                                    .flex_none(),
                                 )
                             });
                         let row = self.navigation_tooltip(
@@ -1900,20 +2030,33 @@ impl Shell {
                 .child(
                     self.provider_button(
                         "provider-model-reasoning",
-                        if model.reasoning {
-                            self.tr("推理能力 · 开", "Reasoning · On")
-                        } else {
-                            self.tr("推理能力 · 关", "Reasoning · Off")
+                        match model.reasoning {
+                            Some(true) => self.tr("推理能力 · 开", "Reasoning · On"),
+                            Some(false) => self.tr("推理能力 · 关", "Reasoning · Off"),
+                            None => self.tr("推理能力 · 未指定", "Reasoning · Unspecified"),
                         },
                     )
                     .on_click(cx.listener(|shell, _, _, cx| {
                         if let Some(draft) = shell.provider_settings.definition_draft() {
                             let model = draft.model_mut();
-                            model.reasoning = !model.reasoning;
+                            model.reasoning = Some(!model.reasoning.unwrap_or(false));
                             cx.notify();
                         }
                     })),
                 )
+                .when(draft.model_capabilities, |row| row.child(
+                    self.provider_button("provider-model-image-input", match &model.input {
+                        Some(inputs) if inputs.iter().any(|input| input == "image") => self.tr("图像输入 · 开", "Image input · On"),
+                        Some(_) => self.tr("图像输入 · 关", "Image input · Off"),
+                        None => self.tr("图像输入 · 未指定", "Image input · Unspecified"),
+                    })
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        if let Some(draft) = shell.provider_settings.definition_draft() {
+                            toggle_image_input(draft.model_mut());
+                            cx.notify();
+                        }
+                    })),
+                ))
                 .child(
                     self.provider_button("test-provider-model", self.tr("检测连接并测试模型", "Test connection and model"))
                         .when(draft.probe.is_some(), |button| button.opacity(0.55).tab_stop(false))
@@ -2162,7 +2305,9 @@ mod tests {
                 .map(|id| ProviderModel {
                     id: id.into(),
                     name: id.into(),
-                    reasoning: false,
+                    reasoning: Some(false),
+                    input: None,
+                    supported_thinking_levels: None,
                     context_window: Some(8192),
                     max_tokens: Some(1024),
                 })
@@ -2176,12 +2321,12 @@ mod tests {
         assert_eq!(draft.value.id, "llama-cpp");
         assert_eq!(draft.value.name, "llama.cpp");
         assert!(!draft.changed());
-        assert!(draft.validate().is_err());
+        assert!(draft.submission_definition().is_err());
         draft
             .set(Field::Endpoint, "http://127.0.0.1:8080/v1".into())
             .unwrap();
         assert!(draft.changed());
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
         assert!(draft.key_to_save().is_none());
         assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Desktop));
         assert!(draft.probe_route(false).is_err());
@@ -2289,7 +2434,7 @@ mod tests {
         assert_eq!(draft.saved_models, MAX_MODELS - 1);
         assert_eq!(draft.removed_model.as_ref().unwrap().1.id, "model-0");
         assert!(draft.error.is_some());
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
     }
 
     #[test]
@@ -2303,13 +2448,13 @@ mod tests {
             })
             .collect();
         let mut draft = Draft::new(Some(definition));
-        assert!(draft.validate().is_ok());
+        assert!(draft.submission_definition().is_ok());
 
         draft.value.models.push(ProviderModel {
             id: "overflow".into(),
             ..template
         });
-        assert!(draft.validate().is_err());
+        assert!(draft.submission_definition().is_err());
     }
 
     #[test]
@@ -2349,20 +2494,218 @@ mod tests {
         let mut draft = Draft::new(Some(definition_with_models()));
         let mut discovered: Vec<_> = (0..25).map(|index| format!("match-{index:02}")).collect();
         discovered.extend(["first", "match-00", "other"].map(String::from));
-        draft.replace_discovered(discovered);
+        draft.replace_discovered(discovered.into_iter().map(discovered_id).collect());
         draft.toggle_discovered("other");
         draft.toggle_matching_models("match");
         assert_eq!(draft.selected.len(), 26);
         draft.toggle_matching_models("match");
         assert_eq!(draft.selected, BTreeSet::from(["other".to_owned()]));
         draft.toggle_discovered("first");
-        draft.replace_discovered(vec!["fresh".into()]);
-        assert!(draft.discovered.iter().any(|id| id == "other"));
+        draft.replace_discovered(vec![discovered_id("fresh".into())]);
+        assert!(draft.discovered.contains_key("other"));
         assert!(draft.changed());
-        draft.stage_selected_models();
-        assert_eq!(draft.value.models.last().unwrap().id, "other");
-        assert_eq!(draft.value.models.len(), 3);
-        assert!(draft.validate().is_ok());
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(submitted.models.last().unwrap().id, "other");
+        assert_eq!(submitted.models.len(), 3);
+    }
+
+    #[test]
+    fn rejected_refresh_can_be_deselected_before_retrying_other_changes() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        draft.value.models[0].name = "Edited name".into();
+        let before = draft.value.clone();
+        draft.replace_discovered(vec![
+            DiscoveredProviderModel {
+                id: "first".into(),
+                context_window: Some(512), // Smaller than the existing output limit.
+                ..Default::default()
+            },
+            discovered_id("new".into()),
+        ]);
+        draft.toggle_matching_models("");
+        draft.only_selected = true;
+        assert_eq!(
+            draft.submission_definition().unwrap_err(),
+            "最大输出 Token 不能超过上下文窗口。"
+        );
+        assert_eq!(draft.value, before);
+        assert!(draft.only_selected);
+        assert_eq!(draft.discovery_matches(""), ["first", "new"]);
+
+        draft.toggle_discovered("first");
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(&submitted.models[..2], before.models.as_slice());
+        assert_eq!(submitted.models[2].id, "new");
+    }
+
+    #[test]
+    fn selected_discovery_updates_only_declared_fields_and_keeps_exact_ids() {
+        let mut original = definition_with_models();
+        original.models[0].id = "route/First.v2".into();
+        original.models[0].reasoning = Some(true);
+        original.models[0].supported_thinking_levels = Some(vec!["high".into()]);
+        let mut draft = Draft::new(Some(original.clone()));
+        let refresh = DiscoveredProviderModel {
+            id: "route/First.v2".into(),
+            reasoning: Some(false),
+            context_window: Some(16384),
+            ..Default::default()
+        };
+        let levels = [
+            "Minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "ultra",
+            "persistent",
+        ];
+        let add = DiscoveredProviderModel {
+            id: "route-First.v2".into(),
+            input: Some(vec!["text".into(), "image".into()]),
+            supported_thinking_levels: Some(levels.map(String::from).to_vec()),
+            ..Default::default()
+        };
+        draft.replace_discovered(vec![refresh, add, discovered_id("unselected".into())]);
+        assert!(!draft.changed());
+        draft.toggle_discovered("route/First.v2");
+        draft.toggle_discovered("route-First.v2");
+        assert_eq!(draft.model_count(), 3);
+        assert_eq!(draft.value, original);
+        let submitted = draft.submission_definition().unwrap();
+        let expected = ProviderModel {
+            reasoning: Some(false),
+            context_window: Some(16384),
+            ..original.models[0].clone()
+        };
+        assert_eq!(submitted.models[0], expected);
+        assert_eq!(submitted.models[1], original.models[1]);
+        let added = &submitted.models[2];
+        assert_eq!(added.id, "route-First.v2");
+        assert_eq!(added.reasoning, None);
+        assert_eq!(added.input.as_ref().unwrap(), &["text", "image"]);
+        assert_eq!(added.supported_thinking_levels.as_ref().unwrap(), &levels);
+        assert_eq!(submitted.models.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn unsaved_desktop_provider_imports_the_advertised_capabilities() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut draft = Draft::from_preset("llama-cpp");
+        draft.value.base_url = format!("http://{}/v1", server.local_addr().unwrap());
+        let levels = [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "ultra",
+            "persistent",
+        ];
+        let endpoint = tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "GET /v1/models HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let efforts: Vec<_> = levels
+                .iter()
+                .map(|level| serde_json::json!({"effort":level}))
+                .collect();
+            let body = serde_json::json!({"data":[{"id":"provider/Model", "supported_reasoning_levels":efforts,
+                "input_modalities":["text","image"], "context_window":272000}]}).to_string();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        assert_eq!(draft.probe_route(true), Ok(ProbeRoute::Desktop));
+        let result = provider_probe::run(
+            draft.value.api,
+            draft.value.base_url.clone(),
+            draft.key.clone(),
+            draft.probe_action(true).unwrap(),
+        )
+        .await
+        .unwrap();
+        endpoint.await.unwrap();
+        let ProviderProbeOutput::ModelsWithCapabilities(models) = result else {
+            panic!("expected model capabilities")
+        };
+        draft.discovery_status(models);
+        draft.toggle_discovered("provider/Model");
+        let submitted = draft.submission_definition().unwrap();
+        let model = &submitted.models[0];
+        assert_eq!(model.supported_thinking_levels.as_ref().unwrap(), &levels);
+        assert_eq!(model.input.as_ref().unwrap(), &["text", "image"]);
+        assert_eq!(model.context_window, Some(272000));
+        assert_eq!(model.max_tokens, None);
+        assert_eq!(model.reasoning, None);
+    }
+
+    #[test]
+    fn old_nodes_keep_supported_scalar_updates_and_id_only_discovery() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        draft.model_capabilities = false;
+        draft.replace_discovered(vec![
+            DiscoveredProviderModel {
+                id: "first".into(),
+                reasoning: Some(true),
+                input: Some(vec!["image".into()]),
+                supported_thinking_levels: Some(vec!["persistent".into()]),
+                ..Default::default()
+            },
+            discovered_id("legacy-id".into()),
+        ]);
+        draft.toggle_matching_models("");
+        let submitted = draft.submission_definition().unwrap();
+        let first = &submitted.models[0];
+        assert_eq!(first.reasoning, Some(true));
+        assert_eq!(first.input, None);
+        assert_eq!(first.supported_thinking_levels, None);
+        assert!(submitted.models.iter().any(|model| model.id == "legacy-id"));
+    }
+
+    #[test]
+    fn existing_models_can_refresh_at_capacity_and_changed_results_need_reselection() {
+        let mut original = definition_with_models();
+        original.models = (0..MAX_MODELS)
+            .map(|n| new_model(format!("saved-{n}")))
+            .collect();
+        let mut draft = Draft::new(Some(original));
+        let mut update = DiscoveredProviderModel {
+            id: "saved-0".into(),
+            max_tokens: Some(1024),
+            ..Default::default()
+        };
+        draft.replace_discovered(vec![update.clone(), discovered_id("new".into())]);
+        draft.toggle_matching_models("");
+        assert_eq!(draft.selected, BTreeSet::from([update.id.clone()]));
+        assert_eq!(draft.model_count(), MAX_MODELS);
+        draft.toggle_matching_models("");
+        assert!(!draft.changed());
+        draft.toggle_discovered(&update.id);
+        update.max_tokens = Some(2048);
+        draft.replace_discovered(vec![update]);
+        assert!(!draft.changed());
+        draft.toggle_discovered("saved-0");
+        let submitted = draft.submission_definition().unwrap();
+        assert_eq!(submitted.models[0].max_tokens, Some(2048));
+        assert_eq!(draft.model_count(), MAX_MODELS);
+    }
+
+    #[test]
+    fn editing_image_input_keeps_other_modalities() {
+        let mut model = new_model("manual".into());
+        toggle_image_input(&mut model);
+        assert_eq!(model.input.as_ref().unwrap(), &["text", "image"]);
+        toggle_image_input(&mut model);
+        assert_eq!(model.input.as_ref().unwrap(), &["text"]);
     }
 
     #[test]
@@ -2372,7 +2715,11 @@ mod tests {
             .value
             .models
             .push(new_model("manually-entered".into()));
-        draft.replace_discovered(vec!["selected".into(), "unselected".into()]);
+        draft.replace_discovered(
+            ["selected", "unselected"]
+                .map(|id| discovered_id(id.into()))
+                .to_vec(),
+        );
         draft.toggle_discovered("selected");
         draft.only_selected = true;
         assert_eq!(draft.discovery_matches(""), vec!["selected"]);
@@ -2395,7 +2742,7 @@ mod tests {
         let mut draft = Draft::new(Some(original));
         draft.replace_discovered(
             ["first", "second", "third", "saved-0"]
-                .map(String::from)
+                .map(|id| discovered_id(id.into()))
                 .to_vec(),
         );
         draft.toggle_matching_models("");
@@ -2418,7 +2765,11 @@ mod tests {
             .value
             .models
             .push(new_model("auto-gpt-6-2-sol".into()));
-        draft.replace_discovered(vec!["auto/gpt-6.2-sol".into(), "auto-gpt-6-2-sol".into()]);
+        draft.replace_discovered(
+            ["auto/gpt-6.2-sol", "auto-gpt-6-2-sol"]
+                .map(|id| discovered_id(id.into()))
+                .to_vec(),
+        );
         for batch in [false, true] {
             draft.toggle_matching_models("");
             assert_eq!(draft.selected.len(), 1);
@@ -2438,7 +2789,12 @@ mod tests {
     #[test]
     fn discovery_can_hide_saved_models_and_switch_only_an_unambiguous_selection() {
         let mut d = Draft::new(Some(definition_with_models()));
-        d.replace_discovered(vec!["first".into(), "third".into(), "fourth".into()]);
+        d.hide_configured = true;
+        d.replace_discovered(
+            ["first", "third", "fourth"]
+                .map(|id| discovered_id(id.into()))
+                .to_vec(),
+        );
         assert_eq!(d.discovery_matches(""), ["fourth", "third"]);
         d.toggle_discovered("third");
         assert_eq!(d.switch_candidate(), Some("third"));
@@ -2472,6 +2828,7 @@ mod tests {
             unconfirmed_definition: Some(Box::new(draft)),
             needs_refresh: true,
             catalog: Some(Ok(ProviderCatalog {
+                model_capabilities: true,
                 defaults: None,
                 available_models: Vec::new(),
                 revision: "latest".into(),

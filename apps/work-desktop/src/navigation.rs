@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::{
     Sizable,
     button::{Button, ButtonVariants},
-    menu::{ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu},
 };
 use serde_json::{Value, json};
 use work_core::api::SessionActivity;
@@ -262,6 +262,7 @@ impl Preferences {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectAction {
+    Open,
     NewConversation,
     ResourceConfiguration,
     Rename,
@@ -281,6 +282,7 @@ impl ProjectAction {
         locale: super::settings::Locale,
     ) -> (&'static str, &'static str) {
         match self {
+            Self::Open => ("folder", locale.text("打开此项目", "Open This Project")),
             Self::NewConversation => ("compose", locale.text("新建对话", "New Conversation")),
             Self::ResourceConfiguration => (
                 "blocks",
@@ -303,6 +305,8 @@ impl ProjectAction {
 }
 
 pub(super) struct ProjectMenu {
+    view: gpui::WeakEntity<Shell>,
+    project_id: String,
     index: usize,
     anchor: Point<Pixels>,
     trigger: FocusHandle,
@@ -1315,47 +1319,9 @@ impl Shell {
                         cx.notify();
                     }
                 }));
-            let open_label = self.tr("打开此项目", "Open This Project");
             let row = div()
-                .flex()
-                .items_center()
                 .child(self.navigation_tooltip(button, format!("{} · {status}", project.name)));
-            let row = self.sidebar_row_menu(
-                row,
-                ("inactive-project-actions", index),
-                self.tr("项目操作", "Project Actions"),
-                {
-                    let view = view.clone();
-                    let id = project.id.clone();
-                    move |menu, _, _| {
-                        let view = view.clone();
-                        let id = id.clone();
-                        menu.item(
-                            PopupMenuItem::new(open_label).on_click(move |_, window, cx| {
-                                let id = id.clone();
-                                Workbench::switch_to(
-                                    view.clone(),
-                                    window,
-                                    cx,
-                                    move |shell, window, cx| {
-                                        if !shell.snapshot.projects.get(index).is_some_and(
-                                            |project| project.id == id && !project.removed,
-                                        ) {
-                                            return;
-                                        }
-                                        if shell.project == Some(index) {
-                                            shell.reveal_project_navigation(index);
-                                            cx.notify();
-                                        } else {
-                                            shell.open_project_welcome(index, window, cx);
-                                        }
-                                    },
-                                );
-                            }),
-                        )
-                    }
-                },
-            );
+            let row = self.project_menu_controls(row, view, index, &project.name, cx);
             tree.rows.push((row_id.into(), row.into_any_element()));
             if opened {
                 let mut sessions = by_project.remove(project.id.as_str()).unwrap_or_default();
@@ -1497,10 +1463,6 @@ impl Shell {
         let project = &self.snapshot.projects[index];
         let navigation = &self.preferences.navigation;
         let pinned = navigation.pinned(node, &project.id);
-        let menu_open = self
-            .project_menu
-            .as_ref()
-            .is_some_and(|menu| menu.index == index);
         let row_bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
         let project_id = project.id.clone();
         let row = self
@@ -1536,7 +1498,7 @@ impl Shell {
             .when(navigation.layout == Layout::Projects, |row| {
                 row.child(self.navigation_node_icon(12.0))
             });
-        div()
+        let controls = div()
             .on_children_prepainted({
                 let row_bounds = row_bounds.clone();
                 move |children, _, _| {
@@ -1545,16 +1507,6 @@ impl Shell {
                     }
                 }
             })
-            .id(("project-controls", index))
-            .flex()
-            .items_center()
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
-                    shell.open_project_menu(index, event.position, window, cx);
-                    cx.stop_propagation();
-                }),
-            )
             .child(
                 row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
                     if *hovered {
@@ -1590,6 +1542,35 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.create_project_session(index, super::SessionCreation::New, window, cx)
                 })),
+            );
+        self.project_menu_controls(controls, &cx.entity(), index, &project.name, cx)
+    }
+
+    fn project_menu_controls(
+        &self,
+        controls: Div,
+        view: &Entity<Shell>,
+        index: usize,
+        name: &str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let menu_open = self
+            .project_menu
+            .as_ref()
+            .is_some_and(|menu| menu.view.entity_id() == view.entity_id() && menu.index == index);
+        let target = view.downgrade();
+        let click_target = target.clone();
+        let palette = self.palette;
+        controls
+            .id(("project-controls", index))
+            .flex()
+            .items_center()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                    shell.open_project_menu(target.clone(), index, event.position, window, cx);
+                    cx.stop_propagation();
+                }),
             )
             .child(
                 self.navigation_tooltip(
@@ -1599,7 +1580,7 @@ impl Shell {
                         .px_0()
                         .when(menu_open, |button| button.bg(palette.hover))
                         .child(icon("ellipsis", 14.0, palette.muted)),
-                    format!("{} 项目操作", project.name),
+                    format!("{name} · {}", self.tr("项目操作", "Project Actions")),
                 )
                 .on_click(cx.listener(
                     move |shell, event: &ClickEvent, window, cx| {
@@ -1607,7 +1588,13 @@ impl Shell {
                             shell.dismiss_project_menu(window);
                             cx.notify();
                         } else {
-                            shell.open_project_menu(index, event.position(), window, cx);
+                            shell.open_project_menu(
+                                click_target.clone(),
+                                index,
+                                event.position(),
+                                window,
+                                cx,
+                            );
                         }
                     },
                 )),
@@ -1788,7 +1775,13 @@ impl Shell {
                                 .when(pinned, |button| button.bg(palette.subtle))
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.navigation.clear_project_preview();
-                                    shell.run_project_action(index, ProjectAction::Pin, window, cx);
+                                    shell.run_project_action(
+                                        index,
+                                        ProjectAction::Pin,
+                                        window.mouse_position(),
+                                        window,
+                                        cx,
+                                    );
                                 })),
                             pin_label,
                         ),
@@ -1823,7 +1816,13 @@ impl Shell {
                         ))
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.navigation.clear_project_preview();
-                            shell.run_project_action(index, ProjectAction::Rename, window, cx);
+                            shell.run_project_action(
+                                index,
+                                ProjectAction::Rename,
+                                window.mouse_position(),
+                                window,
+                                cx,
+                            );
                         })),
                 )
             });
@@ -1849,6 +1848,7 @@ impl Shell {
 
     fn open_project_menu(
         &mut self,
+        view: gpui::WeakEntity<Self>,
         index: usize,
         anchor: Point<Pixels>,
         window: &mut Window,
@@ -1857,22 +1857,29 @@ impl Shell {
         self.dismiss_session_menu(window);
         self.dismiss_navigation_icon_menu(window);
         self.navigation.clear_project_preview();
-        let project = &self.snapshot.projects[index];
-        let local = self.node.as_ref().is_some_and(|node| node.is_local());
+        let Some(entity) = view.upgrade() else { return };
+        let inactive = entity.entity_id() != cx.entity_id();
+        let target = if inactive { entity.read(cx) } else { &*self };
+        let Some(project) = target.snapshot.projects.get(index).filter(|p| !p.removed) else {
+            return;
+        };
+        let project_id = project.id.clone();
+        let local = target.node.as_ref().is_some_and(|node| node.is_local());
         let path = std::path::Path::new(&project.path);
         let items: Vec<_> = [
+            (ProjectAction::Open, inactive),
             (ProjectAction::NewConversation, true),
-            (ProjectAction::ResourceConfiguration, self.node.is_some()),
-            (ProjectAction::Rename, self.node.is_some()),
+            (ProjectAction::ResourceConfiguration, target.node.is_some()),
+            (ProjectAction::Rename, target.node.is_some()),
             (ProjectAction::Icon, true),
             (ProjectAction::Pin, true),
             (ProjectAction::OpenFolder, local && path.is_absolute()),
             (ProjectAction::CopyPath, !project.path.is_empty()),
-            (ProjectAction::NodeInfo, self.node.is_some()),
-            (ProjectAction::Archive, self.node.is_some()),
+            (ProjectAction::NodeInfo, target.node.is_some()),
+            (ProjectAction::Archive, target.node.is_some()),
             (
                 ProjectAction::Remove,
-                self.node.is_some() && !self.local_node_unavailable(),
+                target.node.is_some() && !target.local_node_unavailable(),
             ),
         ]
         .into_iter()
@@ -1886,6 +1893,8 @@ impl Shell {
             .unwrap_or_else(|| self.navigation.first.clone());
         items[0].1.focus(window);
         self.project_menu = Some(ProjectMenu {
+            view,
+            project_id,
             index,
             anchor,
             trigger,
@@ -1896,13 +1905,22 @@ impl Shell {
 
     pub(super) fn project_menu_overlay(&self, cx: &Context<Self>) -> Option<gpui::Anchored> {
         let menu = self.project_menu.as_ref()?;
-        let project = self.snapshot.projects.get(menu.index)?;
+        let entity = menu.view.upgrade()?;
+        let target = if entity.entity_id() == cx.entity_id() {
+            self
+        } else {
+            entity.read(cx)
+        };
+        let project = target
+            .snapshot
+            .projects
+            .get(menu.index)
+            .filter(|p| !p.removed && p.id == menu.project_id)?;
         let palette = self.palette;
         let pinned = self
             .preferences
             .navigation
-            .pinned(&self.navigation_node_key(), &project.id);
-        let index = menu.index;
+            .pinned(&target.navigation_node_key(), &project.id);
         let popup = div()
             .id("project-context-menu")
             .flex()
@@ -1992,7 +2010,7 @@ impl Shell {
                                 .child(self.text(label, 13.0, color))
                                 .on_click(cx.listener(
                                     move |shell, _, window, cx| {
-                                        shell.run_project_action(index, action, window, cx);
+                                        shell.run_project_menu_action(action, window, cx);
                                     },
                                 )),
                             )
@@ -2007,16 +2025,118 @@ impl Shell {
         )
     }
 
-    fn run_project_action(
+    fn run_project_menu_action(
         &mut self,
-        index: usize,
         action: ProjectAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let anchor = self.project_menu.as_ref().map(|menu| menu.anchor);
-        self.dismiss_project_menu(window);
+        let Some(menu) = self.project_menu.take() else {
+            return;
+        };
+        menu.trigger.focus(window);
+        cx.notify();
+        let Some(view) = menu.view.upgrade() else {
+            return;
+        };
+        let inactive = view.entity_id() != cx.entity_id();
+        let target = if inactive { view.read(cx) } else { &*self };
+        let index = menu.index;
+        let Some(_) = target
+            .snapshot
+            .projects
+            .get(index)
+            .filter(|p| !p.removed && p.id == menu.project_id)
+        else {
+            return;
+        };
+        if inactive
+            && !matches!(
+                action,
+                ProjectAction::Pin
+                    | ProjectAction::Archive
+                    | ProjectAction::CopyPath
+                    | ProjectAction::OpenFolder
+            )
+        {
+            self.dismiss_drawer(window);
+            Workbench::switch_to(view, window, cx, move |shell, window, cx| {
+                if shell
+                    .snapshot
+                    .projects
+                    .get(index)
+                    .is_some_and(|p| !p.removed && p.id == menu.project_id)
+                {
+                    shell.run_project_action(index, action, menu.anchor, window, cx);
+                }
+            });
+            return;
+        }
+        self.run_target_project_action(&view, index, action, menu.anchor, window, cx);
+    }
+
+    fn run_project_action(
+        &mut self,
+        index: usize,
+        action: ProjectAction,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_target_project_action(&cx.entity(), index, action, anchor, window, cx);
+    }
+
+    fn run_target_project_action(
+        &mut self,
+        view: &Entity<Self>,
+        index: usize,
+        action: ProjectAction,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = if view.entity_id() == cx.entity_id() {
+            &*self
+        } else {
+            view.read(cx)
+        };
+        let Some(project) = target.snapshot.projects.get(index).filter(|p| !p.removed) else {
+            return;
+        };
+        let id = project.id.clone();
         match action {
+            ProjectAction::Pin => {
+                let node = target.navigation_node_key();
+                toggle(
+                    self.preferences
+                        .navigation
+                        .pinned_projects
+                        .entry(node)
+                        .or_default(),
+                    &id,
+                );
+                self.save_device_preferences();
+            }
+            ProjectAction::Archive => {
+                self.set_project_archived(target.navigation_node_key(), &id, true, cx);
+                self.navigation.first.focus(window);
+            }
+            ProjectAction::OpenFolder => {
+                let path = std::path::Path::new(&project.path);
+                if target.node.as_ref().is_some_and(|node| node.is_local()) && path.is_absolute() {
+                    cx.open_with_system(path);
+                }
+            }
+            ProjectAction::CopyPath => {
+                cx.write_to_clipboard(ClipboardItem::new_string(project.path.clone()))
+            }
+            ProjectAction::Open => {
+                if self.project == Some(index) {
+                    self.reveal_project_navigation(index);
+                } else {
+                    self.open_project_welcome(index, window, cx);
+                }
+            }
             ProjectAction::NewConversation => {
                 self.create_project_session(index, super::SessionCreation::New, window, cx);
             }
@@ -2025,53 +2145,26 @@ impl Shell {
             }
             ProjectAction::Rename => self.open_project_rename(index, window, cx),
             ProjectAction::Icon => {
-                if let Some(anchor) = anchor {
-                    let id = self.snapshot.projects[index].id.clone();
-                    self.open_navigation_icon_menu(IconTarget::Project, id, anchor, window, cx);
-                }
+                self.open_navigation_icon_menu(IconTarget::Project, id, anchor, window, cx);
             }
-            ProjectAction::Pin => {
-                let node = self.navigation_node_key();
-                let id = &self.snapshot.projects[index].id;
-                toggle(
-                    self.preferences
-                        .navigation
-                        .pinned_projects
-                        .entry(node)
-                        .or_default(),
-                    id,
-                );
-                self.save_device_preferences();
-            }
-            ProjectAction::OpenFolder => {
-                if self.node.as_ref().is_some_and(|node| node.is_local()) {
-                    let path = std::path::Path::new(&self.snapshot.projects[index].path);
-                    if path.is_absolute() {
-                        cx.open_with_system(path);
-                    }
-                }
-            }
-            ProjectAction::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
-                self.snapshot.projects[index].path.clone(),
-            )),
             ProjectAction::NodeInfo => {
                 if self.overlay == Some(Overlay::Navigation) {
                     self.dismiss_drawer(window);
                 }
                 self.open_collaboration_settings(window, cx);
             }
-            ProjectAction::Archive => {
-                self.set_project_archived(index, true, cx);
-                self.navigation.first.focus(window);
-            }
             ProjectAction::Remove => self.confirm_project_removal(index, window, cx),
         }
         cx.notify();
     }
 
-    fn set_project_archived(&mut self, index: usize, archived: bool, cx: &mut Context<Self>) {
-        let node = self.navigation_node_key();
-        let id = &self.snapshot.projects[index].id;
+    fn set_project_archived(
+        &mut self,
+        node: String,
+        id: &str,
+        archived: bool,
+        cx: &mut Context<Self>,
+    ) {
         let projects = self
             .preferences
             .navigation
@@ -2079,7 +2172,7 @@ impl Shell {
             .entry(node)
             .or_default();
         if archived {
-            projects.insert(id.clone());
+            projects.insert(id.to_owned());
         } else {
             projects.remove(id);
         }
@@ -2131,7 +2224,12 @@ impl Shell {
                             .on_click(cx.listener(
                                 move |shell, _, window, cx| {
                                     shell.focus_composer(window);
-                                    shell.set_project_archived(index, false, cx);
+                                    shell.set_project_archived(
+                                        shell.navigation_node_key(),
+                                        &shell.snapshot.projects[index].id.clone(),
+                                        false,
+                                        cx,
+                                    );
                                 },
                             )),
                         )

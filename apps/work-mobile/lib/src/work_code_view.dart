@@ -4,16 +4,31 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'node/work_node.dart' show isProjectRelativePath;
+import 'work_content_actions.dart';
+import 'work_language.dart';
+import 'work_preferences.dart';
+
 final _hunk = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s|$)');
 
 enum _LineKind { plain, hunk, added, removed }
 
-typedef _DiffLine = ({int? oldLine, int? newLine, _LineKind kind});
+typedef _DiffLine = ({
+  int? oldLine,
+  int? newLine,
+  String? oldPath,
+  String? path,
+  _LineKind kind,
+});
 
 class WorkCodeContent {
-  WorkCodeContent(String text, {this.isDiff = false})
-    : lines = const LineSplitter().convert(text),
-      _replacement = false {
+  WorkCodeContent(
+    String text, {
+    this.isDiff = false,
+    bool completePatchSource = false,
+  }) : _originalPatch = completePatchSource && isDiff ? text : null,
+       lines = const LineSplitter().convert(text),
+       _replacement = false {
     if (isDiff) _numberDiff();
     _measureColumns();
   }
@@ -28,14 +43,23 @@ class WorkCodeContent {
     });
   }
 
-  WorkCodeContent.replacement(this.lines) : isDiff = true, _replacement = true {
+  WorkCodeContent.replacement(this.lines)
+    : isDiff = true,
+      _replacement = true,
+      _originalPatch = null {
     for (final (index, line) in lines.indexed) {
       final kind = switch (line[0]) {
         '+' => _LineKind.added,
         '-' => _LineKind.removed,
         _ => _LineKind.plain,
       };
-      _diff[index] = (oldLine: null, newLine: null, kind: kind);
+      _diff[index] = (
+        oldLine: null,
+        newLine: null,
+        oldPath: null,
+        path: null,
+        kind: kind,
+      );
     }
     _measureColumns();
   }
@@ -43,6 +67,8 @@ class WorkCodeContent {
   final List<String> lines;
   final bool isDiff;
   final bool _replacement;
+  final String? _originalPatch;
+  String? get completePatch => hasCompleteDiff ? _originalPatch : null;
   bool hasCompleteDiff = false;
 
   int get added =>
@@ -55,7 +81,15 @@ class WorkCodeContent {
 
   int get numberWidth => (isDiff ? _lastLine : lines.length).toString().length;
 
+  static String? _headerPath(String header, String prefix) {
+    if (!header.startsWith(prefix)) return null;
+    final path = header.substring(prefix.length).split('\t').first;
+    return isProjectRelativePath(path) ? path : null;
+  }
+
   void _numberDiff() {
+    String? oldPath;
+    String? newPath;
     var oldLine = 0;
     var newLine = 0;
     var oldRemaining = 0;
@@ -64,6 +98,17 @@ class WorkCodeContent {
     var hasHunk = false;
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index];
+      if (line.startsWith('diff --git ')) {
+        oldPath = newPath = null;
+      }
+      if (oldRemaining == 0 &&
+          newRemaining == 0 &&
+          line.startsWith('--- ') &&
+          index + 1 < lines.length &&
+          lines[index + 1].startsWith('+++ ')) {
+        oldPath = _headerPath(line, '--- a/');
+        newPath = _headerPath(lines[index + 1], '+++ b/');
+      }
       if (line.startsWith('@@ ')) {
         final match = _hunk.firstMatch(line);
         valid &= oldRemaining == 0 && newRemaining == 0 && match != null;
@@ -73,7 +118,13 @@ class WorkCodeContent {
         newRemaining = int.tryParse(match?.group(4) ?? '1') ?? 0;
         if (match != null) {
           hasHunk = true;
-          _diff[index] = (oldLine: null, newLine: null, kind: _LineKind.hunk);
+          _diff[index] = (
+            oldLine: null,
+            newLine: null,
+            oldPath: null,
+            path: null,
+            kind: _LineKind.hunk,
+          );
         } else {
           oldRemaining = newRemaining = 0;
         }
@@ -85,16 +136,22 @@ class WorkCodeContent {
         '+' when newRemaining > 0 => (
           oldLine: null,
           newLine: newLine++,
+          oldPath: oldPath,
+          path: newPath,
           kind: _LineKind.added,
         ),
         '-' when oldRemaining > 0 => (
           oldLine: oldLine++,
           newLine: null,
+          oldPath: oldPath,
+          path: newPath,
           kind: _LineKind.removed,
         ),
         ' ' when oldRemaining > 0 && newRemaining > 0 => (
           oldLine: oldLine++,
           newLine: newLine++,
+          oldPath: oldPath,
+          path: newPath,
           kind: _LineKind.plain,
         ),
         _ => null,
@@ -117,217 +174,486 @@ class WorkCodeContent {
   }
 }
 
-class WorkCodeView extends StatelessWidget {
-  const WorkCodeView({super.key, required this.code, this.targetLine});
+typedef _Pair = ({int? left, int? right});
 
+// Indices always point into the original patch, including unpaired changes.
+List<_Pair> _splitRows(WorkCodeContent code) {
+  final rows = <_Pair>[];
+  var i = 0;
+  while (i < code.lines.length) {
+    final start = i;
+    while (code._diff[i]?.kind == _LineKind.removed) {
+      i++;
+    }
+    final middle = i;
+    while (code._diff[i]?.kind == _LineKind.added) {
+      i++;
+    }
+    if (start == i) {
+      rows.add((left: i, right: i));
+      i++;
+      continue;
+    }
+    for (var j = 0; j < math.max(middle - start, i - middle); j++) {
+      rows.add((
+        left: start + j < middle ? start + j : null,
+        right: middle + j < i ? middle + j : null,
+      ));
+    }
+  }
+  return rows;
+}
+
+class WorkCodeView extends StatefulWidget {
+  const WorkCodeView({
+    super.key,
+    required this.code,
+    this.path,
+    this.originalPath,
+    this.targetLine,
+    this.lineHeight,
+    this.onReference,
+  });
   final WorkCodeContent code;
   final int? targetLine;
+  final String? path;
+  final String? originalPath;
+  final double? lineHeight;
+  final ValueChanged<String>? onReference;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final style = theme.textTheme.bodySmall!.copyWith(
+  State<WorkCodeView> createState() => _WorkCodeViewState();
+}
+
+class _WorkCodeViewState extends State<WorkCodeView> {
+  bool? _wrap;
+  bool _split = false;
+  List<_Pair>? _pairs;
+  DialogRoute<void>? _route;
+
+  void _dismissViewer() {
+    final route = _route;
+    _route = null;
+    if (route == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (route.isActive) route.navigator?.removeRoute(route);
+    });
+  }
+
+  @override
+  void didUpdateWidget(WorkCodeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.code != widget.code ||
+        oldWidget.path != widget.path ||
+        oldWidget.originalPath != widget.originalPath) {
+      _pairs = null;
+      _split = false;
+      _wrap = null;
+      _dismissViewer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _dismissViewer();
+    super.dispose();
+  }
+
+  void _fullscreen() {
+    if (_route != null) return;
+    FocusScope.of(context).unfocus();
+    final navigator = Navigator.of(context);
+    final code = widget.code;
+    final title =
+        widget.path ??
+        (code.isDiff ? context.tr('差异', 'Diff') : context.tr('代码', 'Code'));
+    late final DialogRoute<void> route;
+    route = DialogRoute<void>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, refresh) {
+          if (!mounted || _route != route) return const SizedBox.shrink();
+          return Scaffold(
+            appBar: AppBar(
+              leading: CloseButton(onPressed: () => navigator.pop()),
+              title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            body: SafeArea(child: _viewer(context, refresh)),
+          );
+        },
+      ),
+    );
+    _route = route;
+    navigator.push(route).whenComplete(() {
+      if (mounted && _route == route) setState(() => _route = null);
+    });
+  }
+
+  void _reference(String value) {
+    if (!mounted) return;
+    final route = _route;
+    if (route != null && route.isCurrent) route.navigator?.pop();
+    widget.onReference?.call(value);
+  }
+
+  @override
+  Widget build(BuildContext context) => _viewer(context, null);
+
+  Widget _viewer(BuildContext context, StateSetter? refresh) {
+    final prefs = WorkPreferences.of(context);
+    final wrap = _wrap ?? prefs.wrapCode;
+    final code = widget.code;
+    final path = widget.path;
+    final update = refresh ?? setState;
+    final tools = <WorkMenuItem<VoidCallback>>[
+      if (refresh == null)
+        WorkMenuItem(
+          value: _fullscreen,
+          label: context.tr('全屏', 'Full screen'),
+          icon: Icons.fullscreen,
+        ),
+      if (code.isDiff)
+        WorkMenuItem(
+          value: () => update(() => _split = !_split),
+          label: _split
+              ? context.tr('统一差异', 'Unified diff')
+              : context.tr('并排差异', 'Side-by-side diff'),
+          icon: _split
+              ? Icons.view_agenda_outlined
+              : Icons.view_column_outlined,
+        ),
+      WorkMenuItem(
+        value: () => update(() => _wrap = !wrap),
+        label: wrap
+            ? context.tr('关闭自动换行', 'Disable wrapping')
+            : context.tr('自动换行', 'Wrap lines'),
+        icon: wrap ? Icons.notes : Icons.wrap_text,
+      ),
+      if (widget.onReference != null &&
+          path != null &&
+          isProjectRelativePath(path))
+        WorkMenuItem(
+          value: () => _reference(path),
+          label: context.tr('引用文件', 'Reference file'),
+          icon: Icons.alternate_email,
+        ),
+    ];
+    final style = Theme.of(context).textTheme.bodySmall!.copyWith(
       fontFamily: 'monospace',
-      height: 1.5,
+      fontSize: prefs.codeFontSize,
+      height: widget.lineHeight ?? 1.5,
     );
     final scaler = MediaQuery.textScalerOf(context);
-    final rowHeight = scaler.scale(style.fontSize!) * 1.6 + 2;
     final measure = TextPainter(
       text: TextSpan(text: '0', style: style),
       textDirection: TextDirection.ltr,
       textScaler: scaler,
     )..layout();
     final charWidth = measure.width;
+    final height = measure.height.ceilToDouble() + 3;
     measure.dispose();
-    final gutter = (code.numberWidth + 1) * charWidth + 8;
-    final contentWidth =
-        24 +
-        gutter *
-            (code._replacement
-                ? 0
-                : code.isDiff
-                ? 2
-                : 1) +
-        charWidth * code.columns;
-    final target = targetLine;
-    final highlight =
-        target != null && target > 0 && target <= code.lines.length
-        ? target
-        : null;
+    final gutter = code._replacement || !prefs.showCodeLineNumbers
+        ? 0.0
+        : (code.numberWidth + 1) * charWidth + 8;
+    final pairs = _split ? (_pairs ??= _splitRows(code)) : null;
+    final rows = _CodeRows(
+      view: widget,
+      wrap: wrap,
+      pairs: pairs,
+      style: style,
+      gutter: gutter,
+      rowHeight: height,
+      charWidth: charWidth,
+      onReference: widget.onReference == null ? null : _reference,
+    );
     return LayoutBuilder(
-      builder: (context, constraints) {
-        final initialOffset = math.min(
-          ((highlight ?? 1) - 1) * rowHeight,
-          math.max(0.0, code.lines.length * rowHeight - constraints.maxHeight),
-        );
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SizedBox(
-            height: constraints.maxHeight,
-            width: math.max(constraints.maxWidth, contentWidth),
-            child: _CodeRows(
-              initialOffset: initialOffset,
-              rowHeight: rowHeight,
-              code: code,
-              style: style,
-              gutter: gutter,
-              highlight: highlight,
+      builder: (context, size) {
+        if (size.maxHeight < 80 || size.maxWidth < tools.length * 44) {
+          return Row(
+            children: [
+              Expanded(child: rows),
+              SizedBox(
+                width: math.min(44, size.maxWidth),
+                child: WorkContentActions(
+                  context.tr('代码操作', 'Code actions'),
+                  tools,
+                ).button(),
+              ),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                for (final tool in tools)
+                  SizedBox.square(
+                    dimension: 44,
+                    child: IconButton(
+                      onPressed: tool.value,
+                      tooltip: tool.label,
+                      icon: Icon(tool.icon, size: 20),
+                    ),
+                  ),
+              ],
             ),
-          ),
+            Expanded(child: rows),
+          ],
         );
       },
     );
   }
 }
 
-class _CodeRows extends StatefulWidget {
+enum _Side { unified, old, current }
+
+class _CodeRows extends StatelessWidget {
   const _CodeRows({
-    required this.initialOffset,
-    required this.rowHeight,
-    required this.code,
+    required this.view,
+    required this.wrap,
+    required this.pairs,
     required this.style,
     required this.gutter,
-    this.highlight,
+    required this.rowHeight,
+    required this.charWidth,
+    required this.onReference,
   });
-
-  final double initialOffset;
-  final double rowHeight;
-  final WorkCodeContent code;
+  final WorkCodeView view;
+  final bool wrap;
+  final List<_Pair>? pairs;
   final TextStyle style;
-  final double gutter;
-  final int? highlight;
-
-  @override
-  State<_CodeRows> createState() => _CodeRowsState();
-}
-
-class _CodeRowsState extends State<_CodeRows> {
-  late final _scroll = ScrollController(
-    initialScrollOffset: widget.initialOffset,
-  );
-
-  @override
-  void dispose() {
-    _scroll.dispose();
-    super.dispose();
-  }
+  final double gutter, rowHeight, charWidth;
+  final ValueChanged<String>? onReference;
 
   @override
   Widget build(BuildContext context) {
+    final code = view.code;
+    final target = view.targetLine;
+    final start =
+        !code.isDiff &&
+            target != null &&
+            target > 0 &&
+            target <= code.lines.length
+        ? target - 1
+        : 0;
+    final count = pairs?.length ?? code.lines.length;
+    return LayoutBuilder(
+      builder: (context, size) {
+        final columns = code.isDiff && pairs == null ? 2 : 1;
+        final sides = pairs == null ? 1 : 2;
+        final width = math.max(
+          size.maxWidth,
+          (gutter * columns +
+                  16 +
+                  charWidth * (wrap || pairs != null ? 3 : code.columns)) *
+              sides,
+        );
+        Widget buildRow(BuildContext context, int index) {
+          final pair = pairs?[index];
+          if (pair == null ||
+              (pair.left == pair.right &&
+                  code._diff[pair.left]?.oldLine == null)) {
+            return _cell(
+              context,
+              index: pair?.left ?? index,
+              side: _Side.unified,
+              span: pair != null,
+            );
+          }
+          final row = Row(
+            textDirection: TextDirection.ltr,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: _cell(context, index: pair.left, side: _Side.old),
+              ),
+              VerticalDivider(
+                width: 1,
+                color: Theme.of(context).colorScheme.outline,
+              ),
+              Expanded(
+                child: _cell(context, index: pair.right, side: _Side.current),
+              ),
+            ],
+          );
+          return wrap ? IntrinsicHeight(child: row) : row;
+        }
+
+        const center = ValueKey('target');
+        Widget sliver(Key? key, int length, int Function(int) index) {
+          final delegate = SliverChildBuilderDelegate(
+            (context, i) => buildRow(context, index(i)),
+            childCount: length,
+          );
+          return wrap
+              ? SliverList(key: key, delegate: delegate)
+              : SliverFixedExtentList(
+                  key: key,
+                  delegate: delegate,
+                  itemExtent: rowHeight,
+                );
+        }
+
+        final list = CustomScrollView(
+          key: ValueKey((code, start, wrap, pairs != null)),
+          primary: false,
+          center: center,
+          slivers: [
+            if (start > 0) sliver(null, start, (i) => start - 1 - i),
+            sliver(center, count - start, (i) => i + start),
+          ],
+        );
+        if (width <= size.maxWidth) return list;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          primary: false,
+          child: SizedBox(width: width, child: list),
+        );
+      },
+    );
+  }
+
+  Widget _cell(
+    BuildContext context, {
+    required int? index,
+    required _Side side,
+    bool span = false,
+  }) {
     final colors = Theme.of(context).colorScheme;
+    if (index == null) return ColoredBox(color: colors.surfaceContainerLow);
+    final code = view.code;
+    final row = code._diff[index];
+    final line = code.lines[index];
+    final selected = !code.isDiff && view.targetLine == index + 1;
     final dark = colors.brightness == Brightness.dark;
-    final gutterStyle = widget.style.copyWith(color: colors.onSurfaceVariant);
-    final code = widget.code;
-    Widget number(int? number, TextStyle style) => SizedBox(
-      width: widget.gutter,
-      child: Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: Text(
-          number?.toString() ?? '',
-          textAlign: TextAlign.right,
-          style: style,
+    final (background, gutter, ink) = switch ((row?.kind, dark)) {
+      (_LineKind.added, false) => (
+        const Color(0xffdafbe1),
+        const Color(0xffaceebb),
+        const Color(0xff116329),
+      ),
+      (_LineKind.added, true) => (
+        const Color(0xff122a20),
+        const Color(0xff1a4130),
+        const Color(0xffaff5b4),
+      ),
+      (_LineKind.removed, false) => (
+        const Color(0xffffebe9),
+        const Color(0xffffcecb),
+        const Color(0xff82071e),
+      ),
+      (_LineKind.removed, true) => (
+        const Color(0xff341e22),
+        const Color(0xff54272d),
+        const Color(0xffffdcd7),
+      ),
+      (_LineKind.hunk, false) => (
+        const Color(0xffddf4ff),
+        const Color(0xffb6e3ff),
+        const Color(0xff0550ae),
+      ),
+      (_LineKind.hunk, true) => (
+        const Color(0xff192b42),
+        const Color(0xff243d5b),
+        const Color(0xffa5d6ff),
+      ),
+      _ => (selected ? colors.secondaryContainer : colors.surface, null, null),
+    };
+    final fileHeader =
+        code.isDiff && row == null && line.startsWith('diff --git ');
+    final lineStyle = style.copyWith(
+      color:
+          ink ??
+          (selected ? colors.onSecondaryContainer : null) ??
+          (code.isDiff && row == null && !fileHeader
+              ? colors.onSurfaceVariant
+              : colors.onSurface),
+      fontWeight: fileHeader ? FontWeight.w600 : null,
+    );
+    final old = side == _Side.old || row?.kind == _LineKind.removed;
+    final sourceLine = !code.isDiff
+        ? index + 1
+        : code.hasCompleteDiff
+        ? (old ? row?.oldLine : row?.newLine)
+        : null;
+    final path = old
+        ? row?.oldPath ?? view.originalPath ?? view.path
+        : row?.path ?? view.path;
+    final address =
+        path != null &&
+            isProjectRelativePath(path) &&
+            sourceLine != null &&
+            sourceLine > 0
+        ? '$path:$sourceLine'
+        : null;
+    final actions = WorkContentActions(context.tr('代码行操作', 'Line actions'), [
+      if (address != null && onReference != null)
+        WorkMenuItem(
+          value: () => onReference!(address),
+          label: context.tr('引用此行', 'Reference line'),
+          icon: Icons.alternate_email,
+        ),
+      workCopyItem(context, context.tr('复制这一行', 'Copy line'), line),
+      if (path != null)
+        workCopyItem(context, context.tr('复制相对路径', 'Copy relative path'), path),
+      if (address != null)
+        workCopyItem(context, context.tr('复制路径和行号', 'Copy path:line'), address),
+      if (code.completePatch case final patch?)
+        workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),
+    ]);
+    Widget number(int? value) => Container(
+      width: this.gutter,
+      color: gutter,
+      padding: const EdgeInsets.only(right: 8),
+      child: Text(
+        value?.toString() ?? '',
+        textAlign: TextAlign.right,
+        style: style.copyWith(
+          color:
+              ink ??
+              (selected
+                  ? colors.onSecondaryContainer
+                  : colors.onSurfaceVariant),
         ),
       ),
     );
-
-    return ListView.builder(
-      controller: _scroll,
-      itemExtent: widget.rowHeight,
-      itemCount: code.lines.length,
-      itemBuilder: (_, index) {
-        final row = code._diff[index];
-        final line = code.lines[index];
-        final selected = widget.highlight == index + 1;
-        final (background, gutter, ink) = switch ((row?.kind, dark)) {
-          (_LineKind.added, false) => (
-            const Color(0xffdafbe1),
-            const Color(0xffaceebb),
-            const Color(0xff116329),
-          ),
-          (_LineKind.added, true) => (
-            const Color(0xff122a20),
-            const Color(0xff1a4130),
-            const Color(0xffaff5b4),
-          ),
-          (_LineKind.removed, false) => (
-            const Color(0xffffebe9),
-            const Color(0xffffcecb),
-            const Color(0xff82071e),
-          ),
-          (_LineKind.removed, true) => (
-            const Color(0xff341e22),
-            const Color(0xff54272d),
-            const Color(0xffffdcd7),
-          ),
-          (_LineKind.hunk, false) => (
-            const Color(0xffddf4ff),
-            const Color(0xffb6e3ff),
-            const Color(0xff0550ae),
-          ),
-          (_LineKind.hunk, true) => (
-            const Color(0xff192b42),
-            const Color(0xff243d5b),
-            const Color(0xffa5d6ff),
-          ),
-          _ => (
-            selected ? colors.secondaryContainer : colors.surface,
-            null,
-            null,
-          ),
-        };
-        final fileHeader =
-            code.isDiff && row == null && line.startsWith('diff --git ');
-        final lineStyle = widget.style.copyWith(
-          color:
-              ink ??
-              (code.isDiff && row == null && !fileHeader
-                  ? colors.onSurfaceVariant
-                  : colors.onSurface),
-          fontWeight: fileHeader ? FontWeight.w600 : null,
-        );
-        final numberStyle = ink == null
-            ? gutterStyle
-            : gutterStyle.copyWith(color: ink);
-        return Semantics(
-          selected: selected ? true : null,
-          child: ColoredBox(
-            color: background,
-            child: Row(
-              textDirection: TextDirection.ltr,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!code._replacement)
-                  ColoredBox(
-                    color: gutter ?? background,
-                    child: Row(
-                      textDirection: TextDirection.ltr,
-                      children: [
-                        if (code.isDiff) number(row?.oldLine, numberStyle),
-                        number(
-                          code.isDiff ? row?.newLine : index + 1,
-                          numberStyle,
-                        ),
-                      ],
-                    ),
-                  ),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      line.replaceAll('\t', '    '),
-                      style: lineStyle,
-                      textDirection: TextDirection.ltr,
-                      softWrap: false,
-                      maxLines: 1,
-                      overflow: TextOverflow.visible,
-                    ),
-                  ),
-                ),
+    Widget body = Text(
+      line.replaceAll('\t', '    '),
+      style: lineStyle,
+      textDirection: TextDirection.ltr,
+      softWrap: wrap,
+      maxLines: wrap ? null : 1,
+      overflow: TextOverflow.clip,
+    );
+    // A long line on one side must not push the other side off screen.
+    if (pairs != null && !wrap) {
+      body = SingleChildScrollView(
+        primary: false,
+        scrollDirection: Axis.horizontal,
+        child: body,
+      );
+    }
+    return actions.region(
+      context,
+      Semantics(
+        selected: selected ? true : null,
+        child: ColoredBox(
+          color: background,
+          child: Row(
+            textDirection: TextDirection.ltr,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (this.gutter > 0 && !span) ...[
+                if (code.isDiff && side != _Side.current) number(row?.oldLine),
+                if (side != _Side.old)
+                  number(code.isDiff ? row?.newLine : index + 1),
               ],
-            ),
+              Expanded(child: body),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }

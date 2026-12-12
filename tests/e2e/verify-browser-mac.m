@@ -1,5 +1,4 @@
-// Run with an AppKit session. Pass the production gesture script and an HTTP test page
-// with a button at (20, 20) and at least two viewport heights of scrollable content.
+// Run in an AppKit session via desktop-tools.py --native-browser.
 #import "browser_mac.m"
 #import <objc/runtime.h>
 #include <assert.h>
@@ -45,8 +44,96 @@ static NSData *snapshot(void *view) {
     return captured;
 }
 
+static id evaluate(WKWebView *page, NSString *script) {
+    __block BOOL done = NO;
+    __block id value;
+    [page evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        NSCAssert(!error, @"JavaScript failed: %@", error.localizedDescription);
+        value = result;
+        done = YES;
+    }];
+    waitFor(^BOOL { return done; });
+    return value;
+}
+
+static void expectLogin(WKWebView *page, NSString *key, NSString *expected) {
+    NSArray *state = evaluate(page, [NSString stringWithFormat:
+        @"[document.cookie.split('; ').find(c => c.startsWith('%@=')) || '', localStorage.getItem('%@') || '']", key, key]);
+    NSString *cookie = expected.length ? [NSString stringWithFormat:@"%@=%@", key, expected] : @"";
+    NSArray *want = @[cookie, expected];
+    NSCAssert([state isEqual:want], @"Expected %@ cookie and localStorage, got %@", expected, state);
+}
+
+static void setLogin(WKWebView *page, NSString *key, NSString *value) {
+    evaluate(page, [NSString stringWithFormat:@"document.cookie = '%@=%@; Path=/browser-check; Max-Age=3600';"
+        @"localStorage.setItem('%@','%@')", key, value, key, value]);
+}
+
+static WorkBrowser *openProfileTab(NSView *host, const char *url, const char *storeUUID) {
+    void *view = work_browser_create_profile(NULL, NULL, "", storeUUID);
+    assert(view);
+    WorkBrowser *browser = (__bridge WorkBrowser *)view;
+    if (@available(macOS 14.0, *)) {
+        WKWebsiteDataStore *store = browser.page.configuration.websiteDataStore;
+        assert(store.persistent);
+        if (storeUUID) {
+            assert([store.identifier isEqual:[[NSUUID alloc] initWithUUIDString:@(storeUUID)]]);
+        } else {
+            assert(store.identifier == nil);
+        }
+    }
+    work_browser_mount(view, (__bridge void *)host, 0, 0, 640, 480, false, 1, true);
+    work_browser_navigate(view, url);
+    waitFor(^BOOL { return browser.hasLoadedPage; });
+    assert([browser.page.URL.absoluteString isEqualToString:@(url)]);
+    return browser;
+}
+
+static void checkProfiles(NSView *host, const char *url, NSString *key, BOOL restore,
+                          const char *firstAccount, const char *secondAccount) {
+    const char *stores[] = {NULL, "8470D145-6BD3-46A3-809D-5B60AA95B603", firstAccount, secondAccount};
+    NSArray<NSString *> *values = @[@"personal", @"legacyWork", @"firstAccount", @"secondAccount"];
+    assert(!work_browser_create_profile(NULL, NULL, "", ""));
+    assert(!work_browser_create_profile(NULL, NULL, "", "invalid-uuid"));
+    if (@available(macOS 14.0, *)) {
+        assert(work_browser_supports_work_profile());
+    } else {
+        assert(!work_browser_supports_work_profile());
+        for (NSUInteger i = 1; i < values.count; i++) {
+            assert(!work_browser_create_profile(NULL, NULL, "", stores[i]));
+        }
+        NSLog(@"Skipping named profile storage checks on macOS prior to 14");
+        return;
+    }
+    NSMutableArray<WorkBrowser *> *tabs = [NSMutableArray array];
+    for (NSUInteger i = 0; i < values.count; i++) {
+        WorkBrowser *tab = openProfileTab(host, url, stores[i]);
+        [tabs addObject:tab];
+        if (!restore) {
+            expectLogin(tab.page, key, @"");
+            setLogin(tab.page, key, values[i]);
+        }
+    }
+    for (NSUInteger i = 0; i < values.count; i++) {
+        expectLogin(tabs[i].page, key, values[i]);
+        if (!restore) {
+            WorkBrowser *secondTab = openProfileTab(host, url, stores[i]);
+            expectLogin(secondTab.page, key, values[i]);
+            work_browser_destroy((__bridge void *)secondTab);
+        }
+    }
+    for (WorkBrowser *tab in tabs) {
+        if (restore) {
+            evaluate(tab.page, [NSString stringWithFormat:@"document.cookie = '%@=; Path=/browser-check; Max-Age=0';"
+                @"localStorage.removeItem('%@')", key, key]);
+        }
+        work_browser_destroy((__bridge void *)tab);
+    }
+    NSLog(@"Passed same-origin cookie and localStorage checks for four profiles %@", restore ? @"after restart" : @"across tabs");
+}
+
 int main(int argc, const char **argv) {
-    assert(argc == 3);
+    assert(argc == 7);
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -55,7 +142,14 @@ int main(int argc, const char **argv) {
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.title = @"WorkrPi browser regression";
         [window orderFront:nil];
-        void *view = work_browser_create(NULL, NULL);
+        NSString *key = [@"rpiFixture" stringByAppendingString:@(argv[3])];
+        if (strcmp(argv[4], "restore") == 0) {
+            checkProfiles(window.contentView, argv[2], key, YES, argv[5], argv[6]);
+            return 0;
+        }
+        assert(strcmp(argv[4], "seed") == 0);
+        void *view = work_browser_create_profile(NULL, NULL, "", NULL);
+        assert(view);
         WorkBrowser *browser = (__bridge WorkBrowser *)view;
         void *host = (__bridge void *)window.contentView;
         for (NSNumber *size in @[@220, @320, @430, @640]) {
@@ -100,5 +194,6 @@ int main(int argc, const char **argv) {
         assert(!work_browser_page_size(view, &width, &height));
         work_browser_destroy(view);
         NSLog(@"Passed browser layout at four widths, external URL, mobile snapshot, gestures, annotation and hide");
+        checkProfiles(window.contentView, argv[2], key, NO, argv[5], argv[6]);
     }
 }

@@ -8,26 +8,39 @@ use std::{
 use work_node_runtime::workspace::LocalWorkspace;
 use work_node_service::{HttpServer, ServerConfig};
 
+fn reviewed_binary(path: PathBuf, digest_env: &str) -> PathBuf {
+    assert!(path.is_absolute() && path.is_file());
+    let expected = std::env::var(digest_env).expect("reviewed binary digest required");
+    assert_eq!(
+        format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap())),
+        expected
+    );
+    path
+}
+
 async fn serve() {
     let root =
         PathBuf::from(std::env::var_os("WORK_PORTAL_TEST_ROOT").expect("isolated root required"));
-    let bin = PathBuf::from(
-        std::env::var_os("WORK_PORTAL_NATIVE_BIN").expect("explicit native executable required"),
-    );
-    assert!(root.is_absolute() && root.is_dir() && bin.is_absolute() && bin.is_file());
-    let expected =
-        std::env::var("WORK_PORTAL_NATIVE_SHA256").expect("reviewed binary digest required");
-    assert_eq!(
-        format!("{:x}", Sha256::digest(std::fs::read(&bin).unwrap())),
-        expected
+    assert!(root.is_absolute() && root.is_dir());
+    let bin = reviewed_binary(
+        PathBuf::from(
+            std::env::var_os("WORK_PORTAL_NATIVE_BIN")
+                .expect("explicit native executable required"),
+        ),
+        "WORK_PORTAL_NATIVE_SHA256",
     );
     let agent = PathBuf::from(
         std::env::var_os("RPI_CODING_AGENT_DIR").expect("isolated agent root required"),
     );
     assert!(agent.starts_with(&root));
     let owner = Arc::new(
-        LocalWorkspace::with_session_dir(bin, root.join("node"), Some(root.join("sessions")))
-            .unwrap(),
+        if let Some(launcher) = std::env::var_os("WORK_PORTAL_TEST_LAUNCHER") {
+            let launcher = reviewed_binary(launcher.into(), "WORK_PORTAL_TEST_LAUNCHER_SHA256");
+            LocalWorkspace::with_runtime_launcher(bin, root.join("node"), launcher)
+        } else {
+            LocalWorkspace::with_session_dir(bin, root.join("node"), Some(root.join("sessions")))
+        }
+        .unwrap(),
     );
     std::fs::create_dir_all(root.join("project")).unwrap();
     let project = owner

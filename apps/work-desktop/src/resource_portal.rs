@@ -757,28 +757,36 @@ impl Shell {
         resource: &NativeResource,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        let entry = self.resource_update_offer(resource)?.clone();
+        let entry = self.resource_update_offer(resource)?;
+        Some(self.portal_update_action(entry, resource, cx))
+    }
+
+    fn portal_update_action(
+        &self,
+        entry: &PortalPackage,
+        resource: &NativeResource,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let enabled = self.portal_install_ready()
             && self.portal_update_target(resource.scope).is_some()
             && self
                 .resource_settings
                 .portal_install
-                .active(&entry)
+                .active(entry)
                 .is_none();
+        let entry = entry.clone();
         let resource = resource.clone();
-        Some(
-            self.catalog_action_button(
-                "update-installed-resource",
-                self.tr("更新", "Update"),
-                "arrow-up",
-                enabled,
-            )
-            .when(enabled, |button| {
-                button.on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.review_portal_update(entry.clone(), &resource, window, cx);
-                }))
-            }),
+        self.catalog_action_button(
+            "update-installed-resource",
+            self.tr("更新", "Update"),
+            "arrow-up",
+            enabled,
         )
+        .when(enabled, |button| {
+            button.on_click(cx.listener(move |shell, _, window, cx| {
+                shell.review_portal_update(entry.clone(), &resource, window, cx);
+            }))
+        })
     }
 
     fn review_portal_update(
@@ -855,8 +863,7 @@ impl Shell {
                     .max_by_key(|resource| resource.scope == NativeScope::Project)
             });
         let installed = update.or(installed);
-        let can_install = self.portal_install_ready()
-            && update.is_none_or(|resource| self.portal_update_target(resource.scope).is_some());
+        let can_install = self.portal_install_ready();
         let install = &self.resource_settings.portal_install;
         let active = install.active(entry);
         let feedback = if active.is_some() {
@@ -864,25 +871,22 @@ impl Shell {
         } else {
             install.result(entry).map(|(_, feedback, _)| *feedback)
         };
-        let action = (available && feedback != Some(InstallFeedback::Working)).then(|| {
+        let show_entry_actions = available && active.is_none();
+        let update_action = update
+            .filter(|_| show_entry_actions)
+            .map(|resource| self.portal_update_action(entry, resource, cx));
+        let install_action = show_entry_actions.then(|| {
             let id = gpui::SharedString::from(format!("portal-install-{}", entry.name));
-            let (label, shape) = if update.is_some() {
-                (self.tr("更新", "Update"), "arrow-up")
-            } else if installed.is_some() {
+            let (label, shape) = if installed.is_some() {
                 (self.tr("安装位置", "Locations"), "layers")
             } else {
                 (self.tr("安装", "Install"), "plus")
             };
             let button = self.catalog_action_button(id, label, shape, can_install);
-            let reviewed = entry.clone();
-            let update = update.cloned();
+            let entry = entry.clone();
             button.when(can_install, |button| {
                 button.on_click(cx.listener(move |shell, _, window, cx| {
-                    if let Some(update) = &update {
-                        shell.review_portal_update(reviewed.clone(), update, window, cx);
-                    } else {
-                        shell.review_portal(reviewed.clone(), false, window, cx);
-                    }
+                    shell.review_portal(entry.clone(), false, window, cx);
                 }))
             })
         });
@@ -904,20 +908,24 @@ impl Shell {
             .filter_map(|scope| self.portal_installed(entry, NativeKind::Extension, Some(scope)))
             .filter_map(|resource| self.resource_remove_button(resource, cx))
             .collect();
-        let actions =
-            (action.is_some() || progress.is_some() || cancel.is_some() || !remove.is_empty())
-                .then(|| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .children(progress)
-                        .children(cancel)
-                        .children(action)
-                        .children(remove)
-                        .into_any_element()
-                });
+        let actions = (update_action.is_some()
+            || install_action.is_some()
+            || progress.is_some()
+            || cancel.is_some()
+            || !remove.is_empty())
+        .then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .children(progress)
+                .children(cancel)
+                .children(update_action)
+                .children(install_action)
+                .children(remove)
+                .into_any_element()
+        });
         self.catalog_card(
             &entry.name,
             &entry.version,
@@ -1233,9 +1241,7 @@ impl Shell {
                         (NativeScope::Project, self.tr("所选项目", "Selected Project")),
                         (NativeScope::Global, self.tr("节点全局", "Node Global")),
                     ].map(|(scope, label)| {
-                        self.button(label, label)
-                            .tab_index(0)
-                            .when(form.scope == scope, |button| button.bg(palette.subtle))
+                        self.resource_segment(label, label, form.scope == scope)
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 if let Some(review) = &mut shell.resource_settings.portal.form {
                                     review.scope = scope;
@@ -1244,7 +1250,16 @@ impl Shell {
                                 }
                             }))
                     }));
-                body.children(self.resource_destination_with_scope(Some(scope_control), cx))
+                let returns_to_editor = self.resource_settings.browsing_for.as_ref().is_some_and(|origin| {
+                    target.as_ref().is_some_and(|t| origin.accepts_install(t.node,t.project))
+                });
+                let note = match (form.scope, returns_to_editor) {
+                    (NativeScope::Global, false) => self.tr("此节点的所有项目都可选用。安装后不会自动修改项目或会话配置。", "Available to all projects on this node. Installing leaves project and conversation settings unchanged."),
+                    (NativeScope::Global, true) => self.tr("此节点的所有项目都可选用。安装后回到原配置确认是否使用。", "Available to all projects on this node. Return to the original configuration to select it."),
+                    (NativeScope::Project, _) => self.tr("仅安装在所选项目中。已有会话的配置保持不变。", "Installed only in the selected project. Existing conversations keep their settings."),
+                };
+                body.children(self.resource_destination_with_scope(Some(scope_control),self.tr("目标项目","Target project"), cx))
+                    .child(self.text(note,13.,palette.muted))
             })
             .when(form.state != ReviewState::Ready, |body| {
                 body.children(self.portal_install_status(|target| target.matches(&form.entry), cx))
@@ -1745,6 +1760,39 @@ impl Shell {
                             shell.resume_resource_editor(origin.clone(), window, cx);
                             shell.resource_settings.suggested = choice.clone();
                         })),
+                );
+            }
+            if *feedback == InstallFeedback::Success
+                && target.origin.is_none()
+                && target.scope == NativeScope::Global
+                && target.node == self.navigation_node_key()
+                && self.resource_settings.browsing_for.is_none()
+            {
+                let name = target.entry.name.clone();
+                let kind = target.kind;
+                let node = target.node.clone();
+                actions = actions.child(
+                    self.button(
+                        ("view-global-install", index),
+                        self.tr("查看全局安装", "View global installation"),
+                    )
+                    .tab_index(0)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.navigation_node_key() != node {
+                            return;
+                        }
+                        shell.resource_settings.downloads = false;
+                        shell.resource_settings.updates_only = false;
+                        shell.resource_tab = Some(match kind {
+                            NativeKind::Package => ResourceTab::Packages,
+                            NativeKind::Skill => ResourceTab::Skills,
+                            NativeKind::Extension => ResourceTab::Extensions,
+                        });
+                        shell.reload_resource_scope(true, cx);
+                        shell.set_portal_mode(false, cx);
+                        shell.resource_search.buffer.replace(None, &name);
+                        shell.focus_settings_title(window);
+                    })),
                 );
             }
             if *feedback == InstallFeedback::Failed

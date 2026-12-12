@@ -1,9 +1,13 @@
 import AVFoundation
 import Flutter
 import UIKit
+import UserNotifications
+import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let attachmentDrop = AttachmentDrop()
+  private let taskNotifications = TaskNotifications()
   private let replySpeech = ReplySpeech()
 
   override func application(
@@ -15,6 +19,15 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkAttachmentDrop") {
+      attachmentDrop.register(with: registrar)
+    }
+    let appInfo = FlutterMethodChannel(name: "rpi_work/app_info", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    appInfo.setMethodCallHandler { call, result in
+      guard call.method == "version" else { result(FlutterMethodNotImplemented); return }
+      result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    }
+    taskNotifications.register(with: engineBridge.applicationRegistrar.messenger())
     replySpeech.register(with: engineBridge.applicationRegistrar.messenger())
     let language = FlutterMethodChannel(
       name: "rpi_work/language",
@@ -126,6 +139,103 @@ import UIKit
   }
 }
 
+private final class AttachmentDrop: NSObject, UIDropInteractionDelegate {
+  private var channel: FlutterMethodChannel?
+  private lazy var interaction = UIDropInteraction(delegate: self)
+  private var target: Int?
+  private var dragTarget: Int?
+  private var pending = false
+
+  func register(with registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(name: "rpi_work/external_drop", binaryMessenger: registrar.messenger())
+    self.channel = channel
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard call.method == "target", let self = self else { result(FlutterMethodNotImplemented); return }
+      self.target = call.arguments as? Int
+      if self.target != nil, let view = registrar.viewController?.view, self.interaction.view !== view {
+        view.addInteraction(self.interaction)
+      }
+      result(nil)
+    }
+  }
+
+  private func fileType(_ provider: NSItemProvider) -> String? {
+    // Read provider-created files only. Never dereference a URL representation.
+    provider.registeredTypeIdentifiers.first { identifier in
+      guard let type = UTType(identifier), !type.conforms(to: .url) else { return false }
+      return type.conforms(to: .text) || type.conforms(to: .png) || type.conforms(to: .jpeg)
+        || type == .data || type == .json
+    }
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+    target != nil && !pending && session.localDragSession == nil && session.items.count <= 8
+      && session.items.allSatisfy { fileType($0.itemProvider) != nil }
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+    dragTarget = target
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+    UIDropProposal(operation: target != nil && target == dragTarget && !pending ? .copy : .cancel)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+    guard let token = dragTarget, token == target, !pending, session.items.count <= 8,
+      let view = interaction.view else { return }
+    let point = session.location(in: view)
+    let providers = session.items.map { $0.itemProvider }
+    pending = true
+    // Start every load inside performDrop. Provider URLs expire when their
+    // callbacks return, and callbacks may arrive concurrently or out of order.
+    let batch = DropBatch()
+    let group = DispatchGroup()
+    for (index, provider) in providers.enumerated() {
+      guard let type = fileType(provider) else { continue }
+      let name = provider.suggestedName
+      group.enter()
+      provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+        defer { group.leave() }
+        guard let url = url, url.isFileURL else { return }
+        try? batch.read(url, name: name, index: index)
+      }
+    }
+    group.notify(queue: .main) { [weak self] in
+      guard let self = self else { return }
+      self.pending = false
+      guard self.target == token else { return }
+      var payload: [String: Any] = ["token": token, "x": point.x, "y": point.y]
+      if batch.items.count == providers.count {
+        payload["items"] = providers.indices.compactMap { batch.items[$0] }
+      }
+      self.channel?.invokeMethod("drop", arguments: payload)
+    }
+  }
+
+  private final class DropBatch {
+    private let lock = NSLock()
+    private var remaining = 2 * 1024 * 1024 + 32 * 1024
+    private(set) var items = [Int: [String: Any]]()
+
+    func read(_ url: URL, name: String?, index: Int) throws {
+      lock.lock()
+      defer { lock.unlock() }
+      guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return }
+      let file = try FileHandle(forReadingFrom: url)
+      defer { try? file.close() }
+      let limit = min(1024 * 1024, remaining)
+      var data = Data()
+      while let chunk = try file.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
+        data.append(chunk)
+        if data.count > limit { return }
+      }
+      remaining -= data.count
+      items[index] = ["name": name ?? url.lastPathComponent, "bytes": FlutterStandardTypedData(bytes: data)]
+    }
+  }
+}
+
 private final class ReplySpeech: NSObject, AVAudioPlayerDelegate {
   private var pending: (player: AVAudioPlayer, result: FlutterResult)?
   private static let autoReadPreference = "reply_read_aloud.auto_read_enabled"
@@ -212,5 +322,65 @@ private final class ReplySpeech: NSObject, AVAudioPlayerDelegate {
 
   func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
     finish(player, completed: false, failed: true)
+  }
+}
+
+private final class TaskNotifications: NSObject, UNUserNotificationCenterDelegate {
+  private let center = UNUserNotificationCenter.current()
+  private let prefix = "work-task-"
+
+  func register(with messenger: FlutterBinaryMessenger) {
+    if center.delegate == nil { center.delegate = self }
+    let channel = FlutterMethodChannel(name: "rpi_work/task_notifications", binaryMessenger: messenger)
+    channel.setMethodCallHandler { [self] call, result in
+      // UserNotifications callbacks can run off the main platform thread.
+      let finish: (Bool) -> Void = { value in DispatchQueue.main.async { result(value) } }
+      switch call.method {
+      case "requestPermission":
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+          if granted { self.checkPermission(finish) } else { finish(false) }
+        }
+      case "post":
+        guard let arguments = call.arguments as? [String: Any],
+          let kind = arguments["kind"] as? String, ["input", "failed", "completed"].contains(kind),
+          let message = arguments["message"] as? String
+        else {
+          result(false)
+          return
+        }
+        checkPermission { allowed in
+          guard allowed else { finish(false); return }
+          let content = UNMutableNotificationContent()
+          content.title = "WorkrPi"
+          content.body = message
+          if arguments["sound"] as? Bool == true { content.sound = .default }
+          content.userInfo = ["vibration": arguments["vibration"] as? Bool == true]
+          let request = UNNotificationRequest(identifier: self.prefix + kind, content: content, trigger: nil)
+          self.center.add(request) { error in finish(error == nil) }
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  private func checkPermission(_ completion: @escaping (Bool) -> Void) {
+    center.getNotificationSettings { settings in
+      let allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
+      completion(allowed && settings.notificationCenterSetting == .enabled)
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    guard notification.request.identifier.hasPrefix(prefix) else { completionHandler([]); return }
+    let content = notification.request.content
+    // iOS controls background haptics. Offer independent feedback in the foreground.
+    if content.userInfo["vibration"] as? Bool == true {
+      DispatchQueue.main.async { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    }
+    completionHandler(content.sound == nil ? [.list] : [.list, .sound])
   }
 }

@@ -712,6 +712,12 @@ impl Shell {
                         });
                         let (shape, color) = entry_icon(&entry.name, folder, open, palette);
                         let id = SharedString::from(format!("tree-entry:{entry_path}"));
+                        let indent = 6.0 + depth.min(6) as f32 * indent_step;
+                        if let Some(editor) = self.inline_rename(&entry_path, cx) {
+                            return div().id(id).flex().items_center().pl(px(indent))
+                                .gap_1().child(div().w(px(10.0))).child(icon(shape, 14.0, color))
+                                .child(editor);
+                        }
                         let menu_entry = entry.clone();
                         let shell = cx.entity().downgrade();
                         let scroll = self.files.tree.scroll.clone();
@@ -724,7 +730,7 @@ impl Shell {
                                     self.button(id, "")
                                         .flex_1()
                                         .min_w_0()
-                                        .pl(px(6.0 + depth.min(6) as f32 * indent_step))
+                                        .pl(px(indent))
                                         .gap_1()
                                         .justify_start()
                                         .when(active == Some(entry_path.as_str()), |row| {

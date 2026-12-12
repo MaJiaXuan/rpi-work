@@ -2287,20 +2287,7 @@ impl Shell {
         let palette = self.palette;
         if self.quick_resources_open() {
             return self
-                .settings_modal(
-                    (
-                        "quick-resource-settings",
-                        self.tr("资源快捷设置", "Quick resource settings"),
-                    ),
-                    &self.settings.title_focus,
-                    (width.min(508.), height),
-                    self.project_resources_settings(width.min(444.), window, cx),
-                    |shell, window, cx| {
-                        shell.close_settings(window, cx);
-                        true
-                    },
-                    cx,
-                )
+                .quick_resource_dialog((width, height), &self.settings.title_focus, window, cx)
                 .key_context(SETTINGS_CONTEXT)
                 .on_action(cx.listener(|shell, _: &NextSettingsControl, window, cx| {
                     shell.move_settings_focus(false, window, cx)

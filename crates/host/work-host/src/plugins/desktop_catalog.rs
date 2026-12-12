@@ -57,13 +57,41 @@ pub struct PortalPlugin {
     pub name_zh: String,
     #[serde(default)]
     pub name_en: String,
+    #[serde(default)]
+    description: Option<String>,
+    description_zh: Option<String>,
+    description_en: Option<String>,
     #[serde(rename = "type")]
     kind: String,
-    repository: String,
+    repository: Option<String>,
     #[serde(default)]
     official: bool,
     #[serde(skip)]
     pub page: Option<Url>,
+}
+
+impl PortalPlugin {
+    pub fn description(&self, lang: &str) -> Option<&str> {
+        let localized = if lang == "zh" {
+            &self.description_zh
+        } else {
+            &self.description_en
+        };
+        [localized, &self.description]
+            .into_iter()
+            .filter_map(|value| value.as_deref())
+            .find(|text| !text.trim().is_empty())
+    }
+
+    pub fn has_official_release(&self) -> bool {
+        self.official
+            && self
+                .repository
+                .as_deref()
+                .is_some_and(|repo| repo.trim_end_matches('/') == OFFICIAL_REPOSITORY)
+            && is_plugin_id(&self.name)
+            && super::stable_version(&self.version)
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,7 +114,7 @@ impl PortalPage {
     }
 
     pub fn pages(&self) -> usize {
-        self.meta.total.div_ceil(PAGE_SIZE)
+        self.meta.total.div_ceil(self.meta.per_page)
     }
 }
 
@@ -289,18 +317,14 @@ fn parse_portal_page(bytes: &[u8], root: Url, number: u32) -> Result<PortalPage,
     let mut result: PortalPage =
         serde_json::from_slice(bytes).map_err(|_| "Invalid plugin portal page")?;
     if result.meta.page != number
-        || result.meta.per_page != PAGE_SIZE
-        || result.items.len() > PAGE_SIZE
+        || result.meta.per_page == 0
+        || result.meta.per_page > PAGE_SIZE
+        || result.items.len() > result.meta.per_page
     {
         return Err("Invalid plugin portal pagination".into());
     }
     result.items.retain_mut(|plugin| {
-        if !plugin.official
-            || plugin.kind != "plugin"
-            || plugin.repository.trim_end_matches('/') != OFFICIAL_REPOSITORY
-            || !is_plugin_id(&plugin.name)
-            || !super::stable_version(&plugin.version)
-        {
+        if plugin.kind != "plugin" || plugin.name.trim().is_empty() {
             return false;
         }
         let mut page = append_path(root.clone(), &["plugin.html"]);
@@ -317,6 +341,11 @@ pub async fn desktop_portal_archive(
     host_version: &str,
     network: &work_downloads::NetworkSettings,
 ) -> Result<(Url, work_plugin_api::Archive, Vec<u8>), String> {
+    if !plugin.has_official_release() {
+        return Err(
+            "No verified official release source for this plugin. See the catalog page.".into(),
+        );
+    }
     let github = source(Some("github"), None)?;
     let tag = format!("{}-v{}", canonical_plugin_id(&plugin.name), plugin.version);
     let cdn = cdn_indexes(network)?;
@@ -422,18 +451,22 @@ mod tests {
     }
 
     #[test]
-    fn portal_page_preserves_server_pagination_and_only_keeps_official_plugins() {
+    fn portal_page_lists_all_publishers_but_only_installs_verified_official_releases() {
         let root = Url::parse("https://example.com").unwrap();
         let page = serde_json::json!({
             "items": [
                 {"name":"job-scheduler","version":"1.0.0","type":"plugin","repository": OFFICIAL_REPOSITORY,"official":true},
-                {"name":"other","version":"1.0.0","type":"plugin","repository": "https://github.com/example/plugins","official":true}
+                {"name":"other","version":"1.0.0","type":"plugin","repository": "https://github.com/example/plugins","official":false,"description":"From the portal","descriptionZh":"来自官网"}
             ],
-            "meta": {"page":2,"per_page":24,"total":52}
+            "meta": {"page":2,"per_page":10,"total":52}
         }).to_string();
         let result = parse_portal_page(page.as_bytes(), root.clone(), 2).unwrap();
-        assert_eq!((result.page(), result.pages()), (2, 3));
-        assert_eq!(result.items.len(), 1);
+        assert_eq!((result.page(), result.pages()), (2, 6));
+        assert_eq!(result.items.len(), 2);
+        assert!(result.items[0].has_official_release());
+        assert!(!result.items[1].has_official_release());
+        assert_eq!(result.items[1].description("zh"), Some("来自官网"));
+        assert_eq!(result.items[1].description("en"), Some("From the portal"));
         assert_eq!(
             result.items[0].page.as_ref().unwrap().as_str(),
             "https://example.com/plugin.html?name=job-scheduler"

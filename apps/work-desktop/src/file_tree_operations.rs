@@ -4,7 +4,8 @@ use gpui::{
     App, ClipboardItem, Context, Div, Entity, Focusable, Task, WeakEntity, Window, div, prelude::*,
 };
 use gpui_component::{
-    input::{Input, InputState},
+    Sizable,
+    input::{Escape, Input, InputEvent, InputState, RopeExt, SelectToStart},
     menu::{PopupMenu, PopupMenuItem},
 };
 use work_core::api::{PROJECT_FILE_MUTATE_ACTION, ProjectFileMutation};
@@ -58,6 +59,7 @@ struct Form {
     scope: Scope,
     operation: Operation,
     input: Option<Entity<InputState>>,
+    select_name: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 #[derive(Default)]
@@ -313,10 +315,39 @@ impl Shell {
                     .default_value(name)
             });
             input.focus_handle(cx).focus(window);
+            if matches!(operation, Operation::Rename { .. }) {
+                cx.subscribe_in(&input, window, |shell, field, event, window, cx| {
+                    let state = &mut shell.files.tree.operations;
+                    let Some(form) = &state.form else { return };
+                    let Operation::Rename { source, .. } = &form.operation else {
+                        return;
+                    };
+                    if state.pending.is_some() || form.input.as_ref() != Some(field) {
+                        return;
+                    }
+                    match event {
+                        InputEvent::PressEnter { secondary: false } => {
+                            if field.read(cx).value().as_str() == basename(source) {
+                                shell.dismiss_inline_rename(window, cx);
+                            } else {
+                                shell.submit_tree_operation(cx);
+                            }
+                        }
+                        InputEvent::Blur => {
+                            state.form = None;
+                            state.status = None;
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                })
+                .detach();
+            }
             input
         });
         self.files.tree.operations.form = Some(Form {
             scope,
+            select_name: std::rc::Rc::new(matches!(operation, Operation::Rename { .. }).into()),
             operation,
             input,
         });
@@ -569,8 +600,85 @@ impl Shell {
         }
     }
 
+    pub(super) fn inline_rename(&self, path: &str, cx: &Context<Self>) -> Option<Div> {
+        let state = &self.files.tree.operations;
+        let form = state.form.as_ref()?;
+        let Operation::Rename { source, .. } = &form.operation else {
+            return None;
+        };
+        if source != path {
+            return None;
+        }
+        let input = form.input.as_ref()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .when(form.select_name.get(), |row| {
+                    let input = input.clone();
+                    let pending = form.select_name.clone();
+                    row.on_children_prepainted(move |_, window, cx| {
+                        if !pending.replace(false) {
+                            return;
+                        }
+                        let input = input.clone();
+                        // Dispatch selection only after the new input is in the painted focus tree.
+                        window.defer(cx, move |window, cx| {
+                            let focus = input.focus_handle(cx);
+                            if focus.is_focused(window) {
+                                input.update(cx, |field, cx| {
+                                    let name = field.value();
+                                    let stem = std::path::Path::new(name.as_str())
+                                        .file_stem()
+                                        .and_then(|stem| stem.to_str())
+                                        .unwrap_or(&name);
+                                    let end = field.text().offset_to_position(stem.len());
+                                    field.set_cursor_position(end, window, cx);
+                                });
+                                focus.dispatch_action(&SelectToStart, window, cx);
+                            }
+                        });
+                    })
+                })
+                .on_action(cx.listener(|shell, _: &Escape, window, cx| {
+                    shell.dismiss_inline_rename(window, cx);
+                }))
+                .child(Input::new(input).small().disabled(state.pending.is_some()))
+                .when_some(state.status.as_ref(), |row, (message, error)| {
+                    row.child(self.text(
+                        message.clone(),
+                        11.0,
+                        if *error {
+                            self.palette.danger
+                        } else {
+                            self.palette.muted
+                        },
+                    ))
+                }),
+        )
+    }
+
+    fn dismiss_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.files.tree.operations;
+        if state.pending.is_none() {
+            state.form = None;
+            state.status = None;
+            self.inspector_focus.focus(window);
+            cx.notify();
+        }
+    }
+
     pub(super) fn tree_operation_control(&self, cx: &Context<Self>) -> Option<Div> {
         let state = &self.files.tree.operations;
+        if state
+            .form
+            .as_ref()
+            .is_some_and(|form| matches!(form.operation, Operation::Rename { .. }))
+        {
+            return None;
+        }
         if state.form.is_none() && state.pending.is_none() && state.status.is_none() {
             return None;
         }

@@ -399,6 +399,7 @@ impl Shell {
         let session = &target.snapshot.sessions[index];
         let id = session.id.clone();
         let locale = self.preferences.locale;
+        let danger = self.palette.danger;
         let pinned = session.pinned;
         let tooltip = self.tr("会话操作", "Conversation Actions");
         let pin_label = Action::Pin.appearance(pinned, false, locale).1;
@@ -458,9 +459,13 @@ impl Shell {
                     let target_view = view.clone();
                     let source = source.clone();
                     let id = id.clone();
-                    menu = menu.item(
+                    let item = if action == Action::Delete {
+                        PopupMenuItem::element(move |_, _| div().text_color(danger).child(label))
+                    } else {
                         PopupMenuItem::new(label)
-                            .disabled(!target.session_menu_enabled(index, action))
+                    };
+                    menu = menu.item(
+                        item.disabled(!target.session_menu_enabled(index, action))
                             .on_click(move |_, window, cx| {
                                 let anchor = window.mouse_position();
                                 if matches!(action, Action::Pin | Action::Unread | Action::CopyId) {

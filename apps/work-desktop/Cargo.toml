@@ -78,6 +78,8 @@ tree-sitter-swift = "0.7"
 tree-sitter-tags = "0.25.10"
 tree-sitter-typescript = "0.23.2"
 unicode-segmentation = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
 work-client = { path = "../../crates/client/work-client" }
 work-core = { path = "../../crates/foundation/work-core" }
 work-host = { path = "../../crates/host/work-host" }

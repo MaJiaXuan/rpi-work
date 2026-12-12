@@ -13,6 +13,8 @@ import 'pinned_transport.dart';
 
 part 'history_reads.dart';
 part 'node_models.dart';
+part 'node_management.dart';
+part 'resource_selection.dart';
 part 'pairing_code.dart';
 part 'project_reads.dart';
 part 'queue_commands.dart';
@@ -36,7 +38,7 @@ class WorkNode {
   }) : _certificatePin = certificatePin,
        _cookieName = _nodeCookieName(nodeId, paired: certificatePin != null) {
     _relay = easyTier == null ? null : EasyTierLink(easyTier);
-    _http = _nodeHttpClient(origin, certificatePin, _relay);
+    _http = _createClient();
   }
 
   final Uri origin;
@@ -51,12 +53,38 @@ class WorkNode {
   DateTime? _cookieExpiresAt;
   final _sockets = <WebSocket>{};
   bool _closed = false;
+  String? _serviceVersion;
+  String? _serviceProtocol;
+  String? get serviceVersion => _serviceVersion;
+  String? get serviceProtocol => _serviceProtocol;
+  String? _lastConnectionRoute;
+  String? get lastConnectionRoute => _lastConnectionRoute;
+  bool get hasRemoteCredential => _relay != null;
+
+  HttpClient _createClient() {
+    final pin = _certificatePin;
+    return (pin == null
+          ? HttpClient()
+          : pinnedNodeClient(
+              origin,
+              pin,
+              relayPort: Platform.isAndroid ? _relay?.localPort : null,
+              onConnected: (route) => _lastConnectionRoute = route,
+            ))
+      ..connectionTimeout = _nodeOpenTimeout(_relay, _timeout)
+      ..findProxy = ((_) => 'DIRECT');
+  }
+
   RecentNodes? _recent;
+  _NodeHistory? _history;
+  Object? get _generation => _history?.generation;
   Future<void>? _restoreCredential;
   Future<void>? _reconnecting;
   bool _prefetching = false;
-  WorkspaceCatalog? _pendingPrefetch;
+  (WorkspaceCatalog, Object)? _pendingPrefetch;
   final _snapshotReads = <String, Object>{};
+  final _resourceWrites = <(String, String?)>{};
+  final _resourceIntents = <(String, String?), Json>{};
 
   bool get keepsHistory => _recent != null;
   bool needsAuthorization = false;
@@ -103,6 +131,7 @@ class WorkNode {
       _certificatePin = authorized._certificatePin;
       _setRelay(easyTier);
     }
+    _lastConnectionRoute = authorized.lastConnectionRoute;
     _cookie = authorized._cookie;
     _cookieExpiresAt = authorized._cookieExpiresAt;
     _confirmed = true;
@@ -113,7 +142,7 @@ class WorkNode {
     _http.close(force: true);
     _relay?.close();
     _relay = profile == null ? null : EasyTierLink(profile);
-    _http = _nodeHttpClient(origin, _certificatePin, _relay);
+    _http = _createClient();
   }
 
   /// Checks the saved credential and current node identity over the network.
@@ -180,6 +209,14 @@ class WorkNode {
         id is! String ||
         !_validRealtimeId(id)) {
       throw const NodeException('请使用已开启「工作协同」的 WorkrPi 节点地址。');
+    }
+    if (id == nodeId) {
+      String? fact(Object? value) =>
+          value is String && RegExp(r'^[a-zA-Z0-9_.+-]{1,64}$').hasMatch(value)
+          ? value
+          : null;
+      _serviceVersion = fact(health['version']);
+      _serviceProtocol = fact(health['protocol']);
     }
     final label = health['deviceName'];
     String? deviceName;
@@ -345,6 +382,8 @@ class WorkNode {
   bool _confirmed = false;
 
   Future<WorkspaceCatalog> catalog() async {
+    final generation = _generation;
+    final deletedCount = _history?.deleted.length;
     final projectData = await _request('GET', ['projects'], decode: _object);
     final sessionData = await _request('GET', ['sessions'], decode: _object);
     final data = {
@@ -364,9 +403,15 @@ class WorkNode {
       ),
     );
     if (catalog == null) throw const NodeException(_invalidResponse);
-    final store = _recent;
-    if (store != null) {
-      store._save(() => store._write('${recentNode.key}/catalog.json', data));
+    final history = _history;
+    if (generation != null) _catalogGenerations[catalog] = generation;
+    if (history != null &&
+        generation != null &&
+        generation == _generation &&
+        deletedCount == history.deleted.length) {
+      final store = _recent!;
+      final path = '${recentNode.key}/catalog.json';
+      store._save(() => store._write(path, history.filtered(data)));
     }
     return catalog;
   }
@@ -379,6 +424,42 @@ class WorkNode {
     decode: (value) =>
         WorkProject._fromJson(_object(_object(value)['project'])),
   );
+
+  Future<Set<String>> sessionManagementCapabilities() => _request(
+    'GET',
+    ['capabilities'],
+    decode: (value) => Set.unmodifiable(
+      _array(_object(value)['supportedActions'] ?? const [], _string),
+    ),
+  );
+
+  Future<void> deleteSession(String id, {required String? projectId}) async {
+    await _deleteCheckedSession(id, projectId);
+    try {
+      await _removeCachedSession(id);
+    } on Exception {
+      throw const NodeException(
+        'Session deleted. Could not clear its offline cache.',
+      );
+    }
+  }
+
+  Future<Uri?> sessionWebLink(String id) async {
+    try {
+      return await _discoverSessionLink(id);
+    } on NodeException catch (error) {
+      // Older nodes either lack component routes or reject expectedSha256.
+      // A rejected pinned call cannot authorize a link.
+      if (const {400, 404, 405, 501}.contains(error.status)) return null;
+      rethrow;
+    }
+  }
+
+  Future<WorkProject> renameProject(String id, String name) =>
+      _renameCheckedProject(id, name);
+
+  Future<void> removeProject(String id) =>
+      _request('DELETE', _projectPath(id), mutation: true, decode: _requireOk);
 
   Future<SessionSummary> getSession(String id) => _sessionSummary('GET', id);
 
@@ -412,13 +493,24 @@ class WorkNode {
     },
   );
 
-  Future<void> renameSession(String id, String title) => _request(
-    'POST',
-    _session(id, 'rename'),
-    mutation: true,
-    body: {'title': title},
-    decode: (value) => _checkSessionMutation(value, id),
-  );
+  Future<void> renameSession(String id, String title) {
+    final name = title.trim();
+    if (name.isEmpty ||
+        name.runes.length > 120 ||
+        _controlPattern.hasMatch(name)) {
+      throw const NodeException('请输入 1 至 120 个字符的会话名称，且不要包含控制字符。');
+    }
+    return _request(
+      'POST',
+      _session(id, 'rename'),
+      mutation: true,
+      body: {'title': name},
+      decode: (value) {
+        _checkSessionMutation(value, id);
+        if (_object(value)['title'] != name) throw const FormatException();
+      },
+    );
+  }
 
   Future<void> setSessionPreferences(
     String id, {
@@ -511,6 +603,7 @@ class WorkNode {
     int? limit,
     int? catalogUpdatedAt,
   }) async {
+    final generation = _generation;
     final read = Object();
     _snapshotReads[id] = read;
     try {
@@ -522,7 +615,11 @@ class WorkNode {
           final data = _object(value);
           final snapshot = SessionSnapshot._fromJson(data);
           if (snapshot.sessionId != id) throw const FormatException();
-          if (!_closed && identical(_snapshotReads[id], read)) {
+          if (!_closed &&
+              generation != null &&
+              generation == _generation &&
+              !_history!.deleted.contains(id) &&
+              identical(_snapshotReads[id], read)) {
             _saveSnapshot(snapshot, data, catalogUpdatedAt);
           }
           return snapshot;
@@ -748,7 +845,13 @@ class WorkNode {
     String method,
     Uri url, {
     Duration timeout = _timeout,
-  }) => _http.openUrl(method, url).timeout(_nodeOpenTimeout(_relay, timeout));
+  }) async {
+    final request = await _http
+        .openUrl(method, url)
+        .timeout(_nodeOpenTimeout(_relay, timeout));
+    if (!usesAppTls) _lastConnectionRoute = 'direct';
+    return request;
+  }
 
   Future<T> _request<T>(
     String method,
@@ -759,6 +862,7 @@ class WorkNode {
     bool mutation = false,
     bool captureCookie = false,
     bool verifyConnection = true,
+    bool Function()? isCurrent,
     Duration timeout = _timeout,
     required T Function(Object?) decode,
   }) async {
@@ -781,6 +885,10 @@ class WorkNode {
         timeout: timeout,
       );
       pending = request;
+      if (isCurrent?.call() == false) {
+        request.abort();
+        throw const NodeException('Request cancelled.');
+      }
       request
         ..followRedirects = false
         ..headers.set('x-rpi-web', '1')
@@ -872,17 +980,6 @@ bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
 // even when the first request on the recovered connection is a health check.
 Duration _nodeOpenTimeout(EasyTierLink? relay, Duration direct) =>
     Platform.isAndroid && relay != null ? pairedConnectionTimeout : direct;
-
-HttpClient _nodeHttpClient(Uri origin, String? pin, EasyTierLink? relay) =>
-    (pin == null
-          ? HttpClient()
-          : pinnedNodeClient(
-              origin,
-              pin,
-              relayPort: Platform.isAndroid ? relay?.localPort : null,
-            ))
-      ..connectionTimeout = _nodeOpenTimeout(relay, _timeout)
-      ..findProxy = ((_) => 'DIRECT');
 
 List<String> _session(String id, [String? action]) {
   if (!_validRealtimeId(id) || id == '.' || id == '..') {

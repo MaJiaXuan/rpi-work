@@ -1,4 +1,4 @@
-//! Browse online resources and inspect the selected project's installed resources.
+//! Browse online resources and manage node-wide and project installations.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,6 +25,20 @@ mod install;
 mod plugins;
 #[path = "resource_portal.rs"]
 mod portal;
+
+fn project_label<'a>(name: &'a str, path: &'a str, fallback: &'a str) -> &'a str {
+    let usable = |s: &&str| !matches!(*s, "" | "." | ".." | "..." | "…");
+    [
+        name.trim(),
+        path.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default(),
+    ]
+    .into_iter()
+    .find(usable)
+    .unwrap_or(fallback)
+}
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum ResourceTab {
@@ -71,6 +85,7 @@ pub(super) struct Panel {
     browsing_for: Option<configuration::EditTarget>,
     downloads: bool,
     updates_only: bool,
+    global_only: bool,
     known_updates: HashSet<(ManagementTarget, ResourceTab)>,
     project_default_writes: HashMap<ProjectTarget, Task<()>>,
     portal: portal::Panel,
@@ -155,9 +170,17 @@ impl Shell {
         if let Some(origin) = &panel.browsing_for {
             return (origin.project.node == node).then(|| origin.project.clone());
         }
+        if panel.global_only {
+            return None;
+        }
+        let project = self
+            .snapshot
+            .projects
+            .get(self.project?)
+            .filter(|p| !p.removed)?;
         Some(ProjectTarget {
             node,
-            project: self.snapshot.projects.get(self.project?)?.id.clone(),
+            project: project.id.clone(),
         })
     }
 
@@ -792,6 +815,69 @@ impl Shell {
         nav
     }
 
+    fn reload_resource_scope(&mut self, global_only: bool, cx: &mut Context<Self>) {
+        let panel = &mut self.resource_settings;
+        panel.global_only = global_only;
+        panel.pending = None;
+        panel.installed_page = (String::new(), 0);
+        panel.reset_resource_offers();
+        panel.more_actions = false;
+        self.read_resource_catalog(cx);
+    }
+
+    fn resource_scope_picker(&self, cx: &mut Context<Self>) -> Div {
+        let project = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .filter(|p| !p.removed);
+        let global = self.resource_settings.global_only || project.is_none();
+        let row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_2()
+            .mb_3()
+            .child(
+                self.text(self.navigation_node_label(), 13., self.palette.muted)
+                    .min_w_0()
+                    .truncate(),
+            );
+        let Some(project) = project else {
+            return row.child(self.text(
+                self.tr("节点全局", "Node global"),
+                13.,
+                self.palette.text,
+            ));
+        };
+        let scopes = [
+            (true, self.tr("仅节点全局", "Global only")),
+            (false, self.tr("项目与全局", "Project + global")),
+        ];
+        row.child(self.resource_segments(scopes.map(|(global_only, title)| {
+            self.resource_segment(
+                ("catalog-scope", global_only as usize),
+                title,
+                global == global_only,
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if shell.resource_settings.global_only != global_only {
+                    shell.reload_resource_scope(global_only, cx);
+                }
+            }))
+        })))
+        .when(!global, |row| {
+            row.child(
+                self.text(
+                    project_label(&project.name, &project.path, &project.id).to_owned(),
+                    13.,
+                    self.palette.muted,
+                )
+                .min_w_0()
+                .truncate(),
+            )
+        })
+    }
+
     fn resource_page_body(
         &self,
         tab: ResourceTab,
@@ -799,27 +885,17 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let palette = self.palette;
-        let project = self.resource_project_target().and_then(|target| {
-            self.snapshot
-                .projects
-                .iter()
-                .find(|p| p.id == target.project)
-        });
         let body = div().child(self.resource_navigation(cx));
         if self.resource_settings.downloads {
             return body.child(self.resource_downloads(cx));
         }
         let body = body
-            .when_some(project, |body, project| {
-                body.child(
-                    div().flex().items_center().mb_2().h(px(28.0)).child(
-                        self.text(project.name.clone(), 13.0, palette.muted)
-                            .min_w_0()
-                            .truncate(),
-                    ),
-                )
-            })
+            .when(
+                tab != ResourceTab::Plugins
+                    && self.node.is_some()
+                    && self.resource_settings.browsing_for.is_none(),
+                |body| body.child(self.resource_scope_picker(cx)),
+            )
             .child(self.resource_toolbar(tab, width, window, cx));
         let Some(kind) = tab.kind() else {
             return body.child(self.plugin_page(cx));

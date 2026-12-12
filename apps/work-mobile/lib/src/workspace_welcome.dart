@@ -1,11 +1,58 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/runtime_panel.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_preferences.dart';
 import 'work_theme.dart' show workComposerRadius;
+
+/// Handles physical keys on the focused editor. Software keyboards continue to
+/// update the multiline TextField through the text input connection.
+class WorkComposerKeyboard extends StatelessWidget {
+  const WorkComposerKeyboard({
+    super.key,
+    required this.controller,
+    required this.onSend,
+    required this.child,
+    this.onFocusChange,
+  });
+
+  final TextEditingController controller;
+  final VoidCallback? onSend;
+  final ValueChanged<bool>? onFocusChange;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = WorkPreferences.of(context).enterToSend;
+    return Focus(
+      canRequestFocus: false,
+      onFocusChange: onFocusChange,
+      onKeyEvent: (_, event) {
+        if (!enabled ||
+            (event.logicalKey != LogicalKeyboardKey.enter &&
+                event.logicalKey != LogicalKeyboardKey.numpadEnter)) {
+          return KeyEventResult.ignored;
+        }
+        final keys = HardwareKeyboard.instance;
+        if (keys.isAltPressed || keys.isControlPressed || keys.isMetaPressed) {
+          return KeyEventResult.ignored;
+        }
+        final value = controller.value;
+        if (value.isComposingRangeValid && !value.composing.isCollapsed) {
+          return KeyEventResult.skipRemainingHandlers;
+        }
+        if (keys.isShiftPressed) return KeyEventResult.skipRemainingHandlers;
+        if (event is KeyDownEvent) onSend?.call();
+        return KeyEventResult.handled;
+      },
+      child: child,
+    );
+  }
+}
 
 class WorkspaceWelcome extends StatelessWidget {
   const WorkspaceWelcome({
@@ -122,30 +169,36 @@ class WorkspaceWelcome extends StatelessWidget {
                 Row(
                   children: [
                     Expanded(
-                      child: TextField(
-                        key: const ValueKey('welcome-composer'),
+                      child: WorkComposerKeyboard(
                         controller: draft,
-                        focusNode: focus,
-                        canRequestFocus: online,
-                        readOnly: !online,
-                        minLines: 1,
-                        maxLines: compact ? 2 : 4,
-                        textInputAction: TextInputAction.newline,
-                        keyboardType: TextInputType.multiline,
-                        style: theme.textTheme.bodyLarge,
-                        contextMenuBuilder: workEditableMenu,
-                        onTap: online || busy ? null : onInput,
-                        onTapOutside: (_) => focus.unfocus(),
-                        decoration: InputDecoration(
-                          isCollapsed: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            vertical: 8,
+                        onSend: online && !busy && draft.text.trim().isNotEmpty
+                            ? onSend
+                            : null,
+                        child: TextField(
+                          key: const ValueKey('welcome-composer'),
+                          controller: draft,
+                          focusNode: focus,
+                          canRequestFocus: online,
+                          readOnly: !online,
+                          minLines: 1,
+                          maxLines: compact ? 2 : 4,
+                          textInputAction: TextInputAction.newline,
+                          keyboardType: TextInputType.multiline,
+                          style: theme.textTheme.bodyLarge,
+                          contextMenuBuilder: workEditableMenu,
+                          onTap: online || busy ? null : onInput,
+                          onTapOutside: (_) => focus.unfocus(),
+                          decoration: InputDecoration(
+                            isCollapsed: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 8,
+                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            hintText: context.tr('输入消息', 'Enter a message'),
+                            filled: false,
                           ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          hintText: context.tr('输入消息', 'Enter a message'),
-                          filled: false,
                         ),
                       ),
                     ),
@@ -197,7 +250,9 @@ class WorkspaceWelcome extends StatelessWidget {
         final bottom = compact ? 6.0 : 14.0;
         return Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
+            constraints: BoxConstraints(
+              maxWidth: WorkPreferences.of(context).messageWidth,
+            ),
             child: Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
               child: Column(

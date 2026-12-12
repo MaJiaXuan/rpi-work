@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 // Keep the framework Material theme shared with the Markdown renderer.
 // ignore: deprecated_member_use
@@ -10,15 +14,26 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'conversation/conversation.dart';
 import 'conversation/draft_store.dart';
 import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
-import 'conversation/runtime_panel.dart' show RuntimePicker;
+import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
+import 'conversation/transcript.dart' show Transcript;
 import 'node/work_node.dart';
+import 'node_diagnostics.dart';
 import 'project_browser.dart';
 import 'session_status.dart';
+import 'task_alerts.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
 import 'work_theme.dart';
 import 'work_settings.dart';
+import 'work_preferences.dart';
+import 'work_context_menu.dart';
+import 'work_content_actions.dart' show copyWorkContent;
+import 'node_resource_configuration.dart';
 import 'workspace_welcome.dart';
+
+part 'sidebar_actions.dart';
+part 'workspace_tablet.dart';
+part 'sidebar_preferences.dart';
 
 typedef NodeConnectionsAction = void Function(
   ValueListenable<WorkNodeConnectionStatus> status,
@@ -40,6 +55,9 @@ class WorkspaceScreen extends StatefulWidget {
     this.welcomeDraft,
     this.draftStore,
     this.connectForInput,
+    this.recentStore,
+    this.recentEntries = const [],
+    this.openRecentNode,
   });
 
   final WorkNode? node;
@@ -51,6 +69,9 @@ class WorkspaceScreen extends StatefulWidget {
   final TextEditingController? welcomeDraft;
   final DraftStore? draftStore;
   final NodeConnectionsAction? connectForInput;
+  final RecentNodes? recentStore;
+  final List<RecentNode> recentEntries;
+  final Future<void> Function(RecentNode)? openRecentNode;
 
   @override
   State<WorkspaceScreen> createState() => _WorkspaceScreenState();
@@ -174,13 +195,70 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   final _drawerSearch = TextEditingController();
   final _aggregateTools = ValueNotifier(true);
   final _openProjects = <String>{};
+  final _tabs = <String>[];
+  final _activeTabKey = GlobalKey();
+  final _workspaceKey = GlobalKey<ScaffoldState>();
+  var _narrowDrawer = GlobalKey<ScaffoldState>();
+  String? _switchingNode;
+  bool _restoreChecked = false;
+  bool _sidebarReady = false;
+  ({String sessionId, String? path, int? line})? _files;
+  void _setFiles(({String sessionId, String? path, int? line})? value) =>
+      setState(() => _files = value);
+  void _clearWelcomeOverride() => setState(() => _welcomeProjectId = null);
+  void _setSwitching(String? key) => setState(() => _switchingNode = key);
+  void _closeTab(SessionSummary item, List<SessionSummary> tabs) {
+    final index = tabs.indexOf(item);
+    setState(() => _tabs.remove(item.id));
+    if (_selected?.id == item.id) {
+      if (tabs.length == 1) {
+        _closeConversation();
+      } else {
+        _openConversation(tabs[index == 0 ? 1 : index - 1]);
+      }
+    }
+  }
+
+  void _restoreSelection() {
+    if (!_sidebarReady || _restoreChecked || _catalog == null || !_online) {
+      return;
+    }
+    final preferences = WorkPreferencesScope.maybeOf(context);
+    if (preferences?.ready == false) return;
+    _restoreChecked = true;
+    if (preferences?.preferences.restoreLastSession != true ||
+        _selected != null ||
+        _welcomeFocus.hasFocus ||
+        widget.welcomeDraft?.text.isNotEmpty == true) {
+      return;
+    }
+    final last = _sidebar.values['lastSession'];
+    final entry = last == null ? null : _catalogSession(last);
+    if (entry != null &&
+        !entry.archived &&
+        !_sidebar.has('archive:${entry.projectId}')) {
+      _openConversation(entry);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    WorkPreferencesScope.maybeOf(context);
+    if (!_restoreChecked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _restoreSelection();
+      });
+    }
+  }
+
+  late _SidebarPreferences _sidebar;
   bool _recentOpen = true;
   bool _nodeOpen = true;
   bool _unassignedOpen = false;
   bool _presentationChanged = false;
   final _previews = <String, String>{};
-  final _seenSettlements = <(String, Object)>{};
-  Map<String, SessionSummary>? _notificationBaseline;
+  final _taskAlerts = WorkspaceTaskAlerts();
   late bool _foreground;
   int _foregroundRevision = 0;
   String? _lastSessionId;
@@ -204,6 +282,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void initState() {
     super.initState();
+    _loadSidebarPreferences();
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
@@ -218,11 +297,62 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void didUpdateWidget(covariant WorkspaceScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.authorizationRevision != widget.authorizationRevision ||
+        widget.node != oldWidget.node) {
+      _taskAlerts.reset();
+      _foregroundRevision++;
+    }
+    if (widget.node != oldWidget.node) {
+      _sidebar.dispose();
+      _loadSidebarPreferences();
+    }
     if (oldWidget.authorizationRevision != widget.authorizationRevision) {
       // The connections route can still be listening while it closes.
       scheduleMicrotask(() {
         if (mounted) unawaited(_refresh(manual: true));
       });
+    }
+  }
+
+  void _loadSidebarPreferences() {
+    _sidebarReady = false;
+    _restoreChecked = false;
+    final sidebar = _sidebar = _SidebarPreferences(widget.node);
+    unawaited(
+      sidebar.ready.then((_) {
+        if (!mounted || !identical(sidebar, _sidebar)) return;
+        setState(() {
+          _sidebarReady = true;
+          _recentOpen = !sidebar.has('recentClosed');
+          _nodeOpen = !sidebar.has('nodeClosed');
+          _unassignedOpen = sidebar.has('unassignedOpen');
+          _openProjects.addAll(
+            sidebar.values.keys
+                .where((key) => key.startsWith('expanded:'))
+                .map((key) => key.substring(9)),
+          );
+        });
+        _restoreSelection();
+      }),
+    );
+  }
+
+  Future<void> _setSidebarPreference(String key, String? value) async {
+    final sidebar = _sidebar;
+    await sidebar.ready;
+    if (!mounted || sidebar != _sidebar || sidebar.values[key] == value) return;
+    setState(() {
+      if (value == null) {
+        sidebar.values.remove(key);
+      } else {
+        sidebar.values[key] = value;
+      }
+    });
+    if (!await sidebar.save() &&
+        mounted &&
+        sidebar == _sidebar &&
+        widget.node?.keepsHistory == true) {
+      _snack(context.tr('未能保存侧栏偏好。', 'Could not save sidebar preferences.'));
     }
   }
 
@@ -251,7 +381,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     } else {
       _flushDrafts();
       _foregroundRevision++;
-      _notificationBaseline = null;
+      _taskAlerts.paused();
       _refreshTimer?.cancel();
     }
   }
@@ -260,6 +390,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   void dispose() {
     widget.welcomeDraft?.removeListener(_welcomeChanged);
     _flushDrafts();
+    _sidebar.dispose();
     _search.dispose();
     _welcomeFocus.dispose();
     _drawerSearch.dispose();
@@ -314,6 +445,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (!mounted || revision != _catalogRevision) return;
       setState(() {
         _catalog = catalog;
+        _tabs.removeWhere(
+          (id) =>
+              id != _selected?.id && !catalog.sessions.any((s) => s.id == id),
+        );
         _connectionStatus.value = WorkNodeConnectionStatus.connected;
         _error = null;
         if (!catalog.projects.any((project) => project.id == _projectId)) {
@@ -325,11 +460,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         unawaited(node.cacheRecentSessions(catalog));
       }
       if (_foreground && foregroundRevision == _foregroundRevision) {
-        _notifySettlements(catalog.sessions);
+        _restoreSelection();
+        _taskAlerts.present(
+          context,
+          catalog.sessions,
+          selectedId: _selected?.id,
+          onResult: (session, kind) {
+            if (kind == TaskAlertKind.completed &&
+                !_sidebar.has('archive:${session.projectId}')) {
+              unawaited(_setSidebarPreference('unread:${session.id}', '1'));
+            }
+          },
+          openSession: (id) {
+            if (!mounted ||
+                widget.node != node ||
+                _foregroundRevision != foregroundRevision) {
+              return;
+            }
+            final current = _catalogSession(id);
+            if (current != null) _openConversation(current);
+          },
+        );
       }
     } on NodeException catch (error) {
       if (!mounted || revision != _catalogRevision) return;
-      _notificationBaseline = null;
+      _taskAlerts.reset();
       if (error.authorizationLost) {
         widget.authorizationLost();
         if (!node.keepsHistory) {
@@ -345,66 +500,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _connectionStatus.value = WorkNodeConnectionStatus.disconnected;
         _error = error;
       });
-    }
-  }
-
-  void _notifySettlements(List<SessionSummary> sessions) {
-    final previous = _notificationBaseline;
-    _notificationBaseline = {
-      for (final session in sessions) session.id: session,
-    };
-    for (final session in sessions) {
-      final settlement = session.latestSettlement;
-      final outcome = settlement?['outcome'];
-      final failed = switch (outcome) {
-        'failed' || 'error' || 'interrupted' => true,
-        'completed' => false,
-        _ => null,
-      };
-      if (failed == null) continue;
-
-      final seq = settlement?['seq'];
-      final identity = settlement?['runId'] ?? settlement?['requestId'] ?? seq;
-      final firstSeen =
-          identity == null || _seenSettlements.add((session.id, identity));
-      final before = previous?[session.id];
-      if (!firstSeen ||
-          before == null ||
-          session.archived ||
-          session.id == _selected?.id ||
-          session.lastSeq <= before.lastSeq ||
-          activeSessionStatusLabel(catalogSessionStatus(session)) != null) {
-        continue;
-      }
-      // An explicit event cursor can identify delayed history. Older payloads
-      // without a settlement identity need an observed active-to-idle change.
-      if ((seq is int && seq <= before.lastSeq) ||
-          (identity == null &&
-              activeSessionStatusLabel(catalogSessionStatus(before)) == null)) {
-        continue;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${failed ? context.tr('会话执行失败', 'Session failed') : context.tr('会话已完成', 'Session completed')} · ${session.title}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          duration: Duration(seconds: failed ? 12 : 6),
-          persist: false,
-          showCloseIcon: true,
-          action: SnackBarAction(
-            label: context.tr('打开会话', 'Open session'),
-            onPressed: () {
-              if (!mounted) return;
-              final current = _catalog?.sessions
-                  .where((entry) => entry.id == session.id)
-                  .firstOrNull;
-              if (current != null) _openConversation(current);
-            },
-          ),
-        ),
-      );
     }
   }
 
@@ -443,9 +538,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   WorkProject? get _welcomeProject {
-    final projects = _catalog?.projects ?? const <WorkProject>[];
+    final projects =
+        _catalog?.projects
+            .where((item) => !_sidebar.has('archive:${item.id}'))
+            .toList() ??
+        const <WorkProject>[];
     final id =
         _welcomeProjectId ??
+        _sidebar.values['defaultProject'] ??
         _catalog?.sessions
             .where((session) => session.id == _lastSessionId)
             .firstOrNull
@@ -467,7 +567,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final node = widget.node!;
     _welcomeFocus.unfocus();
     final projects = _catalog!.projects;
-    if (projects.isEmpty) {
+    if (projects.isEmpty ||
+        (visibleProjectId == null && _welcomeProject == null)) {
       await _createProject();
       return;
     }
@@ -573,8 +674,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _newSession({String? inProject}) async {
     if (widget.welcomeDraft != null) {
+      _restoreChecked = true;
       setState(() {
-        _welcomeProjectId = inProject ?? _welcomeProjectId;
+        _welcomeProjectId = inProject;
         _selected = null;
         _liveSessionStatus = null;
       });
@@ -706,7 +808,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         label: issue.localizedLabel(context: context),
       );
     }
-    if (status == 'idle') {
+    if (status == 'idle' || status == 'ready') {
+      switch (session.latestSettlement?['outcome']) {
+        case 'completed':
+          return (
+            icon: LucideIcons300.circleCheck,
+            label: context.tr('已完成', 'Completed'),
+          );
+        case 'failed':
+        case 'error':
+          return (
+            icon: LucideIcons300.circleAlert,
+            label: context.tr('执行失败', 'Failed'),
+          );
+        case 'aborted':
+        case 'cancelled':
+          return (
+            icon: LucideIcons300.circleStop,
+            label: context.tr('已停止', 'Stopped'),
+          );
+      }
       return (icon: LucideIcons300.circle, label: context.tr('空闲', 'Idle'));
     }
     final icon = switch (status) {
@@ -731,6 +852,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         if (status != null &&
             (!compact || status.icon != LucideIcons300.circle))
           status,
+        if (_sidebar.has('unread:${session.id}'))
+          (icon: LucideIcons300.mail, label: context.tr('未读', 'Unread')),
         if (_submissions[(session.projectId, session.id)]?.hasDraft ??
             (_savedKeys.isNotEmpty &&
                 _savedKeys.contains(draftKey(session.projectId, session.id))))
@@ -818,6 +941,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Future<void> _showSettings() => showWorkSettings(
     context,
+    node: widget.node,
+    recentStore: widget.recentStore,
     nodeDetails: widget.node == null ? _showConnections : _nodeDetails,
     showUpdates: widget.showUpdates,
     aggregateTools: _aggregateTools,
@@ -854,7 +979,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
 
-  Future<void> _rename(SessionSummary session) async {
+  Future<void> _rename(
+    WorkNode node,
+    SessionSummary session,
+    bool Function() current,
+  ) async {
     final title = await showDialog<String>(
       context: context,
       builder: (context) => _NameDialog(
@@ -863,8 +992,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         initialValue: session.title,
       ),
     );
-    if (!mounted || title == null || title == session.title) return;
-    await _mutate(() => widget.node!.renameSession(session.id, title));
+    if (!current() || !_online || title == null || title == session.title) {
+      return;
+    }
+    await _mutate(() async {
+      if (await _supportsAction(node, 'session_organization', current)) {
+        await node.renameSession(session.id, title);
+      }
+    });
   }
 
   Future<void> _forkFromQuestion(SessionSummary session, String entryId) async {
@@ -885,6 +1020,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       );
       return false;
     }
+    final node = widget.node!;
+    final revision = widget.authorizationRevision;
+    bool current() =>
+        mounted &&
+        widget.node == node &&
+        revision == widget.authorizationRevision &&
+        _online &&
+        _catalog?.sessions.any(
+              (s) => s.id == source.id && s.projectId == source.projectId,
+            ) ==
+            true;
     final selection = _selected?.id;
     final workspaceRoute = ModalRoute.of(context);
     final title = await showDialog<String>(
@@ -896,7 +1042,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         label: context.tr('新会话名称', 'New session name'),
       ),
     );
-    if (!mounted || title == null || _busy || _selected?.id != selection) {
+    if (!current() || title == null || _busy || _selected?.id != selection) {
       return false;
     }
 
@@ -904,20 +1050,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     var opened = false;
     await _mutate(() async {
       try {
+        if (!await _supportsAction(node, 'fork', current) ||
+            _selected?.id != selection) {
+          return;
+        }
         final id = entryId == null
-            ? await widget.node!.cloneSession(source.id, title: title)
-            : await widget.node!.forkSession(
-                source.id,
-                entryId: entryId,
-                title: title,
-              );
+            ? await node.cloneSession(source.id, title: title)
+            : await node.forkSession(source.id, entryId: entryId, title: title);
         if (!mounted) return;
         if (_catalog?.sessions.any((session) => session.id == id) == true) {
           throw const NodeException('节点返回了已有会话的 ID。', outcomeUnknown: true);
         }
         destination = id;
-        final summary = await widget.node!.getSession(id);
-        if (!mounted) return;
+        final summary = await node.getSession(id);
+        if (!mounted || !current()) return;
         if (source.projectId != null && summary.projectId != source.projectId) {
           throw NodeException(
             context.tr(
@@ -979,11 +1125,41 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   void _openConversation(SessionSummary session) {
+    _restoreChecked = true;
+    unawaited(_setSidebarPreference('unread:${session.id}', null));
+    unawaited(_setSidebarPreference('lastSession', session.id));
+    if (!_tabs.contains(session.id)) _tabs.add(session.id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _selected?.id != session.id) return;
+      final tab = _activeTabKey.currentContext;
+      if (tab != null) Scrollable.ensureVisible(tab, alignment: 0.5);
+    });
     if (session.id == _selected?.id) return;
     setState(() {
+      _narrowDrawer = GlobalKey<ScaffoldState>();
       _selected = session;
       _liveSessionStatus = null;
       _lastSessionId = session.id;
+    });
+  }
+
+  void _forgetSession(String? project, String id) {
+    setState(() {
+      if (_selected?.id == id) {
+        _selected = null;
+        _liveSessionStatus = null;
+      }
+      if (_lastSessionId == id) _lastSessionId = null;
+      _tabs.remove(id);
+      _submissions.remove((project, id));
+      _previews.remove(id);
+      _uncertainBranches.remove(id);
+      if (_catalog case final catalog?) {
+        _catalog = WorkspaceCatalog(
+          projects: catalog.projects,
+          sessions: catalog.sessions.where((s) => s.id != id).toList(),
+        );
+      }
     });
   }
 
@@ -1048,7 +1224,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }) {
     Widget action() => WorkPanelAction(
       key: ValueKey('$keyPrefix-${session.id}'),
-      icon: session.pinned ? LucideIcons300.pin : LucideIcons300.messageSquare,
+      icon:
+          _sidebar.icon('session:${session.id}') ??
+          (session.pinned ? LucideIcons300.pin : LucideIcons300.messageSquare),
       label: session.title,
       descriptionWidget: _sessionLocation(session, projectName),
       indicators: _sessionIndicators(session),
@@ -1081,7 +1259,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             padding: EdgeInsets.only(bottom: keyboard),
             child: Column(
               children: [
-                Expanded(child: _navigationList(closeDrawer: closeDrawer)),
+                Expanded(
+                  child: _navigationList(
+                    compact: true,
+                    closeDrawer: closeDrawer,
+                  ),
+                ),
                 if (keyboard == 0)
                   WorkSettingsFooter(
                     onPressed: () {
@@ -1097,9 +1280,25 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ),
   );
 
+  Widget _sessionSidebar() => ColoredBox(
+    key: const ValueKey('session-sidebar'),
+    color: Theme.of(context).colorScheme.surface,
+    child: Column(
+      children: [
+        Expanded(child: _navigationList(compact: true)),
+        if (MediaQuery.viewInsetsOf(context).bottom == 0)
+          WorkSettingsFooter(onPressed: _showSettings),
+      ],
+    ),
+  );
+
   Future<void> _showSessionSwitcher() async {
     FocusScope.of(context).unfocus();
-    final sessions = _switcherSessions();
+    final sessions = _switcherSessions()
+        .where(
+          (s) => _includeArchived || !_sidebar.has('archive:${s.projectId}'),
+        )
+        .toList();
     final projectNames = _projectNames;
     var query = '';
     final picked = await showWorkPanel<SessionSummary>(
@@ -1172,6 +1371,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ),
         ),
         const Divider(),
+        WorkPanelAction(
+          icon: LucideIcons300.activity,
+          label: context.tr('连接诊断', 'Connection diagnostics'),
+          onPressed: () {
+            Navigator.pop(context);
+            showNodeDiagnostics(this.context, widget.node!);
+          },
+        ),
         if (widget.reauthorize case final reauthorize?)
           WorkPanelAction(
             icon: LucideIcons300.logIn,
@@ -1195,7 +1402,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     ),
   );
 
-  Widget _welcomeWorkspace(TextEditingController draft) {
+  Widget _welcomeWorkspace(TextEditingController draft, {required bool wide}) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final project = _welcomeProject;
@@ -1205,7 +1412,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       value: theme.appBarTheme.systemOverlayStyle!,
       child: Scaffold(
         backgroundColor: colors.surfaceContainerLow,
-        drawer: _sessionDrawer(),
+        key: _workspaceKey,
+        drawer: wide ? null : _sessionDrawer(),
         body: SafeArea(
           child: Column(
             children: [
@@ -1218,18 +1426,34 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ),
                   child: Row(
                     children: [
-                      Builder(
-                        builder: (context) => IconButton(
-                          tooltip: context.tr('打开会话侧栏', 'Open session sidebar'),
-                          onPressed: Scaffold.of(context).openDrawer,
-                          style: IconButton.styleFrom(
-                            backgroundColor: colors.surface,
-                            shape: const CircleBorder(),
-                            minimumSize: const Size.square(48),
+                      if (wide)
+                        IconButton(
+                          tooltip: context.tr(
+                            '切换会话侧栏',
+                            'Toggle session sidebar',
                           ),
+                          onPressed: _toggleSidebar,
                           icon: const Icon(LucideIcons300.panelLeft, size: 21),
+                        )
+                      else
+                        Builder(
+                          builder: (context) => IconButton(
+                            tooltip: context.tr(
+                              '打开会话侧栏',
+                              'Open session sidebar',
+                            ),
+                            onPressed: Scaffold.of(context).openDrawer,
+                            style: IconButton.styleFrom(
+                              backgroundColor: colors.surface,
+                              shape: const CircleBorder(),
+                              minimumSize: const Size.square(48),
+                            ),
+                            icon: const Icon(
+                              LucideIcons300.panelLeft,
+                              size: 21,
+                            ),
+                          ),
                         ),
-                      ),
                       Expanded(
                         child: Tooltip(
                           message: context.tr('切换会话', 'Switch sessions'),
@@ -1289,39 +1513,19 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
               ),
               Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final welcome = WorkspaceWelcome(
-                      draft: draft,
-                      focus: _welcomeFocus,
-                      keyboardOpen: keyboardOpen,
-                      online: _online && !_restoringWelcome,
-                      busy: busy,
-                      onInput: _focusWelcome,
-                      onConfigure: (picker) =>
-                          _startWelcomeConversation(picker: picker),
-                      onSend: _startWelcomeConversation,
-                    );
-                    if (constraints.maxWidth < 760) return welcome;
-                    return Row(
-                      children: [
-                        SizedBox(
-                          width: 304,
-                          child: ColoredBox(
-                            color: colors.surface,
-                            child: Column(
-                              children: [
-                                Expanded(child: _navigationList()),
-                                WorkSettingsFooter(onPressed: _showSettings),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const VerticalDivider(),
-                        Expanded(child: welcome),
-                      ],
-                    );
-                  },
+                child: WorkSplitView(
+                  sidebar: _showSidebar ? _sessionSidebar() : null,
+                  child: WorkspaceWelcome(
+                    draft: draft,
+                    focus: _welcomeFocus,
+                    keyboardOpen: keyboardOpen,
+                    online: _online && !_restoringWelcome,
+                    busy: busy,
+                    onInput: _focusWelcome,
+                    onConfigure: (picker) =>
+                        _startWelcomeConversation(picker: picker),
+                    onSend: _startWelcomeConversation,
+                  ),
                 ),
               ),
             ],
@@ -1332,9 +1536,43 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      for (final meta in [true, false]) ...{
+        SingleActivator(LogicalKeyboardKey.keyK, meta: meta, control: !meta):
+            _showSessionSwitcher,
+        SingleActivator(
+          LogicalKeyboardKey.keyN,
+          meta: meta,
+          control: !meta,
+        ): () {
+          if (!_busy) _newSession();
+        },
+        SingleActivator(
+          LogicalKeyboardKey.keyB,
+          meta: meta,
+          control: !meta,
+        ): () {
+          if (!_wide && _selected != null) {
+            final scaffold = _narrowDrawer.currentState;
+            if (scaffold?.isDrawerOpen == true) {
+              scaffold?.closeDrawer();
+            } else {
+              scaffold?.openDrawer();
+            }
+          } else {
+            _toggleSidebar();
+          }
+        },
+      },
+    },
+    child: Focus(autofocus: true, skipTraversal: true, child: _workspace()),
+  );
+
+  Widget _workspace() {
     final selected = _selected;
     final node = widget.node;
+    final wide = widget.welcomeDraft != null && workUsesWideLayout(context);
     if (selected != null && node != null) {
       final current =
           _catalog?.sessions
@@ -1355,6 +1593,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           key: ValueKey('reveal-${selected.id}'),
           child: ConversationScreen(
             key: ValueKey((current.projectId, current.id)),
+            scaffoldKey: _narrowDrawer,
             node: node,
             session: current,
             submission: _submission(current.projectId, current.id),
@@ -1369,7 +1608,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             switchSession: _showSessionSwitcher,
             showSettings: _showSettings,
             forkFromQuestion: (entryId) => _forkFromQuestion(current, entryId),
-            drawer: _sessionDrawer(),
+            drawer: wide ? null : _sessionDrawer(),
+            sidebar: _showSidebar ? _sessionSidebar() : null,
+            toggleSidebar: wide ? _toggleSidebar : null,
+            projectPane: _projectPane(node, current),
+            sessionTabs: wide ? _tabBar(node, current) : null,
             aggregateTools: _aggregateTools.value,
             sessionStatusChanged: (status) =>
                 _sessionStatusChanged(selected.id, status),
@@ -1378,25 +1621,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             reauthorize: widget.reauthorize,
             openProject: current.projectId == null
                 ? null
-                : () => showProjectBrowser(
-                    context,
-                    node,
-                    current.projectId!,
-                    authorizationLost: widget.authorizationLost,
-                  ),
+                : () => _openFiles(node, current),
             openProjectLink: (href) {
-              final projectId = current.projectId;
               final link = projectFileLink(href);
-              if (projectId == null || link == null) return false;
+              if (current.projectId == null || link == null) return false;
               unawaited(
-                showProjectBrowser(
-                  context,
-                  node,
-                  projectId,
-                  authorizationLost: widget.authorizationLost,
-                  initialPath: link.path,
-                  line: link.line,
-                ),
+                _openFiles(node, current, path: link.path, line: link.line),
               );
               return true;
             },
@@ -1405,7 +1635,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       );
     }
 
-    if (widget.welcomeDraft case final draft?) return _welcomeWorkspace(draft);
+    if (widget.welcomeDraft case final draft?) {
+      return _welcomeWorkspace(draft, wide: wide);
+    }
 
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -1490,13 +1722,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     });
   }
 
-  Widget _navigationList({VoidCallback? closeDrawer}) {
-    final compact = closeDrawer != null;
+  Widget _navigationList({bool compact = false, VoidCallback? closeDrawer}) {
     final catalog = _catalog;
     final authorizationExpired = _error?.authorizationLost == true;
-    final projects = catalog?.projects ?? const <WorkProject>[];
+    final projects = _sidebar.orderedProjects(
+      catalog,
+      WorkPreferences.of(context).projectOrder,
+    );
     final projectNames = _projectNames;
-    final search = compact ? _drawerSearch : _search;
+    final search = closeDrawer != null ? _drawerSearch : _search;
     final query = search.text.trim().toLowerCase();
     final filtered =
         query.isNotEmpty ||
@@ -1504,7 +1738,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _includeArchived ||
         _onlyActive;
     final sessions = _switcherSessions().where((session) {
-      return (_includeArchived || !session.archived) &&
+      return (_includeArchived ||
+              (!session.archived &&
+                  !_sidebar.has('archive:${session.projectId}'))) &&
           (!_onlyActive ||
               activeSessionStatusLabel(_navigationSessionStatus(session)) !=
                   null) &&
@@ -1515,7 +1751,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final colors = theme.colorScheme;
     final now = DateTime.now();
     final pinned = sessions.where((session) => session.pinned);
-    final recent = sessions.where((session) => !session.pinned).take(5);
+    final recent = sessions
+        .where((session) => !session.pinned)
+        .take(WorkPreferences.of(context).recentLimit);
     final byProject = <String?, List<SessionSummary>>{};
     for (final session in sessions) {
       final project = session.projectId;
@@ -1551,6 +1789,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     return RefreshIndicator(
       onRefresh: refresh,
       child: ListView(
+        key: compact && closeDrawer == null
+            ? const PageStorageKey('session-sidebar-scroll')
+            : null,
         physics: const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: compact
@@ -1583,16 +1824,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       _busy || (projects.isEmpty && widget.welcomeDraft == null)
                       ? null
                       : () {
-                          closeDrawer();
+                          closeDrawer?.call();
                           _newSession();
                         },
                   icon: const Icon(LucideIcons300.squarePen, size: 19),
                 ),
-                IconButton(
-                  tooltip: context.tr('关闭会话侧栏', 'Close session sidebar'),
-                  onPressed: closeDrawer,
-                  icon: const Icon(LucideIcons300.x, size: 19),
-                ),
+                if (closeDrawer != null)
+                  IconButton(
+                    tooltip: context.tr('关闭会话侧栏', 'Close session sidebar'),
+                    onPressed: closeDrawer,
+                    icon: const Icon(LucideIcons300.x, size: 19),
+                  ),
               ] else
                 Flexible(
                   flex: 2,
@@ -1695,7 +1937,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 title: context.tr('最近会话', 'Recent sessions'),
                 icon: LucideIcons300.history,
                 expanded: _recentOpen,
-                onPressed: () => setState(() => _recentOpen = !_recentOpen),
+                onPressed: () {
+                  setState(() => _recentOpen = !_recentOpen);
+                  unawaited(
+                    _setSidebarPreference(
+                      'recentClosed',
+                      _recentOpen ? null : '1',
+                    ),
+                  );
+                },
               ),
               if (_recentOpen && pinned.isNotEmpty) ...[
                 _sectionHeading(context.tr('置顶', 'Pinned'), theme),
@@ -1755,7 +2005,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       _connectionStatus.value,
                     ),
                     expanded: _nodeOpen,
-                    onPressed: () => setState(() => _nodeOpen = !_nodeOpen),
+                    onPressed: () {
+                      setState(() => _nodeOpen = !_nodeOpen);
+                      unawaited(
+                        _setSidebarPreference(
+                          'nodeClosed',
+                          _nodeOpen ? null : '1',
+                        ),
+                      );
+                    },
                   ),
                 ),
                 IconButton(
@@ -1795,9 +2053,35 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       }
                     : refresh,
               ),
+            if (widget.openRecentNode != null &&
+                widget.recentEntries.length > 1)
+              for (final entry in widget.recentEntries.where(
+                (entry) => entry.nodeId != widget.node!.nodeId,
+              ))
+                WorkPanelAction(
+                  icon: LucideIcons300.monitor,
+                  label: entry.origin.authority,
+                  indicators: [
+                    if (_switchingNode == entry.key)
+                      const WorkNodeConnectionIndicator(
+                        WorkNodeConnectionStatus.connecting,
+                      ),
+                  ],
+                  onPressed: _busy || _switchingNode != null
+                      ? null
+                      : () => _switchRecent(entry, closeDrawer),
+                ),
+            if (projects.any((p) => _sidebar.has('archive:${p.id}')))
+              WorkPanelAction(
+                icon: LucideIcons300.archive,
+                label: context.tr('已归档项目', 'Archived projects'),
+                onPressed: _archivedProjects,
+              ),
             if (_nodeOpen && catalog != null) ...[
               for (final project in projects.where(
-                (item) => _projectId == null || item.id == _projectId,
+                (item) =>
+                    (_projectId == null || item.id == _projectId) &&
+                    (_includeArchived || !_sidebar.has('archive:${item.id}')),
               )) ...[
                 Padding(
                   padding: const EdgeInsetsDirectional.only(start: 12),
@@ -1808,16 +2092,48 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                           key: ValueKey('project-${project.id}'),
                           title: project.name,
                           tooltip: project.path,
-                          icon: _openProjects.contains(project.id)
-                              ? LucideIcons300.folderOpen
-                              : LucideIcons300.folder,
+                          icon:
+                              _sidebar.icon('project:${project.id}') ??
+                              (_openProjects.contains(project.id)
+                                  ? LucideIcons300.folderOpen
+                                  : LucideIcons300.folder),
+                          indicator: _sidebar.has('pin:${project.id}')
+                              ? Icon(
+                                  LucideIcons300.pin,
+                                  size: 14,
+                                  semanticLabel: context.tr('已置顶', 'Pinned'),
+                                )
+                              : null,
+                          onMenu: _busy
+                              ? null
+                              : (position) => _projectActions(
+                                  project,
+                                  position,
+                                  closeDrawer,
+                                ),
                           expanded: _openProjects.contains(project.id),
                           onPressed: () => setState(() {
                             if (!_openProjects.remove(project.id)) {
                               _openProjects.add(project.id);
                             }
+                            unawaited(
+                              _setSidebarPreference(
+                                'expanded:${project.id}',
+                                _openProjects.contains(project.id) ? '1' : null,
+                              ),
+                            );
                           }),
                         ),
+                      ),
+                      IconButton(
+                        tooltip: context.tr(
+                          '${project.name}：项目操作',
+                          'Project actions for ${project.name}',
+                        ),
+                        onPressed: _busy
+                            ? null
+                            : () => _projectActions(project, null, closeDrawer),
+                        icon: const Icon(LucideIcons300.ellipsis, size: 17),
                       ),
                       IconButton(
                         tooltip: context.tr(
@@ -1848,8 +2164,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     title: context.tr('未归属目录', 'Unassigned'),
                     icon: LucideIcons300.folder,
                     expanded: _unassignedOpen,
-                    onPressed: () =>
-                        setState(() => _unassignedOpen = !_unassignedOpen),
+                    onPressed: () {
+                      setState(() => _unassignedOpen = !_unassignedOpen);
+                      unawaited(
+                        _setSidebarPreference(
+                          'unassignedOpen',
+                          _unassignedOpen ? '1' : null,
+                        ),
+                      );
+                    },
                   ),
                 ),
                 if (_unassignedOpen) ..._directoryRows(unassigned, sessionRow),
@@ -1931,12 +2254,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     );
     final selected = session.id == _lastSessionId;
     final time = compact ? null : _updatedLabel(session.updatedAt, now);
-    final menu = _busy
-        ? null
-        : () {
-            closeDrawer?.call();
-            _sessionActions(session);
-          };
+    void menu([Offset? position]) =>
+        _sessionActions(session, position, closeDrawer);
     return Column(
       children: [
         Material(
@@ -1945,7 +2264,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           child: Row(
             children: [
               IconButton(
-                onPressed: menu,
+                onPressed: _busy ? null : () => menu(),
                 tooltip: context.tr(
                   '$subject：会话操作',
                   'Session actions for $subject',
@@ -1969,9 +2288,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Icon(
-                      session.pinned
-                          ? LucideIcons300.pin
-                          : LucideIcons300.messageCircle,
+                      _sidebar.icon('session:${session.id}') ??
+                          (session.pinned
+                              ? LucideIcons300.pin
+                              : LucideIcons300.messageCircle),
                       size: 14,
                       color: session.pinned
                           ? colors.primary
@@ -1994,8 +2314,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       closeDrawer?.call();
                       _openConversation(session);
                     },
-                    onLongPress: menu,
-                    onSecondaryTap: menu,
+                    onLongPress: _busy ? null : () => menu(),
+                    onSecondaryTapUp: _busy
+                        ? null
+                        : (event) => menu(event.globalPosition),
                     child: Padding(
                       padding: EdgeInsetsDirectional.fromSTEB(
                         2,
@@ -2109,73 +2431,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _ => MaterialLocalizations.of(context).formatCompactDate(date),
     };
   }
-
-  Future<void> _sessionActions(SessionSummary session) async {
-    final action = await showWorkPanel<String>(
-      context,
-      title: '会话操作',
-      englishTitle: 'Session actions',
-      builder: (context) => Column(
-        children: [
-          WorkPanelAction(
-            icon: LucideIcons300.squarePen,
-            label: context.tr('重命名', 'Rename'),
-            onPressed: () => Navigator.pop(context, 'rename'),
-          ),
-          WorkPanelAction(
-            icon: LucideIcons300.copy,
-            label: context.tr('克隆会话', 'Clone session'),
-            description: _uncertainBranches.contains(session.id)
-                ? context.tr(
-                    '上次创建结果未知，请核对会话列表',
-                    'The last creation attempt could not be confirmed. Check the session list.',
-                  )
-                : null,
-            onPressed: _uncertainBranches.contains(session.id)
-                ? null
-                : () => Navigator.pop(context, 'clone'),
-          ),
-          WorkPanelAction(
-            icon: session.pinned ? LucideIcons300.pinOff : LucideIcons300.pin,
-            label: session.pinned
-                ? context.tr('取消置顶', 'Unpin')
-                : context.tr('置顶', 'Pin'),
-            onPressed: () => Navigator.pop(context, 'pin'),
-          ),
-          WorkPanelAction(
-            icon: session.archived
-                ? LucideIcons300.archiveRestore
-                : LucideIcons300.archive,
-            label: session.archived
-                ? context.tr('恢复会话', 'Unarchive session')
-                : context.tr('归档', 'Archive'),
-            onPressed: () => Navigator.pop(context, 'archive'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || action == null || _busy) return;
-    switch (action) {
-      case 'rename':
-        await _rename(session);
-      case 'clone':
-        await _branchSession(session);
-      case 'pin':
-        await _mutate(
-          () => widget.node!.setSessionPreferences(
-            session.id,
-            pinned: !session.pinned,
-          ),
-        );
-      case 'archive':
-        await _mutate(
-          () => widget.node!.setSessionPreferences(
-            session.id,
-            archived: !session.archived,
-          ),
-        );
-    }
-  }
 }
 
 int _compareSessions(SessionSummary a, SessionSummary b) {
@@ -2220,11 +2475,13 @@ class _NavigationBranch extends StatelessWidget {
     required this.onPressed,
     this.tooltip,
     this.indicator,
+    this.onMenu,
   });
 
   final String title;
   final IconData icon;
   final Widget? indicator;
+  final ValueChanged<Offset?>? onMenu;
   final bool expanded;
   final VoidCallback onPressed;
   final String? tooltip;
@@ -2237,6 +2494,7 @@ class _NavigationBranch extends StatelessWidget {
       expanded: expanded,
       child: TextButton(
         onPressed: onPressed,
+        onLongPress: onMenu == null ? null : () => onMenu!(null),
         style: TextButton.styleFrom(
           minimumSize: const Size(44, 48),
           padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -2261,7 +2519,13 @@ class _NavigationBranch extends StatelessWidget {
         ),
       ),
     );
-    return tooltip == null ? row : Tooltip(message: tooltip!, child: row);
+    final target = onMenu == null
+        ? row
+        : GestureDetector(
+            onSecondaryTapUp: (event) => onMenu!(event.globalPosition),
+            child: row,
+          );
+    return tooltip == null ? target : Tooltip(message: tooltip!, child: target);
   }
 }
 
@@ -2321,10 +2585,12 @@ class _NameDialog extends StatefulWidget {
     required this.heading,
     required this.label,
     this.initialValue = '',
+    this.maxLength = 120,
   });
   final String heading;
   final String label;
   final String initialValue;
+  final int? maxLength;
 
   @override
   State<_NameDialog> createState() => _NameDialogState();
@@ -2351,7 +2617,7 @@ class _NameDialogState extends State<_NameDialog> {
       controller: _controller,
       contextMenuBuilder: workEditableMenu,
       autofocus: true,
-      maxLength: 120,
+      maxLength: widget.maxLength,
       onSubmitted: (_) => _submit(),
       decoration: InputDecoration(labelText: widget.label),
     ),

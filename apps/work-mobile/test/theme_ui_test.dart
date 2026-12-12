@@ -226,15 +226,18 @@ void main() {
     }
   });
 
-  testWidgets('100 wide pairing keeps the desktop-style readable panel width', (
-    tester,
-  ) async {
+  testWidgets('100 wide pairing centers two readable columns', (tester) async {
     _viewport(tester, const Size(1024, 768));
     await _openConnections(tester);
     final viewport = tester.getRect(find.byType(SingleChildScrollView));
+    final nearby = tester.getRect(find.text('附近节点'));
+    final camera = find.widgetWithText(FilledButton, '打开相机');
+    final cameraRect = tester.getRect(camera);
     expect(viewport.center.dx, closeTo(512, 1));
-    expect(viewport.width, lessThanOrEqualTo(460));
-    expect(find.text('打开相机').hitTestable(), findsOneWidget);
+    expect(nearby.right, lessThan(viewport.center.dx));
+    expect(cameraRect.left, greaterThan(viewport.center.dx));
+    expect(cameraRect.width, lessThanOrEqualTo(420));
+    expect(camera.hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

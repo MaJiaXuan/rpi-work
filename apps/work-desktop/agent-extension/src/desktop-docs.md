@@ -9,7 +9,7 @@
 | 工作台和偏好设置 | 查看当前上下文，执行工作台命令，打开任意设置分类，读取和批量保存语言、主题、消息宽度、工具展开方式、通知、审阅和更新偏好 |
 | 项目和会话 | 列出项目和会话，添加、重命名项目，打开会话、固定会话、发起重命名、分支，查看会话状态、用量和上下文 |
 | 文件和审阅 | 在右栏打开项目文件并定位行号，查看源码标签、保存和关闭活动文档，打开工作树变更、Git 面板或发起审阅 |
-| 内置浏览器 | 新建、列出、选中、关闭标签，按标签导航、后退、前进、刷新，截取网页、按坐标点击、滚动、切换视口、用默认浏览器打开、读取控制台错误，macOS 支持元素批注 |
+| 内置浏览器 | 选择账号容器，查找元素、填写和提交表单，读取可见文字，新建、列出、选中、关闭标签，按标签导航、后退、前进、刷新，截取网页、按坐标点击、滚动、切换视口、用默认浏览器打开、读取控制台错误，macOS 支持元素批注 |
 | 资源和桌面插件 | 列出安装项，搜索或刷新官方目录，准备安装官方或本地资源，按已安装引用准备更新、重装、复制或卸载，启停已安装的桌面插件 |
 | 模型和 MCP | 列出模型服务商和模型 ID，打开供应商管理或预填添加表单，列出本机 MCP 服务器，新增或更新 HTTP 端点 |
 | 节点和维护 | 打开连接面板、刷新本机协同状态、检查桌面版本更新 |
@@ -35,6 +35,28 @@
 文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
 
 ## 操作内置网页
+
+点右栏「＋」旁的下拉箭头，选择「创建命名容器…」，输入账号名称，例如「客户 A」「客户 B」「测试环境」。菜单会列出已保存的容器。从菜单再次打开同一容器可沿用登录状态；为另一个账号创建不同名称的容器即可独立登录。网页标签显示所属容器名。持久隔离使用 macOS 14 及以上的 WebKit、Windows 的 WebView2 或 Linux/X11 的 WebKitGTK。
+
+`browser.create_profile` 接受 `name`，返回 `profile` ID。重复创建同名容器会返回原 ID。`browser.profiles` 返回 ID 列表和包含 `id`、`name` 的 `details`。将容器 ID 传入 `browser.open` 的 `profile`，即可为该账号打开网页。省略时使用个人容器 `default`，预置工作容器 ID 为 `work`。`browser.open` 返回的数字 `id` 是网页标签 ID，供 `browser.select` 和后续页面动作使用。
+
+```json
+{"action":"browser.create_profile","arguments":{"name":"客户 A"}}
+```
+
+例如，在工作容器打开网站后，按以下顺序调用。示例中的 `7` 替换为实际返回的标签 ID，选择器按实际页面填写。
+
+```jsonl
+{"action":"browser.open","arguments":{"url":"https://example.org","profile":"work"}}
+{"action":"browser.wait_for","arguments":{"id":7,"selector":"form"}}
+{"action":"browser.elements","arguments":{"id":7,"limit":30}}
+{"action":"browser.fill","arguments":{"id":7,"selector":"input[name=q]","text":"项目文档"}}
+{"action":"browser.submit","arguments":{"id":7,"selector":"form"}}
+```
+
+`browser.elements` 返回当前视口里的控件、可复用的 CSS 选择器、标签、勾选状态和下拉选项。页面更新后可重新查询。`browser.read_text` 读取可见正文，可指定唯一匹配的元素。`browser.click_element` 按选择器点击，`browser.focus` 聚焦控件，`browser.scroll_into_view` 将目标滚入视口。`browser.wait_for` 等待元素出现在视口，默认 5 秒，`timeout_ms` 可设为 1 到 10000 毫秒。
+
+`browser.fill` 替换普通输入框、文本区或可编辑区域的内容，空字符串可清空。密码和验证码由用户在网页内输入。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
 
 打开网页后，调用 `browser.screenshot` 获取当前可见网页的 JPEG 图片及宽高。在支持图片输入的模型中，可根据截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
 

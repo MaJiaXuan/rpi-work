@@ -3,6 +3,8 @@ package com.pirust.rpiwork
 import android.content.ClipboardManager
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.DragEvent
+import android.view.View
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -14,11 +16,32 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private var taskNotifications: TaskNotifications? = null
     private var replySpeech: ReplySpeech? = null
+    private var dropChannel: MethodChannel? = null
+    private var dropTarget: Int? = null
+    private var dragTarget: Int? = null
+    private var dropPending = false
     private var readingFullscreen = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/app_info")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "version") result.success(BuildConfig.VERSION_NAME)
+                else result.notImplemented()
+            }
+        dropChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/external_drop").apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "target") {
+                    dropTarget = call.arguments as? Int
+                    result.success(null)
+                } else result.notImplemented()
+            }
+        }
+        taskNotifications = TaskNotifications(this,
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/task_notifications"),
+        )
         replySpeech = ReplySpeech(
             this,
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/reply_read_aloud"),
@@ -92,12 +115,7 @@ class MainActivity : FlutterActivity() {
                 }
                 thread(name = "clipboard-attachments") {
                     try {
-                        var remaining = 2 * 1024 * 1024 + 32 * 1024
-                        val items = uris.map { uri ->
-                            val item = readAttachment(uri, remaining)
-                            remaining -= (item.getValue("bytes") as ByteArray).size
-                            item
-                        }
+                        val items = readAttachments(uris)
                         runOnUiThread { result.success(items) }
                     } catch (error: Exception) {
                         val message = if (error is AttachmentTooLarge) {
@@ -130,6 +148,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
+        findViewById<View>(FLUTTER_VIEW_ID)?.setOnDragListener(::onAttachmentDrag)
         replySpeech?.setForeground(true)
     }
 
@@ -138,10 +157,70 @@ class MainActivity : FlutterActivity() {
         super.onStop()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        taskNotifications?.onPermissionResult(requestCode)
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        dropChannel?.setMethodCallHandler(null)
+        dropChannel = null
+        dropTarget = null
+        findViewById<View>(FLUTTER_VIEW_ID)?.setOnDragListener(null)
+        taskNotifications?.close()
+        taskNotifications = null
         replySpeech?.close()
         replySpeech = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    private fun onAttachmentDrag(view: View, event: DragEvent): Boolean {
+        when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED -> {
+                dragTarget = dropTarget
+                return dragTarget != null && !dropPending && event.localState == null
+            }
+            DragEvent.ACTION_DRAG_ENDED -> dragTarget = null
+            DragEvent.ACTION_DROP -> {
+                val token = dragTarget ?: return false
+                if (dropTarget != token || dropPending) return false
+                val clip = event.clipData ?: return false
+                val scale = view.resources.displayMetrics.density
+                val payload = mutableMapOf<String, Any>("token" to token, "x" to event.x / scale, "y" to event.y / scale)
+                if (clip.itemCount !in 1..8) {
+                    dropChannel?.invokeMethod("drop", payload)
+                    return false
+                }
+                val uris = (0 until clip.itemCount).map { index ->
+                    clip.getItemAt(index).uri?.takeIf { it.scheme == "content" } ?: return false
+                }
+                val grant = requestDragAndDropPermissions(event)
+                dropPending = true
+                thread(name = "drop-attachments") {
+                    try {
+                        payload["items"] = readAttachments(uris)
+                    } catch (_: Exception) {
+                        // An absent batch reports failure without disclosing provider details.
+                    } finally {
+                        runOnUiThread {
+                            grant?.release()
+                            dropPending = false
+                            if (dropTarget == token) dropChannel?.invokeMethod("drop", payload)
+                        }
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun readAttachments(uris: List<Uri>): List<Map<String, Any>> {
+        var remaining = 2 * 1024 * 1024 + 32 * 1024
+        return uris.map { uri ->
+            val item = readAttachment(uri, remaining)
+            remaining -= (item.getValue("bytes") as ByteArray).size
+            item
+        }
     }
 
     private fun readAttachment(uri: Uri, remaining: Int): Map<String, Any> {

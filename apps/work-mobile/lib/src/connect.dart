@@ -11,8 +11,10 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'node/nearby_nodes.dart';
 import 'node/work_node.dart';
+import 'node_diagnostics.dart';
 import 'node_login.dart';
 import 'work_controls.dart';
+import 'work_content_actions.dart';
 import 'work_language.dart';
 import 'work_theme.dart';
 import 'work_settings.dart';
@@ -48,6 +50,8 @@ class ConnectScreen extends StatefulWidget {
     this.pickImage,
     this.recent = const [],
     this.openRecent,
+    this.forgetRecent,
+    this.activeConnection,
     this.activeNode,
     this.discover,
     this.expectedNodeId,
@@ -61,6 +65,8 @@ class ConnectScreen extends StatefulWidget {
   final VoidCallback? showUpdates;
   final Future<XFile?> Function()? pickImage;
   final List<RecentNode> recent;
+  final Future<void> Function(RecentNode)? forgetRecent;
+  final WorkNode? activeConnection;
   final Future<void> Function(RecentNode, bool Function())? openRecent;
   final ({String key, ValueListenable<WorkNodeConnectionStatus> status})?
   activeNode;
@@ -83,6 +89,10 @@ class _ConnectScreenState extends State<ConnectScreen>
   bool _picking = false;
   bool _connecting = false;
   String? _connectingRecent;
+  bool _forgetting = false;
+  final _forgotten = <String>{};
+  bool get _busy =>
+      _forgetting || _picking || _connecting || _connectingRecent != null;
   ({String key, _ConnectError error})? _recentFailure;
   int _attempt = 0;
   List<NearbyNode> _nearby = const [];
@@ -377,9 +387,64 @@ class _ConnectScreenState extends State<ConnectScreen>
     if (mounted && connected == true) widget.onConnected?.call();
   }
 
+  Future<void> _forgetRecent(RecentNode node) async {
+    final forget = widget.forgetRecent;
+    if (forget == null || _busy || _forgotten.contains(node.key)) return;
+    final tr = context.tr;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => WorkDialog(
+        title: tr('忘记节点？', 'Forget node?'),
+        content: Text(
+          '${node.origin.origin}\n${node.nodeId}\n\n${tr('将从本机删除连接记录、登录凭据和离线缓存，并断开与此节点的连接。要撤销此设备的授权，请另行在节点端操作。', 'This disconnects the node and removes its connection record, credentials and offline cache from this device. Revoke device access separately on the node.')}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: Text(tr('取消', 'Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: Text(
+              tr('忘记', 'Forget'),
+              style: TextStyle(color: Theme.of(dialog).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        _busy ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _reset();
+    setState(() => _forgetting = true);
+    try {
+      await forget(node);
+      if (mounted) _forgotten.add(node.key);
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              tr(
+                '未能删除全部本地数据，请重试。',
+                'Could not remove all local data. Try again.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _forgetting = false);
+    }
+  }
+
   Future<void> _connectRecent(RecentNode node) async {
     final open = widget.openRecent;
-    if (open == null || _picking || _connecting || _connectingRecent != null) {
+    if (open == null || _busy || _forgotten.contains(node.key)) {
       return;
     }
     _reset();
@@ -406,11 +471,96 @@ class _ConnectScreenState extends State<ConnectScreen>
     }
   }
 
+  Widget _nodeRow({
+    required String id,
+    required Uri origin,
+    required String label,
+    required Widget indicator,
+    required VoidCallback? connect,
+    RecentNode? entry,
+    String? description,
+  }) {
+    final recent = entry != null;
+    final active = widget.activeConnection;
+    final address = origin.origin;
+    final menu = WorkContentActions(context.tr('节点操作', 'Node actions'), [
+      WorkMenuItem(
+        label: recent
+            ? context.tr('重新连接', 'Reconnect')
+            : context.tr('连接', 'Connect'),
+        icon: workNodeIcon,
+        enabled: connect != null,
+        value: () => connect?.call(),
+      ),
+      workCopyItem(
+        context,
+        context.tr('复制节点地址', 'Copy node address'),
+        address,
+        feedback: context.tr('已复制节点地址。', 'Node address copied.'),
+      ),
+      if (entry != null && active != null && active.recentNode.key == entry.key)
+        WorkMenuItem(
+          label: context.tr('连接诊断', 'Connection diagnostics'),
+          icon: LucideIcons300.activity,
+          enabled: !_busy,
+          value: () => showNodeDiagnostics(context, active),
+        ),
+      WorkMenuItem(
+        label: context.tr('节点信息', 'Node info'),
+        icon: LucideIcons300.info,
+        value: () => showWorkPanel<void>(
+          context,
+          title: '节点信息',
+          englishTitle: 'Node info',
+          builder: (context) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ListTile(
+                title: Text(context.tr('地址', 'Address')),
+                subtitle: SelectableText(address),
+              ),
+              ListTile(
+                title: Text(context.tr('节点 ID', 'Node ID')),
+                subtitle: SelectableText(id),
+              ),
+            ],
+          ),
+        ),
+      ),
+      if (entry != null && widget.forgetRecent != null)
+        WorkMenuItem(
+          label: context.tr('忘记节点', 'Forget node'),
+          icon: Icons.delete_outline,
+          destructive: true,
+          enabled: !_busy,
+          value: () => _forgetRecent(entry),
+        ),
+    ]);
+    return menu.region(
+      context,
+      Row(
+        children: [
+          Expanded(
+            child: WorkPanelAction(
+              icon: recent ? workNodeIcon : LucideIcons300.monitor,
+              label: label,
+              description: description,
+              indicators: [indicator],
+              onPressed: connect,
+            ),
+          ),
+          menu.button(),
+        ],
+      ),
+    );
+  }
+
   Widget _connectionLists(bool busy) {
     final openRecent = widget.openRecent;
-    final known = widget.recent
-        .map((node) => (node.origin.host, node.nodeId))
-        .toSet();
+    final recent = widget.recent.where(
+      (entry) => !_forgotten.contains(entry.key),
+    );
+    final known = recent.map((node) => (node.origin.host, node.nodeId)).toSet();
     final nearby = _nearby.where(
       (node) => !known.contains((node.origin.host, node.nodeId)),
     );
@@ -439,14 +589,16 @@ class _ConnectScreenState extends State<ConnectScreen>
       children: [
         if (openRecent != null) ...[
           _sectionTitle(context.tr('最近连接', 'Recent connections')),
-          if (widget.recent.isEmpty)
+          if (recent.isEmpty)
             _sectionNote(context.tr('暂无最近连接', 'No recent connections')),
-          for (final node in widget.recent) ...[
-            WorkPanelAction(
-              icon: workNodeIcon,
+          for (final node in recent) ...[
+            _nodeRow(
+              id: node.nodeId,
+              origin: node.origin,
               label: node.origin.authority,
-              indicators: [indicator(node)],
-              onPressed: busy ? null : () => _connectRecent(node),
+              entry: node,
+              indicator: indicator(node),
+              connect: busy ? null : () => _connectRecent(node),
             ),
             if (_recentFailure case final failure? when failure.key == node.key)
               Padding(
@@ -489,18 +641,17 @@ class _ConnectScreenState extends State<ConnectScreen>
                   : context.tr('未发现可连接的附近节点', 'No nearby nodes found'),
             ),
           for (final node in nearby)
-            WorkPanelAction(
-              icon: LucideIcons300.monitor,
+            _nodeRow(
+              id: node.nodeId,
+              origin: node.origin,
               label: node.deviceName ?? node.origin.authority,
               description: node.deviceName == null
                   ? null
                   : node.origin.authority,
-              indicators: const [
-                WorkNodeConnectionIndicator(
-                  WorkNodeConnectionStatus.disconnected,
-                ),
-              ],
-              onPressed: busy ? null : () => _openNearby(node),
+              indicator: const WorkNodeConnectionIndicator(
+                WorkNodeConnectionStatus.disconnected,
+              ),
+              connect: busy ? null : () => _openNearby(node),
             ),
           const SizedBox(height: 16),
         ],
@@ -681,7 +832,12 @@ class _ConnectScreenState extends State<ConnectScreen>
   Widget build(BuildContext context) {
     final code = _code;
     final error = _error?.label(context);
-    final busy = _picking || _connecting || _connectingRecent != null;
+    final busy = _busy;
+    final split =
+        code == null &&
+        (widget.openRecent != null || widget.discover != null) &&
+        workUsesWideLayout(context);
+    final panel = _connectionPanel(code: code, error: error, busy: busy);
     return Scaffold(
       appBar: AppBar(title: const WorkWordmark()),
       bottomNavigationBar: widget.pairingLabel == null
@@ -700,7 +856,7 @@ class _ConnectScreenState extends State<ConnectScreen>
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: BoxConstraints(maxWidth: split ? 864 : 420),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -708,8 +864,19 @@ class _ConnectScreenState extends State<ConnectScreen>
                     Text(notice, style: Theme.of(context).textTheme.bodyMedium),
                     const SizedBox(height: 16),
                   ],
-                  if (code == null) _connectionLists(busy),
-                  _connectionPanel(code: code, error: error, busy: busy),
+                  if (split)
+                    Row(
+                      spacing: 24,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: _connectionLists(busy)),
+                        Expanded(child: panel),
+                      ],
+                    )
+                  else ...[
+                    if (code == null) _connectionLists(busy),
+                    panel,
+                  ],
                 ],
               ),
             ),

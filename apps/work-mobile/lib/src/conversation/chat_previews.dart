@@ -10,6 +10,9 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../project_browser.dart';
 import '../work_language.dart';
+import '../work_content_actions.dart';
+import '../work_controls.dart' show workReadOnlyMenu;
+import '../work_preferences.dart';
 
 /// Local transcript previews for a Markdown widget scoped to the project.
 ///
@@ -17,10 +20,11 @@ import '../work_language.dart';
 /// identity of [loadProjectImage] stable while the project stays selected. It
 /// receives a decoded path to pass to the authenticated WorkNode image method.
 Map<String, MarkdownElementBuilder> chatPreviewBuilders({
+  bool showLineNumbers = false,
   bool Function(String?)? openProjectLink,
   Future<Uint8List> Function(String)? loadProjectImage,
 }) => {
-  'code': _ChatCodeBuilder(openProjectLink),
+  'code': _ChatCodeBuilder(openProjectLink, showLineNumbers),
   'img': _ChatImageBuilder(loadProjectImage),
 };
 
@@ -38,7 +42,9 @@ String? _inlineProjectHref(String source) {
 }
 
 class _ChatCodeBuilder extends MarkdownElementBuilder {
-  _ChatCodeBuilder(this.open);
+  _ChatCodeBuilder(this.open, this.showLineNumbers);
+
+  final bool showLineNumbers;
 
   final bool Function(String?)? open;
 
@@ -58,7 +64,11 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
         source: source,
         diagram: diagram,
         codeStyle: preferredStyle,
+        showLineNumbers: showLineNumbers,
       );
+    }
+    if (codeClass != null || source.endsWith('\n')) {
+      return _FencedCode(source: source, showLineNumbers: showLineNumbers);
     }
     final openLink = open;
     if (openLink == null || codeClass != null) return null;
@@ -80,6 +90,176 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
       ),
     );
   }
+}
+
+class _FencedCode extends StatelessWidget {
+  const _FencedCode({required this.source, required this.showLineNumbers});
+  final String source;
+  final bool showLineNumbers;
+
+  @override
+  Widget build(BuildContext context) {
+    final preferences = WorkPreferences.of(context);
+    final style = TextStyle(
+      fontFamily: 'monospace',
+      fontSize: preferences.codeFontSize,
+      height: 1.5,
+    );
+    final code = source.replaceFirst(RegExp(r'\n$'), '');
+    Widget content(bool wrap) {
+      Widget line(String text) =>
+          Text(text, style: style, textDirection: TextDirection.ltr);
+      if (wrap && showLineNumbers) {
+        final lines = code.split('\n');
+        return Column(
+          children: [
+            for (final (index, text) in lines.indexed)
+              Row(
+                textDirection: TextDirection.ltr,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectionContainer.disabled(
+                    child: ExcludeSemantics(
+                      child: Text(
+                        '${(index + 1).toString().padLeft(lines.length.toString().length)}  ',
+                        style: style.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Expanded(child: line(text)),
+                ],
+              ),
+          ],
+        );
+      }
+      if (wrap) return line(code);
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: showLineNumbers
+            ? _NumberedCode(source: code, style: style, child: line(code))
+            : line(code),
+      );
+    }
+
+    Widget action({
+      required String tooltip,
+      required Icon icon,
+      required VoidCallback onPressed,
+    }) => Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        child: InkResponse(
+          onTap: onPressed,
+          child: SizedBox.square(dimension: 44, child: icon),
+        ),
+      ),
+    );
+    Widget copy() => action(
+      tooltip: context.tr('复制代码', 'Copy code'),
+      icon: const Icon(Icons.copy_outlined, size: 18),
+      onPressed: () => copyWorkContent(
+        context,
+        source,
+        feedback: context.tr('已复制代码', 'Code copied'),
+      ),
+    );
+    void fullscreen() {
+      var wrap = preferences.wrapCode;
+      showDialog<void>(
+        context: context,
+        builder: (dialog) => Dialog.fullscreen(
+          child: StatefulBuilder(
+            builder: (context, change) => Scaffold(
+              appBar: AppBar(
+                leading: const CloseButton(),
+                actions: [
+                  IconButton(
+                    tooltip: context.tr('自动换行', 'Wrap code'),
+                    isSelected: wrap,
+                    icon: const Icon(Icons.wrap_text),
+                    onPressed: () => change(() => wrap = !wrap),
+                  ),
+                  copy(),
+                ],
+              ),
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(12),
+                  child: SelectionArea(
+                    contextMenuBuilder: workReadOnlyMenu,
+                    child: content(wrap),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.end,
+            children: [
+              copy(),
+              action(
+                tooltip: context.tr('全屏查看代码', 'Fullscreen code'),
+                icon: const Icon(Icons.fullscreen),
+                onPressed: fullscreen,
+              ),
+            ],
+          ),
+          content(preferences.wrapCode),
+        ],
+      ),
+    );
+  }
+}
+
+class _NumberedCode extends StatelessWidget {
+  const _NumberedCode({
+    required this.source,
+    required this.style,
+    required this.child,
+  });
+
+  final String source;
+  final TextStyle style;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    textDirection: TextDirection.ltr,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      SelectionContainer.disabled(
+        child: ExcludeSemantics(
+          child: Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Text(
+              List.generate(
+                '\n'.allMatches(source).length + 1,
+                (i) => '${i + 1}',
+              ).join('\n'),
+              textAlign: TextAlign.right,
+              style: style.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+      child,
+    ],
+  );
 }
 
 final _rasterPath = RegExp(
@@ -921,11 +1101,13 @@ class _MermaidPreview extends StatefulWidget {
     required this.source,
     required this.diagram,
     required this.codeStyle,
+    required this.showLineNumbers,
   });
 
   final String source;
   final _Diagram? diagram;
   final TextStyle? codeStyle;
+  final bool showLineNumbers;
 
   @override
   State<_MermaidPreview> createState() => _MermaidPreviewState();
@@ -1026,7 +1208,21 @@ class _MermaidPreviewState extends State<_MermaidPreview> {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.all(8),
-                  child: SelectableText(widget.source, style: widget.codeStyle),
+                  child: widget.showLineNumbers
+                      ? _NumberedCode(
+                          source: widget.source.replaceFirst(
+                            RegExp(r'\n$'),
+                            '',
+                          ),
+                          style:
+                              widget.codeStyle ??
+                              const TextStyle(fontFamily: 'monospace'),
+                          child: SelectableText(
+                            widget.source,
+                            style: widget.codeStyle,
+                          ),
+                        )
+                      : SelectableText(widget.source, style: widget.codeStyle),
                 ),
               ),
             ),

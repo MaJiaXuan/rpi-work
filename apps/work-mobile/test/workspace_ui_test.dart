@@ -9,19 +9,204 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/main.dart';
+import 'package:work_mobile/src/project_browser.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
+import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/workspace.dart';
 
 import 'support/empty_recent_nodes.dart';
 
+class _TabletStore extends WorkPreferenceStore {
+  WorkPreferences prefs = const WorkPreferences();
+  @override
+  Future<WorkPreferences> load() async => prefs;
+  @override
+  Future<void> save(WorkPreferences next) async {
+    prefs = next;
+  }
+}
+
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets(
+    'tablet sidebar resize, shortcuts, tabs and scope survive navigation',
+    (t) async {
+      _setViewport(t, const Size(1194, 834));
+      FlutterSecureStorage.setMockInitialValues({});
+      final store = _TabletStore();
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      final node = _Node(
+        _catalog(sessions: [_session('a', 'First'), _session('b', 'Second')]),
+      )..commands = {'prompt'};
+      final other = _RecentTestEntry('other.example');
+      final switched = <RecentNode>[];
+      Widget app() => WorkMobileApp(
+        preferenceStore: store,
+        home: WorkspaceScreen(
+          node: node,
+          welcomeDraft: draft,
+          disconnect: (_) {},
+          authorizationLost: () {},
+          recentEntries: [other, _RecentTestEntry('third.example')],
+          openRecentNode: (entry) async => switched.add(entry),
+        ),
+      );
+      await t.pumpWidget(app());
+      await t.pumpAndSettle();
+      final sidebar = find.byKey(const ValueKey('session-sidebar'));
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await t.sendKeyEvent(key);
+        await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await t.pumpAndSettle();
+      }
+
+      await t.tap(find.text('other.example'));
+      await t.pumpAndSettle();
+      expect(switched, [other]);
+      await t.drag(
+        find.byKey(const ValueKey('sidebar-resize')),
+        const Offset(44, 0),
+      );
+      await t.pumpAndSettle();
+      expect(t.getSize(sidebar).width, greaterThan(280));
+      expect(t.getSize(sidebar).width, store.prefs.sidebarWidth);
+      await shortcut(LogicalKeyboardKey.keyB);
+      expect(sidebar, findsNothing);
+      await shortcut(LogicalKeyboardKey.keyB);
+      expect(sidebar, findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('a')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('toggle-project-pane')));
+      await t.pumpAndSettle();
+      final pane = find.byType(ProjectBrowserPane);
+      expect(pane, findsOneWidget);
+      expect(t.getRect(pane).left, greaterThan(t.getRect(sidebar).right));
+      final insert = t.widget<ProjectBrowserPane>(pane).onReference!;
+      insert('src/main.dart:17');
+      await t.pumpAndSettle();
+      expect(find.text('src/main.dart:17\n'), findsOneWidget);
+      final width = t.getSize(pane).width;
+      await t.drag(
+        find.byKey(const ValueKey('files-resize')),
+        const Offset(-40, 0),
+      );
+      await t.pumpAndSettle();
+      expect(t.getSize(pane).width, greaterThan(width));
+      await shortcut(LogicalKeyboardKey.keyK);
+      expect(find.byType(WorkPanel), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('switch-b')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tab-b')), findsOneWidget);
+      expect(pane, findsNothing);
+      insert('stale.txt');
+      await t.pumpAndSettle();
+      expect(find.textContaining('stale.txt'), findsNothing);
+      await t.tap(find.byTooltip('关闭标签 Second'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tab-b')), findsNothing);
+      expect(node.openedSessions, ['a', 'b', 'a']);
+      await shortcut(LogicalKeyboardKey.keyN);
+      expect(find.byKey(const ValueKey('welcome-composer')), findsOneWidget);
+      await t.tap(find.byTooltip('Beta：项目操作'));
+      await t.pumpAndSettle();
+      await _pickPanelAction(t, '设为默认项目');
+      expect(
+        find.descendant(
+          of: find.byTooltip('切换会话'),
+          matching: find.text('Beta'),
+        ),
+        findsOneWidget,
+      );
+      await t.tap(find.byKey(const ValueKey('project-beta')));
+      await t.pumpAndSettle();
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpAndSettle();
+      store.prefs = store.prefs.copyWith(restoreLastSession: true);
+      await t.pumpWidget(app());
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tab-a')), findsOneWidget);
+      expect(find.text('此目录暂无会话。'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('completion marks unread even when task alerts are disabled', (
+    t,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final node = _Node(
+      _catalog(
+        sessions: [_session('event', 'Task', status: 'running', seq: 1)],
+      ),
+    );
+    final store = _TabletStore()
+      ..prefs = const WorkPreferences(taskAlerts: false);
+    await t.pumpWidget(
+      WorkMobileApp(
+        preferenceStore: store,
+        home: WorkspaceScreen(
+          node: node,
+          disconnect: (_) {},
+          authorizationLost: () {},
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    node.data = _catalog(
+      sessions: [
+        _session(
+          'event',
+          'Task',
+          seq: 2,
+          latestSettlement: const {'outcome': 'completed', 'seq': 2},
+        ),
+      ],
+    );
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(_statusIcon('未读'), findsOneWidget);
+    expect(_statusIcon('已完成'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    await t.tap(find.text('Task'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    expect(_statusIcon('未读'), findsNothing);
+  });
+
+  testWidgets('archived project is excluded from recent sessions', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(720, 1000));
+    FlutterSecureStorage.setMockInitialValues({});
+    await _show(
+      tester,
+      _Node(
+        _catalog(sessions: [_session('aa', 'Hidden work', project: 'alpha')]),
+      ),
+    );
+    await tester.tap(find.byTooltip('Alpha：项目操作'));
+    await tester.pumpAndSettle();
+    await _pickPanelAction(tester, '归档项目');
+    expect(find.byKey(const ValueKey('project-alpha')), findsNothing);
+    expect(find.text('Hidden work'), findsNothing);
+    await tester.tap(find.text('已归档项目'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('恢复项目'));
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden work'), findsOneWidget);
+  });
+
   testWidgets('opens connections from the sidebar or welcome input', (
     tester,
   ) async {
@@ -130,6 +315,54 @@ void main() {
     expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
     expect(draft.text, '第一行\n第二行');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('node menu copies only the address and opens the intended node', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(1024, 768));
+    final old = _RecentTestNode('old.example');
+    final next = _RecentTestNode('next.example');
+    final recent = _RecentTestNodes([old, next]);
+    final copies = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copies.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkHome(recentNodes: recent, discover: () async => []),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('节点连接'));
+    await tester.pumpAndSettle();
+    final row = find.widgetWithText(WorkPanelAction, 'next.example');
+    await tester.tap(
+      row,
+      buttons: kSecondaryMouseButton,
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('复制节点地址'));
+    await tester.pumpAndSettle();
+    expect(copies, ['https://next.example']);
+    expect(recent.remembered, isEmpty);
+    await tester.longPress(row);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新连接'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(_nodeStatus(tester, row), WorkNodeConnectionStatus.connecting);
+    next.connection.complete();
+    await tester.pumpAndSettle();
+    expect(recent.remembered, [next]);
   });
 
   testWidgets('recent connections wait for verification before switching', (
@@ -1214,6 +1447,242 @@ void main() {
     expect(_statusIcon('有草稿'), findsNothing);
   });
 
+  testWidgets(
+    'sidebar local actions work offline with mouse, touch, and keyboard',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      _setViewport(tester, const Size(720, 1000));
+      final node = _Node(
+        _catalog(sessions: [_session('a', 'Task', status: 'running')]),
+      );
+      await _show(tester, node);
+      final row = find.byKey(const ValueKey('a'));
+      await tester.tap(
+        row,
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkPanel), findsNothing);
+      await tester.tap(find.text('标记为未读'));
+      await tester.pumpAndSettle();
+      expect(_statusIcon('未读'), findsOneWidget);
+      expect(_statusIcon('运行中'), findsOneWidget);
+
+      node.nextCatalog = () async => throw const NodeException('节点暂时离线');
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(_statusIcon('运行中'), findsNothing);
+      await tester.longPress(row);
+      await tester.pumpAndSettle();
+      expect(_menuEnabled(tester, '重命名'), isFalse);
+      await _pickPanelAction(tester, '更换图标');
+      await _pickPanelAction(tester, '星标');
+      final overflow = find.byTooltip('Alpha · Task：会话操作');
+      final icon = find.descendant(
+        of: overflow,
+        matching: find.byIcon(LucideIcons300.star),
+      );
+      expect(icon, findsOneWidget);
+      Focus.of(tester.element(icon)).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(_menuEnabled(tester, '查看会话状态'), isTrue);
+      await _pickPanelAction(tester, '标记为已读');
+      expect(_statusIcon('未读'), findsNothing);
+      expect(node.capabilityReads, 0);
+      expect(node.openedSessions, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'sidebar project rename and removal follow node routes and recheck activity',
+    (tester) async {
+      _setViewport(tester, const Size(720, 1000));
+      final node = _Node(_catalog())..actions = {};
+      await _show(tester, node);
+      final project = find.byKey(const ValueKey('project-beta'));
+      await tester.tap(
+        project,
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkPanel), findsNothing);
+      await tester.tap(find.text('重命名项目'));
+      await tester.pumpAndSettle();
+      final field = find.widgetWithText(TextField, '项目名称');
+      expect(tester.widget<TextField>(field).controller!.text, 'Beta');
+      await tester.enterText(field, '  New beta  ');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(node.projectRenames, [('beta', 'New beta')]);
+
+      await tester.longPress(project);
+      await tester.pumpAndSettle();
+      await _pickPanelAction(tester, '移除项目');
+      expect(find.text('移除项目 · New beta'), findsOneWidget);
+      expect(find.textContaining('目录及会话记录将保留'), findsOneWidget);
+      node.data = WorkspaceCatalog(
+        projects: node.data.projects,
+        sessions: [
+          _session('b', 'Busy', project: 'beta', activity: 'awaitingApproval'),
+        ],
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '移除项目'));
+      await tester.pumpAndSettle();
+      expect(node.projectRemovals, isEmpty);
+      await tester.tap(find.byTooltip('New beta：项目操作'));
+      await tester.pumpAndSettle();
+      expect(_menuEnabled(tester, '移除项目'), isFalse);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Alpha：项目操作'));
+      await tester.pumpAndSettle();
+      await _pickPanelAction(tester, '移除项目');
+      await tester.tap(find.widgetWithText(FilledButton, '移除项目'));
+      await tester.pumpAndSettle();
+      expect(node.projectRemovals, ['alpha']);
+      expect(node.capabilityReads, 0);
+      expect(project, findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'sidebar deletion requires confirmation and the same idle session scope',
+    (tester) async {
+      _setViewport(tester, const Size(720, 1000));
+      final node = _Node(_catalog(sessions: [_session('a', 'Task')]))
+        ..actions = {};
+      await _show(tester, node);
+      Future<void> open(String project) =>
+          _navigationAction(tester, '$project · Task：会话操作');
+      await open('Alpha');
+      await _pickPanelAction(tester, '永久删除');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(node.deletions, isEmpty);
+      await open('Alpha');
+      await _pickPanelAction(tester, '永久删除');
+      node.data = _catalog(
+        sessions: [
+          _session(
+            'a',
+            'Task',
+            project: 'beta',
+            latestSettlement: {'pendingResume': true},
+          ),
+        ],
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, '永久删除'));
+      await tester.pumpAndSettle();
+      expect(node.deletions, isEmpty);
+      await open('Beta');
+      expect(_menuEnabled(tester, '永久删除'), isFalse);
+      expect(_menuEnabled(tester, '打开会话以恢复运行'), isTrue);
+      expect(find.text('停止运行'), findsNothing);
+      await _pickPanelAction(tester, '查看会话状态');
+      expect(find.text('待恢复'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      node.data = _catalog(
+        sessions: [_session('a', 'Task', project: 'beta', status: 'ready')],
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await open('Beta');
+      await _pickPanelAction(tester, '永久删除');
+      await tester.tap(find.widgetWithText(FilledButton, '永久删除'));
+      await tester.pumpAndSettle();
+      expect(node.deletions, isEmpty);
+      expect(find.text('节点不支持此操作。'), findsOneWidget);
+      node.actions = {'session_organization'};
+      await open('Beta');
+      await _pickPanelAction(tester, '永久删除');
+      await tester.tap(find.widgetWithText(FilledButton, '永久删除'));
+      await tester.pumpAndSettle();
+      expect(node.deletions, [('a', 'beta')]);
+      expect(find.text('Task'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'sidebar stop checks fresh scope and command, approval uses pending dialogs',
+    (tester) async {
+      _setViewport(tester, const Size(720, 1000));
+      final task = _session('a', 'Task', activity: 'awaitingApproval');
+      final node = _Node(_catalog(sessions: [task]))
+        ..dialogs = [
+          {
+            'requestId': 'q',
+            'ui': {
+              'method': 'confirm',
+              'title': 'Decision',
+              'message': 'Allow change?',
+            },
+          },
+        ];
+      await _show(tester, node);
+      Future<void> pick(String action) async {
+        await _navigationAction(tester, 'Alpha · Task：会话操作');
+        await _pickPanelAction(tester, action);
+      }
+
+      await pick('查看审批');
+      expect(find.text('Allow change?'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await pick('停止运行');
+      expect(node.aborts, isEmpty);
+      node.commands = {'abort'};
+      node.freshSession = _session(
+        'a',
+        'Task',
+        project: 'beta',
+        status: 'running',
+      );
+      await pick('停止运行');
+      expect(node.aborts, isEmpty);
+      node.freshSession = _session('a', 'Task', status: 'stopping');
+      await pick('停止运行');
+      expect(node.aborts, isEmpty);
+      node.freshSession = task;
+      await pick('停止运行');
+      expect(node.aborts, ['a']);
+    },
+  );
+
+  testWidgets(
+    'sidebar capability timeout releases the action and allows a retry',
+    (tester) async {
+      final node = _Node(_catalog(sessions: [_session('a', 'Task')]))
+        ..capabilityGate = Completer<Set<String>>();
+      await _show(tester, node);
+      const menu = 'Alpha · Task：会话操作';
+      await _navigationAction(tester, menu);
+      expect(node.capabilityReads, 0);
+      await tester.tap(find.text('置顶').hitTestable());
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(find.text('节点响应超时。'), findsOneWidget);
+      expect(node.preferences, isEmpty);
+      node.capabilityGate!.complete({'session_metadata'});
+      node.capabilityGate = null;
+      node.actions = {};
+      await _sessionAction(tester, menu, '置顶');
+      expect(node.preferences, isEmpty);
+      node.actions = {'session_metadata'};
+      await _sessionAction(tester, menu, '置顶');
+      expect(node.preferences, [(id: 'a', pinned: true, archived: null)]);
+    },
+  );
+
   testWidgets('034 archive updates only the chosen session and hides its row', (
     tester,
   ) async {
@@ -1663,6 +2132,96 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'tablet keeps session navigation beside the active conversation',
+    (tester) async {
+      _setViewport(tester, const Size(744, 1133));
+      addTearDown(tester.view.resetViewInsets);
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      final node = _Node(
+        _catalog(
+          sessions: [_session('a', 'First work'), _session('b', 'Second work')],
+        ),
+      )..commands = {'prompt'};
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) => fail('Unexpected disconnect'),
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final sidebar = find.byKey(const ValueKey('session-sidebar'));
+      final first = find.descendant(
+        of: sidebar,
+        matching: find.text('First work'),
+      );
+      final second = find.descendant(
+        of: sidebar,
+        matching: find.text('Second work'),
+      );
+      final conversation = find.byType(ConversationScreen);
+      final composer = find.descendant(
+        of: conversation,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is TextField && widget.decoration?.hintText == '输入消息',
+        ),
+      );
+      expect(first.hitTestable(), findsOneWidget);
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(second.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(composer).left,
+        greaterThan(tester.getRect(sidebar).right),
+      );
+      expect(find.byTooltip('打开会话侧栏'), findsNothing);
+      await tester.enterText(composer, '保留平板草稿');
+
+      await tester.tap(second);
+      await tester.pumpAndSettle();
+      await tester.tap(first);
+      await tester.pumpAndSettle();
+      expect(find.text('保留平板草稿'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(1133, 744);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsOneWidget);
+      final send = find.byTooltip('发送消息');
+      expect(send.hitTestable(), findsOneWidget);
+      expect(tester.getRect(send).bottom, lessThanOrEqualTo(424));
+      expect(find.text('保留平板草稿'), findsOneWidget);
+      expect(node.openedSessions, ['a', 'b', 'a']);
+
+      tester.view.resetViewInsets();
+      await tester.tap(find.byTooltip('全屏阅读'));
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      expect(composer, findsNothing);
+      await tester.tap(find.byTooltip('退出全屏阅读'));
+      await tester.pumpAndSettle();
+      expect(sidebar, findsOneWidget);
+      expect(find.text('保留平板草稿'), findsOneWidget);
+
+      tester.view.physicalSize = const Size(520, 744);
+      await tester.pumpAndSettle();
+      expect(sidebar, findsNothing);
+      await _openDrawer(tester);
+      expect(_drawerText('Second work'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('保留平板草稿'), findsOneWidget);
+      expect(node.openedSessions, ['a', 'b', 'a']);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -2248,6 +2807,19 @@ Future<void> _search(WidgetTester tester, String query) async {
   await tester.pumpAndSettle();
 }
 
+bool _menuEnabled(WidgetTester tester, String label) =>
+    tester
+        .widget<WorkPanelAction>(find.widgetWithText(WorkPanelAction, label))
+        .onPressed !=
+    null;
+
+Future<void> _pickPanelAction(WidgetTester tester, String label) async {
+  final item = find.widgetWithText(WorkPanelAction, label);
+  await tester.ensureVisible(item);
+  await tester.tap(item);
+  await tester.pumpAndSettle();
+}
+
 Future<void> _sessionAction(
   WidgetTester tester,
   String menu,
@@ -2339,6 +2911,53 @@ class _Node extends Fake implements WorkNode {
   _Node(this.data);
 
   WorkspaceCatalog data;
+  Set<String> actions = {'session_metadata', 'session_organization', 'fork'};
+  int capabilityReads = 0;
+  Completer<Set<String>>? capabilityGate;
+  SessionSummary? freshSession;
+  List<Json> dialogs = const [];
+  final deletions = <(String, String?)>[];
+  final projectRenames = <(String, String)>[];
+  final projectRemovals = <String>[];
+  final aborts = <String>[];
+  @override
+  Future<void> abort(String id) async => aborts.add(id);
+  @override
+  Future<void> deleteSession(String id, {required String? projectId}) async {
+    deletions.add((id, projectId));
+    data = WorkspaceCatalog(
+      projects: data.projects,
+      sessions: data.sessions.where((s) => s.id != id).toList(),
+    );
+  }
+
+  @override
+  Future<WorkProject> renameProject(String id, String name) async {
+    projectRenames.add((id, name));
+    final project = data.projects.singleWhere((p) => p.id == id);
+    final renamed = WorkProject(id: id, name: name, path: project.path);
+    data = WorkspaceCatalog(
+      projects: [for (final p in data.projects) p.id == id ? renamed : p],
+      sessions: data.sessions,
+    );
+    return renamed;
+  }
+
+  @override
+  Future<void> removeProject(String id) async {
+    projectRemovals.add(id);
+    data = WorkspaceCatalog(
+      projects: data.projects.where((p) => p.id != id).toList(),
+      sessions: data.sessions,
+    );
+  }
+
+  @override
+  Future<Set<String>> sessionManagementCapabilities() async {
+    capabilityReads++;
+    return await capabilityGate?.future ?? actions;
+  }
+
   Future<WorkspaceCatalog> Function()? nextCatalog;
   Future<void>? projectGate;
   NodeException? nextSnapshotError;
@@ -2384,7 +3003,7 @@ class _Node extends Fake implements WorkNode {
 
   @override
   Future<SessionSummary> getSession(String id) async =>
-      data.sessions.singleWhere((session) => session.id == id);
+      freshSession ?? data.sessions.singleWhere((session) => session.id == id);
 
   @override
   Future<SessionSummary> openSession(String id) {
@@ -2455,7 +3074,7 @@ class _Node extends Fake implements WorkNode {
       lastSeq: 0,
       messages: messages,
       events: const [],
-      pendingDialogs: const [],
+      pendingDialogs: dialogs,
       hasMore: false,
     );
   }

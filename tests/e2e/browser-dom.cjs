@@ -1,0 +1,158 @@
+// Run with node tests/e2e/browser-dom.cjs. Set CHROME_PATH on Linux or Windows.
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+const operation = fs.readFileSync(path.join(__dirname, '../../apps/work-desktop/src/browser_dom.js'), 'utf8');
+
+function exercise(run) {
+    const $ = selector => document.querySelector(selector);
+    const dom = (kind, selector, args) => JSON.parse(run({kind, selector, ...args}));
+    function equal(actual, expected, issue) {
+        if (actual !== expected) throw new Error(issue);
+    }
+    const list = dom('elements');
+    equal(list.status, 'elements', 'elements response');
+    const account = list.elements.find(row => $(row.selector) === $('#field'));
+    equal(account.name, 'Account', 'field name');
+    equal(account.label, 'Account', 'field label');
+    equal(account.type, 'text', 'field type');
+    equal(account.role, 'textbox', 'implicit role');
+    equal(list.elements.some(row => $(row.selector) === $('#offscreen')), false, 'offscreen element omitted');
+    equal(list.elements.some(row => $(row.selector) === $('#hidden')), false, 'hidden element omitted');
+    equal(dom('elements', 'h1').elements[0].text, 'Browser form', 'custom selector');
+    equal(dom('elements', undefined, {limit: 1}).truncated, true, 'element cap');
+    const pageText = dom('read_text');
+    equal(pageText.status, 'text', 'text response');
+    equal(pageText.text.includes('Browser form'), true, 'visible text');
+    equal((JSON.stringify(list) + pageText.text).includes('PRIVATE'), false, 'masked and clipped data excluded');
+    equal(dom('read_text', '#editor').text, '', 'editor value excluded');
+    equal(dom('fill', '#editor', {text: '<b>plain</b>'}).status, 'filled', 'editable fill');
+    equal($('#editor').children.length, 0, 'editable fill inserts plain text');
+    equal(dom('read_text', '#editor').text, '', 'edited text stays private');
+    equal(dom('read_text', '.action').error, 'ambiguous', 'ambiguous text request');
+    equal(dom('focus', account.selector).status, 'focused', 'reusable selector');
+    equal(document.activeElement, $('#field'), 'focus state');
+    let events = '';
+    $('#field').oninput = () => events += 'i';
+    $('#field').onchange = () => events += 'c';
+    const unusual = '\'");window.bad=true;//\\é';
+    equal(dom('fill', '#field', {text: unusual}).status, 'filled', 'fill');
+    equal($('#field').value, unusual, 'fill preserves punctuation');
+    equal(dom('fill', '#field', {text: ''}).status, 'filled', 'empty fill');
+    equal($('#field').value, '', 'empty field');
+    equal(events, 'icic', 'input/change events');
+    for (const id of ['#file', '#masked', '#readonly', '#otp']) {
+        equal(dom('fill', id, {text: 'delta'}).error, 'unsupported', 'protected fill ' + id);
+    }
+    equal('value' in account, false, 'ordinary input value omitted');
+    const choice = dom('elements', '#choice').elements[0];
+    equal(choice.options.length, 2, 'only offered choices listed');
+    equal(choice.options_truncated, false, 'complete option list');
+    const second = choice.options.find(option => option.label === 'Second choice');
+    equal(dom('select_option', choice.selector, {value: second.value}).status, 'selected', 'select by discovered value');
+    equal(dom('elements', '#check').elements[0].checked, false, 'initial checkbox metadata');
+    equal(dom('elements', '#radio').elements[0].checked, true, 'radio metadata');
+    equal($('#choice').value, 'b', 'selected state');
+    equal(dom('select_option', '#choice', {value: 'c'}).error, 'option', 'disabled option');
+    equal(dom('set_checked', '#check', {checked: true}).status, 'checked', 'check');
+    equal(dom('elements', '#check').elements[0].checked, true, 'checked metadata after change');
+    equal($('#check').checked, true, 'checked state');
+    equal(dom('set_checked', '#check', {checked: false}).status, 'checked', 'uncheck');
+    equal($('#check').checked, false, 'unchecked state');
+    let clicks = 0;
+    $('#action').onclick = () => clicks++;
+    equal(dom('click_element', '#action').status, 'clicked', 'click');
+    equal(clicks, 1, 'one click delivered');
+    for (const [selector, error] of [['.action', 'ambiguous'], ['#none', 'missing'], ['[', 'selector'], ['#offscreen', 'visibility'], ['#hidden', 'visibility'], ['#disabled', 'disabled'], ['#covered', 'covered']]) {
+        equal(dom('click_element', selector).error, error, 'unsafe click ' + selector);
+    }
+    const mutations = new MutationObserver(() => {});
+    mutations.observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
+    const scrollBefore = scrollY, focusBefore = document.activeElement;
+    for (const selector of ['#later', '#offscreen', '#hidden']) {
+        equal(dom('wait_for', selector).status, 'waiting', 'pending probe ' + selector);
+    }
+    equal(dom('wait_for', '#disabled').status, 'visible', 'visibility independent of interactivity');
+    equal(dom('wait_for', '[').error, 'selector', 'invalid wait selector');
+    equal(dom('wait_for', '.action').error, 'ambiguous', 'ambiguous wait selector');
+    equal(mutations.takeRecords().length, 0, 'wait left DOM untouched');
+    equal(scrollY, scrollBefore, 'wait preserved scroll');
+    equal(document.activeElement, focusBefore, 'wait preserved focus');
+    mutations.disconnect();
+    const later = document.createElement('span');
+    later.id = 'later'; later.textContent = 'Ready'; document.body.prepend(later);
+    equal(dom('wait_for', '#later').status, 'visible', 'probe finds newly rendered element');
+    equal(dom('scroll_into_view', '#hidden').error, 'visibility', 'hidden scroll target');
+    equal(dom('scroll_into_view', '#offscreen').status, 'scrolled_into_view', 'scroll to offscreen target');
+    equal(dom('wait_for', '#offscreen').status, 'visible', 'scrolled target now visible');
+    equal(dom('submit', '#form').error, 'visibility', 'offscreen form');
+    dom('scroll_into_view', '#form');
+    let submits = 0, invalid = 0;
+    $('#form').onsubmit = event => { event.preventDefault(); submits++; };
+    $('#required').oninvalid = () => invalid++;
+    equal(dom('submit', '#form').error, 'validation', 'invalid form');
+    equal(invalid, 1, 'native validation ran exactly once');
+    equal(submits, 0, 'invalid form did not submit');
+    $('#required').value = 'valid';
+    equal(dom('submit', '#form').status, 'submit_requested', 'valid form');
+    equal(submits, 1, 'cancelable form submit event');
+    equal(dom('submit', '#required').error, 'unsupported', 'non-form submission');
+    $('#required').value = '';
+    $('#form').noValidate = true;
+    equal(dom('submit', '#form').status, 'submit_requested', 'honor form novalidate');
+    equal(submits, 2, 'novalidate form dispatched once');
+    scrollTo(0, 0);
+    const longChoice = new Option('L'.repeat(150), 'long label');
+    $('#choice').prepend(new Option('too long', 'V'.repeat(150)), longChoice);
+    for (let i = 0; i < 40; i++) $('#choice').add(new Option('Label ' + i, 'opt-' + i));
+    const limited = dom('elements', '#choice').elements[0];
+    equal(limited.options.length, 32, 'bounded options');
+    equal(limited.options_truncated, true, 'truncated option metadata');
+    equal(limited.options[0].value, 'long label', 'oversize values never partially returned');
+    equal(limited.options[0].label.length, 128, 'bounded option label');
+    const crowded = document.createElement('div');
+    document.body.prepend(crowded);
+    const largeSelect = document.createElement('select');
+    largeSelect.style.width = '1em';
+    for (let i = 0; i < 32; i++) largeSelect.add(new Option('界'.repeat(128), '界'.repeat(125) + i));
+    for (let i = 0; i < 5; i++) crowded.append(largeSelect.cloneNode(true));
+    const boundedRows = dom('elements', 'div select');
+    equal(boundedRows.elements.length > 0, true, 'oversized result retains complete rows');
+    equal(boundedRows.truncated, true, 'aggregate metadata budget reported');
+    equal(new TextEncoder().encode(JSON.stringify(boundedRows)).length < 64 * 1024, true, 'aggregate DOM readback bound');
+    crowded.remove();
+    const many = document.createElement('section');
+    document.body.prepend(many);
+    for (let i = 0; i < 110; i++) many.appendChild(document.createElement('button'));
+    equal(dom('elements', 'section button').elements.length, 50, 'default limit');
+    equal(dom('elements', 'section button', {limit: 100}).elements.length, 100, 'maximum limit');
+}
+
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-dom-'));
+try {
+    const html = path.join(directory, 'fixture.html');
+    fs.writeFileSync(html, `<!doctype html><meta charset="utf-8"><h1>Browser form</h1>
+        <label for="field">Account</label><input id="field" value="PRIVATE">
+        <button class="action" id="action">First</button><button class="action">Second</button>
+        <select id="choice"><option value="a">A<option value="b" label="Second choice">B<option hidden value="PRIVATE">PRIVATE<option style="display:none" value="PRIVATE">PRIVATE<optgroup disabled><option value="c">C</select>
+        <form id="form"><input id="required" required><input name="requestSubmit"></form>
+        <input id="radio" type="radio" checked><input id="check" type="checkbox"><input id="file" type="file"><input id="masked" type="password" value="PRIVATE">
+        <input id="readonly" readonly><input id="otp" autocomplete="one-time-code"><textarea>PRIVATE</textarea>
+        <div id="editor" contenteditable>PRIVATE</div><input id="hidden" type="hidden" value="PRIVATE">
+        <div style="opacity:0">PRIVATE</div><button id="disabled" disabled>Disabled</button>
+        <div style="position:relative;width:100px"><button id="covered">PRIVATE</button><span style="position:absolute;inset:0;background:black"></span></div>
+        <div style="width:20px;white-space:pre;overflow:hidden">ok              PRIVATE</div>
+        <button style="position:absolute;top:2000px" id="offscreen">PRIVATE</button>
+        <div style="height:12px;overflow:hidden"><div style="margin-top:48px">PRIVATE</div></div>
+        <output id="outcome"></output><script>try { (${exercise})(${operation}); document.querySelector('#outcome').textContent='passed'; }
+        catch(e) { document.querySelector('#outcome').textContent=e.message; }</script>`);
+    const chrome = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium');
+    const document = execFileSync(chrome, ['--headless', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(directory, 'profile')}`, '--window-size=1200,800', '--dump-dom', pathToFileURL(html).href], {timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
+    assert.equal(document.match(/<output id="outcome">([^<]*)<\/output>/)?.[1], 'passed');
+    console.log('Browser DOM interaction checks passed');
+} finally {
+    fs.rmSync(directory, {recursive: true, force: true, maxRetries: 3});
+}

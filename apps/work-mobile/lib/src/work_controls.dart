@@ -8,6 +8,92 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'node/work_node.dart';
 import 'work_language.dart';
 import 'work_theme.dart';
+import 'work_preferences.dart';
+
+const workWideLayoutWidth = 720.0;
+
+bool workUsesWideLayout(BuildContext context) =>
+    MediaQuery.sizeOf(context).width -
+        MediaQuery.paddingOf(context).horizontal >=
+    workWideLayoutWidth;
+
+class WorkSplitView extends StatefulWidget {
+  const WorkSplitView({
+    super.key,
+    this.sidebar,
+    this.projectPane,
+    required this.child,
+  });
+  final Widget? sidebar;
+  final Widget? projectPane;
+  final Widget child;
+  @override
+  State<WorkSplitView> createState() => _WorkSplitViewState();
+}
+
+class _WorkSplitViewState extends State<WorkSplitView> {
+  double? _left;
+  double _right = 340;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final scope = WorkPreferencesScope.maybeOf(context);
+      final width = constraints.maxWidth;
+      final files = widget.projectPane;
+      final maxLeft = (width - (files == null ? 404 : 712)).clamp(240.0, 360.0);
+      final left = widget.sidebar == null
+          ? 0.0
+          : (_left ?? scope?.preferences.sidebarWidth ?? 280).clamp(
+              240.0,
+              maxLeft,
+            );
+      final maxRight = (width - left - 420).clamp(292.0, 640.0);
+      final right = _right.clamp(292.0, maxRight);
+      Widget handle(bool start) => MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        child: GestureDetector(
+          key: ValueKey(start ? 'sidebar-resize' : 'files-resize'),
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragUpdate: (event) => setState(() {
+            final delta = event.delta.dx;
+            if (start) {
+              _left = ((_left ?? left) + delta).clamp(240.0, maxLeft);
+            } else {
+              _right = (_right.clamp(292.0, maxRight) - delta).clamp(
+                292.0,
+                maxRight,
+              );
+            }
+          }),
+          onHorizontalDragEnd: (_) async {
+            final update = scope?.update;
+            if (!start || update == null || _left == null) return;
+            final value = _left!.roundToDouble();
+            await update((p) => p.copyWith(sidebarWidth: value));
+            if (mounted && _left?.roundToDouble() == value) {
+              setState(() => _left = null);
+            }
+          },
+          child: const VerticalDivider(width: 10),
+        ),
+      );
+      return Row(
+        children: [
+          if (widget.sidebar case final sidebar?) ...[
+            SizedBox(width: left, child: sidebar),
+            handle(true),
+          ],
+          Expanded(key: const ValueKey('work-main-pane'), child: widget.child),
+          if (files != null) ...[
+            handle(false),
+            SizedBox(width: right, child: files),
+          ],
+        ],
+      );
+    },
+  );
+}
 
 enum WorkNodeConnectionStatus { connected, disconnected, connecting }
 
@@ -238,6 +324,30 @@ Future<T?> showWorkPanel<T>(
   required WidgetBuilder builder,
   bool avoidKeyboard = false,
 }) {
+  Widget panel(BuildContext context, {bool centered = false}) => ConstrainedBox(
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+    ),
+    child: WorkPanel(
+      title: englishTitle == null ? title : context.tr(title, englishTitle),
+      centered: centered,
+      child: builder(context),
+    ),
+  );
+
+  if (workUsesWideLayout(context) && MediaQuery.sizeOf(context).height >= 600) {
+    return showDialog<T>(
+      context: context,
+      useRootNavigator: false,
+      builder: (context) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        child: SizedBox(width: 560, child: panel(context, centered: true)),
+      ),
+    );
+  }
+
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
@@ -246,32 +356,28 @@ Future<T?> showWorkPanel<T>(
     backgroundColor: Colors.transparent,
     elevation: 0,
     constraints: const BoxConstraints(maxWidth: 560),
-    builder: (context) {
-      final panel = ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.78,
-        ),
-        child: WorkPanel(
-          title: englishTitle == null ? title : context.tr(title, englishTitle),
-          child: builder(context),
-        ),
-      );
-      if (!avoidKeyboard) return panel;
-      return Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: panel,
-      );
-    },
+    builder: (context) => avoidKeyboard
+        ? Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: panel(context),
+          )
+        : panel(context),
   );
 }
 
 class WorkPanel extends StatelessWidget {
-  const WorkPanel({super.key, required this.title, required this.child});
+  const WorkPanel({
+    super.key,
+    required this.title,
+    required this.child,
+    this.centered = false,
+  });
 
   final String title;
   final Widget child;
+  final bool centered;
 
   @override
   Widget build(BuildContext context) {
@@ -280,7 +386,9 @@ class WorkPanel extends StatelessWidget {
     return Material(
       color: colors.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+        borderRadius: centered
+            ? workPanelRadius
+            : const BorderRadius.vertical(top: Radius.circular(12)),
         side: BorderSide(color: colors.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
@@ -334,6 +442,7 @@ class WorkPanelAction extends StatelessWidget {
     this.descriptionWidget,
     this.indicators = const [],
     this.selected = false,
+    this.destructive = false,
     required this.onPressed,
   });
 
@@ -343,6 +452,7 @@ class WorkPanelAction extends StatelessWidget {
   final Widget? descriptionWidget;
   final List<Widget> indicators;
   final bool selected;
+  final bool destructive;
   final VoidCallback? onPressed;
 
   @override
@@ -359,6 +469,7 @@ class WorkPanelAction extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             backgroundColor: selected ? colors.surfaceContainerHighest : null,
             disabledForegroundColor: colors.onSurfaceVariant,
+            foregroundColor: destructive ? colors.error : null,
           ),
           child: Semantics(
             selected: selected,

@@ -2,7 +2,7 @@ use super::*;
 use work_node_api::api::{ProviderApi, ProviderModel};
 
 fn mutate(store: &Store, request: &ProviderMutation) -> Result<ProviderReceipt, WorkspaceError> {
-    super::mutate(store, request, &[])
+    super::mutate(store, request, &[], true)
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn settings_can_select_a_builtin_model_without_a_saved_definition() {
                               built-in  shared/model  32K      8K       no        no\n",
     )
     .unwrap();
-    let saved = super::mutate(&store, &request, &options).unwrap();
+    let saved = super::mutate(&store, &request, &options, true).unwrap();
     let defaults = saved.catalog.defaults.unwrap();
     assert_eq!(defaults.provider.as_deref(), Some(provider));
     assert_eq!(defaults.model.as_deref(), Some(model));
@@ -65,7 +65,9 @@ fn def() -> ProviderDefinition {
         models: vec![ProviderModel {
             id: "test/model".into(),
             name: "Test".into(),
-            reasoning: true,
+            reasoning: Some(true),
+            supported_thinking_levels: None,
+            input: None,
             context_window: Some(32768),
             max_tokens: Some(2048),
         }],
@@ -615,7 +617,7 @@ fn unrelated_edits_preserve_absence_null_and_model_advanced_identity() {
     let temp = tempdir();
     let s = store(temp.path());
     std::fs::create_dir_all(s.root().unwrap()).unwrap();
-    let original = json!({"providers":{def().id:{"api":"openai-completions","baseUrl":"https://example.invalid/v1","models":[{"id":"test/model","reasoning":null,"maxTokens":null,"compat":{"custom":true},"headers":{"x":"unchanged-secret"}}]}}});
+    let original = json!({"providers":{def().id:{"api":"openai-completions","baseUrl":"https://example.invalid/v1","models":[{"id":"test/model","reasoning":null,"maxTokens":null,"input":["text","future-modality"],"supportedThinkingLevels":{"advanced":true},"compat":{"custom":true},"headers":{"x":"unchanged-secret"}}]}}});
     std::fs::write(
         s.root().unwrap().join("models.json"),
         serde_json::to_vec(&original).unwrap(),
@@ -625,12 +627,169 @@ fn unrelated_edits_preserve_absence_null_and_model_advanced_identity() {
         .definition
         .clone()
         .unwrap();
+    assert_eq!(d.models[0].input, None);
+    assert_eq!(d.models[0].supported_thinking_levels, None);
     d.name = "Only provider name changed".into();
     change(&s, ProviderAction::Upsert { definition: d }).unwrap();
     assert_eq!(
         raw(&s, "models.json")["providers"][&def().id]["models"],
         original["providers"][&def().id]["models"]
     );
+}
+
+#[test]
+fn native_capabilities_round_trip_and_survive_older_upserts() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let mut definition = def();
+    let model = &mut definition.models[0];
+    model.input = Some(vec!["text".into(), "image".into()]);
+    let levels = [
+        "Minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "ultra",
+        "persistent",
+    ];
+    model.supported_thinking_levels = Some(levels.map(String::from).to_vec());
+    model.max_tokens = None;
+    change(
+        &s,
+        ProviderAction::Upsert {
+            definition: definition.clone(),
+        },
+    )
+    .unwrap();
+    let persisted = raw(&s, "models.json");
+    let entry = &persisted["providers"][&definition.id]["models"][0];
+    assert_eq!(entry["input"], json!(["text", "image"]));
+    assert_eq!(entry["supportedThinkingLevels"], json!(levels));
+    assert_eq!(entry["contextWindow"], 32768);
+    assert!(entry.get("maxTokens").is_none());
+    assert_eq!(
+        catalog(&snapshot(&s).unwrap()).providers[0]
+            .definition
+            .as_ref(),
+        Some(&definition)
+    );
+
+    // Older clients omit list fields when saving an unrelated edit.
+    let mut legacy = serde_json::to_value(&definition).unwrap();
+    let model = legacy["models"][0].as_object_mut().unwrap();
+    model.remove("input");
+    model.remove("supportedThinkingLevels");
+    legacy["name"] = json!("Renamed");
+    change(
+        &s,
+        ProviderAction::Upsert {
+            definition: serde_json::from_value(legacy).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        &raw(&s, "models.json")["providers"][&definition.id]["models"][0],
+        entry
+    );
+}
+
+#[test]
+fn custom_provider_and_model_headers_are_private_in_catalogs_and_capability_updates() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let mut definition = def();
+    let mut provider = serde_json::to_value(&definition).unwrap();
+    provider["headers"] = json!({"X-Tenant":"Basic tenant$$value", "X-Empty":""});
+    provider["models"][0]["headers"] = json!({"X-Region":"image"});
+    provider["models"][0]["supportedThinkingLevels"] = json!(["echo-tenant$value"]);
+    provider["models"][0]["input"] = json!(["text", "image"]);
+    let bytes = serde_json::to_vec(&json!({"providers":{&definition.id:provider}})).unwrap();
+    let path = s.root().unwrap().join("models.json");
+    std::fs::create_dir_all(s.root().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let catalog = catalog(&snapshot(&s).unwrap());
+    assert_eq!(catalog.providers[0].definition.as_ref(), Some(&definition));
+
+    for (levels, input) in [
+        (Some(vec!["echo-tenant$value".into()]), None),
+        (Some(vec!["echo-tenant$$value".into()]), None),
+        (None, Some(vec!["image".into()])),
+    ] {
+        definition.models[0].supported_thinking_levels = levels;
+        definition.models[0].input = input;
+        assert!(
+            change(
+                &s,
+                ProviderAction::Upsert {
+                    definition: definition.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    definition.models[0].input = Some(vec!["text".into()]);
+    definition.models[0].supported_thinking_levels = Some(vec!["high".into()]);
+    let receipt = change(
+        &s,
+        ProviderAction::Upsert {
+            definition: definition.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        receipt.catalog.providers[0].definition.as_ref(),
+        Some(&definition)
+    );
+}
+
+#[test]
+fn invalid_native_efforts_stay_private_and_invalid_updates_leave_the_file_intact() {
+    let temp = tempdir();
+    let s = store(temp.path());
+    let mut definition = def();
+    change(
+        &s,
+        ProviderAction::UpsertWithKey {
+            definition: definition.clone(),
+            key: "stored$secret".into(),
+        },
+    )
+    .unwrap();
+    let original = raw(&s, "models.json");
+    for invalid in [
+        vec!["bad token".into()],
+        vec!["a\n".into()],
+        vec!["a\u{2067}".into()],
+        vec!["é".repeat(33)],
+        vec!["prefix-stored$secret".into()],
+        vec!["prefix-stored$$secret".into()],
+        vec!["dup".into(); 2],
+        (0..33).map(|n| n.to_string()).collect(),
+    ] {
+        let mut document = original.clone();
+        let provider = &mut document["providers"][&definition.id];
+        provider["models"][0]["supportedThinkingLevels"] = json!(invalid);
+        assert!(
+            project_definition(&definition.id, provider, &Value::Null)
+                .unwrap()
+                .models[0]
+                .supported_thinking_levels
+                .is_none()
+        );
+        definition.models[0].supported_thinking_levels = Some(invalid);
+        assert!(
+            change(
+                &s,
+                ProviderAction::Upsert {
+                    definition: definition.clone()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(raw(&s, "models.json"), original);
+    }
 }
 
 fn tempdir() -> tempfile::TempDir {

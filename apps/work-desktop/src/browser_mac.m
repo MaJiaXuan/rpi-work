@@ -129,8 +129,8 @@ static NSString *annotationScript(NSNumber *token) {
     return button;
 }
 
-- (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
+- (instancetype)initWithDataStore:(WKWebsiteDataStore *)store {
+    self = [super initWithFrame:NSZeroRect];
     if (!self) return nil;
     self.wantsLayer = YES;
     self.layer.masksToBounds = YES;
@@ -164,7 +164,7 @@ static NSString *annotationScript(NSNumber *token) {
     self.address.usesSingleLineMode = YES;
     [self.addressWell addSubview:self.address];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
-    configuration.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
+    configuration.websiteDataStore = store;
     self.page = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
     self.page.navigationDelegate = self;
     [configuration.userContentController addScriptMessageHandler:self contentWorld:annotationWorld() name:@"workAnnotation"];
@@ -500,8 +500,30 @@ static NSString *annotationScript(NSNumber *token) {
 }
 @end
 
-void *work_browser_create(const void *context, WorkAnnotationSelected callback, const char *consoleScript) {
-    WorkBrowser *browser = [[WorkBrowser alloc] initWithFrame:NSZeroRect];
+bool work_browser_supports_work_profile(void) {
+    if (@available(macOS 14.0, *)) return true;
+    return false;
+}
+
+void *work_browser_create_profile(const void *context, WorkAnnotationSelected callback, const char *consoleScript, const char *store_uuid) {
+    WKWebsiteDataStore *store;
+    if (store_uuid != NULL) {
+        if (@available(macOS 14.0, *)) {
+            NSString *uuid = [NSString stringWithUTF8String:store_uuid];
+            if (uuid.length != 36) return NULL;
+            NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:uuid];
+            if (!identifier || [uuid caseInsensitiveCompare:identifier.UUIDString] != NSOrderedSame ||
+                [uuid isEqualToString:@"00000000-0000-0000-0000-000000000000"] ||
+                [uuid caseInsensitiveCompare:@"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"] == NSOrderedSame) return NULL;
+            store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+            if (!store.persistent || ![store.identifier isEqual:identifier]) return NULL;
+        } else {
+            return NULL;
+        }
+    } else {
+        store = WKWebsiteDataStore.defaultDataStore;
+    }
+    WorkBrowser *browser = [[WorkBrowser alloc] initWithDataStore:store];
     WKUserScript *script = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:consoleScript]
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
     [browser.page.configuration.userContentController addUserScript:script];
@@ -625,6 +647,23 @@ void work_browser_gesture(void *raw, const char *script, void *context, WorkBrow
     [browser.page evaluateJavaScript:[NSString stringWithUTF8String:script] inFrame:nil inContentWorld:annotationWorld()
         completionHandler:^(id result, NSError *error) {
             done(context,!error && [result isKindOfClass:NSNumber.class] && [result boolValue],NULL,0);
+        }];
+}
+
+void work_browser_page_operation(void *raw, const char *script, void *context, WorkBrowserCompletion done) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    if (browser.annotationToken || browser.hidden || browser.page.hidden || !browser.hasLoadedPage) {
+        done(context, false, NULL, 0);
+        return;
+    }
+    [browser.page evaluateJavaScript:[NSString stringWithUTF8String:script] inFrame:nil inContentWorld:annotationWorld()
+        completionHandler:^(id result, NSError *error) {
+            NSData *data = nil;
+            if (!error && [result isKindOfClass:NSString.class] && [(NSString *)result length] <= 256 * 1024) {
+                data = [result dataUsingEncoding:NSUTF8StringEncoding];
+            }
+            if (!data.length || data.length > 256 * 1024) { done(context, false, NULL, 0); return; }
+            done(context, true, data.bytes, data.length);
         }];
 }
 

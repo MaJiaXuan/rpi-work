@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import uuid
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -233,8 +234,12 @@ def run_native_browser():
         subprocess.run(["xcrun", "clang", "-fobjc-arc", "-Iapps/work-desktop/src",
                         "tests/e2e/verify-browser-mac.m", "-framework", "AppKit", "-framework", "WebKit",
                         "-framework", "QuartzCore", "-framework", "CoreGraphics", "-o", binary], cwd=repo, check=True)
-        subprocess.run([binary, "apps/work-desktop/src/browser_gesture.js",
-                        f"http://127.0.0.1:{server.server_port}/browser-check"], cwd=repo, check=True)
+        fixture_key = secrets.token_hex(16)
+        named_accounts = [str(uuid.uuid4()) for _ in range(2)]
+        for phase in ("seed", "restore"):
+            subprocess.run([binary, "apps/work-desktop/src/browser_gesture.js",
+                            f"http://127.0.0.1:{server.server_port}/browser-check", fixture_key, phase, *named_accounts],
+                           cwd=repo, check=True)
         assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 

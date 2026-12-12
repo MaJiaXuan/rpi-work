@@ -7,7 +7,7 @@ use desktop_tools_protocol::{DIRECTORY, Reply, Request};
 use gpui::{Context, Window, prelude::*};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 use work_host::setup::DesktopSetup;
 
 macro_rules! actions {
@@ -56,8 +56,10 @@ actions! {
     Changes => ("changes.open", "", "在右栏查看工作树变更", "Show working tree changes in the inspector"),
     Git => ("git.open", "", "打开 Git 面板", "Open the Git panel"),
     Review => ("review.run", "", "按桌面当前审阅设置发起工作树审阅", "Start a working tree review using desktop review settings"),
-    Browser => ("browser.open", "url?", "在右栏新建网页标签", "Open a new browser tab in the inspector"),
-    Tabs => ("browser.list", "", "列出网页标签及当前标签", "List browser tabs and the selected tab"),
+    Browser => ("browser.open", "url?, profile?", "在指定账号容器打开网页，profile 来自 browser.profiles 或 browser.create_profile", "Open a tab using an ID from browser.profiles or browser.create_profile"),
+    Profiles => ("browser.profiles", "", "列出账号容器名称和 ID", "List available browser account container names and IDs"),
+    CreateProfile => ("browser.create_profile", "name", "创建命名账号容器；同名返回已有容器 ID", "Create a named account container or return the existing ID for that name"),
+    Tabs => ("browser.list", "", "列出网页标签、配置及当前标签", "List browser tabs, their profiles and the selected tab"),
     Navigate => ("browser.navigate", "url, id?", "在现有标签里导航到 HTTP(S) 地址", "Navigate a tab to an HTTP or HTTPS address"),
     Back => ("browser.back", "id?", "返回上一页", "Go back one page"),
     Forward => ("browser.forward", "id?", "前进到下一页", "Go forward one page"),
@@ -71,6 +73,16 @@ actions! {
     Screenshot => ("browser.screenshot", "id?", "截取当前可见网页，返回图片和像素宽高", "Capture the visible page and return its image and dimensions"),
     Click => ("browser.click", "x, y, id?", "点击当前可见网页，坐标以网页截图左上角为原点", "Click the visible page at screenshot coordinates"),
     Scroll => ("browser.scroll", "dy, dx?, id?", "按像素滚动当前网页，正数向下或向右", "Scroll the visible page by a pixel offset"),
+    Elements => ("browser.elements", "selector?, limit?, id?", "列出可见元素、勾选状态及下拉选项的值和标签，可指定 CSS 选择器和数量（1–100）", "List visible elements, check states and select option values and labels, with an optional CSS selector and limit (1–100)"),
+    ReadText => ("browser.read_text", "selector?, id?", "读取当前可见网页或匹配元素的文本", "Read text from the visible page or an element matching a CSS selector"),
+    ClickElement => ("browser.click_element", "selector, id?", "点击当前可见网页中匹配 CSS 选择器的元素", "Click an element matching a CSS selector on the visible page"),
+    Fill => ("browser.fill", "selector, text, id?", "填写匹配的输入框，空字符串可清空内容", "Fill a matching field, using an empty string to clear it"),
+    SelectOption => ("browser.select_option", "selector, value, id?", "按值选择匹配的下拉框选项", "Choose an option by value in a matching select element"),
+    SetChecked => ("browser.set_checked", "selector, checked, id?", "设置匹配控件的选中状态", "Set the checked state of a matching control"),
+    Focus => ("browser.focus", "selector, id?", "将焦点移到匹配的网页元素", "Focus an element matching a CSS selector"),
+    WaitFor => ("browser.wait_for", "selector, timeout_ms?, id?", "等待唯一匹配的元素进入可见视口，超时 1–10000 毫秒（默认 5000）", "Wait for one matching element to be visible in the viewport for up to 1–10000 ms (default 5000)"),
+    ScrollIntoView => ("browser.scroll_into_view", "selector, id?", "将匹配的元素滚动到可见视口", "Scroll a matching element into the viewport"),
+    Submit => ("browser.submit", "selector, id?", "提交匹配的可见表单，遵循网页的表单验证", "Request submission of a matching visible form using its normal validation"),
     Close => ("browser.close", "id?", "关闭指定或当前网页", "Close a browser tab"),
     Resources => ("resources.list", "kind?", "列出已安装的 extension、package、skill 或 plugin", "List installed extensions, packages, skills or plugins"),
     Search => ("resources.search", "kind?, name?", "查询官方目录中的资源", "Search the official resource catalog"),
@@ -128,35 +140,26 @@ impl Action {
             };
             let valid = match name {
                 "changes" | "definition" => value.is_object(),
-                "enabled" | "pinned" => value.is_boolean(),
+                "enabled" | "pinned" | "checked" => value.is_boolean(),
+                "profile" => value.as_str().is_some_and(|id| {
+                    matches!(id, "default" | "work")
+                        || uuid::Uuid::try_parse(id).is_ok_and(|v| v.to_string() == id)
+                }),
+                "selector" => value
+                    .as_str()
+                    .is_some_and(|s| s.len() <= 1024 && !s.trim().is_empty()),
+                "text" | "value" => value.as_str().is_some_and(|s| s.len() <= 8192),
+                "timeout_ms" => value.as_u64().is_some_and(|n| (1..=10_000).contains(&n)),
+                "limit" => value.as_u64().is_some_and(|n| (1..=100).contains(&n)),
                 "mode" if self == Self::Viewport => {
                     matches!(value.as_str(), Some("fit" | "mobile"))
                 }
                 "x" | "y" => value.as_u64().is_some_and(|v| u32::try_from(v).is_ok()),
                 "dx" | "dy" => value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
-                #[cfg(target_os = "macos")]
-                "id" if self == Self::Annotate => value.as_u64().is_some_and(|n| n > 0),
+                "id" if self.id().starts_with("browser.") => value.as_u64().is_some_and(|n| n > 0),
                 "line" => value
                     .as_u64()
                     .is_some_and(|n| n > 0 && u32::try_from(n).is_ok()),
-                "id" if matches!(
-                    self,
-                    Self::Reload
-                        | Self::Back
-                        | Self::Forward
-                        | Self::Close
-                        | Self::Show
-                        | Self::Navigate
-                        | Self::Viewport
-                        | Self::External
-                        | Self::Screenshot
-                        | Self::ConsoleErrors
-                        | Self::Click
-                        | Self::Scroll
-                ) =>
-                {
-                    value.as_u64().is_some_and(|n| n > 0)
-                }
                 _ => value.as_str().is_some_and(|s| !s.trim().is_empty()),
             };
             if !valid {
@@ -164,6 +167,29 @@ impl Action {
             }
         }
         Ok(())
+    }
+
+    // The caller validates arguments against this action's catalog entry first.
+    fn dom_payload(self, arguments: &Value) -> Option<Value> {
+        match self {
+            Self::Elements
+            | Self::ReadText
+            | Self::ClickElement
+            | Self::Fill
+            | Self::SelectOption
+            | Self::SetChecked
+            | Self::Focus
+            | Self::WaitFor
+            | Self::ScrollIntoView
+            | Self::Submit => {
+                let mut fields = arguments.as_object()?.clone();
+                fields.remove("id");
+                fields.remove("timeout_ms");
+                fields.insert("kind".into(), self.id().strip_prefix("browser.")?.into());
+                Some(Value::Object(fields))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -279,52 +305,75 @@ impl Shell {
                 dx: args["dx"].as_i64().unwrap_or(0) as i32,
                 dy: args["dy"].as_i64().unwrap() as i32,
             }),
-            _ => None,
+            _ => action
+                .dom_payload(args)
+                .map(super::browser::Interaction::Dom),
         };
         if let Some(interaction) = interaction {
             match self.target_browser(args).and_then(|id| {
                 self.browser_interaction(id, interaction, window)
                     .map(|pending| (id, pending))
             }) {
-                Ok((id, pending)) => {
+                Ok((id, mut pending)) => {
                     let revision = self.navigation_revision;
                     let owner = cx.entity_id();
-                    let timeout = cx
-                        .background_executor()
-                        .timer(desktop_tools_protocol::TIMEOUT);
-                    let job = cx.background_spawn(async move {
-                        match futures_util::future::select(Box::pin(pending.finish()), timeout)
-                            .await
-                        {
-                            futures_util::future::Either::Left((result, _)) => result,
-                            futures_util::future::Either::Right(_) => {
-                                Err("Browser operation timed out".into())
-                            }
-                        }
-                    });
+                    let waiting = action == Action::WaitFor;
+                    let duration = if waiting {
+                        Duration::from_millis(args["timeout_ms"].as_u64().unwrap_or(5000))
+                    } else {
+                        desktop_tools_protocol::TIMEOUT
+                    };
+                    let executor = cx.background_executor().clone();
+                    let timeout = executor.timer(duration);
                     cx.spawn_in(window, async move |this, cx| {
-                        let mut result = job.await;
-                        if matches!(action, Action::Screenshot | Action::ConsoleErrors)
-                            && result.is_ok()
-                            && !cx
-                                .update(|window, cx| {
-                                    Workbench::shows(owner, window, cx)
-                                        && this.upgrade().is_some_and(|view| {
-                                            let shell = view.read(cx);
-                                            shell.navigation_revision == revision
-                                                && (action != Action::ConsoleErrors
-                                                    || shell.selected_browser_tab() == Some(id))
-                                                && shell.validated_request(&request).is_ok()
-                                        })
-                                })
-                                .unwrap_or(false)
-                        {
-                            result =
-                                Err("The calling session or browser tab changed during capture"
-                                    .into());
-                        }
-                        cx.background_spawn(async move { response.send(result) })
-                            .await;
+                        let current = |window: &Window, cx: &gpui::App| {
+                            let view = this.upgrade().ok_or("Browser window was closed")?;
+                            let shell = view.read(cx);
+                            if !Workbench::shows(owner, window, cx)
+                                || shell.navigation_revision != revision
+                            {
+                                return Err(
+                                    "Browser operation is no longer available in the calling session".to_owned(),
+                                );
+                            }
+                            shell.validated_request(&request)?;
+                            shell.check_visible_browser(id, window)?;
+                            Ok(view)
+                        };
+                        let poll = async {
+                            loop {
+                                let reply = cx.background_spawn(pending.finish()).await?;
+                                if !waiting || reply["status"] != "waiting" {
+                                    return Ok(reply);
+                                }
+                                executor.timer(Duration::from_millis(100)).await;
+                                pending = cx
+                                    .update(|window, cx| {
+                                        let view = current(window, cx)?;
+                                        let probe = action
+                                            .dom_payload(&request.arguments)
+                                            .ok_or("Missing wait selector")?;
+                                        view.read(cx).browser_interaction(
+                                            id,
+                                            super::browser::Interaction::Dom(probe),
+                                            window,
+                                        )
+                                    })
+                                    .map_err(|_| "Browser window was closed")??;
+                            }
+                        };
+                        let result = match futures_util::future::select(timeout, Box::pin(poll)).await {
+                            futures_util::future::Either::Right((reply, _)) => reply,
+                            futures_util::future::Either::Left(_) if waiting => Err(format!(
+                                "Timed out after {} ms waiting for the element to be visible",
+                                duration.as_millis()
+                            )),
+                            futures_util::future::Either::Left(_) => Err("Browser operation timed out".into()),
+                        };
+                        let result = cx
+                            .update(|window, cx| current(window, cx).and(result))
+                            .unwrap_or_else(|_| Err("Browser window was closed".into()));
+                        cx.background_spawn(async move { response.send(result) }).await;
                     })
                     .detach();
                 }
@@ -524,16 +573,33 @@ impl Shell {
                     })
                     .transpose()?;
                 self.reveal_inspector(window);
-                let before = self.browser_ids().len();
-                self.add_browser_tab(url, window, cx);
-                let ids = self.browser_ids();
-                if before == ids.len() {
-                    return Err("Embedded browser could not open a tab".into());
-                }
-                json!({"status":"opened","id":ids.last()})
+                let profile = args["profile"].as_str().unwrap_or("default");
+                let id = self.open_browser_profile(url, profile, window, cx)?;
+                json!({"status":"opened","id":id,"profile":profile})
             }
-            Tabs => json!({"tabs":self.browser_ids(),"active":self.files.tab.browser_id()}),
-            Screenshot | ConsoleErrors | Click | Scroll => {
+            Profiles => {
+                let profiles = self.browser_profiles()?;
+                let ids: Vec<_> = profiles.iter().map(|(id, _)| id).collect();
+                let details: Vec<_> = profiles
+                    .iter()
+                    .map(|(id, name)| json!({"id":id,"name":name}))
+                    .collect();
+                json!({"profiles":ids,"details":details})
+            }
+            CreateProfile => {
+                let (id, name) = self.create_browser_profile(required(args, "name")?, cx)?;
+                json!({"status":"ready","profile":id,"name":name})
+            }
+            Tabs => {
+                let tabs = self.browser_ids();
+                let details: Vec<_> = tabs
+                    .iter()
+                    .map(|&id| json!({"id":id,"profile":self.browser_profile(id)}))
+                    .collect();
+                json!({"tabs":tabs,"active":self.files.tab.browser_id(),"details":details})
+            }
+            Screenshot | ConsoleErrors | Click | Scroll | Elements | ReadText | ClickElement
+            | Fill | SelectOption | SetChecked | Focus | WaitFor | ScrollIntoView | Submit => {
                 unreachable!("browser readback is dispatched asynchronously")
             }
             #[cfg(target_os = "macos")]
@@ -695,6 +761,134 @@ mod tests {
         );
         disabled.clear();
         assert_eq!(Action::catalog(&disabled).len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn browser_profile_actions_preserve_existing_open_and_list_calls() {
+        let open = Action::parse("browser.open").unwrap();
+        for arguments in [
+            json!({}),
+            json!({"url":"https://example.org"}),
+            json!({"profile":"default"}),
+            json!({"profile":"work"}),
+            json!({"profile":"22964f54-8d46-4d4d-8251-66644da47889"}),
+        ] {
+            assert!(open.validate(&arguments).is_ok());
+        }
+        for profile in [json!("other"), json!(""), Value::Null, json!(1)] {
+            assert!(open.validate(&json!({"profile":profile})).is_err());
+        }
+        for id in ["browser.list", "browser.profiles"] {
+            let action = Action::parse(id).unwrap();
+            assert!(action.validate(&json!({})).is_ok());
+            assert!(action.validate(&json!({"profile":"work"})).is_err());
+        }
+    }
+
+    #[test]
+    fn dom_actions_forward_validated_fields_without_the_tab_id() {
+        for (kind, fields) in [
+            ("elements", json!({})),
+            ("elements", json!({"selector":"button", "limit":100})),
+            ("read_text", json!({})),
+            ("read_text", json!({"selector":"main"})),
+            ("click_element", json!({"selector":"button"})),
+            ("fill", json!({"selector":"input", "text":""})),
+            ("select_option", json!({"selector":"select", "value":""})),
+            ("set_checked", json!({"selector":"input", "checked":false})),
+            ("focus", json!({"selector":"input"})),
+            ("wait_for", json!({"selector":"#ready"})),
+            ("scroll_into_view", json!({"selector":"footer"})),
+            ("submit", json!({"selector":"form"})),
+        ] {
+            let action = Action::parse(&format!("browser.{kind}")).unwrap();
+            assert!(action.validate(&fields).is_ok());
+            let mut args = fields.clone();
+            args["id"] = json!(7);
+            assert!(action.validate(&args).is_ok());
+            let mut expected = fields;
+            expected["kind"] = json!(kind);
+            assert_eq!(action.dom_payload(&args), Some(expected));
+            args["kind"] = json!("other");
+            assert!(action.validate(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn dom_arguments_enforce_types_required_fields_and_utf8_byte_limits() {
+        for action in [
+            Action::ClickElement,
+            Action::Fill,
+            Action::SelectOption,
+            Action::SetChecked,
+            Action::Focus,
+            Action::WaitFor,
+            Action::ScrollIntoView,
+            Action::Submit,
+        ] {
+            assert!(action.validate(&json!({})).is_err());
+        }
+        for selector in [
+            Value::Null,
+            json!(true),
+            json!(" \t"),
+            json!("é".repeat(513)),
+        ] {
+            assert!(
+                Action::ReadText
+                    .validate(&json!({"selector":selector}))
+                    .is_err()
+            );
+        }
+        assert!(
+            Action::ReadText
+                .validate(&json!({"selector":"é".repeat(512)}))
+                .is_ok()
+        );
+        for (action, key) in [(Action::Fill, "text"), (Action::SelectOption, "value")] {
+            let mut args = json!({"selector":"#field"});
+            assert!(action.validate(&args).is_err());
+            for value in [json!("é".repeat(4097)), json!(false), Value::Null] {
+                args[key] = value;
+                assert!(action.validate(&args).is_err());
+            }
+            args[key] = json!("é".repeat(4096));
+            assert!(action.validate(&args).is_ok());
+        }
+        for timeout in [json!(0), json!(10001), json!(1.5), json!("1"), Value::Null] {
+            assert!(
+                Action::WaitFor
+                    .validate(&json!({"selector":"#ready", "timeout_ms":timeout}))
+                    .is_err()
+            );
+        }
+        for timeout in [1, 5000, 10000] {
+            let args = json!({"selector":"#ready", "timeout_ms":timeout});
+            assert!(Action::WaitFor.validate(&args).is_ok());
+            assert_eq!(
+                Action::WaitFor.dom_payload(&args),
+                Some(json!({"selector":"#ready", "kind":"wait_for"}))
+            );
+        }
+        for checked in [json!("false"), json!(1), Value::Null] {
+            assert!(
+                Action::SetChecked
+                    .validate(&json!({"selector":"input", "checked":checked}))
+                    .is_err()
+            );
+        }
+        assert!(
+            Action::SetChecked
+                .validate(&json!({"selector":"input"}))
+                .is_err()
+        );
+        for limit in [json!(0), json!(101), json!(1.5), json!("1"), Value::Null] {
+            assert!(Action::Elements.validate(&json!({"limit":limit})).is_err());
+        }
+        assert!(Action::Elements.validate(&json!({"limit":1})).is_ok());
+        for id in [json!(0), json!(-1), json!(1.5), json!("1"), Value::Null] {
+            assert!(Action::Elements.validate(&json!({"id":id})).is_err());
+        }
     }
 
     #[test]

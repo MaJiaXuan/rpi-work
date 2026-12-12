@@ -73,6 +73,19 @@ void main() {
           (await node.catalog()).projects.map((item) => item.id),
           contains(project.id),
         );
+        expect(
+          await node.sessionManagementCapabilities(),
+          contains('session_metadata'),
+        );
+        expect(
+          (await node.renameProject(project.id, 'Renamed project')).name,
+          'Renamed project',
+        );
+        await node.removeProject(project.id);
+        expect(
+          (await node.catalog()).projects.map((entry) => entry.id),
+          isNot(contains(project.id)),
+        );
         await node.renameSession(id, 'Mobile integration');
         await node.setSessionPreferences(id, pinned: true);
         final opened = await node.openSession(id);
@@ -139,6 +152,16 @@ void main() {
           contains('fixture reply'),
         );
         expect(replay.cursor, transcript.cursor);
+        // The protocol fixture seeds a legacy registry entry without a
+        // writable native transcript. A failed deletion must leave it visible.
+        await expectLater(
+          node.deleteSession(id, projectId: catalog.projects.single.id),
+          throwsA(isA<NodeException>().having((e) => e.status, 'status', 503)),
+        );
+        expect(
+          (await node.catalog()).sessions.map((entry) => entry.id),
+          contains(id),
+        );
       } finally {
         await node.logout();
       }

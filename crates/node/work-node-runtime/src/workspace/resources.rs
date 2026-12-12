@@ -697,7 +697,7 @@ impl LocalWorkspace {
         let project = project.map(str::to_owned);
         tokio::spawn(async move {
             let _lease = lease;
-            let (service, catalog, project) = owner.resource_context(project.as_deref()).await?;
+            let (_, catalog, project) = owner.resource_context(project.as_deref()).await?;
             let resource = catalog
                 .resources
                 .iter()
@@ -718,10 +718,11 @@ impl LocalWorkspace {
                 .ok_or_else(|| {
                     conflict("registered extension is missing its global agent directory")
                 })?;
+            // The installer runs with a clean environment, without the desktop launcher's handoff.
             owner
                 .run_resource_mutation(&project, resource.scope, true, || {
                     super::portal::install_registered_extension(
-                        &service.config.rpi_bin,
+                        owner.runtime_executable(),
                         agent,
                         &request,
                     )

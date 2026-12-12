@@ -3,7 +3,9 @@
 #[path = "node_connection/credentials.rs"]
 mod credentials;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+use credentials::Lookup;
 
 use gpui::{Context, Div, Entity, FocusHandle, Task, WeakEntity, Window, div, prelude::*, px};
 use gpui_component::input::{Input, InputState};
@@ -42,6 +44,7 @@ pub(super) struct Form {
     remember_credential: bool,
     filled_credential: Option<FilledCredential>,
     credential_lookup: Option<Task<()>>,
+    lookup: Option<Arc<Lookup>>,
     forgetting_credential: bool,
     credential_required: bool,
     verification_code: Option<Entity<InputState>>,
@@ -65,6 +68,7 @@ impl Form {
             remember_credential: false,
             filled_credential: None,
             credential_lookup: None,
+            lookup: None,
             forgetting_credential: false,
             credential_required: false,
             verification_code: None,
@@ -77,7 +81,19 @@ impl Form {
         }
     }
 
+    fn lookup_for(&mut self, address: &str) -> Arc<Lookup> {
+        if let Some(lookup) = &self.lookup
+            && lookup.matches(address)
+        {
+            return lookup.clone();
+        }
+        let lookup = Lookup::for_address(address);
+        self.lookup = Some(lookup.clone());
+        lookup
+    }
+
     fn reset_credential(&mut self) {
+        self.lookup = None;
         self.credential_lookup = None;
         self.credential.clear();
         self.reveal_credential = false;
@@ -394,17 +410,21 @@ impl Shell {
         let Ok(address) = normalize_address(&self.search.buffer.text, false) else {
             return;
         };
+        let lookup = form.lookup_for(&address);
         let revision = form.credential.buffer.revision;
         let executor = cx.background_executor().clone();
         form.credential_lookup = Some(cx.spawn(async move |this, cx| {
             executor.timer(Duration::from_millis(250)).await;
-            let saved = executor
-                .spawn(async move { credentials::read(&address) })
+            let lookup = executor
+                .spawn(async move {
+                    lookup.read();
+                    lookup
+                })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 let form = &mut shell.node_connection;
                 form.credential_lookup = None;
-                let Some(saved) = saved else { return };
+                let Some(saved) = lookup.read() else { return };
                 if !form.open
                     || form.pending.is_some()
                     || form.credential.buffer.revision != revision
@@ -413,7 +433,7 @@ impl Shell {
                 }
                 form.credential.buffer.replace(None, &saved.value);
                 form.filled_credential = Some(FilledCredential {
-                    node_id: saved.node_id,
+                    node_id: saved.node_id.clone(),
                     revision: form.credential.buffer.revision,
                 });
                 form.remember_credential = true;
@@ -431,6 +451,8 @@ impl Shell {
             && form.filled_credential.is_some()
             && let Ok(address) = normalize_address(&self.search.buffer.text, false)
         {
+            form.lookup = None;
+            Lookup::invalidate(&address);
             form.forgetting_credential = true;
             let removal = cx
                 .background_executor()
@@ -445,6 +467,12 @@ impl Shell {
                         if result.is_err() {
                             form.remember_credential = true;
                             form.notice = Some("无法从系统凭据存储移除密码。".into());
+                        } else if let Some(filled) = form.filled_credential.take()
+                            && filled.revision == form.credential.buffer.revision
+                        {
+                            // Never submit a forgotten autofill without its identity check.
+                            form.credential.clear();
+                            form.verification_code = None;
                         }
                         form.credential.focus.focus(window);
                         cx.notify();
@@ -580,6 +608,7 @@ impl Shell {
             && !using_authorization
             && credential.is_none()
             && !self.node_connection.credential_required;
+        let lookup = lookup_credential.then(|| self.node_connection.lookup_for(&address));
         let endpoint = address.clone();
         let pin = self
             .node_connection
@@ -590,13 +619,12 @@ impl Shell {
         let connect = executor.spawn(async move {
             let mut credential = credential;
             let mut saved_identity = saved_identity;
-            if lookup_credential
-                && let Some(saved) = credentials::read(&endpoint)
+            if let Some(saved) = lookup.as_ref().and_then(|lookup| lookup.read())
                 && expected.as_ref().is_none_or(|id| id == &saved.node_id)
             {
                 expected = Some(saved.node_id.clone());
-                saved_identity = Some(saved.node_id);
-                credential = Some(saved.value);
+                saved_identity = Some(saved.node_id.clone());
+                credential = Some(saved.value.to_string());
             }
             let result = Node::open(
                 endpoint,
@@ -613,18 +641,25 @@ impl Shell {
             let authenticating = credential.is_some();
             let from_saved = saved_identity.is_some();
             let mut storage_notice = None;
-            if remember_credential
+            if (from_saved || remember_credential)
                 && let (Ok(Some((snapshot, _))), Some(value)) = (&result, credential.as_ref())
             {
                 if let Some(node_id) = snapshot.node_id.clone() {
-                    let endpoint = address.clone();
-                    let value = value.clone();
-                    if executor
-                        .spawn(async move { credentials::save(&endpoint, &node_id, &value) })
-                        .await
-                        .is_err()
-                    {
-                        storage_notice = Some("无法保存密码，请检查系统凭据存储。");
+                    if !from_saved {
+                        Lookup::invalidate(&address);
+                        let endpoint = address.clone();
+                        let value = value.clone();
+                        let id = node_id.clone();
+                        if executor
+                            .spawn(async move { credentials::save(&endpoint, &id, &value) })
+                            .await
+                            .is_err()
+                        {
+                            storage_notice = Some("无法保存密码，请检查系统凭据存储。");
+                        }
+                    }
+                    if storage_notice.is_none() {
+                        Lookup::remember(&address, &node_id, value);
                     }
                 } else {
                     storage_notice = Some("节点未报告身份，密码未保存。");
@@ -637,6 +672,10 @@ impl Shell {
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |shell, cx| {
                     shell.node_connection.pending = None;
+                    shell.node_connection.lookup = None;
+                    if from_saved && matches!(result, Ok(None) | Err(NodeOpenError::Other(_))) {
+                        Lookup::invalidate(&address);
+                    }
                     match result {
                         Ok(Some((snapshot, node))) => {
                             if let Some(reconnect) = &shell.node_connection.reconnect {

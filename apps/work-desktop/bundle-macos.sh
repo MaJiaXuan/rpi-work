@@ -60,7 +60,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$bundle/Contents/Info.plist"
-codesign --force --sign - "$bundle"
+codesign --force --sign "${WORKRPI_MACOS_SIGN_IDENTITY:--}" "$bundle"
 codesign --verify --strict "$bundle"
 mv -n "$bundle" "$parent/"
 if [[ -e "$bundle" ]]; then

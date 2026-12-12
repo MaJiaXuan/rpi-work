@@ -1,10 +1,14 @@
 //! Workbench webpage tabs backed by system web views.
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, DismissEvent, Div, Subscription, Task, Window,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Corner, DismissEvent, Div, PromptButton, PromptLevel,
+    Subscription, Task, Window, prelude::*, px,
 };
-use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_component::{
+    Sizable,
+    button::{Button, ButtonVariants},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+};
 use std::collections::HashSet;
 use work_viewmodel::conversation::markdown::safe_href;
 
@@ -28,6 +32,14 @@ pub(super) use interaction::{Interaction, Pending};
 const CONSOLE_SCRIPT: &str = include_str!("browser_console.js");
 const READ_CONSOLE: &str = "window.__workrpiReadConsoleErrors?.() ?? null";
 
+#[path = "browser_profiles.rs"]
+mod profiles;
+use profiles::Profile;
+
+#[path = "browser_profile_ui.rs"]
+mod profile_ui;
+use profile_ui::ProfileForm;
+
 fn page_title(title: &str, url: Option<&str>) -> Option<String> {
     let title: String = title
         .split_whitespace()
@@ -47,8 +59,10 @@ pub(super) struct Tabs {
     next_id: u64,
     items: Vec<(u64, Surface)>,
     pinned: HashSet<u64>,
-    closed: Vec<Option<String>>,
+    closed: Vec<(Profile, Option<String>)>,
     tab_menu: Option<Subscription>,
+    named_profiles: Vec<(Profile, String)>,
+    profile_form: Option<ProfileForm>,
     console: Option<ConsolePanel>,
     #[cfg(target_os = "linux")]
     gtk_events: Option<gpui::Task<()>>,
@@ -63,6 +77,8 @@ struct ConsolePanel {
 
 #[derive(Clone, Copy)]
 enum BrowserTabAction {
+    New(Profile),
+    CreateProfile,
     Pin(u64),
     Reopen,
     Close(u64),
@@ -119,6 +135,7 @@ impl Shell {
     pub(super) fn browser_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let menu_shell = cx.entity().downgrade();
+        let profile_shell = menu_shell.clone();
         gpui::div()
             .flex()
             .flex_none()
@@ -129,6 +146,7 @@ impl Shell {
                 let tab = Tab::Browser(id);
                 let title = page_title(&surface.title(), surface.current_url().as_deref())
                     .unwrap_or_else(|| self.tr("新网页", "New Webpage").to_owned());
+                let profile = self.browser_profile_name(surface.profile());
                 let shell = cx.entity().downgrade();
                 let keyboard = self.project_keyboard_enabled();
                 let pinned = self.browser.pinned.contains(&id);
@@ -149,7 +167,7 @@ impl Shell {
                                     .flex_none(),
                             )
                             .child(
-                                self.text(title.clone(), 12.0, palette.text)
+                                self.text(format!("{profile} · {title}"), 12.0, palette.text)
                                     .max_w(px(150.0))
                                     .truncate(),
                             )
@@ -181,16 +199,7 @@ impl Shell {
                         )),
                     )
                     .context_menu(move |menu, _, cx| {
-                        let Some(shell) = shell.upgrade().filter(|_| keyboard) else {
-                            return menu;
-                        };
-                        let menu =
-                            shell
-                                .read(cx)
-                                .browser_tab_menu(menu, Some(id), shell.downgrade());
-                        let view = cx.entity();
-                        shell.update(cx, |shell, cx| shell.watch_browser_tab_menu(&view, cx));
-                        menu
+                        Self::browser_tab_menu(menu, Some(id), &shell, cx)
                     })
             }))
             .child(
@@ -199,26 +208,31 @@ impl Shell {
                         self.icon_button("add-browser-tab", "plus", 24.0),
                         self.project_keyboard_enabled(),
                     ),
-                    self.tr("打开网页", "Open Webpage"),
+                    self.tr("新建个人网页", "New Personal Tab"),
                 )
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.add_browser_tab(None, window, cx);
                 }))
                 .context_menu(move |menu, _, cx| {
-                    let Some(shell) = menu_shell.upgrade().filter(|shell| {
-                        shell.read(cx).project_keyboard_enabled()
-                            && !shell.read(cx).browser.closed.is_empty()
-                    }) else {
-                        return menu;
-                    };
-                    let menu = shell
-                        .read(cx)
-                        .browser_tab_menu(menu, None, shell.downgrade());
-                    let view = cx.entity();
-                    shell.update(cx, |shell, cx| shell.watch_browser_tab_menu(&view, cx));
-                    menu
+                    Self::browser_tab_menu(menu, None, &menu_shell, cx)
                 }),
             )
+            .child(
+                Button::new("browser-profile-menu")
+                    .label("▾")
+                    .tooltip(self.tr("选择网页账号容器", "Choose Browser Profile"))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .tab_stop(self.project_keyboard_enabled())
+                    .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                        Self::browser_tab_menu(menu, None, &profile_shell, cx)
+                    }),
+            )
+            .relative()
+            .when_some(self.browser.profile_form.as_ref(), |bar, form| {
+                bar.child(self.browser_profile_editor(form, cx))
+            })
     }
 
     fn watch_browser_tab_menu(&mut self, menu: &gpui::Entity<PopupMenu>, cx: &mut Context<Self>) {
@@ -230,7 +244,26 @@ impl Shell {
     }
 
     fn browser_tab_menu(
-        &self,
+        menu: PopupMenu,
+        id: Option<u64>,
+        shell: &gpui::WeakEntity<Self>,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(shell) = shell
+            .upgrade()
+            .filter(|s| s.read(cx).project_keyboard_enabled())
+        else {
+            return menu;
+        };
+        let view = cx.entity();
+        shell.update(cx, |shell, cx| {
+            shell.watch_browser_tab_menu(&view, cx);
+            shell.build_browser_tab_menu(menu, id, cx.entity().downgrade())
+        })
+    }
+
+    fn build_browser_tab_menu(
+        &mut self,
         mut menu: PopupMenu,
         id: Option<u64>,
         shell: gpui::WeakEntity<Self>,
@@ -238,45 +271,88 @@ impl Shell {
         let mut actions = Vec::new();
         if let Some(id) = id {
             let pinned = self.browser.pinned.contains(&id);
-            actions.extend([
-                (
-                    BrowserTabAction::Pin(id),
-                    if pinned {
-                        self.tr("取消固定", "Unpin Tab")
-                    } else {
-                        self.tr("固定标签", "Pin Tab")
-                    },
-                    true,
-                ),
-                (
-                    BrowserTabAction::Close(id),
-                    self.tr("关闭当前", "Close Tab"),
-                    true,
-                ),
-                (
-                    BrowserTabAction::Others(id),
-                    self.tr("关闭其他", "Close Other Tabs"),
-                    !self
-                        .browser_bulk_targets(BrowserTabAction::Others(id))
-                        .is_empty(),
-                ),
-                (
-                    BrowserTabAction::Right(id),
-                    self.tr("关闭右侧", "Close Tabs to the Right"),
-                    !self
-                        .browser_bulk_targets(BrowserTabAction::Right(id))
-                        .is_empty(),
-                ),
-                (
-                    BrowserTabAction::All,
-                    self.tr("关闭全部", "Close All Tabs"),
-                    !self.browser_bulk_targets(BrowserTabAction::All).is_empty(),
-                ),
-            ]);
+            actions.extend(
+                [
+                    (
+                        BrowserTabAction::Pin(id),
+                        if pinned {
+                            self.tr("取消固定", "Unpin Tab")
+                        } else {
+                            self.tr("固定标签", "Pin Tab")
+                        },
+                        true,
+                    ),
+                    (
+                        BrowserTabAction::Close(id),
+                        self.tr("关闭当前", "Close Tab"),
+                        true,
+                    ),
+                    (
+                        BrowserTabAction::Others(id),
+                        self.tr("关闭其他", "Close Other Tabs"),
+                        !self
+                            .browser_bulk_targets(BrowserTabAction::Others(id))
+                            .is_empty(),
+                    ),
+                    (
+                        BrowserTabAction::Right(id),
+                        self.tr("关闭右侧", "Close Tabs to the Right"),
+                        !self
+                            .browser_bulk_targets(BrowserTabAction::Right(id))
+                            .is_empty(),
+                    ),
+                    (
+                        BrowserTabAction::All,
+                        self.tr("关闭全部", "Close All Tabs"),
+                        !self.browser_bulk_targets(BrowserTabAction::All).is_empty(),
+                    ),
+                ]
+                .map(|(action, label, enabled)| (action, label.to_owned(), enabled)),
+            );
+        }
+        if id.is_none() {
+            actions.push((
+                BrowserTabAction::New(Profile::Personal),
+                self.tr("新建个人网页", "New Personal Tab").to_owned(),
+                true,
+            ));
+            let available = Profile::Work.check();
+            actions.push((
+                BrowserTabAction::New(Profile::Work),
+                available
+                    .err()
+                    .unwrap_or(self.tr("新建工作网页", "New Work Tab"))
+                    .to_owned(),
+                available.is_ok(),
+            ));
+            actions.push((
+                BrowserTabAction::CreateProfile,
+                self.tr("创建命名容器…", "Create Named Container…")
+                    .to_owned(),
+                available.is_ok(),
+            ));
+            match self.refresh_browser_profiles() {
+                Ok(()) => {
+                    actions.extend(self.browser.named_profiles.iter().map(|(profile, name)| {
+                        (
+                            BrowserTabAction::New(*profile),
+                            name.clone(),
+                            available.is_ok(),
+                        )
+                    }))
+                }
+                Err(error) => {
+                    let label = self.tr("无法读取容器列表", "Could not read saved containers");
+                    menu =
+                        menu.item(PopupMenuItem::new(format!("{label} · {error}")).disabled(true));
+                }
+            }
+            menu = menu.scrollable(true);
         }
         actions.push((
             BrowserTabAction::Reopen,
-            self.tr("重新打开已关闭的网页", "Reopen Closed Webpage"),
+            self.tr("重新打开已关闭的网页", "Reopen Closed Webpage")
+                .to_owned(),
             !self.browser.closed.is_empty(),
         ));
         for (action, label, enabled) in actions {
@@ -325,6 +401,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
+            BrowserTabAction::CreateProfile => self.start_browser_profile_form(window, cx),
+            BrowserTabAction::New(profile) => {
+                if let Err(error) = self.open_browser_profile(None, &profile.id(), window, cx) {
+                    self.browser_open_error(&error, window, cx);
+                }
+            }
             BrowserTabAction::Pin(id) => {
                 if self.browser.items.iter().any(|(key, _)| *key == id)
                     && !self.browser.pinned.remove(&id)
@@ -334,8 +416,13 @@ impl Shell {
                 cx.notify();
             }
             BrowserTabAction::Reopen => {
-                if let Some(url) = self.browser.closed.pop() {
-                    self.add_browser_tab(url, window, cx);
+                if let Some((profile, url)) = self.browser.closed.last().cloned() {
+                    match self.open_browser_profile(url, &profile.id(), window, cx) {
+                        Ok(_) => {
+                            self.browser.closed.pop();
+                        }
+                        Err(error) => self.browser_open_error(&error, window, cx),
+                    }
                 }
             }
             BrowserTabAction::Close(id) => {
@@ -627,7 +714,9 @@ impl Shell {
         };
         let (_, surface) = self.browser.items.remove(index);
         self.browser.pinned.remove(&id);
-        self.browser.closed.push(surface.current_url());
+        self.browser
+            .closed
+            .push((surface.profile(), surface.current_url()));
         if self.browser.closed.len() > 30 {
             self.browser.closed.remove(0);
         }
@@ -705,7 +794,7 @@ impl Shell {
         Pending::start(self.tool_surface(id)?, id, action)
     }
 
-    fn check_visible_browser(&self, id: u64, window: &Window) -> Result<(), String> {
+    pub(super) fn check_visible_browser(&self, id: u64, window: &Window) -> Result<(), String> {
         let visible = if self.inspector_uses_drawer(f32::from(window.viewport_size().width)) {
             self.overlay == Some(super::Overlay::Inspector)
         } else {
@@ -813,20 +902,119 @@ impl Shell {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    pub(super) fn browser_profile(&self, id: u64) -> Option<String> {
+        Some(self.tool_surface(id).ok()?.profile().id())
+    }
+
+    pub(super) fn browser_profiles(&self) -> Result<Vec<(String, String)>, String> {
+        let mut entries = vec![(
+            Profile::Personal.id(),
+            self.browser_profile_name(Profile::Personal),
+        )];
+        if Profile::Work.check().is_ok() {
+            entries.push((Profile::Work.id(), self.browser_profile_name(Profile::Work)));
+            entries.extend(
+                profiles::list()?
+                    .into_iter()
+                    .map(|(profile, name)| (profile.id(), name)),
+            );
+        }
+        Ok(entries)
+    }
+
+    pub(super) fn create_browser_profile(
+        &mut self,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, String), String> {
+        Profile::Work.check()?;
+        let (profile, name) = profiles::create(name)?;
+        self.refresh_browser_profiles()?;
+        cx.notify();
+        Ok((profile.id(), name))
+    }
+
+    fn refresh_browser_profiles(&mut self) -> Result<(), String> {
+        self.browser.named_profiles = profiles::list()?;
+        Ok(())
+    }
+
+    fn browser_profile_name(&self, profile: Profile) -> String {
+        match profile {
+            Profile::Personal => self.tr("个人", "Personal").to_owned(),
+            Profile::Work => self.tr("工作", "Work").to_owned(),
+            Profile::Named(_) => self
+                .browser
+                .named_profiles
+                .iter()
+                .find(|(p, _)| *p == profile)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| profile.id()),
+        }
+    }
+
+    fn browser_open_error(&self, error: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let _answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr("无法打开网页容器", "Could not open browser profile"),
+            Some(error),
+            &[PromptButton::ok(self.tr("确定", "OK"))],
+            cx,
+        );
+    }
+
     pub(super) fn add_browser_tab(
         &mut self,
         url: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (sender, mut events) = tokio::sync::mpsc::channel(8);
-        let Some(surface) = mac::Surface::new(sender) else {
-            if let Some(url) = url {
+        if let Err(error) =
+            self.open_browser_profile(url.clone(), &Profile::Personal.id(), window, cx)
+        {
+            if let Some(url) = url.and_then(|url| safe_href(&url)) {
                 cx.open_url(&url);
+            } else {
+                self.browser_open_error(&error, window, cx);
             }
-            return;
+        }
+    }
+
+    pub(super) fn open_browser_profile(
+        &mut self,
+        url: Option<String>,
+        profile: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        let profile = match profile {
+            "default" => Profile::Personal,
+            "work" => Profile::Work,
+            id => {
+                self.refresh_browser_profiles()?;
+                self.browser
+                    .named_profiles
+                    .iter()
+                    .find(|(profile, _)| profile.id() == id)
+                    .map(|(profile, _)| *profile)
+                    .ok_or("Unknown browser profile")?
+            }
         };
+        profile.check()?;
+        self.create_browser_tab(url, profile, window, cx)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn create_browser_tab(
+        &mut self,
+        url: Option<String>,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
+        let (sender, mut events) = tokio::sync::mpsc::channel(8);
+        let surface = mac::Surface::new(sender, profile)
+            .ok_or("Could not create the selected WebKit data store")?;
         if let Some(url) = url {
             self.reveal_inspector(window);
             surface.navigate(&url);
@@ -854,7 +1042,7 @@ impl Shell {
                             && !shell.immersive
                             && !shell.search_input_open()
                             && !shell.session_context.open
-                            && !shell.composer_config.menu_open()
+                            && shell.browser_surface_available()
                             && shell.selected_browser_tab() == Some(id)
                             && shell.navigation_revision == selected.scope
                             && shell.frame.is_some()
@@ -867,16 +1055,21 @@ impl Shell {
             }
         })
         .detach();
+        Ok(id)
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn add_browser_tab(
+    fn create_browser_tab(
         &mut self,
         url: Option<String>,
+        profile: Profile,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<u64, String> {
         use gpui_component::input::{InputEvent, InputState};
+        if profile != Profile::Personal {
+            system::prepare_profile(profile)?;
+        }
         let placeholder = self.tr("输入 HTTP(S) 地址", "Enter an HTTP(S) address");
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         self.browser.next_id += 1;
@@ -887,9 +1080,10 @@ impl Shell {
             }
         });
         let (changed, mut events) = tokio::sync::mpsc::channel(1);
-        self.browser
-            .items
-            .push((id, Surface::new(address.clone(), address_events, changed)));
+        self.browser.items.push((
+            id,
+            Surface::new(profile, address.clone(), address_events, changed),
+        ));
         cx.spawn(async move |this, cx| {
             while events.recv().await.is_some() {
                 let _ = this.update(cx, |_, cx| cx.notify());
@@ -904,6 +1098,7 @@ impl Shell {
         } else {
             address.update(cx, |input, cx| input.focus(window, cx));
         }
+        Ok(id)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -913,6 +1108,18 @@ impl Shell {
         };
         if let Some(url) = safe_href(surface.address.read(cx).value().trim()) {
             if !system::can_embed() {
+                if surface.profile() != Profile::Personal {
+                    surface.hide();
+                    surface.set_notice(Some(
+                        self.tr(
+                            "隔离容器需要内嵌浏览器。",
+                            "Isolated profiles require an embedded browser.",
+                        )
+                        .into(),
+                    ));
+                    cx.notify();
+                    return;
+                }
                 cx.open_url(&url);
                 surface.navigate(url);
                 cx.notify();
@@ -958,6 +1165,7 @@ impl Shell {
     pub(super) fn browser_surface_available(&self) -> bool {
         self.project_keyboard_enabled()
             && self.browser.tab_menu.is_none()
+            && self.browser.profile_form.is_none()
             && !self.composer_config.menu_open()
             && !self.plugin_ui.inspector_menu
             && !self.plugin_ui.view_menu
@@ -1018,17 +1226,31 @@ impl Shell {
         let preview = surface.clone();
         let notice = surface.notice().or_else(|| {
             (!system::can_embed()).then(|| {
-                self.tr(
-                    "此会话中的网页在默认浏览器中打开。",
-                    "Webpages open in the default browser in this session.",
-                )
+                if surface.profile() == Profile::Personal {
+                    self.tr(
+                        "此会话中的网页在默认浏览器中打开。",
+                        "Webpages open in the default browser in this session.",
+                    )
+                } else {
+                    self.tr(
+                        "隔离容器需要内嵌浏览器。",
+                        "Isolated profiles require an embedded browser.",
+                    )
+                }
                 .into()
             })
         });
-        let failure = self.tr(
-            "无法在右栏显示。可以用默认浏览器打开。",
-            "Could not show the page here. You can open it in your default browser.",
-        );
+        let failure = if surface.profile() != Profile::Personal {
+            self.tr(
+                "无法在此容器中显示此页。",
+                "Could not show this page in the selected profile.",
+            )
+        } else {
+            self.tr(
+                "无法在右栏显示。可以用默认浏览器打开。",
+                "Could not show the page here. You can open it in your default browser.",
+            )
+        };
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
         let control = |key, glyph, label| {
@@ -1152,6 +1374,7 @@ impl Shell {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use super::Profile;
     use std::{
         ffi::{CStr, CString, c_char, c_void},
         ptr::NonNull,
@@ -1164,10 +1387,12 @@ mod mac {
 
     type Completion = unsafe extern "C" fn(*mut c_void, bool, *const u8, usize);
     unsafe extern "C" {
-        fn work_browser_create(
+        fn work_browser_supports_work_profile() -> bool;
+        fn work_browser_create_profile(
             context: *const c_void,
             callback: unsafe extern "C" fn(*const c_void, u64, *const c_char),
             console_script: *const c_char,
+            store_uuid: *const c_char,
         ) -> *mut c_void;
         fn work_browser_metadata(
             view: *mut c_void,
@@ -1175,6 +1400,12 @@ mod mac {
             buffer: *mut u8,
             capacity: usize,
         ) -> usize;
+        fn work_browser_page_operation(
+            view: *mut c_void,
+            script: *const c_char,
+            context: *mut c_void,
+            done: Completion,
+        );
         fn work_browser_console(
             view: *mut c_void,
             script: *const c_char,
@@ -1252,31 +1483,50 @@ mod mac {
         let _ = tx.send(result);
     }
 
+    pub(super) fn check_work_profile() -> Result<(), &'static str> {
+        unsafe { work_browser_supports_work_profile() }
+            .then_some(())
+            .ok_or("Isolated browser profiles require macOS 14 or later")
+    }
+
     #[derive(Clone)]
     pub(super) struct Surface(Rc<View>);
 
     struct View {
         native: NonNull<c_void>,
+        profile: Profile,
         _sender: Box<Sender<Option<Selection>>>,
     }
 
     impl Surface {
-        pub(super) fn new(sender: Sender<Option<Selection>>) -> Option<Self> {
+        pub(super) fn new(sender: Sender<Option<Selection>>, profile: Profile) -> Option<Self> {
             let sender = Box::new(sender);
             let script = CString::new(super::CONSOLE_SCRIPT).ok()?;
+            let store_uuid = match profile {
+                Profile::Personal => None,
+                _ => Some(CString::new(profile.store_uuid()?).ok()?),
+            };
             // SAFETY: GPUI invokes the click handler on the AppKit main thread. The allocation
             // stays live until View::drop clears the native callback.
             let native = NonNull::new(unsafe {
-                work_browser_create(
+                work_browser_create_profile(
                     std::ptr::from_ref(&*sender).cast(),
                     selected,
                     script.as_ptr(),
+                    store_uuid
+                        .as_ref()
+                        .map_or(std::ptr::null(), |uuid| uuid.as_ptr()),
                 )
             })?;
             Some(Self(Rc::new(View {
                 native,
+                profile,
                 _sender: sender,
             })))
+        }
+
+        pub(super) fn profile(&self) -> Profile {
+            self.0.profile
         }
 
         pub(super) fn mount(
@@ -1351,6 +1601,23 @@ mod mac {
             let mut buffer = [0; 8192];
             let len = self.metadata(false, &mut buffer);
             super::safe_href(std::str::from_utf8(&buffer[..len]).ok()?)
+        }
+
+        pub(super) fn page_operation(
+            &self,
+            script: &str,
+            tx: super::interaction::Sender,
+        ) -> Result<(), String> {
+            let script = CString::new(script).map_err(|_| "Invalid page operation")?;
+            unsafe {
+                work_browser_page_operation(
+                    self.0.native.as_ptr(),
+                    script.as_ptr(),
+                    Box::into_raw(Box::new(tx)).cast(),
+                    completed,
+                )
+            };
+            Ok(())
         }
 
         pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {

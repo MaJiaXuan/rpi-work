@@ -9842,6 +9842,7 @@ dependencies = [
  "tree-sitter-tags",
  "tree-sitter-typescript",
  "unicode-segmentation",
+ "uuid",
  "webkit2gtk",
  "webview2-com",
  "windows 0.62.2",
@@ -9853,6 +9854,7 @@ dependencies = [
  "work-viewmodel",
  "wry",
  "x11rb",
+ "zeroize",
 ]
 
 [[package]]

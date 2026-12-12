@@ -67,33 +67,47 @@ impl Progress {
         })
     }
 
+    fn label(self, style: ToolProgressStyle) -> String {
+        if self.compact && style == ToolProgressStyle::Ring {
+            self.percent.to_string()
+        } else if self.estimated {
+            format!("≈{}%", self.percent)
+        } else {
+            format!("{}%", self.percent)
+        }
+    }
+
     pub fn render(self, shell: &Shell, style: ToolProgressStyle) -> Div {
         let fraction = f32::from(self.percent) / 100.0;
-        let track = shell.palette.line;
+        let compact_ring = self.compact && style == ToolProgressStyle::Ring;
+        let track = if compact_ring {
+            shell.palette.muted.opacity(0.32)
+        } else {
+            shell.palette.line
+        };
         let color = if self.completed {
             shell.palette.success
         } else {
             shell.palette.info
         };
-        let percent = if self.estimated {
-            format!("≈{}%", self.percent)
-        } else {
-            format!("{}%", self.percent)
-        };
         let tooltip = if self.estimated {
-            shell.tr(
-                "按执行时间估算的进度",
-                "Progress estimated from elapsed time",
-            )
+            shell.tr("预计进度约", "Estimated progress")
         } else {
             shell.tr("工具上报的进度", "Progress reported by the tool")
         };
         let label = shell.navigation_tooltip(
             shell
-                .text(percent.clone(), 11.0, color)
+                .text(
+                    self.label(style),
+                    if compact_ring { 10.0 } else { 11.0 },
+                    color,
+                )
                 .id("tool-progress-value")
+                .when(compact_ring, |label| {
+                    label.size_full().flex().items_center().justify_center()
+                })
                 .font_family(CODE_FONT),
-            format!("{tooltip} · {percent}"),
+            format!("{tooltip} {}%", self.percent),
         );
         match style {
             ToolProgressStyle::Bar => {
@@ -116,7 +130,7 @@ impl Progress {
                     .child(label)
             }
             ToolProgressStyle::Ring => {
-                let size = if self.compact { 16.0 } else { 46.0 };
+                let size = if self.compact { 24.0 } else { 46.0 };
                 let stroke = if self.compact { 1.8 } else { 3.0 };
                 let ring = div().size(px(size)).relative().child(
                     canvas(
@@ -151,11 +165,11 @@ impl Progress {
                     .absolute()
                     .size_full(),
                 );
-                if self.compact {
-                    div().flex().items_center().gap_1().child(ring).child(label)
-                } else {
-                    ring.flex().items_center().justify_center().child(label)
-                }
+                ring.flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(label)
             }
         }
     }
@@ -188,6 +202,28 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_compact_rings_omit_the_percent_and_estimate_markers() {
+        for percent in [0, 5, 48, 99, 100] {
+            for estimated in [true, false] {
+                let progress = Progress {
+                    percent,
+                    estimated,
+                    completed: false,
+                    compact: true,
+                };
+                let full = format!("{}{percent}%", if estimated { "≈" } else { "" });
+                assert_eq!(progress.label(ToolProgressStyle::Ring), percent.to_string());
+                assert_eq!(progress.label(ToolProgressStyle::Bar), full);
+                let detail = Progress {
+                    compact: false,
+                    ..progress
+                };
+                assert_eq!(detail.label(ToolProgressStyle::Ring), full);
+            }
+        }
+    }
 
     #[test]
     fn progress_uses_only_explicit_valid_percentages() {

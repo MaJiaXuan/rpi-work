@@ -8,7 +8,7 @@ use reqwest::{
     redirect, retry,
 };
 use serde_json::{Value, json};
-use work_node_api::api::ProviderApi;
+use work_node_api::api::{DiscoveredProviderModel, ProviderApi};
 pub use work_node_api::api::{ProviderProbeAction as Request, ProviderProbeOutput as Output};
 
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -25,7 +25,7 @@ pub async fn run(
     key: String,
     request: Request,
 ) -> Result<Output, String> {
-    run_with_headers(api, &base_url, &key, false, HeaderMap::new(), request).await
+    run_with_headers(api, &base_url, &key, false, &HeaderMap::new(), &[], request).await
 }
 
 pub(crate) async fn run_with_headers(
@@ -33,10 +33,17 @@ pub(crate) async fn run_with_headers(
     base_url: &str,
     key: &str,
     bearer: bool,
-    mut headers: HeaderMap,
+    configured_headers: &HeaderMap,
+    stored_secrets: &[String],
     request: Request,
 ) -> Result<Output, String> {
-    let mut secrets = Vec::new();
+    let mut secrets: Vec<_> = stored_secrets.iter().map(String::as_str).collect();
+    for value in configured_headers.values() {
+        if let Ok(value) = std::str::from_utf8(value.as_bytes()) {
+            collect_header_secrets(value, &mut secrets);
+        }
+    }
+    let mut headers = configured_headers.clone();
     if !key.is_empty() {
         secrets.push(key);
     }
@@ -52,24 +59,12 @@ pub(crate) async fn run_with_headers(
     headers
         .entry(ACCEPT)
         .or_insert(HeaderValue::from_static("application/json"));
-    for (name, value) in &headers {
-        if ["auth", "key", "token", "secret", "cookie"]
+    let sent_key = !key.is_empty()
+        || configured_headers
             .iter()
-            .any(|part| name.as_str().contains(part))
-            && let Ok(value) = value.to_str()
-            && !value.is_empty()
-        {
-            secrets.push(value);
-            if let Some((scheme, token)) = value.split_once(' ')
-                && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
-                && !token.is_empty()
-            {
-                secrets.push(token);
-            }
-        }
-    }
+            .any(|(name, value)| credential_header_name(name.as_str()) && !value.is_empty());
     let (suffix, body) = match &request {
-        Request::Models => ("models", None),
+        Request::Models | Request::ModelsWithCapabilities => ("models", None),
         Request::Test(model) => {
             if !valid_model_id(model, &secrets) {
                 return Err(INVALID_MODEL.into());
@@ -118,13 +113,15 @@ pub(crate) async fn run_with_headers(
             .await
             .map_err(|error| transport_error(&error))?;
     }
-    check_response(&response, &request, !secrets.is_empty())?;
+    check_response(&response, &request, sent_key)?;
     let value = read_response(response).await?;
     if !value["error"].is_null() {
         return Err(INVALID_RESPONSE.into());
     }
     match request {
-        Request::Models => Ok(Output::Models(model_ids(&value, &secrets)?)),
+        Request::Models | Request::ModelsWithCapabilities => {
+            Ok(model_list(&value, &secrets, &request)?)
+        }
         Request::Test(_) if valid_generation(api, &value) => Ok(Output::Tested),
         Request::Test(_) => Err(INVALID_RESPONSE.into()),
     }
@@ -252,6 +249,26 @@ async fn read_response(mut response: Response) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|_| INVALID_RESPONSE.into())
 }
 
+fn credential_header_name(name: &str) -> bool {
+    ["auth", "key", "token", "secret", "cookie"]
+        .iter()
+        .any(|part| name.contains(part))
+}
+
+pub(super) fn collect_header_secrets<'a>(value: &'a str, secrets: &mut Vec<&'a str>) {
+    let value = value.trim();
+    if value.is_empty() {
+        return;
+    }
+    secrets.push(value);
+    if let Some((scheme, token)) = value.split_once(char::is_whitespace)
+        && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+        && !token.trim().is_empty()
+    {
+        secrets.push(token.trim());
+    }
+}
+
 fn valid_model_id(id: &str, secrets: &[&str]) -> bool {
     !id.is_empty()
         && id.len() <= 200
@@ -263,15 +280,130 @@ fn valid_model_id(id: &str, secrets: &[&str]) -> bool {
         && !secrets.iter().any(|secret| id.contains(secret))
 }
 
-fn model_ids(value: &Value, secrets: &[&str]) -> Result<Vec<String>, &'static str> {
+fn model_list(value: &Value, secrets: &[&str], request: &Request) -> Result<Output, &'static str> {
     let data = value["data"].as_array().ok_or(INVALID_RESPONSE)?;
     let mut seen = HashSet::new();
-    Ok(data
-        .iter()
-        .filter_map(|entry| entry["id"].as_str())
-        .filter(|id| valid_model_id(id, secrets) && seen.insert(*id))
-        .map(str::to_owned)
-        .collect())
+    let entries = data.iter().filter_map(|entry| {
+        let id = entry["id"].as_str()?;
+        (valid_model_id(id, secrets) && seen.insert(id)).then_some((id, entry))
+    });
+    if *request == Request::Models {
+        Ok(Output::Models(
+            entries.map(|(id, _)| id.to_owned()).collect(),
+        ))
+    } else {
+        Ok(Output::ModelsWithCapabilities(
+            entries
+                .map(|(id, entry)| discovered_model(id, entry, secrets))
+                .collect(),
+        ))
+    }
+}
+
+pub(crate) const MAX_TOKEN_LIMIT: u64 = 100_000_000;
+
+#[derive(Clone, Copy)]
+pub(super) enum CapabilityList {
+    Thinking,
+    Input,
+}
+
+impl CapabilityList {
+    pub(super) fn limit(self) -> usize {
+        match self {
+            Self::Thinking => 32,
+            Self::Input => 2,
+        }
+    }
+
+    pub(super) fn accepts(self, token: &str, secrets: &[&str]) -> bool {
+        valid_model_id(token, secrets)
+            && match self {
+                Self::Thinking => token.len() <= 64 && !token.chars().any(char::is_whitespace),
+                Self::Input => matches!(token, "text" | "image"),
+            }
+    }
+}
+
+fn declared_list(
+    value: &Value,
+    field: Option<&str>,
+    kind: CapabilityList,
+    secrets: &[&str],
+) -> Option<Vec<String>> {
+    let entries = value.as_array()?;
+    let mut values = Vec::new();
+    for entry in entries {
+        let Some(token) = field.map_or(entry, |key| &entry[key]).as_str() else {
+            continue;
+        };
+        if kind.accepts(token, secrets) && !values.iter().any(|v| v == token) {
+            values.push(token.to_owned());
+            if values.len() == kind.limit() {
+                break;
+            }
+        }
+    }
+    (entries.is_empty() || !values.is_empty()).then_some(values)
+}
+
+fn discovered_model(id: &str, entry: &Value, secrets: &[&str]) -> DiscoveredProviderModel {
+    let token_limit = |value: &Value| value.as_u64().filter(|n| (1..=MAX_TOKEN_LIMIT).contains(n));
+    let context_window =
+        token_limit(&entry["context_window"]).or_else(|| token_limit(&entry["context_length"]));
+    let max_tokens = [
+        &entry["max_output_tokens"],
+        &entry["max_completion_tokens"],
+        &entry["max_tokens"],
+        &entry["top_provider"]["max_completion_tokens"],
+    ]
+    .into_iter()
+    .filter_map(token_limit)
+    .find(|limit| context_window.is_none_or(|window| *limit <= window));
+    DiscoveredProviderModel {
+        id: id.into(),
+        reasoning: entry["reasoning"]
+            .as_bool()
+            .or_else(|| entry["supports_reasoning"].as_bool()),
+        supported_thinking_levels: declared_list(
+            &entry["supported_reasoning_levels"],
+            Some("effort"),
+            CapabilityList::Thinking,
+            secrets,
+        )
+        .or_else(|| {
+            declared_list(
+                &entry["reasoning_levels"],
+                None,
+                CapabilityList::Thinking,
+                secrets,
+            )
+        }),
+        input: declared_list(
+            &entry["modalities"]["input"],
+            None,
+            CapabilityList::Input,
+            secrets,
+        )
+        .or_else(|| {
+            declared_list(
+                &entry["input_modalities"],
+                None,
+                CapabilityList::Input,
+                secrets,
+            )
+        })
+        .or_else(|| {
+            declared_list(
+                &entry["architecture"]["input_modalities"],
+                None,
+                CapabilityList::Input,
+                secrets,
+            )
+        }),
+        context_window,
+        max_tokens,
+    }
 }
 
 fn generation_request(api: ProviderApi, model: &str) -> (&'static str, Value) {
@@ -508,6 +640,180 @@ mod tests {
                 assert!(body.is_none());
             }
         });
+    }
+
+    #[test]
+    fn discovers_only_declared_capabilities_and_filters_credentials() {
+        with_runtime(async {
+            let reply = json!({"data":[
+                {"id":"magpie", "reasoning":true, "context_window":200000,
+                 "supported_reasoning_levels":[{"effort":"high","description":KEY},{"effort":KEY},{"effort":"low"},{"effort":"high"}],
+                 "modalities":{"input":["text",KEY,"image","text"],"output":["audio"]}},
+                {"id":"magpie", "max_output_tokens":8192}, {"id":KEY},
+                {"id":"small", "reasoning":false, "reasoning_levels":["medium","low"], "max_output_tokens":4096},
+                {"id":"bare", "name":KEY, "reasoning":"true", "supported_reasoning_levels":[{"effort":KEY}],
+                 "modalities":{"input":[KEY]}, "context_window":-2, "max_output_tokens":"8192"}
+            ]});
+            let (result, _, _) = exchange(
+                ProviderApi::OpenaiCompletions,
+                "/v1",
+                Request::ModelsWithCapabilities,
+                http_response("200 OK", "", &reply.to_string()),
+            )
+            .await;
+            let output = serde_json::to_value(result.unwrap()).unwrap();
+            assert_eq!(
+                output,
+                json!({"type":"modelsWithCapabilities","value":[
+                    {"id":"magpie","reasoning":true,"supportedThinkingLevels":["high","low"],"input":["text","image"],"contextWindow":200000},
+                    {"id":"small","reasoning":false,"supportedThinkingLevels":["medium","low"],"maxTokens":4096},
+                    {"id":"bare"}
+                ]})
+            );
+        });
+    }
+
+    #[test]
+    fn discovery_filters_configured_header_values_but_keeps_protocol_defaults() {
+        with_runtime(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let mut headers = HeaderMap::new();
+            headers.insert("x-tenant", HeaderValue::from_static("Basic private-tenant"));
+            headers.insert("x-feature", HeaderValue::from_static("image"));
+            headers.insert("x-region", HeaderValue::from_str("région").unwrap());
+            headers.insert("x-empty", HeaderValue::from_static(""));
+            let service = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (headers, _) = read_request(&mut stream).await;
+                assert!(headers.contains("x-tenant: Basic private-tenant"));
+                let body = json!({"data":[{"id":"model", "reasoning_levels":["echo-private-tenant", "région", "model-header", "2023-06-01", "application/json", "high"], "input_modalities":["text", "image"]}]});
+                stream
+                    .write_all(http_response("200 OK", "", &body.to_string()).as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let stored = ["model-header".into()];
+            let (result, ()) = tokio::join!(
+                run_with_headers(
+                    ProviderApi::AnthropicMessages,
+                    &url,
+                    "",
+                    false,
+                    &headers,
+                    &stored,
+                    Request::ModelsWithCapabilities
+                ),
+                service
+            );
+            assert_eq!(
+                serde_json::to_value(result.unwrap()).unwrap(),
+                json!({"type":"modelsWithCapabilities", "value":[{"id":"model", "supportedThinkingLevels":["2023-06-01", "application/json", "high"], "input":["text"]}]})
+            );
+        });
+    }
+
+    #[test]
+    fn discovers_bounded_architecture_and_top_provider_fallbacks() {
+        let mut entry = json!({"architecture":{"input_modalities":["text","audio","image","text"]}, "context_length":8192, "top_provider":{"max_completion_tokens":2048}});
+        let fallback = discovered_model("m", &entry, &[]);
+        assert_eq!(fallback.input.unwrap(), ["text", "image"]);
+        assert_eq!(
+            (fallback.context_window, fallback.max_tokens),
+            (Some(8192), Some(2048))
+        );
+
+        entry["input_modalities"] = json!([]);
+        entry["context_window"] = json!(4096);
+        entry["max_tokens"] = json!(1024);
+        let primary = discovered_model("m", &entry, &[]);
+        assert_eq!(primary.input, Some(vec![]));
+        assert_eq!(
+            (primary.context_window, primary.max_tokens),
+            (Some(4096), Some(1024))
+        );
+
+        let invalid = discovered_model(
+            "m",
+            &json!({"architecture":{"input_modalities":["audio"]}, "context_length":8192,"top_provider":{"max_completion_tokens":8193}}),
+            &[],
+        );
+        assert_eq!(invalid.input, None);
+        assert_eq!(invalid.max_tokens, None);
+    }
+
+    #[test]
+    fn discovers_provider_defined_efforts_with_exact_spelling_and_order() {
+        let levels = [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "ultra",
+            "persistent",
+        ];
+        let advertised: Vec<_> = levels
+            .iter()
+            .map(|level| json!({"effort": level, "description": KEY}))
+            .collect();
+        let entry = json!({"id":"vendor/reasoner", "supports_reasoning":true,
+            "context_window":272000, "max_output_tokens":128000,
+            "input_modalities":["text","image"], "supported_reasoning_levels":advertised});
+        let model = discovered_model("vendor/reasoner", &entry, &[KEY]);
+        assert_eq!(model.supported_thinking_levels.unwrap(), levels);
+        assert_eq!(model.input.unwrap(), ["text", "image"]);
+        assert_eq!(model.reasoning, Some(true));
+        assert_eq!(model.context_window, Some(272000));
+        assert_eq!(model.max_tokens, Some(128000));
+    }
+
+    #[test]
+    fn filters_invalid_efforts_before_applying_the_list_limit() {
+        let max = "é".repeat(32);
+        let mut levels = vec![
+            "".into(),
+            "bad token".into(),
+            "bad\u{2003}token".into(),
+            "ctl\u{001b}".into(),
+            "bidi\u{202e}".into(),
+            format!("{max}x"),
+            format!("prefix{KEY}"),
+            "Ultra".into(),
+            "ultra".into(),
+            "Ultra".into(),
+            max.clone(),
+        ];
+        levels.extend((0..40).map(|n| format!("effort-{n}")));
+        let model = discovered_model("m", &json!({"reasoning_levels":levels}), &[KEY]);
+        let efforts = model.supported_thinking_levels.unwrap();
+        assert_eq!(&efforts[..3], &["Ultra", "ultra", &max]);
+        assert_eq!(efforts.len(), 32);
+        assert_eq!(efforts.last().unwrap(), "effort-28");
+    }
+
+    #[test]
+    fn handles_empty_declarations_and_bounds_without_fabricating_defaults() {
+        let model = discovered_model(
+            "m",
+            &json!({"context_window":1024,"max_output_tokens":2048,
+            "modalities":{"input":[]}, "supported_reasoning_levels":[], "reasoning_levels":["low"]}),
+            &[],
+        );
+        assert_eq!(model.context_window, Some(1024));
+        assert_eq!(model.max_tokens, None);
+        assert_eq!(model.input, Some(vec![]));
+        assert_eq!(model.supported_thinking_levels, Some(vec![]));
+        let model = discovered_model(
+            "m",
+            &json!({"reasoning_levels":["low","high"],
+            "modalities":{"input":["image"]}, "context_window":100000001,"max_tokens":0}),
+            &["low", "image"],
+        );
+        assert_eq!(model.supported_thinking_levels, Some(vec!["high".into()]));
+        assert_eq!(model.input, None);
+        assert_eq!(model.context_window, None);
+        assert_eq!(model.max_tokens, None);
     }
 
     #[test]

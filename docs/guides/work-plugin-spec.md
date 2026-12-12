@@ -200,7 +200,9 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 
 用 `scope: "session"` 的 `nested.components` 声明 `toolProgressStyle: "bar"` 或 `"ring"`，再用 `operation: "replace"` 覆盖一个或两个位置。组件读取宿主已验证的百分比。普通声明式组件可用 `wrap` 在原样式外加入内容。多个替换沿用槽位的优先级规则，停用贡献会回到下一个可用替换或宿主样式。
 
-`delegate_task` 的百分比来自工具输出 JSON 中的 `progressPercent`，最终结果也可通过 `details.progressPercent` 提供。宿主接受 0 到 100 的整数。缺少百分比时保留运行图标，进度样式组件等待后续数据。运行中收到带有 `rpi-delegation-progress` 标记的耗时估算时，数值带有 `≈`。工具组折叠且只有一个工具在运行时，委派进度也显示在组摘要中。多个工具同时运行时可展开查看各自的进度。完成时状态位显示对勾，展开结果可以查看最终报告的百分比。调用参数和输出仍由宿主提供。[条形进度插件示例](../../examples/work-plugin-tool-progress/plugin.json)
+`delegate_task` 的百分比来自工具输出 JSON 中的 `progressPercent`，最终结果也可通过 `details.progressPercent` 提供。宿主接受 0 到 100 的整数。缺少百分比时保留运行图标，进度样式组件等待后续数据。运行中收到带有 `rpi-delegation-progress` 标记的耗时估算时，详情和条形进度用 `≈` 标记估算值。
+
+桌面端标题栏的小进度环只显示数字，悬停可查看完整百分比和进度来源。展开「结果」显示进度时，标题栏隐藏小环。工具组折叠且只有一个工具在运行时，委派进度也显示在组摘要中。多个工具同时运行时可展开查看各自的进度。完成时状态位显示对勾，展开结果可以查看最终报告的百分比。调用参数和输出仍由宿主提供。[条形进度插件示例](../../examples/work-plugin-tool-progress/plugin.json)
 
 ### 插件配置和启用引导
 

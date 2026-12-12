@@ -33,6 +33,33 @@ class RecentNode {
   };
 }
 
+// A catalog can be handed to prefetch after a clear, even by another handle.
+final _catalogGenerations = Expando<Object>();
+
+class _NodeHistory {
+  Object? generation = Object();
+  final deleted = <String>{};
+
+  Json filtered(Json data) => deleted.isEmpty || data['sessions'] is! List
+      ? data
+      : {
+          ...data,
+          'sessions': [
+            for (final item in data['sessions'] as List)
+              if (!deleted.contains(_object(item)['sessionId'])) item,
+          ],
+        };
+}
+
+class OfflineStorageInfo {
+  const OfflineStorageInfo(this.node, this.catalogBytes, this.snapshots);
+  final RecentNode node;
+  final int? catalogBytes;
+  final List<({String? title, int bytes})> snapshots;
+  int get bytes =>
+      snapshots.fold(catalogBytes ?? 0, (sum, item) => sum + item.bytes);
+}
+
 class RecentNodes {
   RecentNodes({
     Future<Directory> Function()? directory,
@@ -46,19 +73,95 @@ class RecentNodes {
   Future<void> _updates = Future.value();
   Future<void> _cacheWrites = Future.value();
 
-  void _save(Future<void> Function() write) {
-    _cacheWrites = _cacheWrites.then((_) => write()).catchError((Object _) {});
+  final _histories = <String, _NodeHistory>{};
+
+  void _attach(WorkNode node) {
+    node._recent = this;
+    node._history = _histories.putIfAbsent(
+      node.recentNode.key,
+      _NodeHistory.new,
+    );
   }
+
+  // Background saves are best effort. Explicit operations await the original
+  // future so storage errors reach the caller without poisoning the queue.
+  Future<T> _save<T>(Future<T> Function() write) {
+    final pending = _cacheWrites.then((_) => write());
+    _cacheWrites = pending.then<void>((_) {}, onError: (Object _) {});
+    return pending;
+  }
+
+  Future<void> forget(RecentNode entry) {
+    final pending = _updates.then((_) async {
+      final nodes = await _load(strict: true);
+      _histories.remove(entry.key)?.generation = null;
+      await Future.wait([
+        _credentials.delete(key: 'work-node-${entry.key}'),
+        clearOfflineStorage(entry),
+      ]);
+      await _write('connections.json', {
+        'nodes': [
+          for (final item in nodes)
+            if (item.key != entry.key) item.toJson(),
+        ],
+      }, strict: true);
+    });
+    _updates = pending.catchError((Object _) {});
+    return pending;
+  }
+
+  Future<void> clearOfflineStorage(RecentNode entry) {
+    _histories[entry.key]?.generation = Object();
+    return _save(() async {
+      final folder = Directory('${(await _folder()).path}/${entry.key}');
+      if (await folder.exists()) await folder.delete(recursive: true);
+    });
+  }
+
+  Future<OfflineStorageInfo> inspectOfflineStorage(RecentNode entry) =>
+      _save(() async {
+        final folder = Directory('${(await _folder()).path}/${entry.key}');
+        final snapshots = <({String? title, int bytes})>[];
+        int? catalogBytes;
+        if (await folder.exists()) {
+          final catalog = await _read('${entry.key}/catalog.json');
+          final sessions = catalog?['sessions'];
+          final titles = <String, String>{};
+          if (sessions is List) {
+            for (final item in sessions) {
+              if (item case {'sessionId': String id}) {
+                titles[_snapshotName(id)] = item['title'] is String
+                    ? item['title'] as String
+                    : id;
+              }
+            }
+          }
+          await for (final file in folder.list(followLinks: false)) {
+            if (file is! File) continue;
+            final name = file.uri.pathSegments.last;
+            if (name == 'catalog.json') {
+              catalogBytes = await file.length();
+            } else if (name.endsWith('.snapshot.json')) {
+              snapshots.add((title: titles[name], bytes: await file.length()));
+            }
+          }
+          snapshots.sort((a, b) => b.bytes.compareTo(a.bytes));
+        }
+        return OfflineStorageInfo(entry, catalogBytes, snapshots);
+      });
 
   Future<List<RecentNode>> load() async {
     await _updates;
     return _load();
   }
 
-  Future<List<RecentNode>> _load() async {
-    final data = await _read('connections.json');
+  Future<List<RecentNode>> _load({bool strict = false}) async {
+    final data = await _read('connections.json', strict: strict);
     final entries = data?['nodes'];
-    if (entries is! List) return const [];
+    if (entries is! List) {
+      if (strict && data != null) throw const FormatException();
+      return const [];
+    }
     return [
       for (final entry in entries.take(_maxRecent))
         ?_decode(() => RecentNode._fromJson(_object(entry))),
@@ -66,12 +169,14 @@ class RecentNodes {
   }
 
   Future<void> remember(WorkNode node) {
-    node._recent = this;
+    if (node._recent == this && node._generation == null) return Future.value();
+    _attach(node);
     final selected = node.recentNode;
     final token = node._cookie?.value;
     final expiry = node._cookieExpiresAt?.millisecondsSinceEpoch;
     final easyTier = node._relay?.profile.toJson();
     final pending = _updates.then((_) async {
+      if (node._generation == null) return;
       final previous = await _load();
       final entries = [
         selected,
@@ -96,10 +201,8 @@ class RecentNodes {
         await _credentials
             .delete(key: 'work-node-${removed.key}')
             .catchError((Object _) {});
-        _save(() async {
-          final folder = Directory('${(await _folder()).path}/${removed.key}');
-          if (await folder.exists()) await folder.delete(recursive: true);
-        });
+        _histories.remove(removed.key)?.generation = null;
+        unawaited(clearOfflineStorage(removed));
       }
     });
     _updates = pending.catchError((Object _) {});
@@ -112,7 +215,8 @@ class RecentNodes {
       entry.nodeId,
       certificatePin: entry._pin,
       usesPairing: entry._usesPairing,
-    ).._recent = this;
+    );
+    _attach(node);
     node._restoreCredential = _restore(node);
     return node;
   }
@@ -122,7 +226,12 @@ class RecentNodes {
       final value = await _credentials.read(
         key: 'work-node-${node.recentNode.key}',
       );
-      if (value == null || node._closed || node._cookie != null) return;
+      if (value == null ||
+          node._generation == null ||
+          node._closed ||
+          node._cookie != null) {
+        return;
+      }
       final data = _object(jsonDecode(value));
       final token = _string(data['token']);
       if (!_secretPattern.hasMatch(token)) return;
@@ -149,23 +258,29 @@ class RecentNodes {
   Future<Directory> draftDirectory(RecentNode node) async =>
       Directory('${(await _folder()).path}/${node.key}/drafts-v1');
 
-  Future<Json?> _read(String name) async {
+  Future<Json?> _read(String name, {bool strict = false}) async {
     try {
       final file = File('${(await _folder()).path}/$name');
-      if (await file.length() > _maxRecordBytes) return null;
+      if (await file.length() > _maxRecordBytes) throw const FormatException();
       return _object(jsonDecode(await file.readAsString()));
+    } on PathNotFoundException {
+      return null;
     } on Exception {
+      if (strict) rethrow;
       return null;
     }
   }
 
   static const _maxRecordBytes = 8 * 1024 * 1024;
 
-  Future<void> _write(String name, Json data) async {
+  Future<void> _write(String name, Json data, {bool strict = false}) async {
     File? staging;
     try {
       final bytes = utf8.encode(jsonEncode(data));
-      if (bytes.length > _maxRecordBytes) return;
+      if (bytes.length > _maxRecordBytes) {
+        if (strict) throw const FileSystemException('Record too large');
+        return;
+      }
       final output = File('${(await _folder()).path}/$name');
       await output.parent.create(recursive: true);
       staging = File('${output.path}.tmp');
@@ -179,6 +294,7 @@ class RecentNodes {
           // A future update can replace an abandoned staging file.
         }
       }
+      if (strict) rethrow;
     }
   }
 
@@ -211,29 +327,59 @@ T? _decode<T>(T Function() parse) {
   }
 }
 
+String _snapshotName(String id) =>
+    '${sha256.convert(utf8.encode(id))}.snapshot.json';
+
 extension WorkNodeHistoryCache on WorkNode {
-  String _snapshotPath(String id) =>
-      '${recentNode.key}/${sha256.convert(utf8.encode(id))}.snapshot.json';
+  String _snapshotPath(String id) => '${recentNode.key}/${_snapshotName(id)}';
+
+  Future<void> _removeCachedSession(String id) async {
+    final store = _recent;
+    if (store == null || _generation == null) return;
+    final history = _history!..deleted.add(id);
+    await store._save(() async {
+      final file = File('${(await store._folder()).path}/${_snapshotPath(id)}');
+      if (await file.exists()) await file.delete();
+      final path = '${recentNode.key}/catalog.json';
+      final data = await store._read(path, strict: true);
+      if (data != null && data['sessions'] is List) {
+        await store._write(path, history.filtered(data), strict: true);
+      }
+    });
+  }
 
   Future<WorkspaceCatalog?> cachedCatalog() async {
+    final generation = _generation;
     final data = await _recent?._read('${recentNode.key}/catalog.json');
-    if (data == null) return null;
-    return _decode(
+    if (data == null || generation == null || generation != _generation) {
+      return null;
+    }
+    final catalog = _decode(
       () => WorkspaceCatalog(
         projects: _array(
           data['projects'],
           (item) => WorkProject._fromJson(_object(item)),
         ),
         sessions: _array(
-          data['sessions'],
+          _history!.filtered(data)['sessions'],
           (item) => SessionSummary._fromJson(_object(item)),
         ),
       ),
     );
+    if (catalog != null) _catalogGenerations[catalog] = generation;
+    return catalog;
   }
 
-  Future<SessionSnapshot?> cachedSnapshot(String id) async =>
-      _decodeCachedSnapshot(id, await _recent?._read(_snapshotPath(id)));
+  Future<SessionSnapshot?> cachedSnapshot(String id) async {
+    final generation = _generation;
+    final data = await _recent?._read(_snapshotPath(id));
+    if (generation == null ||
+        generation != _generation ||
+        _history!.deleted.contains(id)) {
+      return null;
+    }
+    return _decodeCachedSnapshot(id, data);
+  }
 
   SessionSnapshot? _decodeCachedSnapshot(String id, Json? data) {
     if (data == null) return null;
@@ -248,9 +394,13 @@ extension WorkNodeHistoryCache on WorkNode {
   }
 
   Future<void> cacheRecentSessions(WorkspaceCatalog catalog) async {
-    if (_recent == null || _closed) return;
+    if (_generation == null ||
+        _closed ||
+        (_catalogGenerations[catalog] ?? _generation) != _generation) {
+      return;
+    }
     // A slow snapshot can overlap several catalog refreshes. Keep the latest.
-    _pendingPrefetch = catalog;
+    _pendingPrefetch = (catalog, _generation!);
     if (_prefetching) return;
     _prefetching = true;
     try {
@@ -262,7 +412,7 @@ extension WorkNodeHistoryCache on WorkNode {
           continue;
         }
         _pendingPrefetch = null;
-        await _cacheRecentSessions(latest);
+        await _cacheRecentSessions(latest.$1, latest.$2);
       }
     } finally {
       _prefetching = false;
@@ -270,15 +420,24 @@ extension WorkNodeHistoryCache on WorkNode {
     }
   }
 
-  Future<void> _cacheRecentSessions(WorkspaceCatalog catalog) async {
+  Future<void> _cacheRecentSessions(
+    WorkspaceCatalog catalog,
+    Object generation,
+  ) async {
     final sessions =
         catalog.sessions.where((session) => !session.archived).toList()
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     for (final session in sessions.take(12)) {
-      if (_closed || _pendingPrefetch != null) return;
+      if (_closed || _pendingPrefetch != null || generation != _generation) {
+        return;
+      }
+      if (_history!.deleted.contains(session.id)) continue;
       if (session.status == 'offline' && session.lastSeq == 0) continue;
       final record = await _recent?._read(_snapshotPath(session.id));
-      if (_closed || _pendingPrefetch != null) return;
+      if (_closed || _pendingPrefetch != null || generation != _generation) {
+        return;
+      }
+      if (_history!.deleted.contains(session.id)) continue;
       final cached = _decodeCachedSnapshot(session.id, record);
       // Native event cursors restart with the host. Check the catalog time too.
       if (cached?.lastSeq == session.lastSeq &&

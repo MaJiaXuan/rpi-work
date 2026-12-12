@@ -10,45 +10,55 @@ const workPanelRadius = BorderRadius.all(Radius.circular(12));
 const workPromptRadius = BorderRadius.all(Radius.circular(16));
 const workComposerRadius = BorderRadius.all(Radius.circular(22));
 
-ThemeData workTheme(Brightness brightness) {
+ThemeData workTheme(
+  Brightness brightness, {
+  String themeScheme = 'codex',
+  String accentColor = 'default',
+}) {
   final dark = brightness == Brightness.dark;
   // The default GPUI Codex palette combines work-viewmodel tokens with
   // the chrome overrides in apps/work-gpui/src/theme.rs.
-  final background = Color(dark ? 0xff212121 : 0xffffffff);
-  final sidebar = Color(dark ? 0xff1b1b1b : 0xfffafafa);
-  final titlebar = Color(dark ? 0xff191919 : 0xfff0f0f0);
-  final subtle = Color(dark ? 0xff2c2c2c : 0xfff2f2f2);
-  final selected = Color(dark ? 0xff383838 : 0xffeaeaea);
-  final text = Color(dark ? 0xffececec : 0xff1f1f1f);
-  final muted = Color(dark ? 0xffb0b0b0 : 0xff666666);
-  final line = Color(dark ? 0xff373737 : 0xffe3e3e3);
-  final strongLine = Color(dark ? 0xff636363 : 0xffbfbfbf);
-  final danger = Color(dark ? 0xfff1aaa2 : 0xffa03c35);
-  final onDanger = Color(dark ? 0xff212121 : 0xffffffff);
-  final scheme = ColorScheme(
-    brightness: brightness,
-    primary: text,
-    onPrimary: background,
-    primaryContainer: subtle,
-    onPrimaryContainer: text,
-    secondary: muted,
-    onSecondary: background,
-    secondaryContainer: selected,
-    onSecondaryContainer: text,
-    error: danger,
-    onError: onDanger,
-    surface: background,
-    onSurface: text,
-    onSurfaceVariant: muted,
-    surfaceContainerLow: sidebar,
-    surfaceContainer: subtle,
-    surfaceContainerHigh: titlebar,
-    surfaceContainerHighest: selected,
-    outline: strongLine,
-    outlineVariant: line,
-    surfaceTint: Colors.transparent,
-    scrim: Colors.black,
+  final seed = switch (themeScheme) {
+    'ocean' => const Color(0xff006994),
+    'sand' => const Color(0xff93642d),
+    'forest' => const Color(0xff28664a),
+    _ => null,
+  };
+  final palette = seed == null
+      ? _codexPalette(brightness)
+      : ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: brightness,
+          surfaceTint: Colors.transparent,
+        );
+  final accent = switch (accentColor) {
+    'blue' => Colors.blue,
+    'green' => Colors.green,
+    'purple' => Colors.deepPurple,
+    'orange' => Colors.deepOrange,
+    _ => null,
+  };
+  final highlights = accent == null
+      ? palette
+      : ColorScheme.fromSeed(
+          seedColor: accent,
+          brightness: brightness,
+          dynamicSchemeVariant: DynamicSchemeVariant.fidelity,
+        );
+  final scheme = palette.copyWith(
+    primary: highlights.primary,
+    onPrimary: highlights.onPrimary,
+    primaryContainer: highlights.primaryContainer,
+    onPrimaryContainer: highlights.onPrimaryContainer,
   );
+  final background = scheme.surface;
+  final sidebar = scheme.surfaceContainerLow;
+  final titlebar = scheme.surfaceContainerHigh;
+  final subtle = scheme.surfaceContainer;
+  final text = scheme.onSurface;
+  final muted = scheme.onSurfaceVariant;
+  final line = scheme.outlineVariant;
+  final strongLine = scheme.outline;
   final base = ThemeData(colorScheme: scheme, useMaterial3: true);
   const heading = FontWeight.w600;
   const medium = FontWeight.w500;
@@ -104,9 +114,9 @@ ThemeData workTheme(Brightness brightness) {
     scaffoldBackgroundColor: background,
     textTheme: textTheme,
     textSelectionTheme: TextSelectionThemeData(
-      cursorColor: text,
-      selectionHandleColor: text,
-      selectionColor: text.withValues(alpha: 0.25),
+      cursorColor: scheme.primary,
+      selectionHandleColor: scheme.primary,
+      selectionColor: scheme.primary.withValues(alpha: 0.25),
     ),
     dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
     appBarTheme: AppBarTheme(
@@ -150,7 +160,9 @@ ThemeData workTheme(Brightness brightness) {
       contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       border: fieldBorder,
       enabledBorder: fieldBorder,
-      focusedBorder: fieldBorder.copyWith(borderSide: BorderSide(color: muted)),
+      focusedBorder: fieldBorder.copyWith(
+        borderSide: BorderSide(color: accent == null ? muted : scheme.primary),
+      ),
       hintStyle: textTheme.bodyMedium?.copyWith(color: muted),
       prefixIconColor: muted,
       suffixIconColor: muted,
@@ -209,6 +221,45 @@ ThemeData workTheme(Brightness brightness) {
       linearMinHeight: 2,
       linearTrackColor: subtle,
     ),
+  );
+}
+
+ColorScheme _codexPalette(Brightness brightness) {
+  final dark = brightness == Brightness.dark;
+  final background = Color(dark ? 0xff212121 : 0xffffffff);
+  final sidebar = Color(dark ? 0xff1b1b1b : 0xfffafafa);
+  final titlebar = Color(dark ? 0xff191919 : 0xfff0f0f0);
+  final subtle = Color(dark ? 0xff2c2c2c : 0xfff2f2f2);
+  final selected = Color(dark ? 0xff383838 : 0xffeaeaea);
+  final text = Color(dark ? 0xffececec : 0xff1f1f1f);
+  final muted = Color(dark ? 0xffb0b0b0 : 0xff666666);
+  final line = Color(dark ? 0xff373737 : 0xffe3e3e3);
+  final strongLine = Color(dark ? 0xff636363 : 0xffbfbfbf);
+  final danger = Color(dark ? 0xfff1aaa2 : 0xffa03c35);
+  final onDanger = Color(dark ? 0xff212121 : 0xffffffff);
+  return ColorScheme(
+    brightness: brightness,
+    primary: text,
+    onPrimary: background,
+    primaryContainer: subtle,
+    onPrimaryContainer: text,
+    secondary: muted,
+    onSecondary: background,
+    secondaryContainer: selected,
+    onSecondaryContainer: text,
+    error: danger,
+    onError: onDanger,
+    surface: background,
+    onSurface: text,
+    onSurfaceVariant: muted,
+    surfaceContainerLow: sidebar,
+    surfaceContainer: subtle,
+    surfaceContainerHigh: titlebar,
+    surfaceContainerHighest: selected,
+    outline: strongLine,
+    outlineVariant: line,
+    surfaceTint: Colors.transparent,
+    scrim: Colors.black,
   );
 }
 

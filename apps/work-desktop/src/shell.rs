@@ -2295,6 +2295,7 @@ impl Shell {
         if unread {
             tooltip.push_str(self.tr(" · 未读", " · Unread"));
         }
+        let icon_inset = navigation::tree_inset(depth + usize::from(nested));
         let button = self
             .navigation_control(
                 self.button_frame((if nested { "project-session" } else { "session" }, index)),
@@ -2304,7 +2305,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl(navigation::tree_inset(depth + usize::from(nested)))
+            .pl(icon_inset)
             .pr(px(4.0))
             .gap_1()
             .justify_start()
@@ -2405,19 +2406,22 @@ impl Shell {
             .rounded(px(6.0))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(hovered || menu_open, |row| row.bg(palette.subtle))
-            .when(selected, |row| {
-                row.bg(palette.hover).font_weight(FontWeight::MEDIUM).child(
+            // Keep the entire row clickable, but align the highlight with its tree level.
+            .when(selected || hovered || menu_open, |row| {
+                row.child(
                     div()
                         .absolute()
-                        .left(px(2.0))
-                        .top(px(6.0))
-                        .bottom(px(6.0))
-                        .w(px(2.0))
-                        .rounded_full()
-                        .bg(palette.text),
+                        .inset_0()
+                        .left((icon_inset - px(8.0)).max(px(0.0)))
+                        .rounded(px(6.0))
+                        .bg(if selected {
+                            palette.hover
+                        } else {
+                            palette.subtle
+                        }),
                 )
             })
+            .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
             .when(inactive.is_none(), |row| {
                 row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
                     let current = &mut shell.navigation.hovered_session_row;
@@ -2579,18 +2583,24 @@ impl Shell {
                 .unwrap_or(layout == NavigationLayout::Expanded)
     }
 
+    fn docked_navigation_width(&self, width: f32) -> f32 {
+        if self.docked_navigation_visible(width) {
+            self.navigation_width
+                .unwrap_or(NAVIGATION_WIDTH)
+                .clamp(MIN_NAVIGATION_WIDTH, navigation_width_limit(width, false))
+        } else {
+            0.0
+        }
+    }
+
     fn inspector_uses_drawer(&self, width: f32) -> bool {
         let rail = if width <= COMPACT_NAVIGATION_WIDTH || self.immersive {
             0.0
         } else {
             WORKBENCH_RAIL_WIDTH
         };
-        let navigation = if self.docked_navigation_visible(width) {
-            MIN_NAVIGATION_WIDTH
-        } else {
-            0.0
-        };
-        width - rail - navigation < MIN_DOCKED_CHAT_WIDTH + MIN_INSPECTOR_WIDTH
+        width - rail - self.docked_navigation_width(width)
+            < MIN_DOCKED_CHAT_WIDTH + MIN_INSPECTOR_WIDTH
     }
 
     fn sync_inspector_layout(&mut self, drawer: bool) {
@@ -2812,6 +2822,7 @@ impl Shell {
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let downloads = self.resource_download_count();
         let rail_button = |id, shape, label, active| {
             self.navigation_tooltip(
                 self.navigation_control(self.icon_button(id, shape, 34.0), true)
@@ -2848,26 +2859,39 @@ impl Shell {
                     false,
                 )
                 .relative()
+                .when(downloads > 0, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .top(px(-4.0))
+                            .right(px(-2.0))
+                            .h(px(12.0))
+                            .min_w(px(12.0))
+                            .px(px(3.0))
+                            .rounded_full()
+                            .bg(palette.info)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                self.text(downloads.to_string(), 10.0, palette.bg)
+                                    .line_height(px(12.0)),
+                            ),
+                    )
+                })
                 .when(
-                    self.resource_download_count() > 0
-                        || self.has_new_resource_result()
-                        || self.known_resource_update().is_some(),
+                    downloads == 0
+                        && (self.has_new_resource_result()
+                            || self.known_resource_update().is_some()),
                     |button| {
-                        let count = self.resource_download_count();
-                        let label = if count > 0 {
-                            count.to_string()
-                        } else {
-                            "•".to_string()
-                        };
                         button.child(
                             div()
                                 .absolute()
-                                .top_0()
-                                .right_0()
+                                .top(px(3.0))
+                                .right(px(3.0))
+                                .size(px(6.0))
                                 .rounded_full()
-                                .px_1()
-                                .bg(palette.info)
-                                .child(self.text(label, 11., palette.bg)),
+                                .bg(palette.info),
                         )
                     },
                 )
@@ -4799,9 +4823,6 @@ impl Shell {
                 ))
             })
         };
-        let status = ["failed", "cancelled", "unknown"]
-            .into_iter()
-            .find(|status| tools.iter().any(|tool| tool.status == *status));
         type ToolCategory = (fn(&str) -> bool, &'static str);
         let categories: [ToolCategory; 7] = [
             (
@@ -4827,6 +4848,14 @@ impl Shell {
                 counts[index] += 1;
             }
         }
+        let status =
+            if !open && counts[0] > 0 && tools.iter().all(|tool| tool.status == "completed") {
+                Some("completed")
+            } else {
+                ["failed", "cancelled", "unknown"]
+                    .into_iter()
+                    .find(|status| tools.iter().any(|tool| tool.status == *status))
+            };
         let mut ranked: Vec<_> = categories
             .iter()
             .zip(counts)
@@ -5028,23 +5057,6 @@ impl Shell {
             tool: Some(tool_key),
             message: None,
         };
-        let status_progress =
-            progress
-                .filter(|_| running)
-                .map(|progress| tool_progress::Progress {
-                    compact: true,
-                    ..progress
-                });
-        let status_items = self.plugin_tool_message_slot(
-            work_plugin_api::slots::TOOL_MESSAGE_STATUS,
-            progress_input,
-            status_progress,
-            vec![status_progress.map_or_else(
-                || self.tool_state_icon(status, animate).into_any_element(),
-                |progress| progress.render(self, Default::default()).into_any_element(),
-            )],
-            cx,
-        );
         let expandable = has_output
             || empty_result
             || result.diff.is_some()
@@ -5060,6 +5072,7 @@ impl Shell {
                 .truncate(),
             name.clone(),
         );
+        let mut detail_has_progress = false;
         let detail = (open && expandable).then(|| {
             use tool_result::Tab;
 
@@ -5146,6 +5159,7 @@ impl Shell {
                             .collect(),
                         cx,
                     );
+                    detail_has_progress = progress.is_some() && !progress_items.is_empty();
                     let show_empty = !has_output
                         && result.diff.is_none()
                         && progress_items.is_empty()
@@ -5363,6 +5377,26 @@ impl Shell {
                 .child(div().id("tool-detail-toolbar").child(toolbar))
                 .child(content)
         });
+        // Only the Result tab renders a meter. Keep progress visible on the other tabs.
+        let status_progress =
+            progress
+                .filter(|_| running && !detail_has_progress)
+                .map(|progress| tool_progress::Progress {
+                    compact: true,
+                    ..progress
+                });
+        let status_content = match status_progress {
+            Some(meter) => vec![meter.render(self, Default::default()).into_any_element()],
+            None if running && detail_has_progress => Vec::new(),
+            None => vec![self.tool_state_icon(status, animate).into_any_element()],
+        };
+        let status_items = self.plugin_tool_message_slot(
+            work_plugin_api::slots::TOOL_MESSAGE_STATUS,
+            progress_input,
+            status_progress,
+            status_content,
+            cx,
+        );
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -5447,14 +5481,16 @@ impl Shell {
                         result.diff.as_ref().filter(|diff| diff.is_observed()),
                         |row, diff| row.child(self.tool_diff_counts(diff)),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .children(status_items),
-                    )
+                    .when(!status_items.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .children(status_items),
+                        )
+                    })
                     .when_some(elapsed, |row, elapsed| {
                         row.child(
                             self.text(elapsed, size - 2.0, palette.muted)
@@ -5988,11 +6024,11 @@ impl Shell {
                     .children(self.fork_status(cx))
                     .children(self.btw_panel(cx))
                     .child(self.approvals(&controls, cx))
+                    .children(self.composer_wait_indicator(cx))
                     .child(self.queue_panel(&controls, cx))
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))
-                    .children(self.composer_wait_indicator(cx))
                     .child(
                         div()
                             .id("composer")
@@ -6254,12 +6290,10 @@ impl Render for Shell {
         };
         let docked = inspector_open && !drawer && !self.immersive && !inspector_fullscreen;
         let navigation_limit = navigation_width_limit(width, docked);
-        let navigation = if !inspector_fullscreen && self.docked_navigation_visible(width) {
-            self.navigation_width
-                .unwrap_or(NAVIGATION_WIDTH)
-                .clamp(MIN_NAVIGATION_WIDTH, navigation_limit)
-        } else {
+        let navigation = if inspector_fullscreen {
             0.0
+        } else {
+            self.docked_navigation_width(width)
         };
         let remaining = width - rail - navigation;
         self.restore_session_management_focus(window, cx);

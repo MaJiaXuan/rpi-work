@@ -310,7 +310,9 @@ impl Panel {
             .map(|m| ProviderModel {
                 id: m.id.clone(),
                 name: String::new(),
-                reasoning: false,
+                reasoning: None,
+                input: None,
+                supported_thinking_levels: None,
                 context_window: None,
                 max_tokens: None,
             })
@@ -348,8 +350,36 @@ fn model_capabilities(model: &ProviderModel, locale: crate::shell::settings::Loc
             work_viewmodel::observability::metrics::grouped(Some(output as f64))
         ));
     }
-    if model.reasoning {
-        details.push(locale.text("推理", "Reasoning").to_owned());
+    if let Some(reasoning) = model.reasoning {
+        details.push(
+            if reasoning {
+                locale.text("推理", "Reasoning")
+            } else {
+                locale.text("推理关闭", "Reasoning off")
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(levels) = &model.supported_thinking_levels {
+        details.push(format!(
+            "{} {}",
+            locale.text("思考等级", "Thinking levels"),
+            if levels.is_empty() {
+                locale.text("无", "None").into()
+            } else {
+                levels.join(", ")
+            }
+        ));
+    }
+    if let Some(input) = &model.input {
+        details.push(
+            if input.iter().any(|item| item == "image") {
+                locale.text("图像输入", "Image input")
+            } else {
+                locale.text("图像输入关闭", "Image input off")
+            }
+            .to_owned(),
+        );
     }
     details.join(" · ")
 }
@@ -1123,7 +1153,9 @@ mod tests {
         let mut model = ProviderModel {
             id: "auto/gpt-6.2-sol".into(),
             name: "auto/gpt-6.2-sol".into(),
-            reasoning: true,
+            reasoning: Some(true),
+            input: None,
+            supported_thinking_levels: None,
             context_window: None,
             max_tokens: None,
         };
@@ -1135,11 +1167,39 @@ mod tests {
     }
 
     #[test]
+    fn capability_summary_displays_declared_levels_in_order_and_hides_unknown_fields() {
+        let mut model: ProviderModel =
+            serde_json::from_value(serde_json::json!({"id":"reasoner"})).unwrap();
+        let locale = crate::shell::settings::Locale::EnUs;
+        assert_eq!(model_capabilities(&model, locale), "");
+        model.supported_thinking_levels = Some(
+            [
+                "Minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "ultra",
+                "persistent",
+            ]
+            .map(String::from)
+            .to_vec(),
+        );
+        model.input = Some(vec!["text".into(), "image".into()]);
+        assert_eq!(
+            model_capabilities(&model, locale),
+            "Thinking levels Minimal, low, medium, high, xhigh, ultra, persistent · Image input"
+        );
+    }
+
+    #[test]
     fn model_search_matches_exact_ids_and_display_names_without_case_sensitivity() {
         let model = ProviderModel {
             id: "group/Cheap-First".into(),
             name: "快速模型 Alpha".into(),
-            reasoning: false,
+            reasoning: Some(false),
+            input: None,
+            supported_thinking_levels: None,
             context_window: None,
             max_tokens: None,
         };

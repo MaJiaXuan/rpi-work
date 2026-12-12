@@ -139,12 +139,19 @@ impl Workbench {
         if !workbench.read(cx).nodes.contains(target) {
             return false;
         }
-        current.update(cx, |shell, cx| shell.deactivate_node_view(window, cx));
+        let (navigation_open, navigation_width) = current.update(cx, |shell, cx| {
+            shell.deactivate_node_view(window, cx);
+            (shell.navigation_open, shell.navigation_width)
+        });
         workbench.update(cx, |workbench, cx| {
             workbench.active = target.clone();
             cx.notify();
         });
-        target.update(cx, |shell, cx| shell.activate_node_view(window, cx));
+        target.update(cx, |shell, cx| {
+            shell.navigation_open = navigation_open;
+            shell.navigation_width = navigation_width;
+            shell.activate_node_view(window, cx);
+        });
         true
     }
 
@@ -176,6 +183,7 @@ impl Shell {
             draft.input.finish_composition();
         }
         self.input_dragging = false;
+        self.sidebar_resize = None;
         self.navigation.reopen();
         self.project_menu = None;
         self.session_menu = None;

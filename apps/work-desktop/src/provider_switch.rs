@@ -378,12 +378,15 @@ mod tests {
             models: vec![ProviderModel {
                 id: "saved-model".into(),
                 name: "Saved Model".into(),
-                reasoning: false,
+                reasoning: Some(false),
+                input: None,
+                supported_thinking_levels: None,
                 context_window: None,
                 max_tokens: None,
             }],
         });
         let catalog = ProviderCatalog {
+            model_capabilities: true,
             revision: "test".into(),
             providers: vec![
                 local,

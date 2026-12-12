@@ -32,7 +32,7 @@ impl Batch {
             if self.selected.contains(&i) {
                 m.context_window = context.or(m.context_window);
                 m.max_tokens = output.or(m.max_tokens);
-                m.reasoning = self.reasoning.unwrap_or(m.reasoning);
+                m.reasoning = self.reasoning.or(m.reasoning);
             }
         }
         Ok(())
@@ -336,7 +336,7 @@ mod tests {
         batch.apply(&mut models, "1024", "512").unwrap();
         assert_eq!(models[1..11], before[1..11]);
         for i in [0, 11] {
-            assert!(models[i].reasoning);
+            assert_eq!(models[i].reasoning, Some(true));
             assert_eq!(models[i].max_tokens, Some(512));
             assert_eq!(models[i].context_window, Some(1024));
         }

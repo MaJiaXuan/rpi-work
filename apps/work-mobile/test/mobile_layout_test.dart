@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/node/work_node.dart';
+import 'package:work_mobile/src/work_controls.dart';
 
 import 'support/empty_recent_nodes.dart';
 
@@ -17,6 +18,8 @@ void main() {
       const Size(320, 568),
       const Size(390, 844),
       const Size(568, 320),
+      const Size(744, 1133),
+      const Size(1280, 800),
     ]) {
       for (final scale in [1.0, 2.0]) {
         testWidgets('pairing actions fit $size at ${scale}x in $brightness', (
@@ -79,6 +82,41 @@ void main() {
       }
     }
   }
+
+  testWidgets(
+    'tablet separates node discovery and centers login above the keyboard',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1024, 768);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkHome(
+            recentNodes: EmptyRecentNodes(),
+            discover: () async => [],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('节点连接'));
+      await tester.pumpAndSettle();
+      final recent = tester.getRect(find.text('最近连接'));
+      final camera = tester.getRect(find.text('打开相机'));
+      expect(camera.left, greaterThan(recent.right));
+
+      await tester.tap(find.text('用户名和密码登录'));
+      await tester.pumpAndSettle();
+      final panel = find.byType(WorkPanel);
+      expect(tester.getRect(panel).center, const Offset(512, 384));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(panel).bottom, lessThanOrEqualTo(448));
+      expect(find.byTooltip('关闭').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'the composer is usable with a keyboard and an idle realtime subscription',

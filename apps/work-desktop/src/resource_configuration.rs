@@ -17,12 +17,14 @@ use work_core::api::{
 };
 use work_viewmodel::resources::catalog::display_name;
 
-use super::{ProjectTarget, Shell};
+use super::{ProjectTarget, Shell, project_label};
 use crate::data::{AbortRead, ProjectResourceWrite, ResourceManagement, SessionResourceWrite};
 use crate::icons::icon;
 
 #[path = "session_capabilities.rs"]
 mod capabilities;
+#[path = "resource_quick.rs"]
+mod quick;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -52,10 +54,11 @@ impl EditTarget {
             .projects
             .iter()
             .find(|p| p.id == self.project.project && !p.removed)?;
+        let name = project_label(&project.name, &project.path, &project.id);
         match &self.session {
             None => Some(format!(
                 "{} · {}",
-                project.name,
+                name,
                 shell.tr("项目默认", "Project defaults")
             )),
             Some(id) => {
@@ -64,11 +67,7 @@ impl EditTarget {
                     .sessions
                     .iter()
                     .find(|s| &s.id == id && s.project_id == project.id && s.visible())?;
-                Some(format!(
-                    "{} / {}",
-                    project.name,
-                    shell.session_title(session)
-                ))
+                Some(format!("{} / {}", name, shell.session_title(session)))
             }
         }
     }
@@ -802,28 +801,31 @@ impl Shell {
             .project_default_writes
             .contains_key(&form.target);
         let busy = saving || form.pending.is_some() || self.resource_settings.pending.is_some();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .min_w_0()
-            .child(self.resource_editor_toolbar(
-                !busy,
-                |shell, _, window, cx| {
-                    shell.focus_settings_title(window);
-                    shell.read_project_resource_defaults(cx);
-                    shell.read_resource_catalog(cx);
-                },
-                cx,
-            ))
-            .child(self.resource_editor_heading(
-                self.tr("项目默认资源", "Project Default Resources"),
-                name,
-                self.tr(
-                    "用于该项目中新建的会话。",
-                    "Used by new conversations in this project.",
-                ),
-            ));
+        let body =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .min_w_0()
+                .when(!self.quick_resources_open(), |body| {
+                    body.child(self.resource_editor_toolbar(
+                        !busy,
+                        |shell, _, window, cx| {
+                            shell.focus_settings_title(window);
+                            shell.read_project_resource_defaults(cx);
+                            shell.read_resource_catalog(cx);
+                        },
+                        cx,
+                    ))
+                    .child(self.resource_editor_heading(
+                        self.tr("项目默认资源", "Project Default Resources"),
+                        name,
+                        self.tr(
+                            "用于该项目中新建的会话。",
+                            "Used by new conversations in this project.",
+                        ),
+                    ))
+                });
         if busy {
             return body.child(self.text(
                 if saving {
@@ -894,53 +896,57 @@ impl Shell {
                 palette.muted,
             ))
         })
-        .when_some(save_block, |body, reason| {
-            body.child(self.text(reason, 13.0, palette.muted))
-        })
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .justify_end()
-                .gap_2()
-                .when(
-                    !self.quick_resources_open()
-                        && saved.selection.is_some()
-                        && !clearing
-                        && !self.resource_install_in_progress(),
-                    |actions| {
-                        actions.child(
-                            self.configuration_button(
-                                "clear-project-resources",
-                                self.tr("清除项目默认配置", "Clear Project Defaults"),
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    if let Some(Editor::Project(form)) =
-                                        &mut shell.resource_settings.editor
-                                    {
-                                        form.draft = NativeSelection::empty();
-                                        form.notice = None;
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
-                    },
-                )
-                .child(
-                    self.resource_confirm_button(
-                        "save-project-resources",
-                        self.tr("保存项目配置", "Save Project Resources"),
-                        can_save,
-                    )
-                    .when(can_save, |button| {
-                        button.on_click(cx.listener(|shell, _, window, cx| {
-                            shell.save_project_resources(window, cx);
-                        }))
-                    }),
-                ),
+        .when_some(
+            save_block.filter(|reason| {
+                !self.quick_resources_open() || *reason != self.unchanged_resource_selection()
+            }),
+            |body, reason| body.child(self.text(reason, 13.0, palette.muted)),
         )
+        .when(!self.quick_resources_open(), |body| {
+            body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .when(
+                        saved.selection.is_some()
+                            && !clearing
+                            && !self.resource_install_in_progress(),
+                        |actions| {
+                            actions.child(
+                                self.configuration_button(
+                                    "clear-project-resources",
+                                    self.tr("清除项目默认配置", "Clear Project Defaults"),
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, _, cx| {
+                                        if let Some(Editor::Project(form)) =
+                                            &mut shell.resource_settings.editor
+                                        {
+                                            form.draft = NativeSelection::empty();
+                                            form.notice = None;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                        },
+                    )
+                    .child(
+                        self.resource_confirm_button(
+                            "save-project-resources",
+                            self.tr("保存项目配置", "Save Project Resources"),
+                            can_save,
+                        )
+                        .when(can_save, |button| {
+                            button.on_click(cx.listener(|shell, _, window, cx| {
+                                shell.save_project_resources(window, cx);
+                            }))
+                        }),
+                    ),
+            )
+        })
     }
 
     pub(super) fn resource_session_list(&self, cx: &mut Context<Self>) -> Div {
@@ -985,7 +991,7 @@ impl Shell {
                     .expanded_configuration_projects
                     .contains(&target);
                 let heading = self.resource_project_heading(
-                    &project.name,
+                    project_label(&project.name, &project.path, &project.id),
                     conversations.len(),
                     expanded,
                     target,
@@ -1428,7 +1434,7 @@ impl Shell {
         draft: &NativeSelection,
     ) -> Option<&'static str> {
         if draft.main_package.is_empty() {
-            return Some(self.tr("请选择一个主 Package。", "Select a main package."));
+            return Some(self.tr("请选择一个主包。", "Select a main package."));
         }
         let Some(catalog) = catalog else {
             return Some(self.tr(
@@ -1774,24 +1780,26 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.resource_editor_toolbar(
-                !busy,
-                |shell, _, window, cx| {
-                    shell.focus_settings_title(window);
-                    shell.read_resource_configuration(cx);
-                    shell.read_resource_catalog(cx);
-                },
-                cx,
-            ))
-            .child(self.resource_editor_heading(
-                if form.capabilities.visible {
-                    self.tr("当前会话能力", "Conversation capabilities")
-                } else {
-                    self.tr("会话资源配置", "Conversation Resource Configuration")
-                },
-                &form.name,
-                &subtitle,
-            ))
+            .when(!self.quick_resources_open(), |body| {
+                body.child(self.resource_editor_toolbar(
+                    !busy,
+                    |shell, _, window, cx| {
+                        shell.focus_settings_title(window);
+                        shell.read_resource_configuration(cx);
+                        shell.read_resource_catalog(cx);
+                    },
+                    cx,
+                ))
+                .child(self.resource_editor_heading(
+                    if form.capabilities.visible {
+                        self.tr("当前会话能力", "Conversation capabilities")
+                    } else {
+                        self.tr("会话资源配置", "Conversation Resource Configuration")
+                    },
+                    &form.name,
+                    &subtitle,
+                ))
+            })
             .when_some(
                 form.baseline
                     .as_ref()
@@ -1802,10 +1810,7 @@ impl Shell {
                         .as_ref()
                         .and_then(|configuration| configuration.desired.main_package.as_ref());
                     let name = package.map_or_else(
-                        || {
-                            self.tr("暂无已保存的 Package", "No saved package")
-                                .to_owned()
-                        },
+                        || self.tr("尚未保存主包", "No saved package").to_owned(),
                         |package| display_name(&package.identity),
                     );
                     let status = match base.readiness {
@@ -1829,7 +1834,7 @@ impl Shell {
                     let caption = if package.is_some() {
                         format!(
                             "{} {name} · {status}",
-                            self.tr("已保存的主 Package", "Saved main package")
+                            self.tr("已保存的主包", "Saved main package")
                         )
                     } else {
                         status.to_owned()
@@ -1881,11 +1886,7 @@ impl Shell {
         let save_button = self
             .resource_confirm_button(
                 "save-session-resources",
-                if self.quick_resources_open() {
-                    self.tr("应用到此会话", "Apply to conversation")
-                } else {
-                    self.tr("保存会话配置", "Save Conversation Resources")
-                },
+                self.tr("保存会话配置", "Save Conversation Resources"),
                 can_save,
             )
             .when(can_save, |button| {
@@ -1926,13 +1927,18 @@ impl Shell {
         if form.capabilities.visible {
             return setup.child(self.capability_overview(form, catalog, cx));
         }
-        let setup = setup.when_some(save_block, |body, reason| {
-            body.child(self.text(reason, 13.0, palette.muted))
-        });
+        let setup = setup.when_some(
+            save_block.filter(|reason| {
+                !self.quick_resources_open() || *reason != self.unchanged_resource_selection()
+            }),
+            |body, reason| body.child(self.text(reason, 13.0, palette.muted)),
+        );
         let (Some(base), Some(catalog), Some(saved)) =
             (base, catalog, base.and_then(saved_selection))
         else {
-            return setup.child(div().flex().justify_end().child(save_button));
+            return setup.when(!self.quick_resources_open(), |body| {
+                body.child(div().flex().justify_end().child(save_button))
+            });
         };
         let setup = setup.when(!form.readback_failed && base.readiness == NativeReadiness::Legacy && base.actual.is_none(), |body| {
             body.child(div().flex().flex_wrap().items_center().gap_2()
@@ -1954,9 +1960,7 @@ impl Shell {
             },
         );
         if self.quick_resources_open() {
-            return setup
-                .child(self.quick_resource_choices(catalog, &form.draft, cx))
-                .child(div().flex().justify_end().child(save_button));
+            return setup.child(self.quick_resource_choices(catalog, &form.draft, cx));
         }
         let setup = setup.child(self.configuration_kind_tabs(form.kind, &form.draft, cx));
         let setup = setup
@@ -2011,7 +2015,9 @@ impl Shell {
             .projects
             .iter()
             .find(|project| project.id == target.project)
-            .map_or(target.project.as_str(), |project| project.name.as_str())
+            .map_or(target.project.as_str(), |project| {
+                project_label(&project.name, &project.path, &project.id)
+            })
     }
 
     fn resource_editor_heading(&self, scope: &str, name: &str, caption: &str) -> Div {
@@ -2035,7 +2041,6 @@ impl Shell {
         reload: impl Fn(&mut Shell, &gpui::ClickEvent, &mut Window, &mut Context<Shell>) + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
-        let quick = self.quick_resources_open();
         let session = self
             .resource_settings
             .editor
@@ -2070,15 +2075,11 @@ impl Shell {
                     bar.child(
                         self.configuration_button(
                             "toggle-resource-editor",
-                            if quick {
-                                self.tr("完整资源配置", "Full configuration")
-                            } else {
-                                self.tr("快捷设置", "Quick settings")
-                            },
+                            self.tr("快捷设置", "Quick settings"),
                         )
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                shell.resource_settings.quick = !quick;
+                                shell.enable_quick_resources();
                                 shell.focus_settings_title(window);
                                 cx.notify();
                             },
@@ -2086,30 +2087,19 @@ impl Shell {
                     )
                 },
             )
-            .when(!quick, |bar| {
-                bar.child(
-                    self.configuration_button(
-                        "return-to-resource-sessions",
-                        if self.resource_settings.uninstall_return.is_some() {
-                            self.tr("返回卸载确认", "Back to Uninstall")
-                        } else {
-                            self.tr("返回项目列表", "Back to Projects")
-                        },
-                    )
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.return_to_resource_sessions(window, cx);
-                    })),
+            .child(
+                self.configuration_button(
+                    "return-to-resource-sessions",
+                    if self.resource_settings.uninstall_return.is_some() {
+                        self.tr("返回卸载确认", "Back to Uninstall")
+                    } else {
+                        self.tr("返回项目列表", "Back to Projects")
+                    },
                 )
-            })
-            .when(quick && can_reload, |bar| {
-                bar.child(
-                    self.configuration_button("discard-resource-edit", self.tr("取消", "Cancel"))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.resource_settings.editor = None;
-                            shell.close_settings(window, cx);
-                        })),
-                )
-            })
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.return_to_resource_sessions(window, cx);
+                })),
+            )
             .when(can_reload, |bar| {
                 bar.child(
                     self.configuration_button("reload-resource-editor", self.tr("刷新", "Reload"))
@@ -2143,15 +2133,25 @@ impl Shell {
                     .unwrap_or_default(),
             });
         let (shape, manual) = self.resource_icon_preview(target, id, package.as_ref());
+        let has_icon = package.as_ref().is_some_and(|package| match target {
+            IconTarget::Session => package.icons.session.is_some(),
+            IconTarget::Project => package.icons.project.is_some(),
+        });
         let caption = if manual {
             self.tr("保留自定义图标", "Custom icon kept")
-        } else {
+        } else if has_icon {
             self.tr("跟随主包图标", "Follow package icon")
+        } else {
+            self.tr("默认图标", "Default icon")
         };
         let name = package.as_ref().map_or_else(
             || {
-                self.tr("未选择可用主包", "No available package selected")
-                    .to_owned()
+                if draft.main_package.is_empty() {
+                    self.tr("尚未选择主包", "No package selected")
+                } else {
+                    self.tr("原主包不可用", "Saved package unavailable")
+                }
+                .to_owned()
             },
             |package| display_name(&package.package),
         );
@@ -2175,66 +2175,6 @@ impl Shell {
         )
     }
 
-    fn quick_resource_choices(
-        &self,
-        catalog: &NativeCatalog,
-        draft: &NativeSelection,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(self.resource_selection_preview(catalog, draft))
-            .children(RESOURCE_KINDS.into_iter().enumerate().map(|(index, kind)| {
-                let title = match kind {
-                    NativeKind::Package => self.tr("主包 · 单选", "Main package · choose one"),
-                    NativeKind::Skill => self.tr("技能 · 多选", "Skills · choose multiple"),
-                    NativeKind::Extension => self.tr("扩展 · 多选", "Extensions · choose multiple"),
-                };
-                let selected = selected_references(draft, kind)
-                    .iter()
-                    .filter(|r| !r.is_empty())
-                    .count();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                self.text(format!("{title} ({selected})"), 13., self.palette.text)
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                self.button(
-                                    ("discover-resources", index),
-                                    self.tr("发现更多", "Discover more"),
-                                )
-                                .tab_index(0)
-                                .child(icon("arrow-up-right", 13., self.palette.muted))
-                                .on_click(cx.listener(
-                                    move |shell, _, window, cx| {
-                                        shell.discover_resources(kind, window, cx)
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("quick-choices", index))
-                            .max_h(px(132.))
-                            .overflow_y_scroll()
-                            .child(self.configuration_choices(catalog, kind, draft, cx)),
-                    )
-            }))
-    }
-
     fn configuration_kind_tabs(
         &self,
         active: NativeKind,
@@ -2243,7 +2183,7 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let labels = [
-            "Package",
+            self.tr("主包", "Package"),
             self.tr("技能", "Skills"),
             self.tr("扩展", "Extensions"),
         ];
@@ -2256,23 +2196,28 @@ impl Shell {
                     .iter()
                     .filter(|reference| !reference.is_empty())
                     .count();
-                let title = if count == 0 {
+                let title = if count == 0 || kind == NativeKind::Package {
                     label.to_owned()
                 } else {
                     format!("{label} ({count})")
                 };
-                self.configuration_button(label, &title)
-                    .when(active == kind, |button| {
-                        button.bg(palette.subtle).border_color(palette.strong_line)
-                    })
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        match &mut shell.resource_settings.editor {
-                            Some(Editor::Project(form)) => form.kind = kind,
-                            Some(Editor::Session(form)) => form.kind = kind,
-                            None => return,
-                        }
-                        cx.notify();
-                    }))
+                if self.quick_resources_open() {
+                    self.resource_segment(("quick-kind", kind as usize), &title, active == kind)
+                        .flex_1()
+                } else {
+                    self.configuration_button(label, &title)
+                        .when(active == kind, |button| {
+                            button.bg(palette.subtle).border_color(palette.strong_line)
+                        })
+                }
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    match &mut shell.resource_settings.editor {
+                        Some(Editor::Project(form)) => form.kind = kind,
+                        Some(Editor::Session(form)) => form.kind = kind,
+                        None => return,
+                    }
+                    cx.notify();
+                }))
             }))
     }
 
@@ -2285,14 +2230,11 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let selected = selected_references(draft, kind);
-        let mut entries: Vec<_> = catalog
+        let entries: Vec<_> = catalog
             .resources
             .iter()
             .filter(|entry| entry.kind == kind && selectable(entry))
             .collect();
-        if self.quick_resources_open() {
-            entries.sort_by_key(|entry| !selected.contains(&entry.reference));
-        }
         let missing = selected
             .iter()
             .filter(|reference| !reference.is_empty() && !available(catalog, kind, reference));
@@ -2300,7 +2242,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1()
-            .when(entries.is_empty(), |list| {
+            .when(entries.is_empty() && !self.quick_resources_open(), |list| {
                 list.child(self.text(
                     self.tr(
                         "此类别没有可选的已安装资源。",
@@ -2335,7 +2277,7 @@ impl Shell {
                 if kind == NativeKind::Package {
                     self.text(
                         self.tr(
-                            "原 Package 不可用。请选择一个已安装的 Package。",
+                            "原主包不可用，请重新选择。",
                             "The saved package is unavailable. Choose an installed package.",
                         ),
                         13.0,
@@ -2382,40 +2324,35 @@ impl Shell {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let status = if self.quick_resources_open() {
-            match (selected, kind) {
-                (true, NativeKind::Package) => "●",
-                (false, NativeKind::Package) => "○",
-                (true, _) => "☑",
-                (false, _) => "☐",
-            }
-        } else {
-            match (selected, kind) {
-                (true, NativeKind::Package) => self.tr("已选", "Selected"),
-                (true, _) => self.tr("移出配置", "Remove"),
-                (false, _) => self.tr("选择", "Select"),
-            }
+        let status = match (selected, kind) {
+            (true, NativeKind::Package) => self.tr("已选", "Selected"),
+            (true, _) => self.tr("移出配置", "Remove"),
+            (false, _) => self.tr("选择", "Select"),
         };
-        self.configuration_choice_row(reference.clone(), name, caption, status, selected)
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                match &mut shell.resource_settings.editor {
-                    Some(Editor::Project(form)) => {
-                        let saved = form
-                            .saved
-                            .as_ref()
-                            .and_then(|state| state.selection.as_ref());
-                        choose_resource(&mut form.draft, saved, kind, &reference);
-                        form.notice = None;
-                    }
-                    Some(Editor::Session(form)) => {
-                        let saved = form.baseline.as_ref().and_then(saved_selection);
-                        choose_resource(&mut form.draft, saved.as_ref(), kind, &reference);
-                        form.notice = None;
-                    }
-                    None => return,
+        let row = if self.quick_resources_open() {
+            self.quick_choice_row(&reference, kind, name, caption, selected)
+        } else {
+            self.configuration_choice_row(reference.clone(), name, caption, status, selected)
+        };
+        row.on_click(cx.listener(move |shell, _, _, cx| {
+            match &mut shell.resource_settings.editor {
+                Some(Editor::Project(form)) => {
+                    let saved = form
+                        .saved
+                        .as_ref()
+                        .and_then(|state| state.selection.as_ref());
+                    choose_resource(&mut form.draft, saved, kind, &reference);
+                    form.notice = None;
                 }
-                cx.notify();
-            }))
+                Some(Editor::Session(form)) => {
+                    let saved = form.baseline.as_ref().and_then(saved_selection);
+                    choose_resource(&mut form.draft, saved.as_ref(), kind, &reference);
+                    form.notice = None;
+                }
+                None => return,
+            }
+            cx.notify();
+        }))
     }
 
     fn configuration_choice_row(
@@ -2435,15 +2372,11 @@ impl Shell {
             .h_auto()
             .min_h(px(44.0))
             .py_2()
-            .when(self.quick_resources_open(), |row| row.min_h(px(34.)).py_1())
             .when(selected, |row| row.bg(palette.subtle))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(self.quick_resources_open(), |label| {
-                        label.flex().items_center().gap_2()
-                    })
                     .child(self.text(name, 13.0, palette.text).min_w_0().truncate())
                     .child(self.text(caption, 12.0, palette.muted).truncate()),
             )

@@ -1,6 +1,7 @@
 //! Native provider configuration and discovery through the node’s rpi executable.
 use super::resources::{conflict, invalid, plain_directory};
 use super::{LocalError, LocalWorkspace, Path, PathBuf, WorkspaceError, WorkspaceFileLock};
+use crate::provider_probe::{CapabilityList, MAX_TOKEN_LIMIT};
 use fs2::FileExt;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -282,6 +283,14 @@ fn id_ok(s: &str) -> bool {
 fn text_ok(s: &str, max: usize) -> bool {
     s.len() <= max && !s.chars().any(char::is_control)
 }
+fn valid_list(values: &[String], kind: CapabilityList, secrets: &[&str]) -> bool {
+    values.len() <= kind.limit()
+        && values
+            .iter()
+            .enumerate()
+            .all(|(i, value)| kind.accepts(value, secrets) && !values[..i].contains(value))
+}
+
 fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
     if !id_ok(&d.id) || !text_ok(&d.name, 160) || d.models.len() > 128 || d.base_url.len() > 2048 {
         return Err(invalid(
@@ -311,10 +320,16 @@ fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
             || m.id.trim() != m.id
             || !text_ok(&m.name, 200)
             || !ids.insert(&m.id)
+            || m.input
+                .as_ref()
+                .is_some_and(|v| !valid_list(v, CapabilityList::Input, &[]))
+            || m.supported_thinking_levels
+                .as_ref()
+                .is_some_and(|v| !valid_list(v, CapabilityList::Thinking, &[]))
             || m.context_window == Some(0)
             || m.max_tokens == Some(0)
-            || m.context_window.is_some_and(|v| v > 100_000_000)
-            || m.max_tokens.is_some_and(|v| v > 100_000_000)
+            || m.context_window.is_some_and(|v| v > MAX_TOKEN_LIMIT)
+            || m.max_tokens.is_some_and(|v| v > MAX_TOKEN_LIMIT)
             || m.context_window
                 .zip(m.max_tokens)
                 .is_some_and(|(c, t)| t > c)
@@ -329,10 +344,64 @@ fn validate(d: &ProviderDefinition) -> Result<(), WorkspaceError> {
 fn optional_type(raw: &Value, key: &str, check: fn(&Value) -> bool) -> bool {
     raw.get(key).is_none_or(|v| v.is_null() || check(v))
 }
-fn project_definition(id: &str, raw: &Value) -> Option<ProviderDefinition> {
+// Compare against stored credentials without evaluating native config expressions.
+fn saved_secrets(raw: &Value, auth: &Value) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for value in [
+        &raw["apiKey"],
+        &auth["key"],
+        &auth["access"],
+        &auth["refresh"],
+    ] {
+        if let Some(secret) = value.as_str().filter(|s| !s.is_empty()) {
+            secrets.push(secret);
+        }
+    }
+    let model_headers = raw["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| &m["headers"]);
+    for headers in std::iter::once(&raw["headers"])
+        .chain(model_headers)
+        .filter_map(Value::as_object)
+    {
+        for value in headers.values().filter_map(Value::as_str) {
+            crate::provider_probe::collect_header_secrets(value, &mut secrets);
+        }
+    }
+    // A write-only key containing a dollar sign or leading exclamation mark
+    // is escaped in native storage. Match the literal spelling in model data.
+    let mut spellings = BTreeSet::new();
+    for value in secrets {
+        spellings.insert(value.to_owned());
+        if value.contains('$') {
+            spellings.insert(value.replace("$!", "!").replace("$$", "$"));
+        }
+    }
+    spellings.into_iter().collect()
+}
+
+// A native list outside the supported vocabulary stays in the raw model. An
+// unrelated edit must neither expose its contents nor rewrite it.
+fn projected_list(value: &Value, kind: CapabilityList, secrets: &[&str]) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    if items.len() > kind.limit() {
+        return None;
+    }
+    let values = items
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    valid_list(&values, kind, secrets).then_some(values)
+}
+
+fn project_definition(id: &str, raw: &Value, auth: &Value) -> Option<ProviderDefinition> {
     if !optional_type(raw, "name", Value::is_string) {
         return None;
     }
+    let stored = saved_secrets(raw, auth);
+    let secrets: Vec<_> = stored.iter().map(String::as_str).collect();
     let mut models = Vec::new();
     for m in raw
         .get("models")
@@ -352,7 +421,13 @@ fn project_definition(id: &str, raw: &Value) -> Option<ProviderDefinition> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .into(),
-            reasoning: m.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
+            reasoning: m.get("reasoning").and_then(Value::as_bool),
+            input: projected_list(&m["input"], CapabilityList::Input, &secrets),
+            supported_thinking_levels: projected_list(
+                &m["supportedThinkingLevels"],
+                CapabilityList::Thinking,
+                &secrets,
+            ),
             context_window: m.get("contextWindow").and_then(Value::as_u64),
             max_tokens: m.get("maxTokens").and_then(Value::as_u64),
         });
@@ -383,7 +458,7 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
         .filter(|id| id_ok(id))
         .map(|id| {
             let raw = defs.and_then(|m| m.get(id));
-            let definition = raw.and_then(|r| project_definition(id, r));
+            let definition = raw.and_then(|r| project_definition(id, r, &s.auth[id]));
             ProviderEntry {
                 id: id.clone(),
                 configured: raw.is_some(),
@@ -405,18 +480,24 @@ fn catalog(s: &Snapshot) -> ProviderCatalog {
         })
         .collect();
     ProviderCatalog {
+        model_capabilities: true,
         revision: s.revision.clone(),
         defaults: s.defaults.clone(),
         providers,
         available_models: Vec::new(),
     }
 }
-fn merge_definition(old: Option<&Value>, d: &ProviderDefinition) -> Value {
+fn merge_definition(
+    old: Option<&Value>,
+    d: &ProviderDefinition,
+    auth: &Value,
+    extended: bool,
+) -> Value {
     let mut raw = old
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let old_projection = old.and_then(|v| project_definition(&d.id, v));
+    let old_projection = old.and_then(|v| project_definition(&d.id, v, auth));
     if old_projection.as_ref().is_none_or(|p| p.name != d.name) {
         if d.name.is_empty() {
             raw.as_object_mut().expect("provider object").remove("name");
@@ -449,7 +530,12 @@ fn merge_definition(old: Option<&Value>, d: &ProviderDefinition) -> Value {
                 .expect("model object")
             {
                 // Keep absent/null/default spellings unchanged for unrelated edits.
-                if projected_json.as_ref().and_then(|p| p.get(k)) == Some(v) {
+                if projected_json.as_ref().and_then(|p| p.get(k)) == Some(v)
+                    || (!extended
+                        && k == "reasoning"
+                        && v == false
+                        && projected_model.is_some_and(|m| m.reasoning.is_none()))
+                {
                     continue;
                 }
                 if v.is_null() || (k == "name" && v == "") {
@@ -628,6 +714,7 @@ fn mutate(
     store: &Store,
     request: &ProviderMutation,
     available: &[ProviderModelRef],
+    extended: bool,
 ) -> Result<ProviderReceipt, WorkspaceError> {
     check_action(&request.action)?;
     if request.expected_revision.len() != 64 {
@@ -642,7 +729,7 @@ fn mutate(
     let mut auth = before.auth.clone();
     let (name, value) = match &request.action {
         ProviderAction::SetDefaultModel { id, model } => {
-            let saved = project_definition(id, &before.models["providers"][id]);
+            let saved = project_definition(id, &before.models["providers"][id], &auth[id]);
             if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model))
                 && !available
                     .iter()
@@ -665,12 +752,27 @@ fn mutate(
                 .as_object_mut()
                 .expect("providers object");
             let old = providers.get(&definition.id);
-            if old.is_some_and(|v| project_definition(&definition.id, v).is_none()) {
+            if old.is_some_and(|v| {
+                project_definition(&definition.id, v, &auth[&definition.id]).is_none()
+            }) {
                 return Err(conflict(
                     "existing provider definition cannot be safely projected; keep original bytes and edit on the node or explicitly delete before recreating",
                 ));
             }
-            let mut merged = merge_definition(old, definition);
+            let mut secrets = saved_secrets(old.unwrap_or(&Value::Null), &auth[&definition.id]);
+            if let ProviderAction::UpsertWithKey { key, .. } = &request.action {
+                secrets.push(key.clone());
+            }
+            if definition.models.iter().any(|m| {
+                m.supported_thinking_levels
+                    .iter()
+                    .flatten()
+                    .chain(m.input.iter().flatten())
+                    .any(|token| secrets.iter().any(|secret| token.contains(secret)))
+            }) {
+                return Err(invalid("invalid provider model capability"));
+            }
+            let mut merged = merge_definition(old, definition, &auth[&definition.id], extended);
             if let ProviderAction::UpsertWithKey { key, .. } = &request.action {
                 if old.is_none() && providers.len() >= MAX_PROVIDERS {
                     return Err(invalid("provider document exceeds 1024 providers"));
@@ -931,12 +1033,20 @@ impl LocalWorkspace {
         &self,
         request: ProviderMutation,
     ) -> Result<ProviderReceipt, WorkspaceError> {
+        self.provider_mutate_with_format(request, true).await
+    }
+
+    pub async fn provider_mutate_with_format(
+        &self,
+        request: ProviderMutation,
+        extended: bool,
+    ) -> Result<ProviderReceipt, WorkspaceError> {
         let available = if matches!(request.action, ProviderAction::SetDefaultModel { .. }) {
             self.list_default_model_options().await
         } else {
             Vec::new()
         };
-        self.provider_io(move |s| mutate(s, &request, &available))
+        self.provider_io(move |s| mutate(s, &request, &available, extended))
             .await
     }
     pub async fn provider_release_hosts(&self) -> Result<NativeReleaseReport, WorkspaceError> {

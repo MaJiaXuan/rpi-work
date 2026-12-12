@@ -7,7 +7,7 @@
 - 查看节点保存的 Provider 定义、模型、配置凭据是否存在、独立凭据类型和来源。
 - 新增、编辑、删除自定义 Provider 定义；配置 Base URL、显示名称和模型行。
 - 协议：`anthropic-messages`、`openai-completions`、`openai-responses`。
-- 模型元数据：ID、名称、推理标记、上下文窗口、最大输出 token 数。
+- 模型元数据包括 ID、名称、推理标记、服务商提供的思考等级、文本或图像输入、上下文窗口和最大输出 token 数。
 - 独立新增、替换和清除 API Key；**添加独立凭据**可只给内置供应商的准确原生 ID 保存密钥，不必创建或覆盖模型定义。
 - 分别清除 `models.json` 的 `apiKey` 来源与 `auth.json` 的保存记录。
 - 显式释放空闲原生宿主，让后续新宿主读取配置；不强停活动会话。
@@ -35,7 +35,7 @@
 ### 自定义兼容接口
 
 1. 在桌面「添加供应商」选择器点击「自定义地址」，填写唯一 ID、协议和 HTTP(S) Base URL。需要时填写 API Key。
-2. 获取并勾选模型，或手动添加模型及 token 元数据，然后点击「应用更改」。
+2. 获取模型后，勾选要添加的模型或需要更新参数的已有模型，然后点击「应用更改」。界面按服务商声明的顺序显示思考等级。服务商未返回的能力字段会保留已有值。也可手动添加模型。
 3. 等待节点回读确认。需要独立保存授权密钥时，在该供应商的「管理」中配置。
 4. 如已有宿主，等待其空闲后显式释放；后续宿主读取新配置。
 5. 在会话模型选择器确认运行时实际报告的 Provider/模型，必要时选择模型。
@@ -89,7 +89,8 @@
 
 ## 接口及实现
 
-- `GET /api/v1/providers`：脱敏保存目录与 opaque revision。
+- `GET /api/v1/providers` 返回脱敏目录与 opaque revision。读取目录或接收写入回执时可加 `?modelCapabilities=1` 获取完整模型元数据。
+- `POST /api/v1/providers/probe?modelCapabilities=1` 使用 `models` 操作获取模型及声明的能力。旧节点会返回模型 ID 列表。
 - `GET /api/v1/providers/available`：当前节点支持的供应商 ID。
 - `POST /api/v1/providers`：严格 typed mutation，要求 `expectedRevision`。
 - `POST /api/v1/providers/release-idle-hosts`：空对象请求，释放既有空闲资源。

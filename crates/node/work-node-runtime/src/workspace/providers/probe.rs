@@ -14,6 +14,7 @@ struct Target {
     key: String,
     bearer: bool,
     headers: HeaderMap,
+    stored_secrets: Vec<String>,
 }
 
 const UNRESOLVED_KEY: &str = "节点无法读取已配置的 API Key，请检查服务商的授权设置。";
@@ -46,7 +47,7 @@ impl LocalWorkspace {
                     ));
                 }
                 let raw = &current.models["providers"][&id];
-                let definition = project_definition(&id, raw)
+                let definition = project_definition(&id, raw, &current.auth[&id])
                     .ok_or_else(|| invalid("provider has no saved, supported definition"))?;
                 Ok(target(&current, raw, definition))
             })
@@ -56,6 +57,7 @@ impl LocalWorkspace {
             key,
             bearer,
             headers,
+            stored_secrets,
         } = match target {
             Ok(target) => target,
             Err(message) => return Ok(ProviderProbeOutput::Failed(message.into())),
@@ -67,7 +69,8 @@ impl LocalWorkspace {
                 &definition.base_url,
                 &key,
                 bearer,
-                headers,
+                &headers,
+                &stored_secrets,
                 action,
             ),
         )
@@ -110,6 +113,7 @@ fn target(
         key: key.unwrap_or_default(),
         bearer: raw["authHeader"].as_bool().unwrap_or(false),
         headers,
+        stored_secrets: super::saved_secrets(raw, auth),
     })
 }
 

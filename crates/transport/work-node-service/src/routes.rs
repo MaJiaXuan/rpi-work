@@ -10,7 +10,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc};
-use work_node_api::api::PROJECT_FILE_MUTATE_ACTION;
+use work_node_api::api::{
+    PROJECT_FILE_MUTATE_ACTION, ProviderCatalog, ProviderProbeAction, ProviderProbeRequest,
+};
 use work_node_runtime::{
     runtime::RuntimeError,
     workspace::{LocalError, WorkspaceError},
@@ -385,6 +387,25 @@ fn require_project_file_access(prefix: &[&str], access: ProjectFileAccess) -> Re
     }
 }
 
+// Older WorkrPi clients reject unknown fields inside each model and expect
+// the historical boolean even when reasoning is unspecified in models.json.
+fn project_catalog(catalog: &mut ProviderCatalog, extended: bool) {
+    if !extended {
+        catalog.model_capabilities = false;
+        for definition in catalog
+            .providers
+            .iter_mut()
+            .filter_map(|entry| entry.definition.as_mut())
+        {
+            for model in &mut definition.models {
+                model.reasoning.get_or_insert(false);
+                model.input = None;
+                model.supported_thinking_levels = None;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Explicit protocol mapping; no backend ownership here.
 async fn perform(
     state: Arc<ServerState>,
@@ -423,6 +444,7 @@ async fn perform(
     }
     let parts: Vec<_> = path.split('/').collect();
     let w = &state.workspace;
+    let extended = query.get("modelCapabilities").is_some_and(|v| v == "1");
     if let ("POST", ["sessions", id, "run-timings", "query"]) = (method.as_str(), parts.as_slice())
     {
         let request: work_node_api::api::RunTimingsQuery = serde_json::from_slice(&bytes)
@@ -445,10 +467,15 @@ async fn perform(
         return Ok(([(header::CACHE_CONTROL, "no-store")], result).into_response());
     }
     if let ("POST", ["providers", "probe"]) = (method.as_str(), parts.as_slice()) {
-        let result = match serde_json::from_slice(&bytes) {
-            Ok(request) => w.provider_probe(request).await.map(Json).map_err(|error| {
-                ApiError(ApiError::from(error).0, "provider operation failed".into())
-            }),
+        let result = match serde_json::from_slice::<ProviderProbeRequest>(&bytes) {
+            Ok(mut request) => {
+                if extended && request.action == ProviderProbeAction::Models {
+                    request.action = ProviderProbeAction::ModelsWithCapabilities;
+                }
+                w.provider_probe(request).await.map(Json).map_err(|error| {
+                    ApiError(ApiError::from(error).0, "provider operation failed".into())
+                })
+            }
             Err(_) => Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "invalid typed resource request".into(),
@@ -680,11 +707,17 @@ async fn perform(
             w.component_remove(id)?;
             json!({"ok":true})
         }
-        ("GET", ["providers"]) => json!(w.provider_catalog().await?),
+        ("GET", ["providers"]) => {
+            let mut catalog = w.provider_catalog().await?;
+            project_catalog(&mut catalog, extended);
+            json!(catalog)
+        }
         ("GET", ["providers", "available"]) => json!(w.provider_available().await?),
         ("POST", ["providers"]) => {
             let request: work_node_api::api::ProviderMutation = typed_body(&body)?;
-            json!(w.provider_mutate(request).await?)
+            let mut receipt = w.provider_mutate_with_format(request, extended).await?;
+            project_catalog(&mut receipt.catalog, extended);
+            json!(receipt)
         }
         ("GET", ["providers", "install-extension"]) => {
             json!({"installed":w.provider_extension_installed().await?})
@@ -696,7 +729,9 @@ async fn perform(
             json!(w.provider_subscription_start(typed_body(&body)?).await?)
         }
         ("POST", ["providers", "subscription", "exchange"]) => {
-            json!(w.provider_subscription_exchange(typed_body(&body)?).await?)
+            let mut receipt = w.provider_subscription_exchange(typed_body(&body)?).await?;
+            project_catalog(&mut receipt.catalog, extended);
+            json!(receipt)
         }
         ("POST", ["providers", "subscription", "cancel"]) => {
             w.provider_subscription_cancel(typed_body(&body)?).await;

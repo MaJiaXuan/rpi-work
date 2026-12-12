@@ -138,6 +138,17 @@ struct OfficialIndex {
 }
 
 impl OfficialIndex {
+    fn matching_release(&self, plugin: &catalog::PortalPlugin) -> Option<(usize, &catalog::Entry)> {
+        if !plugin.has_official_release() {
+            return None;
+        }
+        self.catalog
+            .plugins
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| same_plugin(plugin, entry) && plugin.version == entry.version)
+    }
+
     fn is_update(&self, record: &Record, entry: &catalog::Entry) -> bool {
         !record.development
             && record.source.as_deref().is_some_and(|source| {
@@ -1123,45 +1134,7 @@ impl Shell {
         let index = page.index.as_ref().and_then(|result| result.as_ref().ok());
         let portal = page.portal.as_ref().and_then(|result| result.as_ref().ok());
         let query = page.portal_query.to_lowercase();
-        let portal_rows = portal.map_or(&[][..], |portal| portal.items.as_slice());
-        let downloading_portal = |plugin: &catalog::PortalPlugin| {
-            page.download
-                .as_ref()
-                .is_some_and(|job| job.key == portal_download_key(plugin))
-        };
-        let mut entries = index
-            .into_iter()
-            .flat_map(|index| {
-                index
-                    .catalog
-                    .plugins
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| {
-                        match portal_rows.iter().find(|plugin| same_plugin(plugin, entry)) {
-                            Some(plugin) => {
-                                plugin.version == entry.version && !downloading_portal(plugin)
-                            }
-                            None => {
-                                page.portal_page <= 1
-                                    && matches_plugin_query(&query, &[&entry.id, &entry.version])
-                            }
-                        }
-                    })
-            })
-            .peekable();
-        let mut portal_only = portal_rows
-            .iter()
-            .filter(|plugin| {
-                downloading_portal(plugin)
-                    || !index.is_some_and(|index| {
-                        index.catalog.plugins.iter().any(|entry| {
-                            same_plugin(plugin, entry) && plugin.version == entry.version
-                        })
-                    })
-            })
-            .peekable();
-        let empty = entries.peek().is_none() && portal_only.peek().is_none();
+        let fallback = page.portal.as_ref().is_some_and(Result::is_err);
         body.when(page.portal_read.is_some(), |body| {
             body.child(self.install_feedback(
                 "official-plugins-loading",
@@ -1189,7 +1162,7 @@ impl Shell {
                 ))
             },
         )
-        .when(empty && portal.is_some(), |body| {
+        .when(portal.is_some_and(|p| p.items.is_empty()), |body| {
             let message = if query.is_empty() {
                 self.tr("暂无官方插件。", "No official plugins available.")
             } else {
@@ -1197,70 +1170,28 @@ impl Shell {
             };
             body.child(self.text(message, 13.0, palette.muted))
         })
-        .children(entries.map(|(position, entry)| {
-            let installed = self
-                .desktop_plugins
-                .archives
-                .records()
-                .iter()
-                .find(|record| {
-                    canonical_plugin_id(&record.manifest.id) == canonical_plugin_id(&entry.id)
-                });
-            let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
-            let update = installed.is_some_and(|record| {
-                newer_resource_version(&entry.version, &record.manifest.version)
-            });
-            let operation = page.installation(&entry.sha256);
-            let progress = operation
-                .filter(|job| !exact || job.task.is_some())
-                .map(|job| {
-                    self.plugin_stage_button(
-                        job,
-                        cx.listener(move |shell, _, _, cx| {
-                            shell.preview_official_plugin(position, cx);
-                        }),
-                    )
-                });
-            let download = page.download.as_ref().filter(|job| job.key == entry.sha256);
-            let action = (!exact && operation.is_none() && download.is_none()).then(|| {
-                let can_open = page.pending.is_none();
-                let (label, shape) = if update {
-                    (self.tr("更新", "Update"), "arrow-up")
-                } else {
-                    (self.tr("安装", "Install"), "plus")
-                };
-                self.catalog_action_button(
-                    ("preview-official-plugin", position),
-                    label,
-                    shape,
-                    can_open,
-                )
-                .when(can_open, |button| {
-                    button.on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.preview_official_plugin(position, cx);
-                    }))
-                })
-            });
-            self.catalog_card(
-                &entry.id,
-                &entry.version,
-                installed.map(|record| record.manifest.version.as_str()),
-                Some(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .children(progress.or(action))
-                        .children(installed.map(|record| self.plugin_remove_button(record, cx)))
-                        .into_any_element(),
-                ),
-            )
-            .when_some(download, |card, job| {
-                card.child(self.plugin_download_controls(job, cx))
-            })
+        .children(portal.into_iter().flat_map(|p| &p.items).map(|plugin| {
+            let verified = index.and_then(|index| index.matching_release(plugin));
+            if let Some((position, entry)) = verified
+                && !page
+                    .download
+                    .as_ref()
+                    .is_some_and(|job| job.key == portal_download_key(plugin))
+            {
+                self.indexed_plugin_card(position, entry, Some(plugin), cx)
+            } else {
+                self.portal_plugin_card(plugin, cx)
+            }
         }))
-        .children(portal_only.map(|entry| self.portal_plugin_card(entry, cx)))
+        .when(fallback, |body| {
+            body.children(
+                index
+                    .into_iter()
+                    .flat_map(|index| index.catalog.plugins.iter().enumerate())
+                    .filter(|(_, entry)| matches_plugin_query(&query, &[&entry.id, &entry.version]))
+                    .map(|(position, entry)| self.indexed_plugin_card(position, entry, None, cx)),
+            )
+        })
         .when_some(portal, |body, portal| {
             let number = portal.page();
             let pages = portal.pages();
@@ -1280,7 +1211,7 @@ impl Shell {
                             ))
                         })
                         .child(self.text(format!("{number} / {pages}"), 13.0, palette.muted))
-                        .when((number as usize) < pages && number < 10_000, |bar| {
+                        .when((number as usize) < pages && number < u32::MAX, |bar| {
                             bar.child(self.plugin_portal_page_button(
                                 "plugin-portal-next",
                                 self.tr("下一页", "Next"),
@@ -1292,6 +1223,81 @@ impl Shell {
                 )
             })
         })
+    }
+
+    fn indexed_plugin_card(
+        &self,
+        position: usize,
+        entry: &catalog::Entry,
+        portal: Option<&catalog::PortalPlugin>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let page = &self.resource_settings.plugins;
+        let installed = self
+            .desktop_plugins
+            .archives
+            .records()
+            .iter()
+            .find(|record| {
+                canonical_plugin_id(&record.manifest.id) == canonical_plugin_id(&entry.id)
+            });
+        let exact = installed.is_some_and(|record| record.sha256 == entry.sha256);
+        let update = installed
+            .is_some_and(|record| newer_resource_version(&entry.version, &record.manifest.version));
+        let operation = page.installation(&entry.sha256);
+        let progress = operation
+            .filter(|job| !exact || job.task.is_some())
+            .map(|job| {
+                self.plugin_stage_button(
+                    job,
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.preview_official_plugin(position, cx);
+                    }),
+                )
+            });
+        let download = page.download.as_ref().filter(|job| job.key == entry.sha256);
+        let action = (!exact && operation.is_none() && download.is_none()).then(|| {
+            let can_open = page.pending.is_none();
+            let (label, shape) = if update {
+                (self.tr("更新", "Update"), "arrow-up")
+            } else {
+                (self.tr("安装", "Install"), "plus")
+            };
+            self.catalog_action_button(
+                ("preview-official-plugin", position),
+                label,
+                shape,
+                can_open,
+            )
+            .when(can_open, |button| {
+                button.on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.preview_official_plugin(position, cx);
+                }))
+            })
+        });
+        self.catalog_card(
+            portal.map_or(entry.id.as_str(), |p| self.portal_plugin_title(p)),
+            &entry.version,
+            installed.map(|record| record.manifest.version.as_str()),
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .children(progress.or(action))
+                    .children(portal.and_then(|p| self.plugin_website_button(p)))
+                    .children(installed.map(|record| self.plugin_remove_button(record, cx)))
+                    .into_any_element(),
+            ),
+        )
+        .when_some(download, |card, job| {
+            card.child(self.plugin_download_controls(job, cx))
+        })
+        .when_some(
+            portal.and_then(|p| p.description(self.tr("zh", "en"))),
+            |card, text| card.child(self.text(text.to_owned(), 12.0, self.palette.muted)),
+        )
     }
 
     fn plugin_portal_page_button(
@@ -1315,12 +1321,6 @@ impl Shell {
 
     fn portal_plugin_card(&self, entry: &catalog::PortalPlugin, cx: &mut Context<Self>) -> Div {
         let page = &self.resource_settings.plugins;
-        let title = if self.tr("zh", "en") == "zh" {
-            &entry.name_zh
-        } else {
-            &entry.name_en
-        };
-        let title = if title.is_empty() { &entry.name } else { title };
         let download = page
             .download
             .as_ref()
@@ -1342,7 +1342,9 @@ impl Shell {
             .items_center()
             .gap_2()
             .when(
-                download.is_none() && (installed.is_none() || update),
+                entry.has_official_release()
+                    && download.is_none()
+                    && (installed.is_none() || update),
                 |actions| {
                     let entry = entry.clone();
                     let id =
@@ -1361,26 +1363,41 @@ impl Shell {
                 },
             )
             .children(installed.map(|record| self.plugin_remove_button(record, cx)))
-            .when_some(entry.page.clone(), |actions, url| {
-                actions.child(
-                    self.catalog_action_button(
-                        gpui::SharedString::from(format!("official-plugin-page/{}", entry.name)),
-                        self.tr("查看官网", "View on Website"),
-                        "arrow-up-right",
-                        true,
-                    )
-                    .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                )
-            });
+            .children(self.plugin_website_button(entry));
         self.catalog_card(
-            title,
+            self.portal_plugin_title(entry),
             &entry.version,
             installed.map(|r| r.manifest.version.as_str()),
             Some(actions.into_any_element()),
         )
+        .when_some(entry.description(self.tr("zh", "en")), |card, text| {
+            card.child(self.text(text.to_owned(), 12.0, self.palette.muted))
+        })
         .when_some(download, |card, job| {
             card.child(self.plugin_download_controls(job, cx))
         })
+    }
+
+    fn portal_plugin_title<'a>(&self, entry: &'a catalog::PortalPlugin) -> &'a str {
+        let title = if self.tr("zh", "en") == "zh" {
+            &entry.name_zh
+        } else {
+            &entry.name_en
+        };
+        if title.is_empty() { &entry.name } else { title }
+    }
+
+    fn plugin_website_button(&self, entry: &catalog::PortalPlugin) -> Option<Stateful<Div>> {
+        let url = entry.page.clone()?;
+        Some(
+            self.catalog_action_button(
+                gpui::SharedString::from(format!("official-plugin-page/{}", entry.name)),
+                self.tr("查看官网", "View on Website"),
+                "arrow-up-right",
+                true,
+            )
+            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+        )
     }
 
     fn plugin_remove_button(&self, record: &Record, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -2211,6 +2228,7 @@ impl Shell {
                 .map(|entry| (entry.name.as_str(), entry.version.as_str()))
                 .chain(
                     verified
+                        .filter(|_| page.portal.as_ref().is_some_and(Result::is_err))
                         .filter(|entry| matches_plugin_query(&query, &[&entry.id, &entry.version]))
                         .map(|entry| (entry.id.as_str(), entry.version.as_str())),
                 )
@@ -2234,10 +2252,18 @@ impl Shell {
         let portal_entry = portal_entries.find(|entry| canonical_plugin_id(&entry.name) == wanted);
         if let Some(position) = verified.position(|entry| {
             canonical_plugin_id(&entry.id) == wanted
-                && portal_entry.is_none_or(|plugin| plugin.version == entry.version)
+                && portal_entry.is_none_or(|plugin| {
+                    plugin.has_official_release() && plugin.version == entry.version
+                })
         }) {
             self.preview_official_plugin(position, cx);
         } else if let Some(entry) = portal_entry.cloned() {
+            if !entry.has_official_release() {
+                return Err(
+                    "No verified release is available for this plugin. See its catalog page."
+                        .into(),
+                );
+            }
             self.preview_portal_plugin(entry, cx);
         } else if page.portal_read.is_some() || page.index_read.is_some() {
             return Ok(serde_json::json!({"status":"loading","retry":true}));

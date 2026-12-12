@@ -266,7 +266,7 @@ async fn saved_provider_probe(root: &std::path::Path) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}/gateway/v1", listener.local_addr().unwrap());
     let model_api = tokio::spawn(async move {
-        for key in ["saved-config-token", KEY, KEY] {
+        for key in ["saved-config-token", KEY, KEY, KEY, KEY] {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut buffer = Vec::new();
             while !buffer.ends_with(b"\r\n\r\n") {
@@ -283,7 +283,7 @@ async fn saved_provider_probe(root: &std::path::Path) {
                     .any(|line| line == format!("authorization: Bearer {key}"))
             );
             let body =
-                json!({"data":[{"id":key},{"id":"vendor/chat-one"},{"id":"vendor/chat-one"}]})
+                json!({"data":[{"id":key},{"id":"vendor/chat-one", "reasoning":true, "reasoning_levels":["Minimal", "low", "medium", "high", "xhigh", "ultra", "persistent"], "modalities":{"input":["text", "image"]}},{"id":"vendor/chat-one"}]})
                     .to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -356,10 +356,23 @@ async fn saved_provider_probe(root: &std::path::Path) {
             .unwrap(),
         expected
     );
+    let rich_request = ProviderProbeRequest {
+        action: ProviderProbeAction::ModelsWithCapabilities,
+        ..request(&changed.catalog.revision)
+    };
+    let rich = json!({"type":"modelsWithCapabilities","value":[{"id":"vendor/chat-one", "reasoning":true, "supportedThinkingLevels":["Minimal", "low", "medium", "high", "xhigh", "ultra", "persistent"], "input":["text", "image"]}]});
+    assert_eq!(
+        data(remote.provider_probe(rich_request.clone()).await.unwrap()),
+        rich
+    );
+    assert_eq!(
+        data(local.provider_probe(rich_request.clone()).await.unwrap()),
+        rich
+    );
     let response = raw
         .post(&endpoint)
         .header("x-rpi-web", "1")
-        .json(&body)
+        .json(&rich_request)
         .send()
         .await
         .unwrap();
@@ -367,10 +380,66 @@ async fn saved_provider_probe(root: &std::path::Path) {
         response.headers()[reqwest::header::CACHE_CONTROL],
         "no-store"
     );
+    assert_eq!(response.json::<Value>().await.unwrap(), rich);
+    let mut model = rich["value"][0].clone();
+    model.as_object_mut().unwrap().remove("reasoning");
+    let definition = json!({"id":"probe-target", "api":"openai-completions", "baseUrl":base_url, "models":[model]});
+    let receipt = remote
+        .provider_mutate(mutation(
+            &changed.catalog.revision,
+            json!({"type":"upsert", "definition":definition}),
+        ))
+        .await
+        .unwrap();
+    assert!(receipt.catalog.model_capabilities);
+    let catalog_url = format!("http://{}/api/v1/providers", server.address());
+    let legacy_catalog: Value = raw
+        .get(&catalog_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(legacy_catalog.get("modelCapabilities").is_none());
+    let mut legacy = legacy_catalog["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "probe-target")
+        .unwrap()["definition"]
+        .clone();
     assert_eq!(
-        response.json::<ProviderProbeOutput>().await.unwrap(),
-        expected
+        legacy["models"][0],
+        json!({"id":"vendor/chat-one", "name":"", "reasoning":false, "contextWindow":null, "maxTokens":null})
     );
+    legacy["name"] = json!("Edited by older client");
+    let reply: Value = raw.post(&catalog_url).header("x-rpi-web", "1")
+        .json(&json!({"expectedRevision":receipt.catalog.revision,"action":{"type":"upsert","definition":legacy}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let saved = reply["catalog"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "probe-target")
+        .unwrap();
+    assert_eq!(saved["definition"], legacy);
+    let current = remote.provider_catalog().await.unwrap();
+    let saved = current
+        .providers
+        .iter()
+        .find(|entry| entry.id == "probe-target")
+        .unwrap()
+        .definition
+        .as_ref()
+        .unwrap();
+    assert_eq!(saved.name, "Edited by older client");
+    assert_eq!(saved.models[0].reasoning, None);
+    assert_eq!(
+        data(&saved.models[0])["supportedThinkingLevels"],
+        model["supportedThinkingLevels"]
+    );
+    assert_eq!(data(&saved.models[0])["input"], model["input"]);
     model_api.await.unwrap();
     server.drain().await.unwrap();
     workspace.shutdown().await;
@@ -628,6 +697,38 @@ JSON
     );
     server.drain().await.unwrap();
     local.shutdown().await;
+}
+
+#[tokio::test]
+async fn enriched_client_discovers_ids_from_an_older_node_in_one_request() {
+    use axum::{Json, Router, routing::post};
+    use work_core::api::{ProviderProbeAction, ProviderProbeOutput, ProviderProbeRequest};
+    let app = Router::new().route(
+        "/api/v1/providers/probe",
+        post(|Json(request): Json<Value>| async move {
+            assert_eq!(
+                request,
+                json!({"id":"provider", "expectedRevision":"old", "action":{"type":"models"}})
+            );
+            Json(json!({"type":"models", "value":["unchanged/id"]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = WorkClient::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let result = client
+        .provider_probe(ProviderProbeRequest {
+            id: "provider".into(),
+            expected_revision: "old".into(),
+            action: ProviderProbeAction::ModelsWithCapabilities,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        result,
+        ProviderProbeOutput::Models(vec!["unchanged/id".into()])
+    );
+    server.abort();
 }
 
 #[tokio::test]

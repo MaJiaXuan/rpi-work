@@ -18,8 +18,12 @@ pub struct ProviderModel {
     pub id: String,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
-    pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_thinking_levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
 }
@@ -59,6 +63,9 @@ pub struct ProviderEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCatalog {
+    /// The node can save per-model input modalities and provider-defined thinking levels.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_capabilities: bool,
     /// Opaque owner-scoped revision for provider configuration and native defaults.
     pub revision: String,
     pub providers: Vec<ProviderEntry>,
@@ -131,6 +138,24 @@ pub enum ProviderAction {
     },
 }
 
+/// Capability declarations returned by the provider's model list. An absent
+/// field means the probe found no usable declaration for that capability.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProviderModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_thinking_levels: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+}
+
 /// Probes the provider configuration saved at the specified catalog revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,6 +174,7 @@ pub struct ProviderProbeRequest {
 )]
 pub enum ProviderProbeAction {
     Models,
+    ModelsWithCapabilities,
     Test(String),
 }
 
@@ -156,6 +182,7 @@ pub enum ProviderProbeAction {
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum ProviderProbeOutput {
     Models(Vec<String>),
+    ModelsWithCapabilities(Vec<DiscoveredProviderModel>),
     Tested,
     /// Safe diagnostic produced by the node.
     Failed(String),

@@ -16,6 +16,7 @@ HttpClient pinnedNodeClient(
   Uri origin,
   String pin, {
   Future<int?> Function()? relayPort,
+  void Function(String route)? onConnected,
   Duration directTimeout = _directConnectTimeout,
   Duration relayTimeout = _relayConnectTimeout,
 }) {
@@ -41,6 +42,7 @@ HttpClient pinnedNodeClient(
         Object host,
         int port,
         Duration? timeout,
+        String route,
       ) async {
         checkCancelled();
         Socket? socket;
@@ -81,6 +83,7 @@ HttpClient pinnedNodeClient(
             tls.destroy();
             throw const HandshakeException('Unexpected pairing certificate.');
           }
+          onConnected?.call(route);
           return tls;
         }
 
@@ -103,9 +106,9 @@ HttpClient pinnedNodeClient(
 
       Future<SecureSocket> connect() async {
         final getRelay = relayPort;
-        if (getRelay == null) return dial(uri.host, uri.port, null);
+        if (getRelay == null) return dial(uri.host, uri.port, null, 'direct');
         try {
-          return await dial(uri.host, uri.port, directTimeout);
+          return await dial(uri.host, uri.port, directTimeout, 'direct');
         } on SocketException {
           checkCancelled();
         } on TimeoutException {
@@ -126,7 +129,12 @@ HttpClient pinnedNodeClient(
             final attempt = remaining < _relayAttemptTimeout
                 ? remaining
                 : _relayAttemptTimeout;
-            return await dial(InternetAddress.loopbackIPv4, port, attempt);
+            return await dial(
+              InternetAddress.loopbackIPv4,
+              port,
+              attempt,
+              'easytier',
+            );
           } on TimeoutException {
             // The local forward can accept TCP before it can carry TLS.
             checkCancelled();

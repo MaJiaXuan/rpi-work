@@ -3,9 +3,9 @@ use crate::{ClientError, WorkClient, WorkspaceClient};
 use serde_json::json;
 use work_core::api::{
     NativeKind, NativeReleaseReport, NativeScope, ProviderCatalog, ProviderExtensionInstall,
-    ProviderExtensionStatus, ProviderMutation, ProviderProbeOutput, ProviderProbeRequest,
-    ProviderReceipt, SubscriptionCancel, SubscriptionChallenge, SubscriptionExchange,
-    SubscriptionStart,
+    ProviderExtensionStatus, ProviderMutation, ProviderProbeAction, ProviderProbeOutput,
+    ProviderProbeRequest, ProviderReceipt, SubscriptionCancel, SubscriptionChallenge,
+    SubscriptionExchange, SubscriptionStart,
 };
 
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
@@ -28,23 +28,30 @@ impl WorkClient {
     }
 
     pub async fn provider_catalog(&self) -> Result<ProviderCatalog, ClientError> {
-        self.get("api/v1/providers").await
+        self.get("api/v1/providers?modelCapabilities=1").await
     }
 
     pub async fn provider_mutate(
         &self,
         request: ProviderMutation,
     ) -> Result<ProviderReceipt, ClientError> {
-        self.post("api/v1/providers", json!(request))
+        self.post("api/v1/providers?modelCapabilities=1", json!(request))
             .await
             .map_err(provider_error)
     }
 
     pub async fn provider_probe(
         &self,
-        request: ProviderProbeRequest,
+        mut request: ProviderProbeRequest,
     ) -> Result<ProviderProbeOutput, ClientError> {
-        self.post("api/v1/providers/probe", json!(request))
+        // Older nodes ignore the query and return the existing ID-only output.
+        let path = if request.action == ProviderProbeAction::ModelsWithCapabilities {
+            request.action = ProviderProbeAction::Models;
+            "api/v1/providers/probe?modelCapabilities=1"
+        } else {
+            "api/v1/providers/probe"
+        };
+        self.post(path, json!(request))
             .await
             .map_err(provider_error)
     }
@@ -113,9 +120,12 @@ impl WorkClient {
         &self,
         request: SubscriptionExchange,
     ) -> Result<ProviderReceipt, ClientError> {
-        self.post("api/v1/providers/subscription/exchange", json!(request))
-            .await
-            .map_err(provider_error)
+        self.post(
+            "api/v1/providers/subscription/exchange?modelCapabilities=1",
+            json!(request),
+        )
+        .await
+        .map_err(provider_error)
     }
 
     pub async fn provider_subscription_cancel(

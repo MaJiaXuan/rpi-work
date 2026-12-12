@@ -16,15 +16,21 @@ import 'src/node/work_node.dart';
 import 'src/node_login.dart';
 import 'src/work_controls.dart';
 import 'src/work_language.dart';
+import 'src/work_preferences.dart';
 import 'src/work_theme.dart';
 import 'src/workspace.dart';
 
 void main() => runApp(const WorkMobileApp());
 
 class WorkMobileApp extends StatefulWidget {
-  const WorkMobileApp({super.key, this.home = const WorkHome()});
+  const WorkMobileApp({
+    super.key,
+    this.home = const WorkHome(),
+    this.preferenceStore = const WorkPreferenceStore(),
+  });
 
   final Widget home;
+  final WorkPreferenceStore preferenceStore;
 
   @override
   State<WorkMobileApp> createState() => _WorkMobileAppState();
@@ -32,6 +38,10 @@ class WorkMobileApp extends StatefulWidget {
 
 class _WorkMobileAppState extends State<WorkMobileApp> {
   WorkLanguage _language = WorkLanguage.chinese;
+  WorkPreferences _preferences = const WorkPreferences();
+  late final Future<void> _preferencesReady;
+  bool _preferencesLoaded = false;
+  Future<void> _preferenceWrites = Future.value();
   bool _saving = false;
   bool _selectedLanguage = false;
 
@@ -39,6 +49,33 @@ class _WorkMobileAppState extends State<WorkMobileApp> {
   void initState() {
     super.initState();
     unawaited(_loadLanguage());
+    _preferencesReady = _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    final saved = await widget.preferenceStore.load();
+    if (mounted) {
+      setState(() {
+        _preferences = saved;
+        _preferencesLoaded = true;
+      });
+    }
+  }
+
+  Future<bool> _updatePreferences(WorkPreferenceChange change) async {
+    await _preferencesReady;
+    if (!mounted) return false;
+    final next = change(_preferences);
+    setState(() => _preferences = next);
+    final store = widget.preferenceStore;
+    final write = _preferenceWrites.then((_) => store.save(next));
+    _preferenceWrites = write.catchError((Object _) {});
+    try {
+      await write;
+      return true;
+    } on Exception {
+      return false;
+    }
   }
 
   Future<void> _loadLanguage() async {
@@ -71,17 +108,33 @@ class _WorkMobileAppState extends State<WorkMobileApp> {
   Widget build(BuildContext context) => WorkLanguageScope(
     language: _language,
     select: _selectLanguage,
-    child: MaterialApp(
-      title: 'WorkrPi',
-      debugShowCheckedModeBanner: false,
-      locale: _language.locale,
-      supportedLocales: WorkLanguage.values.map((language) => language.locale),
-      // Match the Material widgets used by the application.
-      // ignore: deprecated_member_use
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: workTheme(Brightness.light),
-      darkTheme: workTheme(Brightness.dark),
-      home: widget.home,
+    child: WorkPreferencesScope(
+      ready: _preferencesLoaded,
+      preferences: _preferences,
+      update: _updatePreferences,
+      child: MaterialApp(
+        title: 'WorkrPi',
+        debugShowCheckedModeBanner: false,
+        locale: _language.locale,
+        supportedLocales: WorkLanguage.values.map(
+          (language) => language.locale,
+        ),
+        // Match the Material widgets used by the application.
+        // ignore: deprecated_member_use
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: workTheme(
+          Brightness.light,
+          themeScheme: _preferences.themeScheme,
+          accentColor: _preferences.accentColor,
+        ),
+        darkTheme: workTheme(
+          Brightness.dark,
+          themeScheme: _preferences.themeScheme,
+          accentColor: _preferences.accentColor,
+        ),
+        themeMode: _preferences.themeMode,
+        home: widget.home,
+      ),
     ),
   );
 }
@@ -109,6 +162,9 @@ class _WorkHomeState extends State<WorkHome> {
   Future<List<NearbyNode>>? _startupDiscovery;
   late final DateTime _startupScanTime;
   bool _showingConnections = false;
+  int _switchGeneration = 0;
+  int _recentRevision = 0;
+  bool _forgetting = false;
   int _authorizationRevision = 0;
   AndroidUpdates? _updates;
 
@@ -126,8 +182,9 @@ class _WorkHomeState extends State<WorkHome> {
   }
 
   Future<void> _loadRecent({bool openLatest = false}) async {
+    final revision = _recentRevision;
     final connections = await _recent.load();
-    if (!mounted) return;
+    if (!mounted || revision != _recentRevision) return;
     setState(() {
       _connections = connections;
       if (openLatest && _node == null && connections.isNotEmpty) {
@@ -151,13 +208,45 @@ class _WorkHomeState extends State<WorkHome> {
     unawaited(_recent.remember(node).then((_) => _loadRecent()));
   }
 
+  bool _canOpen(RecentNode entry) =>
+      mounted &&
+      !_forgetting &&
+      _connections.any((saved) => saved.key == entry.key);
+
+  Future<void> _forgetRecent(RecentNode entry) async {
+    if (!_canOpen(entry)) return;
+    _forgetting = true;
+    _switchGeneration++;
+    try {
+      await _recent.forget(entry);
+      if (!mounted) return;
+      // Ignore loads started before deletion, including startup restoration.
+      _recentRevision++;
+      setState(() {
+        _connections = _connections
+            .where((item) => item.key != entry.key)
+            .toList();
+        if (_node?.recentNode.key == entry.key) {
+          _node!.close();
+          _node = null;
+        }
+      });
+    } finally {
+      _forgetting = false;
+    }
+  }
+
   Future<void> _openRecent(RecentNode entry, bool Function() isCurrent) async {
+    if (!_canOpen(entry) || !isCurrent()) return;
+    final revision = _recentRevision;
     final previous = _node;
     final existing = previous?.recentNode.key == entry.key ? previous : null;
     final node = existing ?? _recent.open(entry);
     try {
       await node.checkConnection();
-      if (!mounted || !isCurrent()) return;
+      if (!_canOpen(entry) || revision != _recentRevision || !isCurrent()) {
+        return;
+      }
       _remember(node);
       if (existing != null) {
         setState(() => _authorizationRevision++);
@@ -166,6 +255,17 @@ class _WorkHomeState extends State<WorkHome> {
       }
     } finally {
       if (existing == null && !identical(_node, node)) node.close();
+    }
+  }
+
+  Future<void> _openWorkspaceRecent(RecentNode entry) async {
+    if (_showingConnections || !_canOpen(entry)) return;
+    final generation = ++_switchGeneration;
+    bool current() => mounted && generation == _switchGeneration;
+    try {
+      await _openRecent(entry, current);
+    } catch (_) {
+      if (current()) rethrow;
     }
   }
 
@@ -230,6 +330,7 @@ class _WorkHomeState extends State<WorkHome> {
   }
 
   void _switchNode(WorkNode node) {
+    _switchGeneration++;
     if (_node != null) {
       final previous = _welcomeDraft;
       _welcomeDraft = TextEditingController();
@@ -243,7 +344,8 @@ class _WorkHomeState extends State<WorkHome> {
     ValueListenable<WorkNodeConnectionStatus> status, {
     bool forInput = false,
   }) async {
-    if (_showingConnections) return;
+    if (!mounted || _showingConnections || _forgetting) return;
+    _switchGeneration++;
     _showingConnections = true;
     final activeKey = _node?.recentNode.key;
     try {
@@ -256,6 +358,13 @@ class _WorkHomeState extends State<WorkHome> {
             login: _login,
             recent: _connections,
             openRecent: _openRecent,
+            forgetRecent: (entry) async {
+              if (connectionContext.mounted &&
+                  ModalRoute.of(connectionContext)?.isCurrent == true) {
+                await _forgetRecent(entry);
+              }
+            },
+            activeConnection: _node,
             activeNode: activeKey == null
                 ? null
                 : (key: activeKey, status: status),
@@ -292,6 +401,10 @@ class _WorkHomeState extends State<WorkHome> {
   }
 
   Future<void> _reauthorize(WorkNode node) {
+    if (!mounted || _forgetting || !identical(_node, node)) {
+      return Future.value();
+    }
+    _switchGeneration++;
     if (node.usesPairing) {
       return Navigator.of(context).push<void>(
         MaterialPageRoute(
@@ -359,6 +472,9 @@ class _WorkHomeState extends State<WorkHome> {
   Widget build(BuildContext context) {
     final node = _node;
     final recent = node?.keepsHistory == true ? node!.recentNode : null;
+    final revision = _recentRevision;
+    bool current() =>
+        mounted && revision == _recentRevision && identical(node, _node);
     return WorkspaceScreen(
       key: ObjectKey(node),
       draftStore: recent == null
@@ -369,11 +485,23 @@ class _WorkHomeState extends State<WorkHome> {
             ),
       node: node,
       welcomeDraft: _welcomeDraft,
+      recentStore: _recent,
+      recentEntries: _connections,
+      openRecentNode: (entry) async {
+        if (current()) {
+          await _openWorkspaceRecent(entry);
+        }
+      },
       showUpdates: _updates == null ? null : _showUpdates,
-      disconnect: (status) => unawaited(_showConnections(status)),
-      connectForInput: (status) =>
-          unawaited(_showConnections(status, forInput: true)),
-      authorizationLost: () => node?.markAuthorizationLost(),
+      disconnect: (status) {
+        if (current()) unawaited(_showConnections(status));
+      },
+      connectForInput: (status) {
+        if (current()) unawaited(_showConnections(status, forInput: true));
+      },
+      authorizationLost: () {
+        if (current()) node?.markAuthorizationLost();
+      },
       authorizationRevision: _authorizationRevision,
       reauthorize: node == null ? null : () => unawaited(_reauthorize(node)),
     );

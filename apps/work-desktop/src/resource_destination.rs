@@ -3,7 +3,7 @@ use gpui::{Context, Div, SharedString, Task, Window, div, prelude::*, px};
 use work_client::{Project, WorkspaceClient};
 use work_core::api::{NativeCatalog, NativeScope};
 
-use super::Shell;
+use super::{Shell, project_label};
 use crate::shell::workbench::Workbench;
 
 pub(super) struct Destination {
@@ -83,7 +83,10 @@ impl Destination {
             NativeScope::Global => (None, "节点全局"),
             NativeScope::Project => {
                 let project = self.selected_project()?;
-                (Some(project.id.as_str()), project.name.as_str())
+                (
+                    Some(project.id.as_str()),
+                    project_label(&project.name, &project.path, &project.id),
+                )
             }
         };
         Some(PortalTarget {
@@ -125,7 +128,7 @@ impl Destination {
             client: &node.client,
             catalog: self.catalog.as_ref()?.as_ref().ok()?,
             node_label: &node.label,
-            project_label: &project.name,
+            project_label: project_label(&project.name, &project.path, &project.id),
         })
     }
 }
@@ -327,13 +330,10 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn resource_destination(&self, cx: &Context<Self>) -> Option<Div> {
-        self.resource_destination_with_scope(None, cx)
-    }
-
     pub(super) fn resource_destination_with_scope(
         &self,
         scope_control: Option<Div>,
+        project_field: &str,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let destination = self.resource_settings.destination.as_ref()?;
@@ -408,9 +408,11 @@ impl Shell {
                 .children(scope_control)
                 .when(project_scope, |body| {
                     body.child(self.destination_field(
-                        "项目",
+                        project_field,
                         "install-target-project",
-                        project.map_or("选择项目", |project| &project.name),
+                        project.map_or("选择项目", |project| {
+                            project_label(&project.name, &project.path, &project.id)
+                        }),
                         Field::Project,
                         cx,
                     ))
@@ -425,7 +427,7 @@ impl Shell {
                                 let id = project.id.clone();
                                 self.destination_choice(
                                     SharedString::from(format!("install-project-{id}")),
-                                    &project.name,
+                                    project_label(&project.name, &project.path, &project.id),
                                     destination.project.as_ref() == Some(&id),
                                 )
                                 .on_click(cx.listener(

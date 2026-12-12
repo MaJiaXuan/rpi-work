@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:work_mobile/src/node/pinned_transport.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
 
@@ -28,7 +29,214 @@ final _nodeHash = sha256
     .substring(0, 16);
 final _cookie = 'rpi_work_desktop_$_nodeHash=$_token';
 
+Json _cachedSummary(String id) => {
+  'sessionId': id,
+  'title': 'Session $id',
+  'status': 'idle',
+  'updatedAt': id == _sessionId ? 2 : 1,
+  'lastSeq': 1,
+};
+
+Json? _cacheReply(Uri uri, String _) => switch (uri.pathSegments.last) {
+  'projects' => {'projects': []},
+  'sessions' => {
+    'sessions': [_cachedSummary(_sessionId), _cachedSummary('other')],
+  },
+  'snapshot' => {
+    'sessionId': uri.pathSegments[uri.pathSegments.length - 2],
+    'lastSeq': 1,
+    'messages': [
+      {'role': 'user', 'content': 'saved'},
+    ],
+  },
+  _sessionId => {..._cachedSummary(_sessionId), 'ok': true},
+  _ => null,
+};
+
 void main() {
+  test(
+    'route reports a verified EasyTier forward only after TLS succeeds',
+    () async {
+      final fixture = await _Fixture.start();
+      final relay = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4,
+        0,
+        SecurityContext()
+          ..useCertificateChain('test/support/node_test_cert.pem')
+          ..usePrivateKey('test/support/node_test_key.pem'),
+      );
+      addTearDown(() => relay.close(force: true));
+      relay.listen((request) => request.response.close());
+      final unused = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final origin = Uri.parse('https://127.0.0.1:${unused.port}');
+      await unused.close();
+      final routes = <String>[];
+      for (final valid in [false, true]) {
+        final client = pinnedNodeClient(
+          origin,
+          valid ? fixture.tls.certSha256 : '0' * 64,
+          relayPort: () async {
+            expect(routes, isEmpty);
+            return relay.port;
+          },
+          onConnected: routes.add,
+        );
+        try {
+          final request = client.getUrl(origin);
+          if (valid) {
+            await (await (await request).close()).drain<void>();
+            expect(routes, ['easytier']);
+          } else {
+            await expectLater(request, throwsA(isA<HandshakeException>()));
+            expect(routes, isEmpty);
+          }
+        } finally {
+          client.close(force: true);
+        }
+      }
+    },
+  );
+
+  test('clear waits behind a snapshot already writing to disk', () async {
+    final folder = await Directory.systemTemp.createTemp('workrpi-writing.');
+    addTearDown(() => folder.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    final started = Completer<void>();
+    final release = Completer<void>();
+    var hold = false;
+    final store = RecentNodes(
+      directory: () async {
+        if (hold) {
+          hold = false;
+          started.complete();
+          await release.future;
+        }
+        return folder;
+      },
+    );
+    final node = await (await _Fixture.start(reply: _cacheReply)).connect();
+    await store.remember(node);
+    hold = true;
+    await node.snapshot(_sessionId);
+    await started.future.timeout(const Duration(seconds: 5));
+    final clearing = store.clearOfflineStorage(node.recentNode);
+    release.complete();
+    await clearing;
+    expect((await store.inspectOfflineStorage(node.recentNode)).bytes, 0);
+  });
+
+  for (final action in ['delete', 'clear', 'forget']) {
+    test(
+      '$action blocks stale catalog, direct and prefetch writes for one node',
+      () async {
+        final folder = await Directory.systemTemp.createTemp(
+          'workrpi-offline.',
+        );
+        addTearDown(() => folder.delete(recursive: true));
+        FlutterSecureStorage.setMockInitialValues({});
+        const credentials = FlutterSecureStorage();
+        final store = RecentNodes(directory: () async => folder);
+        final release = Completer<void>();
+        final held = Completer<void>();
+        var holding = false;
+        var count = 0;
+        final fixture = await _Fixture.start(
+          reply: (uri, body) async {
+            if (holding &&
+                (uri.path.endsWith('/sessions') ||
+                    uri.path.endsWith('/$_sessionId/snapshot'))) {
+              if (++count == 3) held.complete();
+              await release.future;
+            }
+            return _cacheReply(uri, body);
+          },
+        );
+        final node = await fixture.connect();
+        expect(node.lastConnectionRoute, 'direct');
+        expect(node.hasRemoteCredential, isFalse);
+        final other = await (await _Fixture.start(reply: _cacheReply))
+            .connect();
+        await store.remember(other);
+        await other.cacheRecentSessions(await other.catalog());
+        await store.remember(node);
+        final entry = node.recentNode;
+        final second = store.open(entry);
+        addTearDown(second.close);
+        expect(second.lastConnectionRoute, isNull);
+        final catalog = await node.catalog();
+        await node.snapshot(_sessionId);
+        await node.snapshot('other');
+        final before = await store.inspectOfflineStorage(entry);
+        expect(before.catalogBytes, greaterThan(0));
+        expect(before.bytes, greaterThan(before.catalogBytes!));
+        expect(
+          before.snapshots.map((s) => s.title),
+          unorderedEquals(['Session $_sessionId', 'Session other']),
+        );
+        if (action == 'delete') {
+          await expectLater(
+            node.deleteSession(_sessionId, projectId: 'changed'),
+            throwsA(isA<NodeException>()),
+          );
+          expect(await node.cachedSnapshot(_sessionId), isNotNull);
+          expect((await node.cachedCatalog())!.sessions, hasLength(2));
+        }
+        holding = true;
+        final direct = second.snapshot(_sessionId);
+        final late = node.catalog();
+        final warming = node.cacheRecentSessions(catalog);
+        try {
+          await held.future.timeout(const Duration(seconds: 5));
+          await node.cacheRecentSessions(catalog);
+          switch (action) {
+            case 'delete':
+              await node.deleteSession(_sessionId, projectId: null);
+            case 'clear':
+              await store.clearOfflineStorage(entry);
+            case 'forget':
+              await store.forget(entry);
+          }
+        } finally {
+          release.complete();
+        }
+        await direct;
+        await warming;
+        await node.cacheRecentSessions(await late);
+        final after = await store.inspectOfflineStorage(entry);
+        expect(await node.cachedSnapshot(_sessionId), isNull);
+        if (action == 'delete') {
+          expect(after.snapshots.single.title, 'Session other');
+          expect((await node.cachedCatalog())!.sessions.single.id, 'other');
+          expect(await node.cachedSnapshot('other'), isNotNull);
+        } else {
+          expect(after.bytes, 0);
+          expect(await node.cachedCatalog(), isNull);
+        }
+        if (action == 'forget') await store.remember(node);
+        expect(
+          await credentials.containsKey(key: 'work-node-${entry.key}'),
+          action != 'forget',
+        );
+        expect((await store.load()).map((e) => e.key), [
+          if (action != 'forget') entry.key,
+          other.recentNode.key,
+        ]);
+        expect(
+          await credentials.containsKey(
+            key: 'work-node-${other.recentNode.key}',
+          ),
+          isTrue,
+        );
+        expect(await other.cachedSnapshot(_sessionId), isNotNull);
+        expect((await other.cachedCatalog())!.sessions, hasLength(2));
+        if (action == 'clear') {
+          await node.cacheRecentSessions(await node.catalog());
+          expect(await node.cachedSnapshot(_sessionId), isNotNull);
+        }
+      },
+    );
+  }
+
   test('offline cache follows a native host whose cursor has reset', () async {
     final folder = await Directory.systemTemp.createTemp('rpi-mobile-cache.');
     addTearDown(() => folder.delete(recursive: true));

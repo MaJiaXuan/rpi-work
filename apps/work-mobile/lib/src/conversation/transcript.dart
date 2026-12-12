@@ -13,13 +13,17 @@ import 'package:url_launcher/url_launcher.dart';
 import '../node/work_node.dart';
 import '../work_controls.dart';
 import '../work_code_view.dart';
+import '../work_content_actions.dart';
+import '../work_preferences.dart';
 import '../work_language.dart';
 import '../work_theme.dart';
 import 'chat_previews.dart';
+import 'draft_attachment.dart';
 import 'live_questions.dart';
 import 'read_aloud.dart';
 import 'tool_icons.dart';
 
+part 'message_reading.dart';
 part 'structured_tools.dart';
 part 'tool_diff.dart';
 
@@ -358,9 +362,16 @@ class Transcript {
     }
     final previous = position == null ? null : _messages[position];
     final blocks = SplayTreeMap<int, String>();
-    var hasImage = role == 'user' && _hasImageContent(content);
+    var images = role == 'user'
+        ? _historyImages(content)
+        : const <_HistoryImage>[];
+    var incomplete =
+        role == 'user' &&
+        (_hiddenPart(message) || _missingDraftContent(content));
+    if (incomplete) images = const [];
     if (isDelta) {
-      hasImage |= previous?._hasImage ?? false;
+      images = previous?._images ?? images;
+      incomplete |= previous?._incompleteDraft ?? false;
       blocks.addAll(previous?._blocks ?? const {});
       final index = data['contentIndex'] ?? delta['contentIndex'];
       final slot = index is int && index >= 0 ? index : 0;
@@ -371,19 +382,26 @@ class Transcript {
       final placeholder = content == '' || (content is List && content.isEmpty);
       if (content == null || (placeholder && type != 'message_end')) {
         blocks.addAll(previous?._blocks ?? const {});
-        hasImage = previous?._hasImage ?? false;
+        images = previous?._images ?? images;
+        incomplete |= previous?._incompleteDraft ?? false;
       }
     }
 
     final projected = ChatMessage._(
       id: id ?? previous?.id,
+      entryId:
+          _string(message['entryId']) ??
+          _string(data['entryId']) ??
+          previous?.entryId,
       role: role,
       sessionId: _sessionId,
       replyId: role == 'assistant' && type == 'message_end'
           ? id ?? previous?.id ?? (seq == null ? null : 'event:$seq')
           : null,
       blocks: blocks,
-      hasImage: hasImage,
+      hasImage: images.isNotEmpty || (incomplete && _hasImageContent(content)),
+      incompleteDraft: incomplete,
+      images: images,
       complete: type == 'message_end',
       timestamp: message['timestamp'] ?? previous?._timestamp,
       usage: message['usage'] is Json
@@ -456,6 +474,9 @@ class Transcript {
       rawToolArguments: rawArguments,
       rawToolResult: rawResult,
       toolPatch: _resultPatch(data) ?? previous?._toolPatch,
+      completeToolPatch: type == 'tool_execution_end' && !failed
+          ? _finalResultPatch(data, result)
+          : null,
       toolError: error,
       toolStatus: switch (type) {
         'tool_execution_end' when failed => 'Failed',
@@ -481,6 +502,7 @@ class ChatMessage {
   ChatMessage._({
     required this.id,
     required this.role,
+    this.entryId,
     required Map<int, String> blocks,
     this.toolName,
     this.toolStatus,
@@ -488,10 +510,13 @@ class ChatMessage {
     this.rawToolArguments,
     this.rawToolResult,
     this._toolPatch,
+    this._completeToolPatch,
     this.toolError,
     this._sessionId,
     this.replyId,
     this.tokensBefore,
+    this._incompleteDraft = false,
+    this._images = const [],
     this._hasImage = false,
     this._complete = false,
     this._timestamp,
@@ -507,12 +532,20 @@ class ChatMessage {
       _body.trim() == prompt._body.trim();
 
   final String? id;
+  final String? entryId;
   final String role;
   final Map<int, String> _blocks;
   final String? _sessionId;
   final String? replyId;
   final int? tokensBefore;
   final bool _hasImage;
+  final bool _incompleteDraft;
+  final List<_HistoryImage> _images;
+
+  /// Recover the original user draft before replacing any composer content.
+  /// Throws FormatException if the attachments cannot be recovered in full.
+  Future<({String text, List<DraftAttachment> attachments})> restoreDraft() =>
+      _restoreDraft(this);
   final bool _complete;
   final Object? _timestamp;
   final Json? _usage;
@@ -523,6 +556,7 @@ class ChatMessage {
   final Object? rawToolArguments;
   final Object? rawToolResult;
   final String? _toolPatch;
+  final String? _completeToolPatch;
   late final _ToolDiff? _diff = _ToolDiff.forMessage(this);
   final String? toolError;
   bool get isTool => role == 'tool';
@@ -654,6 +688,10 @@ class ChatMessageTile extends StatelessWidget {
   const ChatMessageTile({
     super.key,
     required this.message,
+    this.onEditInComposer,
+    this.onQuoteInComposer,
+    this.onRestoreInComposer,
+    this.onBranchFromQuestion,
     this.synthesizeReply,
     this.openProjectLink,
     this.loadProjectImage,
@@ -664,6 +702,15 @@ class ChatMessageTile extends StatelessWidget {
   });
 
   final ChatMessage message;
+  final ValueChanged<String>? onEditInComposer;
+
+  /// Insert this Markdown block quote (including a trailing blank line).
+  final ValueChanged<String>? onQuoteInComposer;
+
+  /// Await [ChatMessage.restoreDraft] and confirm replacement before editing.
+  /// This action never sends a message automatically.
+  final ValueChanged<ChatMessage>? onRestoreInComposer;
+  final ValueChanged<String>? onBranchFromQuestion;
   final SynthesizeReply? synthesizeReply;
   final bool Function(String? href)? openProjectLink;
   final Future<Uint8List> Function(String)? loadProjectImage;
@@ -674,7 +721,29 @@ class ChatMessageTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final base = Theme.of(context);
+    final preferences = WorkPreferences.of(context);
+    final textTheme = base.textTheme.apply(
+      fontSizeFactor: preferences.messageFontSize / 16,
+    );
+    final height = preferences.messageLineHeight;
+    final theme = base.copyWith(
+      textTheme: textTheme.copyWith(
+        bodyLarge: textTheme.bodyLarge?.copyWith(
+          fontSize: preferences.messageFontSize,
+          height: height,
+        ),
+        bodyMedium: textTheme.bodyMedium?.copyWith(height: height),
+        bodySmall: textTheme.bodySmall?.copyWith(height: height),
+      ),
+    );
+    return Theme(
+      data: theme,
+      child: Builder(builder: (context) => _message(context, theme)),
+    );
+  }
+
+  Widget _message(BuildContext context, ThemeData theme) {
     final colors = theme.colorScheme;
     if (message.role == 'compaction') {
       final details = message.text;
@@ -702,90 +771,267 @@ class ChatMessageTile extends StatelessWidget {
     if (message.isTool) return _toolTile(context, theme);
     final text = message.textFor(context: context);
     if (text.trim().isEmpty) return const SizedBox.shrink();
+    final user = message.role == 'user';
+    final copyReply = workCopyItem(
+      context,
+      context.tr('复制回复 Markdown', 'Copy reply as Markdown'),
+      text,
+      feedback: context.tr('已复制回复 Markdown', 'Reply copied as Markdown'),
+    );
+    final entryId = message.entryId;
+    final preferences = WorkPreferences.of(context);
+    final stamp = preferences.showMessageTime
+        ? _messageTime(message._timestamp)
+        : null;
+    final avatar = _avatar(
+      user ? preferences.userAvatar : preferences.assistantAvatar,
+    );
+    final quote =
+        message._complete &&
+            onQuoteInComposer != null &&
+            message._body.isNotEmpty
+        ? WorkMenuItem<VoidCallback>(
+            label: context.tr('引用到输入框', 'Quote in composer'),
+            value: () => onQuoteInComposer!(
+              '> ${message._body.replaceAll(RegExp(r'\r\n?|\n'), '\n> ')}\n\n',
+            ),
+            icon: Icons.format_quote,
+          )
+        : null;
+    final actions = WorkContentActions(
+      user
+          ? context.tr('消息操作', 'Message actions')
+          : context.tr('回复操作', 'Reply actions'),
+      [
+        if (user) ...[
+          workCopyItem(
+            context,
+            message._hasImage
+                ? context.tr('复制消息文字', 'Copy message text')
+                : context.tr('复制消息', 'Copy message'),
+            message._body,
+            enabled: message._body.isNotEmpty,
+          ),
+          if (onRestoreInComposer != null && message._complete)
+            WorkMenuItem(
+              label: context.tr('重新提问', 'Ask again'),
+              value: () => onRestoreInComposer!(message),
+              icon: Icons.replay,
+            ),
+          if (onEditInComposer != null)
+            WorkMenuItem(
+              label: message._hasImage
+                  ? context.tr(
+                      '含图片附件，无法编辑',
+                      'Editing unavailable for image attachments',
+                    )
+                  : context.tr('在输入框中编辑', 'Edit in composer'),
+              value: () => onEditInComposer!(message._body),
+              enabled: !message._hasImage && message._body.isNotEmpty,
+              icon: Icons.edit_outlined,
+            ),
+          if (onBranchFromQuestion != null &&
+              entryId != null &&
+              entryId.trim().isNotEmpty)
+            WorkMenuItem(
+              label: context.tr('从此提问创建分支', 'Branch from this question'),
+              value: () => onBranchFromQuestion!(entryId),
+              icon: Icons.call_split,
+            ),
+        ] else if (message._complete) ...[
+          WorkMenuItem(
+            label: context.tr('复制纯文本', 'Copy plain text'),
+            value: () => copyWorkContent(
+              context,
+              _plainReply(text),
+              feedback: context.tr('已复制纯文本', 'Plain text copied'),
+            ),
+            icon: Icons.text_snippet_outlined,
+          ),
+          copyReply,
+        ],
+        ?quote,
+      ],
+    );
     final reading = theme.textTheme.bodyLarge!;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: message.role == 'user'
-          ? Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: FractionallySizedBox(
-                widthFactor: 0.88,
-                alignment: AlignmentDirectional.centerEnd,
-                child: Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainer,
-                      borderRadius: workPromptRadius,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 11,
-                      ),
-                      child: SelectableText(
-                        text,
-                        style: reading,
-                        contextMenuBuilder: workEditableMenu,
-                      ),
-                    ),
-                  ),
+    final fullWidth = preferences.readingLayout;
+    final metadata = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (avatar != null)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(end: 6),
+            child: Icon(avatar, size: 18, color: colors.primary),
+          ),
+        if (fullWidth)
+          Text(
+            user ? context.tr('我', 'You') : context.tr('助手', 'Assistant'),
+            style: theme.textTheme.labelLarge,
+          ),
+        if (stamp != null)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 6),
+              child: Text(
+                stamp,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
                 ),
               ),
+            ),
+          ),
+      ],
+    );
+    final showMetadata = fullWidth || avatar != null || stamp != null;
+    final prompt = user
+        ? actions.region(
+            context,
+            SelectableText(
+              text,
+              style: reading,
+              contextMenuBuilder: (context, editor) => actions.selectionMenu(
+                context,
+                editor.contextMenuAnchors,
+                editor.contextMenuButtonItems,
+                editor.hideToolbar,
+              ),
+            ),
+          )
+        : null;
+    Widget tile(Widget quickAction) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: user
+          ? Column(
+              crossAxisAlignment: fullWidth
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.end,
+              children: [
+                if (fullWidth)
+                  Row(
+                    children: [
+                      Expanded(child: metadata),
+                      quickAction,
+                      actions.button(),
+                    ],
+                  ),
+                if (!fullWidth && showMetadata) metadata,
+                if (fullWidth)
+                  prompt!
+                else
+                  FractionallySizedBox(
+                    widthFactor: 0.88,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        quickAction,
+                        actions.button(),
+                        Flexible(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.surfaceContainer,
+                              borderRadius: workPromptRadius,
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 11,
+                              ),
+                              child: prompt,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
             )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Keep text selectable without competing with code and table swipes.
-                SelectionArea(
-                  contextMenuBuilder: workReadOnlyMenu,
-                  child: MarkdownBody(
-                    data: text,
-                    builders: chatPreviewBuilders(
-                      openProjectLink: openProjectLink,
-                      loadProjectImage: loadProjectImage,
-                    ),
-                    onTapLink: (_, href, _) {
-                      if (openProjectLink?.call(href) != true) {
-                        _openMessageLink(context, href);
-                      }
-                    },
-                    styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
-                      p: reading,
-                      a: reading.copyWith(decoration: TextDecoration.underline),
-                      h1: theme.textTheme.headlineSmall,
-                      h2: theme.textTheme.titleLarge,
-                      h3: theme.textTheme.titleMedium,
-                      h4: theme.textTheme.titleSmall,
-                      h5: theme.textTheme.titleSmall,
-                      h6: theme.textTheme.titleSmall,
-                      listBullet: reading,
-                      listIndent: 20,
-                      blockSpacing: 10,
-                      code: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 13,
-                        backgroundColor: colors.surfaceContainer,
-                      ),
-                      codeblockDecoration: BoxDecoration(
-                        color: colors.surfaceContainer,
-                        borderRadius: workControlRadius,
-                        border: Border.all(color: colors.outlineVariant),
-                      ),
-                      blockquote: reading.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                      blockquoteDecoration: BoxDecoration(
-                        border: BorderDirectional(
-                          start: BorderSide(color: colors.outline, width: 2),
+                if (showMetadata) metadata,
+                _FoldableReply(
+                  key: message._complete ? ObjectKey(message) : null,
+                  message: message,
+                  text: text,
+                  child:
+                      // Keep text selectable without competing with code and table swipes.
+                      actions.region(
+                        context,
+                        SelectionArea(
+                          contextMenuBuilder: actions.items.isEmpty
+                              ? workReadOnlyMenu
+                              : (context, region) => actions.selectionMenu(
+                                  context,
+                                  region.contextMenuAnchors,
+                                  region.contextMenuButtonItems,
+                                  region.hideToolbar,
+                                ),
+                          child: MarkdownBody(
+                            key: ValueKey((
+                              preferences.showCodeLineNumbers,
+                              preferences.wrapCode,
+                              preferences.codeFontSize,
+                            )),
+                            data: text,
+                            builders: chatPreviewBuilders(
+                              showLineNumbers: WorkPreferences.of(context)
+                                  .showCodeLineNumbers,
+                              openProjectLink: openProjectLink,
+                              loadProjectImage: loadProjectImage,
+                            ),
+                            onTapLink: (_, href, _) {
+                              if (openProjectLink?.call(href) != true) {
+                                _openMessageLink(context, href);
+                              }
+                            },
+                            styleSheet: MarkdownStyleSheet.fromTheme(theme)
+                                .copyWith(
+                                  p: reading,
+                                  a: reading.copyWith(
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                  h1: theme.textTheme.headlineSmall,
+                                  h2: theme.textTheme.titleLarge,
+                                  h3: theme.textTheme.titleMedium,
+                                  h4: theme.textTheme.titleSmall,
+                                  h5: theme.textTheme.titleSmall,
+                                  h6: theme.textTheme.titleSmall,
+                                  listBullet: reading,
+                                  listIndent: 20,
+                                  blockSpacing: 10,
+                                  code: TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize:
+                                        theme.textTheme.bodySmall!.fontSize,
+                                    height: reading.height,
+                                    backgroundColor: colors.surfaceContainer,
+                                  ),
+                                  codeblockDecoration: BoxDecoration(
+                                    color: colors.surfaceContainer,
+                                    borderRadius: workControlRadius,
+                                    border: Border.all(
+                                      color: colors.outlineVariant,
+                                    ),
+                                  ),
+                                  blockquote: reading.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                  blockquoteDecoration: BoxDecoration(
+                                    border: BorderDirectional(
+                                      start: BorderSide(
+                                        color: colors.outline,
+                                        width: 2,
+                                      ),
+                                    ),
+                                  ),
+                                  tableColumnWidth: const FixedColumnWidth(144),
+                                  tableBorder: TableBorder.all(
+                                    color: colors.outlineVariant,
+                                  ),
+                                ),
+                          ),
                         ),
                       ),
-                      tableColumnWidth: const FixedColumnWidth(144),
-                      tableBorder: TableBorder.all(
-                        color: colors.outlineVariant,
-                      ),
-                    ),
-                  ),
                 ),
                 if (message._complete)
                   Wrap(
@@ -795,9 +1041,11 @@ class ChatMessageTile extends StatelessWidget {
                           '复制回复 Markdown',
                           'Copy reply as Markdown',
                         ),
-                        onPressed: () => _copyReply(context, text),
+                        onPressed: copyReply.value,
                         icon: const Icon(LucideIcons300.copy, size: 16),
                       ),
+                      actions.button(),
+                      quickAction,
                       if (synthesizeReply case final synthesize?)
                         ReplyReadAloud(
                           text: text,
@@ -812,6 +1060,12 @@ class ChatMessageTile extends StatelessWidget {
               ],
             ),
     );
+    if (actions.items.isEmpty) return tile(const SizedBox.shrink());
+    final quickAction = user
+        ? actions.items.first
+        : quote ?? actions.items.first;
+    if (!quickAction.enabled) return tile(const SizedBox.shrink());
+    return WorkHoverAction(item: quickAction, builder: tile);
   }
 
   Widget _toolTile(BuildContext context, ThemeData theme) {
@@ -1024,25 +1278,6 @@ class ChatMessageTile extends StatelessWidget {
           contextMenuBuilder: workEditableMenu,
         ),
       ], spacing: 4);
-
-  Future<void> _copyReply(BuildContext context, String text) async {
-    var copied = true;
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-    } on PlatformException {
-      copied = false;
-    }
-    if (!context.mounted) return;
-    final feedback = copied
-        ? context.tr('已复制回复 Markdown', 'Reply copied as Markdown')
-        : context.tr(
-            '复制失败，请选择文本后重试。',
-            'Could not copy. Select the text and try again.',
-          );
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(SnackBar(content: Text(feedback)));
-  }
 }
 
 class _ToolDetailViewport extends StatefulWidget {

@@ -7,6 +7,24 @@ String? _resultPatch(Object? value) {
   return _toolText(details?['patch']);
 }
 
+// A streamed preview or text that happens to look like a diff can be rendered,
+// but only a patch field from the final result can be copied as the patch.
+String? _finalResultPatch(Json envelope, Object? result) {
+  String? patch;
+  for (final layer in [envelope, ..._toolResultLayers(result)]) {
+    final record = _toolRecord(layer);
+    for (final fields in [record, _toolRecord(record?['details'])]) {
+      if (fields?['truncated'] == true ||
+          fields?['redacted'] == true ||
+          fields?['truncation'] != null) {
+        return null;
+      }
+    }
+    patch ??= _resultPatch(layer);
+  }
+  return patch;
+}
+
 class _ToolDiff {
   const _ToolDiff(this.code, {this.patch});
 
@@ -24,7 +42,11 @@ class _ToolDiff {
       if (output.startsWith('diff --git ') || output.startsWith('--- ')) output,
     ]) {
       if (candidate == null || !_fits(candidate)) continue;
-      final code = WorkCodeContent(candidate, isDiff: true);
+      final code = WorkCodeContent(
+        candidate,
+        isDiff: true,
+        completePatchSource: candidate == message._completeToolPatch,
+      );
       if (code.hasCompleteDiff) return _ToolDiff(code, patch: candidate);
     }
     return _requested(message);
@@ -128,10 +150,13 @@ class _ToolDiff {
 Widget _toolDiffPreview(BuildContext context, ThemeData theme, _ToolDiff diff) {
   final dark = theme.brightness == Brightness.dark;
   final code = diff.code;
-  final fontSize = theme.textTheme.bodySmall!.fontSize!;
-  final rowHeight = MediaQuery.textScalerOf(context).scale(fontSize) * 1.6 + 2;
+  final fontSize = WorkPreferences.of(context).codeFontSize;
+  final lineHeight = WorkPreferences.of(context).messageLineHeight;
+  final rowHeight =
+      MediaQuery.textScalerOf(context).scale(fontSize) * (lineHeight + 0.1) + 2;
   return _toolSections([
     Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 8,
       children: [
         _toolLabel(
@@ -148,11 +173,16 @@ Widget _toolDiffPreview(BuildContext context, ThemeData theme, _ToolDiff diff) {
           '−${code.removed}',
           style: TextStyle(color: Color(dark ? 0xffffdcd7 : 0xff82071e)),
         ),
+        if (code.completePatch case final patch?)
+          WorkContentActions(context.tr('补丁操作', 'Patch actions'), [
+            workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),
+          ]).button(),
       ],
     ),
     SizedBox(
-      height: (rowHeight * code.lines.length).clamp(0.0, 180.0),
-      child: WorkCodeView(code: code),
+      // Reserve space for the embedded code viewer toolbar.
+      height: 48 + (rowHeight * code.lines.length).clamp(0.0, 200.0),
+      child: WorkCodeView(code: code, lineHeight: lineHeight),
     ),
   ], spacing: 4);
 }

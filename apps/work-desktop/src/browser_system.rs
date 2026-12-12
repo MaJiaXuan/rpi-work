@@ -1,6 +1,7 @@
 //! System WebView hosted in a child window on Windows and Linux/X11.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use super::Profile;
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{Bounds, Entity, Pixels, SharedString, Subscription, Window};
 use gpui_component::input::InputState;
@@ -14,6 +15,7 @@ use wry::{
 
 #[derive(Clone)]
 pub(super) struct Surface {
+    profile: Profile,
     pub(super) address: Entity<InputState>,
     state: Rc<RefCell<State>>,
     title: Rc<RefCell<String>>,
@@ -39,17 +41,23 @@ struct NativeView {
 
 impl Surface {
     pub(super) fn new(
+        profile: Profile,
         address: Entity<InputState>,
         address_events: Subscription,
         changed: tokio::sync::mpsc::Sender<()>,
     ) -> Self {
         Self {
+            profile,
             address,
             state: Rc::default(),
             title: Rc::default(),
             changed,
             _address_events: Rc::new(address_events),
         }
+    }
+
+    pub(super) fn profile(&self) -> Profile {
+        self.profile
     }
 
     pub(super) fn history(&self, forward: bool) -> bool {
@@ -91,19 +99,39 @@ impl Surface {
     }
 
     pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {
+        self.read_script_result(super::READ_CONSOLE, tx)
+    }
+
+    pub(super) fn page_operation(
+        &self,
+        script: &str,
+        tx: super::interaction::Sender,
+    ) -> Result<(), String> {
+        self.read_script_result(script, tx)
+    }
+
+    fn read_script_result(
+        &self,
+        script: &str,
+        tx: super::interaction::Sender,
+    ) -> Result<(), String> {
         let state = self.state.borrow();
         let view = &state.native.as_ref().ok_or("Webpage is not loaded")?.view;
         let tx = std::sync::Mutex::new(Some(tx));
-        view.evaluate_script_with_callback(super::READ_CONSOLE, move |value| {
-            let Some(tx) = tx.lock().ok().and_then(|mut sender| sender.take()) else {
-                return;
-            };
-            let result = (value.len() <= 512 * 1024)
-                .then(|| serde_json::from_str::<String>(&value).ok())
-                .flatten()
-                .map(String::into_bytes)
-                .ok_or_else(|| "The webpage console is unavailable".to_owned());
-            let _ = tx.send(result);
+        view.evaluate_script_with_callback(script, move |value| {
+            if let Some(tx) = tx.lock().ok().and_then(|mut sender| sender.take()) {
+                // Wry returns a JSON envelope around the script's UTF-8 JSON string.
+                const LIMIT: usize = 256 * 1024;
+                let result = (value.len() <= LIMIT * 6 + 2)
+                    .then(|| serde_json::from_str::<String>(&value).ok())
+                    .flatten()
+                    .filter(|s| !s.is_empty() && s.len() <= LIMIT)
+                    .map(String::into_bytes)
+                    .ok_or_else(|| {
+                        "The webpage returned an invalid or oversized response".to_owned()
+                    });
+                let _ = tx.send(result);
+            }
         })
         .map_err(|error| error.to_string())
     }
@@ -230,6 +258,7 @@ impl Surface {
             }
         } else if navigate {
             match create(
+                self.profile,
                 window,
                 &url,
                 bounds,
@@ -352,18 +381,18 @@ fn hide(state: &mut State) {
 }
 
 fn create(
+    profile: Profile,
     window: &mut Window,
     url: &str,
     bounds: Rect,
     title: Rc<RefCell<String>>,
     changed: tokio::sync::mpsc::Sender<()>,
 ) -> Result<WebView, String> {
-    with_browser_context(|context| {
+    with_browser_context(profile, |context| {
         let loaded = changed.clone();
         let builder = WebViewBuilder::new_with_web_context(context)
             .with_bounds(bounds)
             .with_focused(false)
-            .with_url(url)
             .with_initialization_script(super::CONSOLE_SCRIPT)
             .with_document_title_changed_handler(move |value| {
                 *title.borrow_mut() = value.chars().take(512).collect();
@@ -375,17 +404,47 @@ fn create(
             .with_navigation_handler(|url| safe_href(&url).is_some())
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false);
+        #[cfg(target_os = "linux")]
+        let builder = builder.with_url(url);
+        #[cfg(target_os = "windows")]
+        let profile_name = match profile {
+            Profile::Personal => None,
+            Profile::Work => Some("Work".to_owned()),
+            Profile::Named(_) => Some(profile.id()),
+        };
+        #[cfg(target_os = "windows")]
+        let builder = if let Some(name) = profile_name.as_deref() {
+            use wry::WebViewBuilderExtWindows;
+            builder.with_profile_name(name)
+        } else {
+            builder.with_url(url)
+        };
         let view = build_embedded_child(window, builder)?;
+        #[cfg(target_os = "windows")]
+        if let Some(name) = profile_name.as_deref() {
+            verify_profile_storage(
+                &view,
+                context
+                    .data_directory()
+                    .ok_or("Missing browser profile directory")?,
+                name,
+            )?;
+            view.load_url(url).map_err(|error| error.to_string())?;
+        }
         view.set_bounds(bounds).map_err(|error| error.to_string())?;
         Ok(view)
     })
 }
 
-fn browser_profile_directory() -> Result<PathBuf, String> {
+fn browser_profile_directory(profile: Profile) -> Result<PathBuf, String> {
     let root = work_client::native_config_directory()
         .filter(|path| path.is_absolute())
         .ok_or("Browser profile directory is unavailable")?;
-    let directory = root.join("browser-profile");
+    let directory = match profile {
+        Profile::Personal => root.join("browser-profile"),
+        Profile::Work => root.join("browser-profile-work"),
+        Profile::Named(_) => root.join(format!("browser-profile-{}", profile.id())),
+    };
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(target_os = "linux")]
@@ -407,31 +466,85 @@ fn browser_profile_directory() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
-#[cfg(target_os = "windows")]
-fn with_browser_context<T>(
-    use_context: impl FnOnce(&mut WebContext) -> Result<T, String>,
-) -> Result<T, String> {
-    // WebView2 shares the profile across controllers through its user data directory.
-    use_context(&mut WebContext::new(Some(browser_profile_directory()?)))
+pub(super) fn check_work_profile() -> Result<(), &'static str> {
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some_and(|value| !value.is_empty()) {
+        return Err(
+            "Account profile unavailable while WEBVIEW2_USER_DATA_FOLDER overrides browser storage",
+        );
+    }
+    if !can_embed() {
+        return Err("Account profiles require an embedded browser (X11 on Linux)");
+    }
+    Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "windows")]
+fn verify_profile_storage(
+    view: &WebView,
+    expected: &std::path::Path,
+    expected_name: &str,
+) -> Result<(), String> {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2_13, ICoreWebView2Environment7},
+        take_pwstr,
+    };
+    use windows::core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+    // WebView2 environment variables and enterprise policy can override Wry's explicit path.
+    let environment: ICoreWebView2Environment7 = view
+        .environment()
+        .cast()
+        .map_err(|e| format!("Could not verify WebView2 storage: {e}"))?;
+    let mut directory = PWSTR::null();
+    unsafe { environment.UserDataFolder(&mut directory) }.map_err(|e| e.to_string())?;
+    let actual = PathBuf::from(take_pwstr(directory))
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if actual != expected.canonicalize().map_err(|e| e.to_string())? {
+        return Err("WebView2 redirected the browser profile to another directory".into());
+    }
+    // Older WebView2 runtimes can create the controller without the requested profile name.
+    let web: ICoreWebView2_13 = view
+        .webview()
+        .cast()
+        .map_err(|e| format!("WebView2 named profiles are unavailable: {e}"))?;
+    let profile = unsafe { web.Profile() }.map_err(|e| e.to_string())?;
+    let mut name = PWSTR::null();
+    unsafe { profile.ProfileName(&mut name) }.map_err(|e| e.to_string())?;
+    if take_pwstr(name) != expected_name {
+        return Err("WebView2 did not open the requested browser profile".into());
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_profile(profile: Profile) -> Result<(), String> {
+    with_browser_context(profile, |_| Ok(()))
+}
+
 fn with_browser_context<T>(
+    profile: Profile,
     use_context: impl FnOnce(&mut WebContext) -> Result<T, String>,
 ) -> Result<T, String> {
     thread_local! {
-        static CONTEXT: RefCell<Option<WebContext>> = const { RefCell::new(None) };
+        static CONTEXTS: RefCell<HashMap<Profile, WebContext>> = RefCell::default();
     }
+    profile.check()?;
+    #[cfg(target_os = "linux")]
     initialize_gtk_for_browser()?;
-    CONTEXT.with(|context| {
-        let mut context = context
+    CONTEXTS.with(|contexts| {
+        use std::collections::hash_map::Entry;
+        let mut contexts = contexts
             .try_borrow_mut()
             .map_err(|error| error.to_string())?;
-        // Keep one cookie manager alive across tabs, including when all tabs are closed.
-        if let Some(context) = context.as_mut() {
-            return use_context(context);
-        }
-        use_context(context.insert(WebContext::new(Some(browser_profile_directory()?))))
+        // Keep each profile's cookie manager alive even after its last tab closes.
+        let context = match contexts.entry(profile) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(WebContext::new(Some(browser_profile_directory(profile)?)))
+            }
+        };
+        use_context(context)
     })
 }
 
@@ -441,6 +554,9 @@ fn initialize_gtk_for_browser() -> Result<(), String> {
         return Err("Embedded WebKit requires an X11 window".into());
     }
     if !gtk::is_initialized_main_thread() {
+        if gtk::is_initialized() {
+            return Err("GTK is already initialized on another thread".into());
+        }
         gtk::gdk::set_allowed_backends("x11");
         gtk::init().map_err(|error| error.to_string())?;
     }

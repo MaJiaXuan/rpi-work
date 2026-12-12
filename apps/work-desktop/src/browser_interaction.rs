@@ -2,7 +2,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use desktop_tools_protocol::Reply;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 pub(super) type Sender = oneshot::Sender<Result<Vec<u8>, String>>;
@@ -10,16 +10,20 @@ pub(super) type Sender = oneshot::Sender<Result<Vec<u8>, String>>;
 pub(in crate::shell) enum Interaction {
     Screenshot,
     ConsoleErrors,
+    Dom(Value),
     Click { x: u32, y: u32 },
     Scroll { dx: i32, dy: i32 },
 }
 
-pub(in crate::shell) struct Pending {
-    bytes: oneshot::Receiver<Result<Vec<u8>, String>>,
-    action: Interaction,
-    id: u64,
-    width: u32,
-    height: u32,
+pub(in crate::shell) enum Pending {
+    Loading(u64),
+    Query {
+        bytes: oneshot::Receiver<Result<Vec<u8>, String>>,
+        action: Interaction,
+        id: u64,
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Pending {
@@ -28,38 +32,48 @@ impl Pending {
         id: u64,
         action: Interaction,
     ) -> Result<Self, String> {
-        let (width, height) = surface
-            .page_size()
-            .ok_or("The webpage must be visible and loaded")?;
+        let size = surface.page_size();
+        if matches!(&action, Interaction::Dom(args) if args["kind"] == "wait_for")
+            && !size.is_some_and(|(w, h)| w > 0 && h > 0)
+        {
+            return Ok(Self::Loading(id));
+        }
+        let (width, height) = size.ok_or("The webpage must be visible and loaded")?;
         if width == 0 || height == 0 {
             return Err("The webpage has no visible area".into());
         }
         let (tx, bytes) = oneshot::channel();
-        let args = match action {
-            Interaction::ConsoleErrors => None,
+        let gesture = |args: Value, tx| {
+            let script = format!("{}({args})", include_str!("browser_gesture.js").trim());
+            surface.gesture(&script, tx)
+        };
+        match &action {
+            Interaction::ConsoleErrors => surface.console(tx)?,
+            Interaction::Dom(args) => {
+                let args = dom_arguments(args)?;
+                let script = format!("{}({args})", include_str!("browser_dom.js").trim());
+                surface.page_operation(&script, tx)?;
+            }
             Interaction::Screenshot => {
                 if u64::from(width) * u64::from(height) > 8_000_000 {
                     return Err("Reduce the browser viewport before taking a screenshot".into());
                 }
-                None
+                surface.screenshot(tx)?;
             }
             Interaction::Click { x, y } => {
-                if x >= width || y >= height {
+                if *x >= width || *y >= height {
                     return Err("Click is outside the webpage viewport".into());
                 }
-                Some(json!({"kind":"click","x":x,"y":y,"width":width,"height":height}))
+                gesture(
+                    json!({"kind":"click","x":x,"y":y,"width":width,"height":height}),
+                    tx,
+                )?;
             }
-            Interaction::Scroll { dx, dy } => Some(json!({"kind":"scroll","dx":dx,"dy":dy})),
-        };
-        if matches!(action, Interaction::ConsoleErrors) {
-            surface.console(tx)?;
-        } else if let Some(args) = args {
-            let script = format!("{}({args})", include_str!("browser_gesture.js").trim());
-            surface.gesture(&script, tx)?;
-        } else {
-            surface.screenshot(tx)?;
+            Interaction::Scroll { dx, dy } => {
+                gesture(json!({"kind":"scroll","dx":dx,"dy":dy}), tx)?
+            }
         }
-        Ok(Self {
+        Ok(Self::Query {
             bytes,
             action,
             id,
@@ -69,15 +83,23 @@ impl Pending {
     }
 
     pub(in crate::shell) async fn finish(self) -> Reply {
-        let data = self
-            .bytes
+        let (bytes, action, id, w, h) = match self {
+            Self::Loading(id) => return Ok(json!({"status":"waiting", "id":id})),
+            Self::Query {
+                bytes,
+                action,
+                id,
+                width,
+                height,
+            } => (bytes, action, id, width, height),
+        };
+        let data = bytes
             .await
             .map_err(|_| "Browser tab closed during the operation")??;
-        let id = self.id;
-        match self.action {
+        match action {
             Interaction::ConsoleErrors => console_reply(id, &data),
+            Interaction::Dom(args) => dom_reply(id, &args, &data),
             Interaction::Screenshot => {
-                let (w, h) = (self.width, self.height);
                 let jpeg = viewport_jpeg(data, w, h)?;
                 Ok(json!({"status":"captured","id":id,"width":w,"height":h,
                     "image":{"type":"image","mimeType":"image/jpeg","data":STANDARD.encode(jpeg)}}))
@@ -85,6 +107,154 @@ impl Pending {
             Interaction::Click { x, y } => Ok(json!({"status":"clicked","id":id,"x":x,"y":y})),
             Interaction::Scroll { .. } => Ok(json!({"status":"scroll_dispatched","id":id})),
         }
+    }
+}
+
+// Copy only operation-specific fields into the fixed script invocation. Value's
+// Display uses JSON string escaping for every selector, fill and option value.
+fn dom_arguments(args: &Value) -> Result<Value, String> {
+    let kind = args["kind"].as_str().ok_or("Missing browser operation")?;
+    let mut input = json!({"kind": kind});
+    if let Some(selector) = args.get("selector") {
+        let selector = selector
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
+            .ok_or("A CSS selector must contain 1 to 1024 bytes")?;
+        input["selector"] = json!(selector);
+    } else if !matches!(kind, "elements" | "read_text") {
+        return Err("A CSS selector is required".into());
+    }
+    match kind {
+        "elements" => {
+            let limit = match args.get("limit") {
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (1..=100).contains(n))
+                    .ok_or("Element limit must be 1 to 100")?,
+                None => 50,
+            };
+            input["limit"] = json!(limit);
+        }
+        "fill" | "select_option" => {
+            let field = if kind == "fill" { "text" } else { "value" };
+            let text = args[field]
+                .as_str()
+                .filter(|s| s.len() <= 8192)
+                .ok_or_else(|| format!("{field} must be a string of at most 8192 bytes"))?;
+            input[field] = json!(text);
+        }
+        "set_checked" => {
+            input["checked"] = json!(
+                args["checked"]
+                    .as_bool()
+                    .ok_or("checked must be a boolean")?
+            )
+        }
+        "read_text" | "click_element" | "focus" | "wait_for" | "scroll_into_view" | "submit" => (),
+        _ => return Err("Unknown browser operation".into()),
+    }
+    Ok(input)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DomElement {
+    selector: String,
+    tag: String,
+    role: String,
+    name: String,
+    label: String,
+    #[serde(rename = "type")]
+    element_type: String,
+    text: String,
+    disabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<Vec<DomOption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options_truncated: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DomOption {
+    value: String,
+    label: String,
+}
+
+fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
+    const INVALID: &str = "The webpage returned an invalid DOM response";
+    if data.len() > 64 * 1024 {
+        return Err("Browser DOM response exceeded 64 KiB".into());
+    }
+    let mut result: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    if let Some(error) = result.get("error") {
+        return Err(match error.as_str() {
+            Some("selector") => "Invalid CSS selector",
+            Some("missing") => "No element matched the selector",
+            Some("ambiguous") => "The selector must match exactly one element",
+            Some("visibility") => "The element must be visible in the viewport",
+            Some("disabled") => "The element is disabled or inert",
+            Some("covered") => "The element cannot receive pointer events at a visible point",
+            Some("unsupported") => "This operation is unsupported for the selected element",
+            Some("option") => "Expected one enabled option matching the supplied value",
+            Some("validation") => "Form submission was blocked by field validation",
+            Some("rejected") => "The control did not accept the requested change",
+            _ => "The webpage could not complete the DOM operation",
+        }
+        .into());
+    }
+    let status = result["status"].as_str().ok_or(INVALID)?;
+    match (args["kind"].as_str(), status) {
+        (Some("elements"), "elements") => {
+            let truncated = result["truncated"].as_bool().ok_or(INVALID)?;
+            let elements: Vec<DomElement> =
+                serde_json::from_value(result["elements"].take()).map_err(|_| INVALID)?;
+            if elements.len() as u64 > args["limit"].as_u64().unwrap_or(50)
+                || elements.iter().any(|e| {
+                    e.selector.is_empty()
+                        || e.selector.len() > 1024
+                        || e.tag.len() > 256
+                        || e.role.len() > 256
+                        || e.element_type.len() > 64
+                        || e.text.len() > 960
+                        || e.name.len() > 640
+                        || e.label.len() > 640
+                        || e.checked.is_some()
+                            && !(e.tag == "input"
+                                && matches!(e.element_type.as_str(), "checkbox" | "radio"))
+                        || e.options.is_some() != e.options_truncated.is_some()
+                        || e.options.as_ref().is_some_and(|options| {
+                            e.tag != "select"
+                                || options.len() > 32
+                                || options
+                                    .iter()
+                                    .any(|o| o.value.len() > 512 || o.label.len() > 512)
+                        })
+                })
+            {
+                return Err(INVALID.into());
+            }
+            Ok(json!({"status":"elements", "id":id, "elements":elements, "truncated":truncated}))
+        }
+        (Some("read_text"), "text") => {
+            let text = result["text"]
+                .as_str()
+                .filter(|s| s.len() <= 32 * 1024)
+                .ok_or(INVALID)?;
+            let truncated = result["truncated"].as_bool().ok_or(INVALID)?;
+            Ok(json!({"status":"text", "id":id, "text":text, "truncated":truncated}))
+        }
+        (Some("click_element"), "clicked")
+        | (Some("fill"), "filled")
+        | (Some("select_option"), "selected")
+        | (Some("set_checked"), "checked")
+        | (Some("wait_for"), "waiting" | "visible")
+        | (Some("scroll_into_view"), "scrolled_into_view")
+        | (Some("submit"), "submit_requested")
+        | (Some("focus"), "focused") => Ok(json!({"status":status, "id":id})),
+        _ => Err(INVALID.into()),
     }
 }
 
