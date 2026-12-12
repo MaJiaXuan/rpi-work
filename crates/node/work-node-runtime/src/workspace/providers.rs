@@ -248,6 +248,8 @@ fn snapshot(store: &Store) -> Result<Snapshot, WorkspaceError> {
                     .map(str::to_owned)
             };
             ProviderDefaults {
+                can_set_thinking: true,
+                thinking_level: field("defaultThinkingLevel"),
                 provider: field("defaultProvider"),
                 model: field("defaultModel"),
             }
@@ -569,8 +571,18 @@ fn validate_key(id: &str, key: &str) -> Result<(), WorkspaceError> {
 }
 fn check_action(action: &ProviderAction) -> Result<(), WorkspaceError> {
     match action {
-        ProviderAction::SetDefaultModel { id, model } => {
-            if id_ok(id) && !model.is_empty() && text_ok(model, 200) {
+        ProviderAction::SetDefaultModel {
+            id,
+            model,
+            thinking_level,
+        } => {
+            if id_ok(id)
+                && !model.is_empty()
+                && text_ok(model, 200)
+                && thinking_level
+                    .as_ref()
+                    .is_none_or(|level| CapabilityList::Thinking.accepts(level, &[]))
+            {
                 Ok(())
             } else {
                 Err(invalid("invalid provider or model"))
@@ -685,6 +697,7 @@ fn save_default_model(
     store: &Store,
     provider: &str,
     model: &str,
+    thinking: Option<&str>,
     revision: Option<&str>,
 ) -> Result<(), WorkspaceError> {
     if !id_ok(provider) || model.is_empty() || !text_ok(model, 200) {
@@ -694,11 +707,17 @@ fn save_default_model(
     let name = "settings.json";
     let before = read(root, name)?;
     let mut settings = document(before.as_deref())?;
-    if settings["defaultProvider"] == provider && settings["defaultModel"] == model {
+    if settings["defaultProvider"] == provider
+        && settings["defaultModel"] == model
+        && thinking.is_none_or(|level| settings["defaultThinkingLevel"] == level)
+    {
         return Ok(());
     }
     settings["defaultProvider"] = json!(provider);
     settings["defaultModel"] = json!(model);
+    if let Some(level) = thinking {
+        settings["defaultThinkingLevel"] = json!(level);
+    }
     write_document(root, name, &settings, || {
         if read(root, name)? != before {
             return Err(conflict("native settings changed while saving"));
@@ -728,16 +747,38 @@ fn mutate(
     let mut models = before.models.clone();
     let mut auth = before.auth.clone();
     let (name, value) = match &request.action {
-        ProviderAction::SetDefaultModel { id, model } => {
+        ProviderAction::SetDefaultModel {
+            id,
+            model,
+            thinking_level,
+        } => {
             let saved = project_definition(id, &before.models["providers"][id], &auth[id]);
-            if !saved.is_some_and(|def| def.models.iter().any(|m| m.id == *model))
+            let configured = saved
+                .as_ref()
+                .and_then(|def| def.models.iter().find(|m| m.id == *model));
+            if configured.is_none()
                 && !available
                     .iter()
                     .any(|entry| entry.provider == *id && entry.id == *model)
             {
                 return Err(invalid("select a model from the node's available models"));
             }
-            save_default_model(store, id, model, Some(&before.revision))?;
+            if let (Some(level), Some(entry)) = (thinking_level, configured)
+                && (entry.reasoning == Some(false) && level != "off"
+                    || entry
+                        .supported_thinking_levels
+                        .as_ref()
+                        .is_some_and(|levels| !levels.contains(level)))
+            {
+                return Err(invalid("unsupported thinking level for the selected model"));
+            }
+            save_default_model(
+                store,
+                id,
+                model,
+                thinking_level.as_deref(),
+                Some(&before.revision),
+            )?;
             return Ok(ProviderReceipt {
                 catalog: catalog(&snapshot(store)?),
                 requires_restart: false,
@@ -1024,7 +1065,7 @@ impl LocalWorkspace {
     ) -> Result<(), WorkspaceError> {
         self.provider_io(move |store| {
             let _lock = lock_provider_files(store)?;
-            save_default_model(store, &provider, &model, None)
+            save_default_model(store, &provider, &model, None, None)
         })
         .await
     }

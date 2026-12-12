@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     rc::Rc,
 };
 
@@ -38,24 +38,28 @@ pub(super) struct Panel {
     quick_setup: Option<quick_setup::QuickSetup>,
     add_step: Option<ProviderAddStep>,
     advanced_setup: bool,
+    models_after_read: Option<String>,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
     searches: [Option<super::editor::SearchInput>; 5],
     model_pages: BTreeMap<String, usize>,
     model_filters: BTreeMap<String, cards::ModelFilter>,
-    expanded_providers: BTreeSet<String>,
+    expanded_provider: Option<String>,
+    search_collapsed: bool,
+    credentials_open: bool,
     return_to_management: Option<String>,
     discard_confirmation: bool,
     focus_regions: RefCell<HashMap<gpui::ElementId, FocusHandle>>,
     pub(super) reveal_focus: Rc<Cell<bool>>,
     modal_scroll: gpui::ScrollHandle,
     pub(super) modal_focus: Option<FocusHandle>,
-    default_model_open: bool,
+    default_draft: Option<switching::DefaultDraft>,
     default_page: usize,
     reload_status: Option<switching::ReloadStatus>,
     unconfirmed_definition: Option<Box<definition::Draft>>,
     notice: Option<Notice>,
     needs_refresh: bool,
+    refresh_after_read: bool,
     writing: bool,
 }
 
@@ -139,8 +143,10 @@ impl Panel {
         self.recover_credentials = None;
         self.editor = None;
         self.definition = None;
+        self.credentials_open = false;
         self.subscription = None;
         self.add_step = None;
+        self.models_after_read = None;
         self.definition_inputs = None;
         self.modal_focus = None;
         self.modal_scroll = gpui::ScrollHandle::default();
@@ -148,12 +154,25 @@ impl Panel {
         self.searches[ProviderSearch::Configured as usize] = None;
         self.return_to_management = None;
         self.discard_confirmation = false;
-        self.default_model_open = false;
+        self.default_draft = None;
+        if matches!(self.reload_status, Some(switching::ReloadStatus::Confirm)) {
+            self.reload_status = None;
+        }
         self.default_page = 0;
         self.searches[ProviderSearch::DefaultModel as usize] = None;
         if matches!(self.notice, Some(Notice::InvalidKey)) {
             self.notice = None;
         }
+    }
+
+    fn basic_setup(&self) -> bool {
+        self.add_step == Some(ProviderAddStep::Configure) && !self.advanced_setup
+    }
+
+    fn leave_for_write(&mut self, provider: Option<&str>) {
+        let next = provider.filter(|_| self.basic_setup()).map(str::to_owned);
+        self.leave();
+        self.models_after_read = next;
     }
 
     fn reveal_provider(&mut self, id: String) {
@@ -162,7 +181,8 @@ impl Panel {
         }
         self.model_pages.remove(&id);
         self.model_filters.remove(&id);
-        self.expanded_providers.insert(id);
+        self.expanded_provider = Some(id);
+        self.search_collapsed = false;
     }
 
     fn provider_entry(&self, id: &str) -> Option<&ProviderEntry> {
@@ -205,7 +225,13 @@ impl Panel {
 impl Shell {
     pub(super) fn refresh_open_provider_catalog(&mut self, cx: &mut Context<Self>) {
         if self.model_settings_open() {
-            self.read_provider_catalog(cx);
+            // A model and a thinking level are verified separately. The second
+            // acknowledgement can arrive before the first catalog read finishes.
+            if self.provider_settings.pending.is_some() || self.provider_settings.editing() {
+                self.provider_settings.refresh_after_read = true;
+            } else {
+                self.read_provider_catalog(cx);
+            }
         }
     }
 
@@ -219,19 +245,38 @@ impl Shell {
         for search in [ProviderSearch::Models, ProviderSearch::Directory] {
             self.provider_settings.init_search(search, cx);
         }
+        self.provider_settings.refresh_after_read = false;
+        let origin = self.navigation_node_key();
         let read = node.read_provider_catalog();
         self.load_settings_levels(cx);
-        self.provider_settings.catalog = None;
         self.provider_settings.pending = Some(cx.spawn(async move |this, cx| {
             let result = match read.await {
                 Ok(result) => result.map_err(|error| Some(error.to_string())),
                 Err(_) => Err(None),
             };
             let _ = this.update(cx, |shell, cx| {
+                let same_node = origin == shell.navigation_node_key();
                 let panel = &mut shell.provider_settings;
                 panel.pending = None;
+                if !same_node {
+                    panel.models_after_read = None;
+                    panel.catalog = None;
+                    shell.refresh_open_provider_catalog(cx);
+                    cx.notify();
+                    return;
+                }
                 if result.is_ok() {
                     panel.needs_refresh = false;
+                }
+                if panel.default_draft.is_some()
+                    && panel
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.as_ref().ok())
+                        .map(|c| &c.revision)
+                        != result.as_ref().ok().map(|c| &c.revision)
+                {
+                    panel.leave();
                 }
                 panel.catalog = Some(result);
                 cx.notify();
@@ -261,6 +306,27 @@ impl Shell {
     // the provider from a server error string or replace an OAuth login.
     pub(super) fn sync_credential_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.provider_settings.pending.is_some() {
+            return;
+        }
+        if self.provider_settings.refresh_after_read
+            && self.model_settings_open()
+            && !self.provider_settings.editing()
+            && self.node.is_some()
+            && !self.provider_settings.needs_refresh
+        {
+            self.read_provider_catalog(cx);
+            return;
+        }
+        if let Some(id) = self.provider_settings.models_after_read.take() {
+            if self.model_settings_open()
+                && !self.provider_settings.editing()
+                && self.provider_settings.writable_catalog().is_some()
+                && self.provider_settings.provider_entry(&id).is_some()
+            {
+                let notice = self.provider_settings.notice.take();
+                self.open_provider_management(&id, window, cx);
+                self.provider_settings.notice = notice;
+            }
             return;
         }
         let Some((session, id)) = self.provider_settings.recover_credentials.take() else {
@@ -332,6 +398,10 @@ impl Shell {
             self.provider_settings.discard_confirmation = false;
             self.focus_provider_modal(window, cx);
             cx.notify();
+            return;
+        }
+        if self.provider_settings.reviewing_discovery() {
+            self.leave_discovery(window, cx);
             return;
         }
         if self.provider_settings.editing_batch() {
@@ -448,11 +518,12 @@ impl Shell {
         let submitted_definition = match panel.definition.take() {
             Some(definition::Editor::Definition(mut draft)) => {
                 reveal = Some(draft.provider_id().to_owned());
-                if let Some((provider, id)) = draft.switch_on_save.take() {
+                if let Some((provider, id, level)) = draft.switch_on_save.take() {
                     requested_switch = self.session.map(|index| {
                         (
                             self.snapshot.sessions[index].id.clone(),
                             crate::shell::composer_config::Choice::Model { provider, id },
+                            level,
                         )
                     });
                 }
@@ -461,7 +532,7 @@ impl Shell {
             }
             _ => None,
         };
-        panel.leave();
+        panel.leave_for_write(reveal.as_deref().filter(|_| submitted_definition.is_none()));
         panel.notice = None;
         panel.reload_status = None;
         panel.writing = true;
@@ -473,6 +544,7 @@ impl Shell {
                 panel.pending = None;
                 panel.writing = false;
                 if !same_node {
+                    panel.models_after_read = None;
                     panel.catalog = None;
                     shell.refresh_open_provider_catalog(cx);
                     cx.notify();
@@ -503,15 +575,21 @@ impl Shell {
                     if let Some(provider) = reveal {
                         panel.reveal_provider(provider);
                     }
-                    if let Some((session, choice)) = requested_switch {
+                    if let Some((session, choice, level)) = requested_switch {
+                        use work_viewmodel::config_requests::ConfigField;
                         if shell
                             .session
                             .is_some_and(|index| shell.snapshot.sessions[index].id == session)
-                            && shell.can_choose_config(
-                                work_viewmodel::config_requests::ConfigField::Model,
-                            )
+                            && shell.can_choose_config(ConfigField::Model)
+                            && (level.is_none() || shell.can_choose_config(ConfigField::Thinking))
                         {
-                            shell.change_config(choice, cx);
+                            if let Some(level) = level {
+                                let thinking =
+                                    crate::shell::composer_config::Choice::Thinking(level);
+                                shell.queue_config([choice, thinking], cx);
+                            } else {
+                                shell.change_config(choice, cx);
+                            }
                         } else {
                             shell.provider_settings.notice = Some(Notice::SavedWithoutSwitch);
                         }
@@ -607,7 +685,13 @@ impl Shell {
         let panel = &self.provider_settings;
         let focus = panel.modal_focus.as_ref()?;
         let choosing = panel.choosing_provider();
-        let max_width: f32 = if choosing { 920.0 } else { 640.0 };
+        let max_width: f32 = if choosing {
+            880.0
+        } else if panel.definition.is_some() {
+            820.0
+        } else {
+            600.0
+        };
         let form = if panel.discard_confirmation {
             self.provider_discard_form(cx)
         } else if let Some((id, change)) = &panel.editor {
@@ -675,7 +759,21 @@ impl Shell {
                                         .border_color(palette.line)
                                         .child(
                                             self.text(
-                                                self.tr("添加供应商", "Add Provider"),
+                                                if panel.basic_setup() {
+                                                    if panel.definition.is_some() {
+                                                        self.tr(
+                                                            "添加供应商 · 选择模型",
+                                                            "Add Provider · Choose Model",
+                                                        )
+                                                    } else {
+                                                        self.tr(
+                                                            "添加供应商 · 连接与授权",
+                                                            "Add Provider · Connect",
+                                                        )
+                                                    }
+                                                } else {
+                                                    self.tr("添加供应商", "Add Provider")
+                                                },
                                                 16.0,
                                                 palette.text,
                                             )
@@ -767,6 +865,9 @@ impl Shell {
         let panel = &self.provider_settings;
         let palette = self.palette;
         let pending = panel.pending.is_some();
+        if panel.default_draft.is_some() {
+            return self.global_default_model_settings(cx);
+        }
         let body = div()
             .w_full()
             .max_w(px(820.0))
@@ -775,7 +876,6 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(self.global_default_model_settings(cx))
-            .child(self.provider_session_controls(cx))
             .when_some(self.config_notice(), |body, notice| {
                 body.child(self.text(notice.to_owned(), 12.0, palette.muted))
             })
@@ -833,7 +933,7 @@ impl Shell {
                         )
                     }),
             )
-            .children(self.provider_reload_notice());
+            .children(self.provider_reload_notice(cx));
         let body = body.when_some(panel.notice, |body, notice| {
             let message = match notice {
                 Notice::Saved {
@@ -1047,6 +1147,8 @@ impl Shell {
                     "submit-provider-credential",
                     if deleting {
                         self.tr("确认删除凭据", "Delete Credentials")
+                    } else if self.provider_settings.basic_setup() {
+                        self.tr("保存并选择模型", "Save and Choose Model")
                     } else {
                         self.tr("保存 API Key", "Save API Key")
                     },
@@ -1068,5 +1170,24 @@ impl Shell {
                 .child(self.provider_button("discard-provider-edit", self.tr("放弃更改", "Discard Changes"))
                     .border_color(self.palette.danger)
                     .on_click(cx.listener(|shell, _, window, cx| shell.discard_provider_edit(window, cx)))))
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn only_basic_setup_advances_after_confirming_credentials() {
+        let mut panel = Panel::default();
+        panel.begin_provider_setup();
+        panel.leave_for_write(Some("example"));
+        assert_eq!(panel.models_after_read.as_deref(), Some("example"));
+        panel.leave();
+        assert!(panel.models_after_read.is_none());
+        panel.advanced_setup = true;
+        panel.begin_provider_setup();
+        panel.leave_for_write(Some("example"));
+        assert!(panel.models_after_read.is_none());
     }
 }

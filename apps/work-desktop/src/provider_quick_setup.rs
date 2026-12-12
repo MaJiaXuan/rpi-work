@@ -857,6 +857,7 @@ impl Shell {
     }
 
     pub(super) fn submit_subscription(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.navigation_node_key();
         let panel = &mut self.provider_settings;
         if !panel.entering_subscription_callback()
             || !self.search.buffer.is_committed()
@@ -903,14 +904,22 @@ impl Shell {
                 })
             }
         });
-        panel.leave();
+        panel.leave_for_write(Some(provider.id()));
         panel.writing = true;
         panel.pending = Some(cx.spawn(async move |this, cx| {
             let result = exchange.await.ok().flatten();
             let _ = this.update(cx, |shell, cx| {
+                let same_node = origin == shell.navigation_node_key();
                 let panel = &mut shell.provider_settings;
                 panel.pending = None;
                 panel.writing = false;
+                if !same_node {
+                    panel.models_after_read = None;
+                    panel.catalog = None;
+                    shell.refresh_open_provider_catalog(cx);
+                    cx.notify();
+                    return;
+                }
                 panel.needs_refresh = result.is_none();
                 panel.notice = Some(match result {
                     Some((receipt, catalog)) => {
