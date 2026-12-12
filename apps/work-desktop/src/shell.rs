@@ -401,6 +401,7 @@ impl Row {
 pub struct Shell {
     snapshot: Snapshot,
     node: Option<Node>,
+    help: Option<help::Help>,
     startup: Option<startup::Setup>,
     local_recovery: Option<startup::LocalRecovery>,
     desktop_tools: Option<gpui::Task<()>>,
@@ -563,6 +564,7 @@ impl Shell {
             earlier_history: transcript_history::History::default(),
             snapshot,
             node,
+            help: None,
             startup: None,
             local_recovery: None,
             desktop_tools: None,
@@ -797,6 +799,10 @@ impl Shell {
     }
 
     fn step_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !forward && self.help.is_some() {
+            self.close_help(cx);
+            return;
+        }
         let Some(position) = self.history_target(forward) else {
             return;
         };
@@ -807,6 +813,7 @@ impl Shell {
     }
 
     fn change_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
+        self.help = None;
         if let Some(index) = session {
             self.queue.restore_local(&self.snapshot, index);
             self.visit_session_result(index);
@@ -1143,7 +1150,9 @@ impl Shell {
         let final_access = matches!(frame.event.as_str(), "" | "access" | "connection_online");
         let refresh_queue = final_access
             || matches!(frame.event.as_str(), "agent_start" | "turn_end")
-            || (self.queue.has_deferred(index) && frame.event == "agent_settled");
+            || (frame.event == "agent_settled"
+                && (self.queue.has_deferred(index)
+                    || self.queue.immediate_rows().next().is_some()));
         let refresh_config = final_access;
         let clear_config = frame.access.is_none();
         if matches!(
@@ -1450,7 +1459,9 @@ impl Shell {
                     ),
                 )
             })
-            .child(self.sidebar_help_button(cx))
+            .when(self.node.is_some(), |row| {
+                row.child(self.sidebar_help_button(cx))
+            })
     }
 
     fn create_sidebar_conversation(
@@ -1459,6 +1470,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.help = None;
         if self.creation.readback_project().is_some() {
             self.close_resource_catalog();
             self.dismiss_drawer(window);
@@ -2444,7 +2456,7 @@ impl Shell {
                                 false,
                                 "session-back",
                                 "history-back",
-                                self.history_target(false).is_some(),
+                                self.help.is_some() || self.history_target(false).is_some(),
                             ),
                             (
                                 true,
@@ -2512,7 +2524,10 @@ impl Shell {
                                     .and_then(|index| self.snapshot.projects.get(index))
                                     .map(|project| self.project_icon(project))
                             })
-                            .filter(|shape| !matches!(*shape, "folder" | "message-circle")),
+                            .filter(|shape| {
+                                self.help.is_none()
+                                    && !matches!(*shape, "folder" | "message-circle")
+                            }),
                         |title, shape| title.child(icon(shape, 14.0, palette.muted)),
                     )
                     // Reserve room for the icon and conversation/plugin menus.
@@ -3214,8 +3229,13 @@ impl Shell {
             .filter_map(|summary| summary.fork_reply_index)
             .collect();
         let can_fork_replies = fork_messages && !browsing;
+        let immediate = self
+            .queue
+            .immediate_rows()
+            .filter(|_| show_live && !browsing && context.is_none());
         let row_keys: Vec<_> = rows
             .iter()
+            .chain(immediate.clone())
             .map(|row| (row.key().to_owned(), row.has_durable_key()))
             .collect();
         let measurement = (rows.len() >= 32
@@ -3302,7 +3322,7 @@ impl Shell {
         let scrollbar = reading.scrollbar(scroll, cx);
         let reading_layout = self.transcript_search_layout(reading_layout, cx);
         let active_find_row = self.transcript_search.active_row();
-        let has_messages = !rows.is_empty();
+        let has_messages = !rows.is_empty() || immediate.clone().next().is_some();
         let compacting = !browsing && self.session_is_compacting();
         let compaction_label = self.tr("正在压缩消息…", "Compacting messages…");
         let progress_label = if compacting {
@@ -3312,7 +3332,8 @@ impl Shell {
         };
         let inline_progress =
             progress_label.filter(|_| !compacting && !self.preferences.expand_tool_activity);
-        let rendered_rows = rows.iter().enumerate().map(|(index, row)| {
+        let visible_rows = rows.iter().chain(immediate);
+        let rendered_rows = visible_rows.enumerate().map(|(index, row)| {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
             let outer = div()
                 .id(SharedString::from(row.key().to_owned()))
@@ -3367,14 +3388,24 @@ impl Shell {
                     .when(!attachments.is_empty(), |row| {
                         row.child(self.attachment_cards(history, attachments, prompt_width))
                     })
-                    .children(self.user_message_actions(
-                        key,
-                        entry_id.as_deref().filter(|_| fork_messages),
-                        text,
-                        edit_messages,
-                        sent_time.as_ref(),
-                        cx,
-                    ))
+                    .map(|row| {
+                        if index >= rows.len() {
+                            row.child(self.text(
+                                self.tr("已发送 · 等待处理", "Sent · Awaiting processing"),
+                                11.0,
+                                palette.muted,
+                            ))
+                        } else {
+                            row.children(self.user_message_actions(
+                                key,
+                                entry_id.as_deref().filter(|_| fork_messages),
+                                text,
+                                edit_messages,
+                                sent_time.as_ref(),
+                                cx,
+                            ))
+                        }
+                    })
                     .into_any_element(),
                 Row::Notice {
                     key,
@@ -3532,7 +3563,9 @@ impl Shell {
                 })
                 .when_some(
                     match row {
-                        Row::User { text, .. } => self.plugin_message_menu(row.key(), text, cx),
+                        Row::User { text, .. } if index < rows.len() => {
+                            self.plugin_message_menu(row.key(), text, cx)
+                        }
                         Row::Assistant { source, .. } => {
                             self.plugin_message_menu(row.key(), source, cx)
                         }
@@ -5908,7 +5941,10 @@ impl Render for Shell {
                     .when(navigation > 0.0, |body| {
                         body.child(self.sidebar(navigation, window, cx))
                     })
-                    .children((!inspector_fullscreen).then(|| {
+                    .when(!inspector_fullscreen, |body| {
+                        body.children(self.help_conversation(composer_width, window, cx))
+                    })
+                    .children((!inspector_fullscreen && self.help.is_none()).then(|| {
                         div()
                             .id("conversation-body")
                             .flex()

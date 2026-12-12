@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 #[path = "queue_background.rs"]
 mod background;
@@ -30,10 +31,11 @@ use work_viewmodel::session_receipts::{
 };
 
 use super::{
-    DraftKey, Shell,
+    DraftKey, Row, Shell,
     attachments::{Attachment, project_attachment},
+    markdown,
     message_attachments::{self, ImageSwatch},
-    session_action::{self, StopPlacement},
+    session_action,
 };
 use crate::{
     data::SessionFrame,
@@ -74,13 +76,8 @@ enum Cancellation {
     SendNow(QueuedMessage),
 }
 
-enum SendSource {
-    Draft(SubmittedDraft),
-    Local(u64),
-}
-
 enum Action {
-    SendNow(SendSource),
+    SendNow(u64),
     Enqueue(SubmittedDraft),
     Cancel {
         entry: String,
@@ -101,7 +98,7 @@ impl Action {
     }
 
     fn submits_draft(&self) -> bool {
-        matches!(self, Self::Enqueue(_) | Self::SendNow(SendSource::Draft(_)))
+        matches!(self, Self::Enqueue(_))
     }
 
     fn immediate_admission(&self, result: QueueMutation) -> Option<Result<Admission, String>> {
@@ -110,13 +107,9 @@ impl Action {
         }
         match result.accepted? {
             false => Some(Err("节点未接受立即发送请求。".into())),
-            true if result.queue.as_deref() == Some("steer")
-                && result
-                    .entry_id
-                    .as_deref()
-                    .is_some_and(|id| !id.trim().is_empty()) =>
-            {
-                Some(Ok(Admission::Complete))
+            true if result.queue.as_deref() == Some("steer") => {
+                let id = result.entry_id.filter(|id| !id.trim().is_empty())?;
+                Some(Ok(Admission::Immediate(id)))
             }
             true => None,
         }
@@ -176,6 +169,7 @@ impl Action {
 #[derive(Debug, PartialEq, Eq)]
 enum Admission {
     Complete,
+    Immediate(String),
     Running,
     NothingToResume,
 }
@@ -283,7 +277,13 @@ fn node_item_content(item: &QueueItem) -> Option<&Value> {
 // Steer accepts one text string only. Never promote a preview in place of the
 // full content, or silently drop a non-text block from a queued message.
 fn immediate_node_text(item: &QueueItem) -> Option<&str> {
-    if item.queue != "followUp" || !can_take_node_item(item) {
+    (item.queue == "followUp")
+        .then(|| plain_text(item))
+        .flatten()
+}
+
+fn plain_text(item: &QueueItem) -> Option<&str> {
+    if !can_take_node_item(item) {
         return None;
     }
     let text = match node_item_content(item) {
@@ -427,20 +427,28 @@ fn queued_images(content: &Value) -> impl Iterator<Item = QueuePicture<'_>> {
 
 const MAX_DEFERRED_PROMPTS: usize = 8;
 
-fn remove_delivered(snapshot: &mut QueueSnapshot, history: &[Value]) {
-    if snapshot.items.is_empty() {
-        return;
+// A steer ACK reserves a transcript ID before the next tool boundary. Keep
+// the preview out of durable history, edit/fork targets and the follow-up list.
+struct ImmediateMessage {
+    id: String,
+    row: Row,
+}
+
+impl ImmediateMessage {
+    fn new(id: &str, text: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            row: Row::User {
+                key: format!("immediate/{id}"),
+                durable_key: false,
+                entry_id: None,
+                sent_time: None,
+                text: text.to_owned(),
+                view: Rc::new(markdown::present(text)),
+                attachments: Vec::new(),
+            },
+        }
     }
-    // Native queue deliveries reuse the durable transcript entry ID reserved
-    // when they were enqueued. Identical message bodies can remain queued.
-    let delivered: HashSet<_> = history.iter().filter_map(canonical_entry_id).collect();
-    let before = snapshot.items.len();
-    snapshot
-        .items
-        .retain(|item| !delivered.contains(item.entry_id.as_str()));
-    snapshot.count = snapshot
-        .count
-        .saturating_sub((before - snapshot.items.len()) as u64);
 }
 
 #[derive(Default)]
@@ -455,6 +463,7 @@ pub(super) struct Panel {
     notices: HashMap<usize, String>,
     skipped_resume: HashSet<usize>,
     snapshot: Option<QueueSnapshot>,
+    immediate: Vec<ImmediateMessage>,
     read: Option<AbortHandle>,
     read_revision: u64,
     read_failed: bool,
@@ -602,25 +611,22 @@ impl Panel {
     }
 
     fn sending_now(&self, index: usize, id: u64) -> bool {
-        matches!(self.requests.get(&index).map(|r| &r.action), Some(Action::SendNow(SendSource::Local(target))) if *target == id)
+        matches!(self.requests.get(&index).map(|r| &r.action), Some(Action::SendNow(target)) if *target == id)
     }
 
-    fn finish_immediate(&mut self, index: usize, id: u64, accepted: bool) {
-        let Some(items) = self.deferred.get_mut(&index) else {
-            return;
-        };
-        let Some(position) = items.iter().position(|item| item.id == id) else {
-            return;
-        };
-        if accepted {
-            let path = items.remove(position).and_then(|item| item.record);
-            if items.is_empty() {
-                self.deferred.remove(&index);
-            }
-            self.remove_record(index, path);
-        } else {
+    fn finish_immediate(&mut self, index: usize, id: u64, accepted: bool) -> Option<String> {
+        let items = self.deferred.get_mut(&index)?;
+        let position = items.iter().position(|item| item.id == id)?;
+        if !accepted {
             items[position].stage = DeferredStage::Paused;
+            return None;
         }
+        let item = items.remove(position)?;
+        if items.is_empty() {
+            self.deferred.remove(&index);
+        }
+        self.remove_record(index, item.record);
+        Some(item.message.text)
     }
 
     fn prioritize(&mut self, index: usize, id: u64) -> bool {
@@ -769,10 +775,81 @@ impl Panel {
         })
     }
 
-    fn replace_snapshot(&mut self, mut snapshot: QueueSnapshot, history: &[Value]) {
-        // A read started before delivery can return after the live transcript.
-        remove_delivered(&mut snapshot, history);
+    pub(super) fn immediate_rows(&self) -> impl Iterator<Item = &Row> + Clone {
+        self.immediate.iter().map(|item| &item.row)
+    }
+
+    fn show_immediate(&mut self, id: &str, text: &str, history: &[Value]) {
+        if history
+            .iter()
+            .any(|entry| canonical_entry_id(entry) == Some(id))
+        {
+            return;
+        }
+        // A concurrent queue read may have supplied only a shortened preview.
+        if let Some(preview) = self.immediate.iter_mut().find(|item| item.id == id) {
+            *preview = ImmediateMessage::new(id, text);
+        } else {
+            self.immediate.push(ImmediateMessage::new(id, text));
+        }
+    }
+
+    fn remove_delivered(&mut self, history: &[Value]) {
+        if self.immediate.is_empty() && self.snapshot.as_ref().is_none_or(|q| q.items.is_empty()) {
+            return;
+        }
+        // Delivery may precede either the ACK or a stale queue read. Match
+        // reserved IDs only, since multiple messages can have identical text.
+        let delivered: HashSet<_> = history.iter().filter_map(canonical_entry_id).collect();
+        self.immediate
+            .retain(|item| !delivered.contains(item.id.as_str()));
+        if let Some(snapshot) = &mut self.snapshot {
+            let before = snapshot.items.len();
+            snapshot
+                .items
+                .retain(|item| !delivered.contains(item.entry_id.as_str()));
+            snapshot.count = snapshot
+                .count
+                .saturating_sub((before - snapshot.items.len()) as u64);
+        }
+    }
+
+    fn replace_snapshot(&mut self, snapshot: QueueSnapshot, history: &[Value], busy: bool) {
         self.snapshot = Some(snapshot);
+        self.remove_delivered(history);
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        // A steer can disappear from the node queue just before message_start.
+        // Keep it visible across that gap, until delivery or a settled refresh.
+        if !busy {
+            self.immediate
+                .retain(|entry| snapshot.items.iter().any(|item| item.entry_id == entry.id));
+        }
+        for item in &snapshot.items {
+            if item.queue == "steer"
+                && !item.entry_id.trim().is_empty()
+                && !self.immediate.iter().any(|entry| entry.id == item.entry_id)
+                && let Some(text) = plain_text(item)
+            {
+                self.immediate
+                    .push(ImmediateMessage::new(&item.entry_id, text));
+            }
+        }
+    }
+
+    fn follow_ups(&self) -> impl Iterator<Item = &QueueItem> {
+        self.snapshot
+            .iter()
+            .flat_map(|snapshot| &snapshot.items)
+            .filter(|item| !self.immediate.iter().any(|entry| entry.id == item.entry_id))
+    }
+
+    // Dispatch still uses the full node snapshot, including pending steers.
+    fn follow_up_count(&self) -> Option<u64> {
+        let snapshot = self.snapshot.as_ref()?;
+        let hidden = snapshot.items.len() - self.follow_ups().count();
+        Some(snapshot.count.saturating_sub(hidden as u64))
     }
 
     pub(super) fn local_count(&self, index: usize) -> usize {
@@ -780,15 +857,13 @@ impl Panel {
     }
 
     pub(super) fn pending_count(&self) -> Option<u64> {
-        (!self.read_failed).then_some(self.snapshot.as_ref()?.count)
+        (!self.read_failed).then_some(self.follow_up_count()?)
     }
 
     fn has_messages(&self, index: usize) -> bool {
         self.has_deferred(index)
-            || self
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.count > 0 || !snapshot.items.is_empty())
+            || self.follow_up_count().is_some_and(|count| count > 0)
+            || self.follow_ups().next().is_some()
     }
 
     fn shows_panel(&self, index: usize) -> bool {
@@ -801,6 +876,7 @@ impl Panel {
         }
         self.collapsed = false;
         self.snapshot = None;
+        self.immediate.clear();
         self.read_failed = false;
         self.cancel_read();
     }
@@ -837,9 +913,8 @@ impl Panel {
         if matches!(
             frame.event.as_str(),
             "message_start" | "message_end" | "" | "connection_online"
-        ) && let Some(snapshot) = &mut self.snapshot
-        {
-            remove_delivered(snapshot, &frame.history);
+        ) {
+            self.remove_delivered(&frame.history);
         }
         self.observe_session(index, frame);
     }
@@ -937,7 +1012,11 @@ impl Shell {
                             .frame
                             .as_ref()
                             .map_or(&[][..], |frame| frame.history.as_slice());
-                        shell.queue.replace_snapshot(snapshot, history);
+                        shell.queue.replace_snapshot(
+                            snapshot,
+                            history,
+                            shell.session_controls().busy,
+                        );
                         false
                     }
                     _ => true,
@@ -1009,28 +1088,6 @@ impl Shell {
             })
     }
 
-    fn immediate_draft(&self, controls: &SessionControls) -> Option<&Draft> {
-        if !self.immediate_available(controls) || !self.can_enqueue(controls) {
-            return None;
-        }
-        self.drafts.get(&self.draft_key()).filter(|draft| {
-            draft.attachments.is_empty() && !draft.input.text.trim_start().starts_with('/')
-        })
-    }
-
-    fn send_now(&mut self, index: usize, source: SendSource, text: String, cx: &mut Context<Self>) {
-        if self.session == Some(index) {
-            self.show_latest_messages();
-        }
-        self.track_queue_operation(
-            index,
-            Action::SendNow(source),
-            move |node, session| node.send_now(session, text),
-            Action::immediate_admission,
-            cx,
-        );
-    }
-
     fn send_local_now(&mut self, index: usize, id: u64, cx: &mut Context<Self>) {
         if self.session != Some(index) || !self.immediate_available(&self.session_controls()) {
             return;
@@ -1050,7 +1107,14 @@ impl Shell {
         // Keep the durable copy, excluded from automated dispatch until the ACK.
         entry.stage = DeferredStage::Paused;
         let text = entry.message.text.clone();
-        self.send_now(index, SendSource::Local(id), text, cx);
+        self.show_latest_messages();
+        self.track_queue_operation(
+            index,
+            Action::SendNow(id),
+            move |node, session| node.send_now(session, text),
+            Action::immediate_admission,
+            cx,
+        );
     }
 
     fn save_local_message(
@@ -1453,12 +1517,22 @@ impl Shell {
         };
         let mut recall = self.queue.recalls.remove(&index);
         match outcome {
+            Ok(Admission::Immediate(entry_id)) => {
+                if let Action::SendNow(id) = request.action
+                    && let Some(text) = self.queue.finish_immediate(index, id, true)
+                    && self.session == Some(index)
+                {
+                    let history = self
+                        .frame
+                        .as_ref()
+                        .map_or(&[][..], |frame| frame.history.as_slice());
+                    self.queue.show_immediate(&entry_id, &text, history);
+                }
+            }
             Ok(Admission::Complete) => {
                 match request.action {
-                    Action::SendNow(SendSource::Local(id)) => {
-                        self.queue.finish_immediate(index, id, true)
-                    }
-                    Action::SendNow(SendSource::Draft(submitted)) | Action::Enqueue(submitted) => {
+                    Action::SendNow(_) => unreachable!("steer requires an entry ID"),
+                    Action::Enqueue(submitted) => {
                         self.drafts
                             .edit(super::DraftKey::Session(index))
                             .clear_submitted(submitted);
@@ -1550,7 +1624,7 @@ impl Shell {
                 }
             }
             Err(error) => {
-                if let Action::SendNow(SendSource::Local(id)) = request.action {
+                if let Action::SendNow(id) = request.action {
                     self.queue.finish_immediate(index, id, false);
                 }
                 self.queue.notices.insert(index, error);
@@ -1912,54 +1986,14 @@ impl Shell {
         let Some(index) = self.session else {
             return panel;
         };
-        let has_content = self
-            .drafts
-            .get(&DraftKey::Session(index))
-            .is_some_and(Draft::has_content);
-        let send_now = self.immediate_draft(controls).map(|_| {
-            let button = self
-                .button("send-now", self.tr("立即发送", "Send now"))
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    if shell.session != Some(index) {
-                        return;
-                    }
-                    if let Some(draft) = shell.immediate_draft(&shell.session_controls()) {
-                        shell.send_now(
-                            index,
-                            SendSource::Draft(draft.submitted()),
-                            draft.message(),
-                            cx,
-                        );
-                        shell.focus_composer(window);
-                    }
-                }));
-            let (_, zh, en) = RowAction::SendNow.appearance();
-            self.navigation_tooltip(
-                self.navigation_control(button, self.overlay.is_none()),
-                self.tr(zh, en),
-            )
-        });
-        let stop = (StopPlacement::for_draft(controls.busy, has_content)
-            == Some(StopPlacement::QueuePanel)
-            && self.can_abort(controls))
-        .then(|| {
-            let button = self
-                .button("stop-with-draft", self.tr("停止运行", "Stop Run"))
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.start_control(Some(index), session_action::Action::Abort, cx);
-                    shell.focus_composer(window);
-                }));
-            self.navigation_control(button, self.overlay.is_none())
-        });
         if !self.queue.shows_panel(index) {
-            return panel
-                .items_end()
-                .child(div().flex().gap_1().children(send_now).children(stop));
+            return panel;
         }
-        let snapshot = self.queue.snapshot.as_ref();
         let deferred = self.queue.deferred.get(&index);
-        let count = snapshot
-            .map_or(0, |snapshot| snapshot.count)
+        let count = self
+            .queue
+            .follow_up_count()
+            .unwrap_or(0)
             .saturating_add(deferred.map_or(0, |queue| queue.len() as u64));
         let non_text = self.tr("非文本消息", "Non-text message");
         let first = deferred
@@ -1967,8 +2001,9 @@ impl Shell {
             .filter(|entry| entry.priority)
             .map(|entry| entry.label.as_str())
             .or_else(|| {
-                snapshot
-                    .and_then(|snapshot| snapshot.items.first())
+                self.queue
+                    .follow_ups()
+                    .next()
                     .map(|item| node_item_preview(item).unwrap_or(non_text))
             })
             .or_else(|| {
@@ -2070,7 +2105,7 @@ impl Shell {
             .rounded(px(12.0))
             .p_1()
             .mb_2()
-            .child(header.children(send_now).children(stop))
+            .child(header)
             .when(deferred.is_some_and(|items| items.iter().any(|item| item.stage == DeferredStage::Recovered)), |panel| {
                 panel.child(self.text(self.tr("已恢复本机消息，未自动发送。请核对历史、节点队列和模型后逐条发送或移除。", "Local messages restored, not sent. Check history, node queue and model before sending or removing each one."),12.,palette.muted).px_2().py_1())
             })
@@ -2101,9 +2136,7 @@ impl Shell {
                                 .map(|entry| self.deferred_queue_row(index, entry, controls, cx)),
                         )
                         .children(
-                            snapshot
-                                .into_iter()
-                                .flat_map(|snapshot| &snapshot.items)
+                            self.queue.follow_ups()
                                 .map(|item| {
                                     let available =
                                         self.queued_row_available(index, item, controls);
@@ -2140,11 +2173,7 @@ impl Shell {
                                                 .line_clamp(1)
                                                 .truncate(),
                                         )
-                                        .child(self.text(if item.queue == "steer" {
-                                            self.tr("立即发送 · 待处理", "Send now · Pending")
-                                        } else {
-                                            self.tr("节点已排队", "Node · Queued")
-                                        }, 11., palette.muted).flex_none())
+                                        .child(self.text(self.tr("节点已排队", "Node · Queued"), 11., palette.muted).flex_none())
                                         .child(
                                             div()
                                                 .flex()
@@ -2279,7 +2308,7 @@ mod tests {
         }))
         .unwrap();
         let mut panel = Panel::default();
-        panel.replace_snapshot(stale.clone(), &[]);
+        panel.replace_snapshot(stale.clone(), &[], true);
         let mut frame = SessionFrame {
             session_id: "session".into(),
             history: vec![json!({"entryId":"sent", "role":"user", "content":"Same text"})].into(),
@@ -2300,7 +2329,7 @@ mod tests {
         assert!(panel.node_item("sent").is_none());
         assert!(panel.node_item("next").is_some());
 
-        panel.replace_snapshot(stale, &frame.history);
+        panel.replace_snapshot(stale, &frame.history, true);
         assert_eq!(panel.pending_count(), Some(1));
         assert!(panel.node_item("sent").is_none());
         assert!(panel.node_item("next").is_some());
@@ -2513,8 +2542,8 @@ mod tests {
 
     #[test]
     fn immediate_admission_requires_steer_queue_and_new_entry_id() {
-        let action = Action::SendNow(SendSource::Draft(Draft::default().submitted()));
-        assert!(action.submits_draft());
+        let action = Action::SendNow(7);
+        assert!(!action.submits_draft());
         for data in [
             json!({"accepted":true,"queue":"followUp","entryId":"other"}),
             json!({"accepted":true,"queue":"steer"}),
@@ -2527,17 +2556,94 @@ mod tests {
             "queue_message",
             json!({"accepted":true,"queue":"steer","entryId":"new"}),
         );
-        assert_eq!(action.admission(ack.clone()), Some(Ok(Admission::Complete)));
+        assert_eq!(
+            action.admission(ack.clone()),
+            Some(Ok(Admission::Immediate("new".into())))
+        );
         assert_eq!(
             action.receipt(OperationStatus::KnownResult {
                 outcome: OperationOutcome::Succeeded { value: json!(ack) }
             }),
-            Some(Ok(Admission::Complete))
+            Some(Ok(Admission::Immediate("new".into())))
         );
         assert!(matches!(
             action.admission(response("queue_message", json!({"accepted":false}))),
             Some(Err(_))
         ));
+    }
+
+    #[test]
+    fn steer_moves_to_the_transcript_once_even_when_delivery_and_ack_race() {
+        let snapshot: QueueSnapshot = serde_json::from_value(json!({
+            "count": 2, "items": [
+                {"entryId":"now","queue":"steer","text":"preview","message":{"content":"same"}},
+                {"entryId":"later","queue":"followUp","text":"same"}
+            ]
+        }))
+        .unwrap();
+        let history = [json!({"entryId":"now","role":"user","content":"same"})];
+        let mut panel = Panel::default();
+        panel.show_immediate("now", "same", &[]);
+        panel.replace_snapshot(snapshot.clone(), &[], true);
+        assert_eq!(panel.immediate_rows().count(), 1);
+        assert!(matches!(panel.immediate_rows().next(), Some(Row::User {
+            text, entry_id: None, durable_key: false, ..
+        }) if text == "same"));
+        assert_eq!(panel.pending_count(), Some(1));
+        assert_eq!(panel.follow_ups().next().unwrap().entry_id, "later");
+        assert_eq!(panel.snapshot.as_ref().unwrap().count, 2);
+        panel.remove_delivered(&history);
+        panel.replace_snapshot(snapshot, &history, true);
+        panel.show_immediate("now", "same", &history);
+        assert_eq!(panel.immediate_rows().count(), 0);
+        assert_eq!(panel.pending_count(), Some(1));
+        assert!(panel.node_item("later").is_some());
+    }
+
+    #[test]
+    fn local_steer_body_wins_over_a_short_queue_preview_in_either_order() {
+        let short: QueueSnapshot = serde_json::from_value(json!({
+            "count": 1, "items": [{"entryId":"a","queue":"steer","text":"first…"}]
+        }))
+        .unwrap();
+        let mut panel = Panel::default();
+        panel.replace_snapshot(short.clone(), &[], true);
+        panel.show_immediate("a", "first\nsecond", &[]);
+        panel.replace_snapshot(short, &[], true);
+        assert_eq!(panel.immediate_rows().count(), 1);
+        assert!(
+            matches!(panel.immediate_rows().next(), Some(Row::User { text, .. }) if text == "first\nsecond")
+        );
+        assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn steers_restore_without_a_queue_panel_and_do_not_leak_across_sessions() {
+        let snapshot: QueueSnapshot = serde_json::from_value(json!({
+            "count": 2, "items": [
+                {"entryId":"a","queue":"steer","text":"same"},
+                {"entryId":"b","queue":"steer","text":"same"}
+            ]
+        }))
+        .unwrap();
+        let empty = QueueSnapshot {
+            count: 0,
+            items: vec![],
+        };
+        let mut panel = Panel::default();
+        panel.replace_snapshot(snapshot.clone(), &[], true);
+        assert_eq!(panel.pending_count(), Some(0));
+        assert!(!panel.shows_panel(0));
+        panel.replace_snapshot(empty.clone(), &[], true);
+        assert_eq!(panel.immediate_rows().count(), 2);
+        panel.remove_delivered(&[json!({"entryId":"a","role":"user","content":"same"})]);
+        assert_eq!(panel.immediate.len(), 1);
+        assert_eq!(panel.immediate[0].id, "b");
+        panel.replace_snapshot(empty, &[], false);
+        assert_eq!(panel.immediate_rows().count(), 0);
+        panel.replace_snapshot(snapshot, &[], true);
+        panel.select();
+        assert_eq!(panel.immediate_rows().count(), 0);
     }
 
     #[test]
@@ -2613,11 +2719,14 @@ mod tests {
             );
         }
         let id = panel.deferred[&0][1].id;
-        panel.finish_immediate(0, id, false);
+        assert_eq!(panel.finish_immediate(0, id, false), None);
         assert_eq!(panel.deferred[&0][1].stage, DeferredStage::Paused);
-        panel.finish_immediate(1, id, true);
+        assert_eq!(panel.finish_immediate(1, id, true), None);
         assert_eq!(panel.local_count(0), 2);
-        panel.finish_immediate(0, id, true);
+        assert_eq!(
+            panel.finish_immediate(0, id, true).as_deref(),
+            Some("send now")
+        );
         assert_eq!(panel.local_count(0), 1);
         assert_eq!(panel.waiting(0).unwrap().message.text, "keep");
     }
