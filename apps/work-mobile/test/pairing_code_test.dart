@@ -1,8 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rpi_node/rpi_node.dart';
 import 'package:work_mobile/src/node/easytier_link.dart';
 import 'package:work_mobile/src/node/work_node.dart';
+
+import 'support/node_network.dart';
 
 const _ticket =
     'abababababababababababababababababababababababababababababababab';
@@ -41,6 +44,7 @@ String _plaintext({
 });
 
 void main() {
+  setUpAll(loadNodeNetwork);
   test('wrapped and unwrapped v2 codes parse to the same pairing', () {
     for (final text in [jsonEncode(_sealed), _plaintext()]) {
       final code = PairingCode.parse(text, now: _now);
@@ -90,6 +94,42 @@ void main() {
     },
   );
 
+  test(
+    'rpi-node resolves a private directory without Work-specific identifiers',
+    () {
+      expect(NodeNetwork.current, isNotNull);
+      final binding = DeviceBinding(
+        id: 'device-A',
+        network: 'private-mesh',
+        credential: '${'A' * 43}=',
+        port: 9443,
+        routes: [(mode: 'p2p', url: Uri.parse('wss://one.example'))],
+      );
+      final link = EasyTierLink(binding);
+      addTearDown(link.close);
+      expect(link.routes().single.name, 'p2p-1');
+      final old = binding.storedRoutes;
+      final next = [
+        {'url': 'tcp://two.example:1234', 'mode': 'relay'},
+      ];
+      expect(
+        binding.refreshRoutes({'id': 'device-B', 'routes': next}),
+        isFalse,
+      );
+      expect(binding.storedRoutes, old);
+      expect(binding.refreshRoutes({'id': 'device-A', 'routes': next}), isTrue);
+      expect(link.routes().single.name, 'relay-1');
+      expect(binding.network, 'private-mesh');
+      expect(binding.port, 9443);
+      binding.report('revoked');
+      expect(link.routes(), isEmpty);
+      expect(
+        binding.refreshRoutes({'id': 'device-A', 'routes': next}),
+        isFalse,
+      );
+    },
+  );
+
   test('roaming permits only the bound desktop App TLS endpoint', () {
     final profile = EasyTierProfile.parse({
       'network': 'work-${'a' * 32}',
@@ -98,7 +138,7 @@ void main() {
       'port': 18093,
       'relay': 'tcp://relay.test:11010',
     });
-    final config = profile.localForward(45201);
+    final config = NodeNetwork.current!.localForward(45201, profile.port);
     expect(config, contains('bind_addr = "127.0.0.1:45201"'));
     expect(config, contains('dst_addr = "10.201.17.2:18093"'));
     expect(config, isNot(contains(profile.credential)));
@@ -148,6 +188,8 @@ void main() {
       parsed.report('revoked');
       expect(link.routes(), isEmpty);
       expect(EasyTierProfile.parse(parsed.toJson()).bindingProblem, 'revoked');
+      final closed = EasyTierLink(EasyTierProfile.parse(staged))..close();
+      expect(closed.routes(), isEmpty);
       final expired = EasyTierProfile.parse({...staged, 'expiresAt': 1});
       expect(expired.bindingProblem, 'expired');
       expect(EasyTierLink(expired).routes(), isEmpty);

@@ -246,15 +246,19 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
             'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Verify and test the rpi-node mobile SDK
+        run: |
+          python3 scripts/ci/sync-rpi-node.py
+          cargo test --locked --manifest-path apps/work-mobile/vendor/Cargo.toml --workspace --no-default-features --features mobile
       - name: Analyze and test the Flutter client
         working-directory: apps/work-mobile
         run: |
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub
           flutter test --no-pub
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
       - name: Build the Android EasyTier runtime
         run: |
           sudo apt-get update
