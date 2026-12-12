@@ -2,6 +2,13 @@
 #import "browser_mac.m"
 #import <objc/runtime.h>
 #include <assert.h>
+#include <fcntl.h>
+
+// Standalone native fixture has no Rust registry. Never open a user's lock file.
+static bool denyProfile;
+int work_browser_lock_profile(const char *uuid) {
+    return denyProfile ? -1 : open("/dev/null", O_RDONLY);
+}
 
 static NSURL *opened;
 static NSData *captured;
@@ -187,8 +194,52 @@ static void checkProfiles(NSView *host, const char *url, NSString *key, BOOL res
     NSLog(@"Passed same-origin cookie and localStorage checks for four profiles %@", restore ? @"after restart" : @"across tabs");
 }
 
+static void removed(void *context, bool success) {
+    assert(!completed);
+    succeeded = success;
+    completed = YES;
+}
+
+static void removeFixture(NSString *identifier) {
+    completed = NO;
+    work_browser_remove_profile(identifier.UTF8String, NULL, removed);
+    waitFor(^BOOL { return completed; });
+    assert(succeeded);
+}
+
+static void checkRemoval(NSView *host, const char *url, NSString *key) {
+    if (@available(macOS 14.0, *)) {
+        // Only identifiers freshly allocated by this test are ever sent for removal.
+        NSString *first = NSUUID.UUID.UUIDString;
+        NSString *second = NSUUID.UUID.UUIDString;
+        denyProfile = true;
+        assert(!work_browser_create_profile(NULL, NULL, "", first.UTF8String));
+        denyProfile = false;
+        @autoreleasepool {
+            WorkBrowser *tab = openProfileTab(host, url, first.UTF8String);
+            setLogin(tab.page, key, @"delete");
+            expectLogin(tab.page, key, @"delete");
+            work_browser_destroy((__bridge void *)tab);
+        }
+        @autoreleasepool {
+            WorkBrowser *other = openProfileTab(host, url, second.UTF8String);
+            setLogin(other.page, key, @"keep");
+            removeFixture(first);
+            WorkBrowser *fresh = openProfileTab(host, url, first.UTF8String);
+            expectLogin(fresh.page, key, @"");
+            expectLogin(other.page, key, @"keep");
+            work_browser_destroy((__bridge void *)fresh);
+            work_browser_destroy((__bridge void *)other);
+        }
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+        removeFixture(first);
+        removeFixture(second);
+        NSLog(@"Passed isolated WebKit profile removal and sibling preservation");
+    }
+}
+
 int main(int argc, const char **argv) {
-    assert(argc == 7);
+    assert(argc == 7 || (argc == 3 && strcmp(argv[1], "remove") == 0));
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -197,9 +248,14 @@ int main(int argc, const char **argv) {
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.title = @"WorkrPi browser regression";
         [window orderFront:nil];
+        if (argc == 3) {
+            checkRemoval(window.contentView, argv[2], @"rpiRemovalFixture");
+            return 0;
+        }
         NSString *key = [@"rpiFixture" stringByAppendingString:@(argv[3])];
         if (strcmp(argv[4], "restore") == 0) {
             checkProfiles(window.contentView, argv[2], key, YES, argv[5], argv[6]);
+            checkRemoval(window.contentView, argv[2], key);
             return 0;
         }
         assert(strcmp(argv[4], "seed") == 0);

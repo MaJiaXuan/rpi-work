@@ -1,6 +1,11 @@
 //! Dispatch the embedded extension through the owning workbench and its normal UI actions.
 use super::{
-    Shell, mcp_config, project_files::Tab, tool_files, workbench::Workbench,
+    Shell,
+    browser::{MAX_TILES, tile_columns},
+    mcp_config,
+    project_files::Tab,
+    tool_files,
+    workbench::Workbench,
     workbench_search as search,
 };
 use desktop_tools_protocol::{DIRECTORY, Reply, Request};
@@ -59,6 +64,7 @@ actions! {
     Browser => ("browser.open", "url?, profile?", "在指定账号容器打开网页，profile 来自 browser.profiles 或 browser.create_profile", "Open a tab using an ID from browser.profiles or browser.create_profile"),
     Profiles => ("browser.profiles", "", "列出账号容器名称和 ID", "List available browser account container names and IDs"),
     CreateProfile => ("browser.create_profile", "name", "创建命名账号容器；同名返回已有容器 ID", "Create a named account container or return the existing ID for that name"),
+    Tile => ("browser.tile", "count, profiles?", "并排显示 1 至 9 个容器，1 恢复单页。可按顺序传 count 个不同容器 ID，缺省从当前及已打开容器选择", "Tile 1 to 9 containers, 1 for single view. Optional profiles lists count distinct IDs in order, otherwise use active and open containers"),
     Tabs => ("browser.list", "", "列出网页标签、配置及当前标签", "List browser tabs, their profiles and the selected tab"),
     Navigate => ("browser.navigate", "url, id?", "在现有标签里导航到 HTTP(S) 地址", "Navigate a tab to an HTTP or HTTPS address"),
     Back => ("browser.back", "id?", "返回上一页", "Go back one page"),
@@ -76,7 +82,7 @@ actions! {
     Elements => ("browser.elements", "selector?, limit?, id?", "列出可见元素、勾选状态及下拉选项的值和标签，可指定 CSS 选择器和数量（1–100）", "List visible elements, check states and select option values and labels, with an optional CSS selector and limit (1–100)"),
     ReadText => ("browser.read_text", "selector?, id?", "读取当前可见网页或匹配元素的文本", "Read text from the visible page or an element matching a CSS selector"),
     ClickElement => ("browser.click_element", "selector, id?", "点击当前可见网页中匹配 CSS 选择器的元素", "Click an element matching a CSS selector on the visible page"),
-    Fill => ("browser.fill", "selector, text, id?", "填写匹配的输入框，空字符串可清空内容", "Fill a matching field, using an empty string to clear it"),
+    Fill => ("browser.fill", "selector, text?, id?", "普通字段传 text，空字符串清空。密码框必须省略 text，仅聚焦并返回 awaiting_user_input，等待用户在本机网页输入或粘贴并提交。禁止传递密码", "Supply text for ordinary fields, or an empty string to clear. For a password field omit text to focus it and return awaiting_user_input. Let the user type or paste and submit locally. Never pass passwords"),
     SelectOption => ("browser.select_option", "selector, value, id?", "按值选择匹配的下拉框选项", "Choose an option by value in a matching select element"),
     SetChecked => ("browser.set_checked", "selector, checked, id?", "设置匹配控件的选中状态", "Set the checked state of a matching control"),
     Focus => ("browser.focus", "selector, id?", "将焦点移到匹配的网页元素", "Focus an element matching a CSS selector"),
@@ -141,9 +147,17 @@ impl Action {
             let valid = match name {
                 "changes" | "definition" => value.is_object(),
                 "enabled" | "pinned" | "checked" => value.is_boolean(),
-                "profile" => value.as_str().is_some_and(|id| {
-                    matches!(id, "default" | "work")
-                        || uuid::Uuid::try_parse(id).is_ok_and(|v| v.to_string() == id)
+                "profile" => valid_profile_id(value),
+                "count" => value
+                    .as_u64()
+                    .is_some_and(|n| (1..=MAX_TILES as u64).contains(&n)),
+                "profiles" => value.as_array().is_some_and(|ids| {
+                    ids.len() <= MAX_TILES
+                        && Some(ids.len() as u64) == arguments["count"].as_u64()
+                        && ids
+                            .iter()
+                            .enumerate()
+                            .all(|(i, id)| valid_profile_id(id) && !ids[..i].contains(id))
                 }),
                 "selector" => value
                     .as_str()
@@ -191,6 +205,13 @@ impl Action {
             _ => None,
         }
     }
+}
+
+fn valid_profile_id(value: &Value) -> bool {
+    value.as_str().is_some_and(|id| {
+        matches!(id, "default" | "work")
+            || uuid::Uuid::try_parse(id).is_ok_and(|v| v.to_string() == id)
+    })
 }
 
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -371,7 +392,14 @@ impl Shell {
                             futures_util::future::Either::Left(_) => Err("Browser operation timed out".into()),
                         };
                         let result = cx
-                            .update(|window, cx| current(window, cx).and(result))
+                            .update(|window, cx| {
+                                let view = current(window, cx)?;
+                                let reply = result?;
+                                if action == Action::Fill && reply["status"] == "awaiting_user_input" {
+                                    view.read(cx).focus_browser_page(id)?;
+                                }
+                                Ok(reply)
+                            })
                             .unwrap_or_else(|_| Err("Browser window was closed".into()));
                         cx.background_spawn(async move { response.send(result) }).await;
                     })
@@ -590,6 +618,18 @@ impl Shell {
                 let (id, name) = self.create_browser_profile(required(args, "name")?, cx)?;
                 json!({"status":"ready","profile":id,"name":name})
             }
+            Tile => {
+                let count = args["count"].as_u64().ok_or("Missing count")? as usize;
+                let requested = args
+                    .get("profiles")
+                    .map(|v| serde_json::from_value::<Vec<String>>(v.clone()))
+                    .transpose()
+                    .map_err(|_| "Invalid browser profiles")?;
+                let tabs = self.tile_browser_profiles(count, requested.as_deref(), window, cx)?;
+                let profiles: Vec<_> = tabs.iter().map(|&id| self.browser_profile(id)).collect();
+                let columns = tile_columns(count);
+                json!({"status":"applied","count":count,"columns":columns,"rows":count.div_ceil(columns),"tabs":tabs,"profiles":profiles,"active":self.selected_browser_tab()})
+            }
             Tabs => {
                 let tabs = self.browser_ids();
                 let details: Vec<_> = tabs
@@ -764,6 +804,30 @@ mod tests {
     }
 
     #[test]
+    fn browser_tile_validates_count_and_unique_ordered_ids() {
+        let tile = Action::parse("browser.tile").unwrap();
+        for n in 1..=9 {
+            let ids: Vec<_> = (0..n).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+            assert!(tile.validate(&json!({"count":n})).is_ok());
+            assert!(tile.validate(&json!({"count":n,"profiles":ids})).is_ok());
+        }
+        for args in [
+            json!({}),
+            json!({"count":0}),
+            json!({"count":10}),
+            json!({"count":-1}),
+            json!({"count":"3"}),
+            json!({"count":1.5}),
+            json!({"count":2,"profiles":["work"]}),
+            json!({"count":2,"profiles":["work","work"]}),
+            json!({"count":1,"profiles":["unknown"]}),
+            json!({"count":1,"profiles":null}),
+        ] {
+            assert!(tile.validate(&args).is_err(), "{args}");
+        }
+    }
+
+    #[test]
     fn browser_profile_actions_preserve_existing_open_and_list_calls() {
         let open = Action::parse("browser.open").unwrap();
         for arguments in [
@@ -793,6 +857,7 @@ mod tests {
             ("read_text", json!({})),
             ("read_text", json!({"selector":"main"})),
             ("click_element", json!({"selector":"button"})),
+            ("fill", json!({"selector":"input[type=password]"})),
             ("fill", json!({"selector":"input", "text":""})),
             ("select_option", json!({"selector":"select", "value":""})),
             ("set_checked", json!({"selector":"input", "checked":false})),
@@ -847,7 +912,7 @@ mod tests {
         );
         for (action, key) in [(Action::Fill, "text"), (Action::SelectOption, "value")] {
             let mut args = json!({"selector":"#field"});
-            assert!(action.validate(&args).is_err());
+            assert_eq!(action.validate(&args).is_ok(), action == Action::Fill);
             for value in [json!("é".repeat(4097)), json!(false), Value::Null] {
                 args[key] = value;
                 assert!(action.validate(&args).is_err());

@@ -320,7 +320,8 @@ impl Shell {
             && !event.is_held
             && !modifiers.modified()
             && !self.focused_input_is_marked(window)
-            && (self.close_node_name(window, cx)
+            && (self.browser.dismiss_manager()
+                || self.close_node_name(window, cx)
                 || self.dismiss_node_connection_dialog(window, cx)
                 || self.dismiss_project_removal(window)
                 || self.close_project_node_list(window)

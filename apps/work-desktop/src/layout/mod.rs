@@ -347,7 +347,11 @@ impl Shell {
         self.layout.inspector_focus.focus(window);
     }
 
-    fn toggle_inspector_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_inspector_fullscreen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.exit_inspector_fullscreen(window) {
             self.close_transcript_search(window, cx);
             self.layout.auto_hide_empty_changes = false;
@@ -568,6 +572,7 @@ impl Shell {
                     .items_center()
                     .gap(px(2.0))
                     .children(self.plugin_inspector_menu(cx))
+                    .children(self.browser_manager_control(cx))
                     .children(self.browser_copy_control(cx))
                     .children(self.browser_console_control(cx))
                     .child(

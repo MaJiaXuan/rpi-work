@@ -38,10 +38,22 @@
 
 点右栏「＋」旁的下拉箭头，选择「创建命名容器…」，输入账号名称，例如「客户 A」「客户 B」「测试环境」。菜单会列出已保存的容器。从菜单再次打开同一容器可沿用登录状态；为另一个账号创建不同名称的容器即可独立登录。网页标签显示所属容器名。持久隔离使用 macOS 14 及以上的 WebKit、Windows 的 WebView2 或 Linux/X11 的 WebKitGTK。
 
+点右栏「＋」旁的下拉箭头，选「管理容器与并排查看…」，或在网页标签中点四格图标。按顺序勾选两个容器可「左右并排」，选 3 至 4 个使用「四宫格 2×2」，5 至 6 个使用「六宫格 3×2」，7 至 9 个使用「九宫格 3×3」。优先复用各自的网页，没有已打开网页的容器会新建空白页。点击分区标题选择工具操作的网页。点击命名容器旁的垃圾桶，核对名称后选「永久删除」，会关闭该容器的标签并清除其登录状态和本地网站数据。预置的个人和工作容器保留。密码直接在本机网页输入或粘贴。
+
 `browser.create_profile` 接受 `name`，返回 `profile` ID。重复创建同名容器会返回原 ID。`browser.profiles` 返回 ID 列表和包含 `id`、`name` 的 `details`。将容器 ID 传入 `browser.open` 的 `profile`，即可为该账号打开网页。省略时使用个人容器 `default`，预置工作容器 ID 为 `work`。`browser.open` 返回的数字 `id` 是网页标签 ID，供 `browser.select` 和后续页面动作使用。
 
 ```json
 {"action":"browser.create_profile","arguments":{"name":"客户 A"}}
+```
+
+`browser.tile` 的 `count` 是 1 至 9 的整数，1 退出并排，2 至 9 自动排列。只传数量时优先选择当前容器，再从现有分屏和已打开标签中补足不同容器。数量不足会返回错误。可用 `profiles` 指定排列顺序，传入恰好 `count` 个互不重复的容器 ID。指定尚未打开的已有容器时会打开空白页。返回的 `tabs` 和 `profiles` 按从左到右、从上到下排列，`columns` 和 `rows` 为列数和行数。调用页面工具前用 `browser.select` 选中目标标签。
+
+```json
+{"action":"browser.tile","arguments":{"count":9}}
+```
+
+```json
+{"action":"browser.tile","arguments":{"count":2,"profiles":["work","default"]}}
 ```
 
 例如，在工作容器打开网站后，按以下顺序调用。示例中的 `7` 替换为实际返回的标签 ID，选择器按实际页面填写。
@@ -56,7 +68,21 @@
 
 `browser.elements` 返回当前视口里的控件、可复用的 CSS 选择器、标签、勾选状态和下拉选项。页面更新后可重新查询。`browser.read_text` 读取可见正文，可指定唯一匹配的元素。`browser.click_element` 按选择器点击，`browser.focus` 聚焦控件，`browser.scroll_into_view` 将目标滚入视口。`browser.wait_for` 等待元素出现在视口，默认 5 秒，`timeout_ms` 可设为 1 到 10000 毫秒。
 
-`browser.fill` 替换普通输入框、文本区或可编辑区域的内容，空字符串可清空。密码和验证码由用户在网页内输入。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
+`browser.fill` 填写普通输入框、文本区或可编辑区域时必须传入 `text`，空字符串可清空。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
+
+### 在本机网页登录
+
+用 `browser.elements` 找到 `type` 为 `password` 的控件。密码框元数据不含输入值。选中并显示目标标签，调用 `browser.fill` 时只传 `selector` 和可选的标签 `id`，省略 `text`。选择器必须唯一匹配视口内可编辑且未被遮挡的原生密码框。多个密码框时，请使用目标控件返回的具体选择器。
+
+```json
+{"action":"browser.fill","arguments":{"selector":"input[type=password]"}}
+```
+
+返回 `awaiting_user_input` 表示密码框已聚焦，工具没有读取、填写密码或提交表单。此时暂停操作，请用户核对网址后在本机网页直接输入或粘贴密码，自行填写验证码并提交，等用户确认后再继续。不要索取密码，也不要将密码放入聊天或工具参数。密码框拒绝任何 `text`，包括空字符串和 `null`。
+
+For a single visible, editable `input[type=password]`, omit `text` from `browser.fill`. On `awaiting_user_input`, pause and ask the user to verify the site, type or paste directly into the local webpage and submit there. Never request a password or pass it as a tool argument. Ordinary fields require `text`, with `""` to clear.
+
+### 网页截图和视口
 
 打开网页后，调用 `browser.screenshot` 获取当前可见网页的 JPEG 图片及宽高。在支持图片输入的模型中，可根据截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
 

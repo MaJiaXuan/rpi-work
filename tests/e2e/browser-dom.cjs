@@ -44,10 +44,62 @@ function exercise(run) {
     equal(dom('fill', '#field', {text: ''}).status, 'filled', 'empty fill');
     equal($('#field').value, '', 'empty field');
     equal(events, 'icic', 'input/change events');
-    for (const id of ['#file', '#masked', '#readonly', '#otp']) {
+    for (const id of ['#file', '#readonly', '#otp']) {
         equal(dom('fill', id, {text: 'delta'}).error, 'unsupported', 'protected fill ' + id);
     }
     equal('value' in account, false, 'ordinary input value omitted');
+    for (const id of ['#field', '#editor', '#action']) {
+        equal(dom('fill', id).error, 'text_required', 'missing ordinary text ' + id);
+    }
+    equal(dom('fill', '#otp').error, 'unsupported', 'no local entry for verification codes');
+    const masked = $('#masked');
+    const localEvents = [];
+    for (const type of ['input', 'change', 'click', 'submit']) {
+        $('#login').addEventListener(type, event => { event.preventDefault(); localEvents.push(type); });
+    }
+    // Catch reads even when the value would not have appeared in the reply.
+    Object.defineProperty(masked, 'value', {configurable: true,
+        get() { localEvents.push('read'); }, set() { localEvents.push('write'); }});
+    const row = dom('elements', '#masked').elements[0];
+    equal(row.type, 'password', 'password field discoverable');
+    equal('value' in row, false, 'password value omitted');
+    equal(JSON.stringify(row).includes('PRIVATE'), false, 'password metadata private');
+    equal(dom('read_text', row.selector).text, '', 'password text private');
+    for (const text of ['', 'delta', null]) {
+        equal(dom('fill', row.selector, {text}).error, 'password_text', 'password text refused');
+    }
+    equal(dom('fill', '#masked, #field').error, 'ambiguous', 'unique selector required');
+    for (const [attribute, error] of [['readonly', 'unsupported'], ['aria-readonly', 'unsupported'], ['disabled', 'disabled'], ['inert', 'disabled'], ['hidden', 'visibility']]) {
+        masked.setAttribute(attribute, 'true');
+        equal(dom('fill', row.selector).error, error, 'protected password ' + attribute);
+        masked.removeAttribute(attribute);
+    }
+    masked.style.pointerEvents = 'none';
+    equal(dom('fill', row.selector).error, 'covered', 'password must receive pointer events');
+    masked.style.pointerEvents = '';
+    equal(document.activeElement, $('#field'), 'invalid fill preserved focus');
+    // Headless tabs can update activeElement without firing window-dependent focus events.
+    const nativeFocus = HTMLElement.prototype.focus;
+    try {
+        HTMLElement.prototype.focus = () => nativeFocus.call($('#field'));
+        equal(dom('fill', row.selector).error, 'rejected', 'redirected focus rejected');
+        HTMLElement.prototype.focus = function () {
+            nativeFocus.call(this);
+            this.style.opacity = '0';
+        };
+        equal(dom('fill', row.selector).error, 'visibility', 'field hidden during focus');
+    } finally {
+        HTMLElement.prototype.focus = nativeFocus;
+        masked.style.opacity = '';
+    }
+    $('#field').focus();
+    const manual = dom('fill', row.selector);
+    equal(JSON.stringify(manual), '{"status":"awaiting_user_input"}', 'only report pending local input');
+    equal(document.activeElement, masked, 'local entry focused password');
+    equal(dom('focus', row.selector).status, 'focused', 'explicit focus remains distinct');
+    equal(localEvents.length, 0, 'no value access, clicks, input, changes or submission');
+    delete masked.value;
+    equal(masked.value, 'PRIVATE', 'existing value preserved');
     const choice = dom('elements', '#choice').elements[0];
     equal(choice.options.length, 2, 'only offered choices listed');
     equal(choice.options_truncated, false, 'complete option list');
@@ -139,7 +191,7 @@ try {
         <button class="action" id="action">First</button><button class="action">Second</button>
         <select id="choice"><option value="a">A<option value="b" label="Second choice">B<option hidden value="PRIVATE">PRIVATE<option style="display:none" value="PRIVATE">PRIVATE<optgroup disabled><option value="c">C</select>
         <form id="form"><input id="required" required><input name="requestSubmit"></form>
-        <input id="radio" type="radio" checked><input id="check" type="checkbox"><input id="file" type="file"><input id="masked" type="password" value="PRIVATE">
+        <input id="radio" type="radio" checked><input id="check" type="checkbox"><input id="file" type="file"><form id="login"><input id="masked" type="password" autocomplete="current-password" aria-label="PRIVATE" value="PRIVATE"></form>
         <input id="readonly" readonly><input id="otp" autocomplete="one-time-code"><textarea>PRIVATE</textarea>
         <div id="editor" contenteditable>PRIVATE</div><input id="hidden" type="hidden" value="PRIVATE">
         <div style="opacity:0">PRIVATE</div><button id="disabled" disabled>Disabled</button>
