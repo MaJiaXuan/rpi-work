@@ -6,7 +6,8 @@ use super::{
 };
 use crate::icons::icon;
 use crate::prompt::Draft;
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, Entity, Task, WeakEntity, Window, div, prelude::*, px};
+use std::time::Duration;
 use work_core::RunPhase;
 use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{grouped, percent, tokens};
@@ -20,7 +21,55 @@ struct Toolbar {
     can_send: bool,
 }
 
+// A tick invalidates only this metric. Schedule the next tick from render so
+// hidden windows and unmounted footers do not keep a clock running.
+struct TurnClock {
+    shell: WeakEntity<Shell>,
+    tick: Option<Task<()>>,
+}
+
+impl Render for TurnClock {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(owner) = self.shell.upgrade() else {
+            return div().into_any_element();
+        };
+        let shell = owner.read(cx);
+        let running = shell.running_turn_duration();
+        let (elapsed, detail) = shell.turn_duration_metric().unwrap_or_else(|| {
+            (
+                "—".into(),
+                shell.tr("暂无本轮计时记录", "No timing for this turn"),
+            )
+        });
+        let tooltip = format!("{detail} · {elapsed}");
+        let metric = shell
+            .composer_metric("footer-turn-time", "timer", elapsed, tooltip)
+            .into_any_element();
+        if let Some(running) = running {
+            if self.tick.is_some() {
+                return metric;
+            }
+            // Align with the next tenth instead of accumulating render latency.
+            let delay = 100 - running.subsec_millis() % 100;
+            let timer = cx
+                .background_executor()
+                .timer(Duration::from_millis(delay.into()));
+            self.tick = Some(cx.spawn(async move |clock, cx| {
+                timer.await;
+                let _ = clock.update(cx, |clock, cx| {
+                    clock.tick = None;
+                    cx.notify();
+                });
+            }));
+        } else {
+            self.tick = None;
+        }
+        metric
+    }
+}
+
 pub(super) struct State {
+    turn_clock: Entity<TurnClock>,
     pub(super) config: super::composer_config::Panel,
     pub(super) commands: super::composer_commands::Menu,
     pub(super) slash_catalog: super::composer_commands::SessionCatalog,
@@ -32,7 +81,9 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(cx: &mut Context<Shell>) -> Self {
+        let shell = cx.weak_entity();
         Self {
+            turn_clock: cx.new(|_| TurnClock { shell, tick: None }),
             config: Default::default(),
             commands: Default::default(),
             slash_catalog: Default::default(),
@@ -150,14 +201,7 @@ impl Shell {
         })
         .map(|row| self.footer_context(row, context, cx))
         .when(self.session.is_some(), |row| {
-            let (elapsed, detail) = self.turn_duration_metric().unwrap_or_else(|| {
-                (
-                    "—".into(),
-                    self.tr("暂无本轮计时记录", "No timing for this turn"),
-                )
-            });
-            let tooltip = format!("{detail} · {elapsed}");
-            row.child(self.composer_metric("footer-turn-time", "timer", elapsed, tooltip))
+            row.child(self.composer.turn_clock.clone())
         })
     }
 

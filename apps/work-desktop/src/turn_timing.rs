@@ -6,15 +6,40 @@ use gpui::{Context, Task};
 use work_client::ClientError;
 use work_core::{ConnectionState, RunPhase, SettlementOutcome, api::RunTimingsQuery};
 
-use super::{Row, Shell};
-use crate::data::AbortRead;
+use super::{Row, Shell, session_context::RunTiming};
+use crate::data::{AbortRead, SessionFrame};
 
 #[derive(Default)]
 pub(super) struct TurnTimings {
-    finished: HashMap<String, Duration>,
+    // Session slots are stable across catalog refreshes. Only the read belongs to the subscription.
+    sessions: HashMap<usize, RunTiming>,
     requested: Option<String>,
     read: Option<(Task<()>, AbortRead)>,
     unavailable: bool,
+}
+
+impl TurnTimings {
+    pub(super) fn rebind(&mut self) {
+        self.read = None;
+        self.requested = None;
+        self.unavailable = false;
+    }
+
+    pub(super) fn forget(&mut self, index: usize) {
+        self.sessions.remove(&index);
+    }
+
+    pub(super) fn observe(&mut self, index: usize, frame: &SessionFrame) {
+        self.sessions.entry(index).or_default().observe(frame);
+    }
+
+    fn record(&mut self, index: usize, entry: String, duration: Duration) {
+        self.sessions.entry(index).or_default().recorded = Some((entry, duration));
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&RunTiming> {
+        self.sessions.get(&index)
+    }
 }
 
 fn reply_entry(row: &Row) -> Option<&str> {
@@ -50,11 +75,14 @@ impl Shell {
     }
 
     pub(super) fn latest_recorded_turn_duration(&self) -> Option<Duration> {
-        self.runtime
+        let (entry, duration) = self
+            .runtime
             .turn_timings
-            .finished
-            .get(self.latest_completed_turn_entry()?)
-            .copied()
+            .get(self.session?)?
+            .recorded
+            .as_ref()?;
+        (self.runtime.waiting_for_frame() || self.latest_completed_turn_entry()? == entry)
+            .then_some(*duration)
     }
 
     pub(super) fn refresh_turn_timings(&mut self, cx: &mut Context<Self>) {
@@ -64,16 +92,19 @@ impl Shell {
         if self.runtime.turn_timings.read.is_some() || self.runtime.turn_timings.unavailable {
             return;
         }
-        let Some(entry) = self
-            .latest_completed_turn_entry()
-            .filter(|entry| {
-                !self.runtime.turn_timings.finished.contains_key(*entry)
-                    && self.runtime.turn_timings.requested.as_deref() != Some(*entry)
-            })
-            .map(str::to_owned)
-        else {
+        let Some(entry) = self.latest_completed_turn_entry() else {
             return;
         };
+        let state = &self.runtime.turn_timings;
+        if state.requested.as_deref() == Some(entry)
+            || state
+                .get(index)
+                .and_then(|run| run.recorded.as_ref())
+                .is_some_and(|(id, _)| id == entry)
+        {
+            return;
+        }
+        let entry = entry.to_owned();
         let entries = vec![entry.clone()];
         if RunTimingsQuery::validate_entry_ids(&entries).is_err() {
             return;
@@ -87,16 +118,23 @@ impl Shell {
                 if shell.session != Some(index) {
                     return;
                 }
-                let state = &mut shell.runtime.turn_timings;
-                state.read = None;
+                shell.runtime.turn_timings.read = None;
                 match result {
-                    Ok(Ok(timings)) => state.finished.extend(timings.into_iter().map(|timing| {
-                        (
-                            timing.final_entry_id,
-                            Duration::from_millis(timing.elapsed_ms),
-                        )
-                    })),
-                    Ok(Err(ClientError::Unsupported { .. })) => state.unavailable = true,
+                    Ok(Ok(timings)) => {
+                        if let Some(entry) = shell.latest_completed_turn_entry()
+                            && let Some(timing) =
+                                timings.into_iter().find(|t| t.final_entry_id == entry)
+                        {
+                            shell.runtime.turn_timings.record(
+                                index,
+                                timing.final_entry_id,
+                                Duration::from_millis(timing.elapsed_ms),
+                            );
+                        }
+                    }
+                    Ok(Err(ClientError::Unsupported { .. })) => {
+                        shell.runtime.turn_timings.unavailable = true
+                    }
                     _ => (),
                 }
                 shell.refresh_turn_timings(cx);
@@ -124,6 +162,29 @@ mod tests {
                 entry_id: Some(id.into()),
                 parts: vec![],
             }),
+        }
+    }
+
+    #[test]
+    fn rebind_retains_only_session_scoped_durations_and_clears_the_old_request() {
+        let mut timings = TurnTimings::default();
+        for index in [1, 2] {
+            timings.record(
+                index,
+                "same-entry".into(),
+                Duration::from_millis(index as u64 * 100),
+            );
+        }
+        timings.requested = Some("same-entry".into());
+        timings.unavailable = true;
+        timings.rebind();
+        assert!(timings.requested.is_none());
+        assert!(!timings.unavailable);
+        for index in [1, 2] {
+            assert_eq!(
+                timings.get(index).unwrap().recorded.as_ref().unwrap().1,
+                Duration::from_millis(index as u64 * 100)
+            );
         }
     }
 

@@ -405,6 +405,7 @@ impl Shell {
     }
 
     pub(super) fn remove_session_draft(&mut self, index: usize) {
+        self.runtime.turn_timings.forget(index);
         self.queue.forget_session(&self.snapshot, index);
         self.question_drafts.reconcile(index, &[]);
         self.drafts.remove_session(index, &self.snapshot);

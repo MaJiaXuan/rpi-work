@@ -105,12 +105,35 @@ impl Form {
 }
 
 fn read_history() -> NodeHistory {
-    native_path()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .as_ref()
-        .map(NodeHistory::restore_desktop)
-        .unwrap_or_default()
+    try_read_history().unwrap_or_default()
+}
+
+fn try_read_history() -> Result<NodeHistory, ()> {
+    let path = native_path().ok_or(())?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(NodeHistory::default());
+        }
+        Err(_) => return Err(()),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if value["version"] != 1 || !value["recent"].is_array() {
+        return Err(());
+    }
+    Ok(NodeHistory::restore_desktop(&value))
+}
+
+pub(super) fn forget_node(
+    address: Option<&str>,
+    identity: Option<&str>,
+) -> Result<NodeHistory, ()> {
+    // Another node view may have added a connection since this menu was opened.
+    let mut history = try_read_history()?;
+    if history.forget_desktop(address, identity) && !persist_native(&history) {
+        return Err(());
+    }
+    Ok(history)
 }
 
 impl Shell {

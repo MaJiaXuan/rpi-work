@@ -131,11 +131,9 @@ impl Shell {
         } else if frame.event == "connection_online" {
             self.clear_offline_error();
         }
-        self.runtime.run_timing.observe(frame);
+        self.runtime.turn_timings.observe(index, frame);
         self.runtime.tool_timings.observe(frame);
-        self.runtime
-            .tool_timings
-            .refresh_elapsed(self.runtime.run_timing.running_duration().is_some(), cx);
+        self.refresh_activity_clock(cx);
         if frame.event == "agent_settled"
             && !self
                 .runtime

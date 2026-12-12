@@ -5,6 +5,7 @@ use gpui_component::Root;
 
 use super::{
     Shell,
+    node_actions::NodeAction,
     project_files::{Edit, Save},
     settings::Locale,
     workbench::Workbench,
@@ -12,7 +13,7 @@ use super::{
 use crate::updates::Updates;
 
 enum Action {
-    Disconnect(AnyWindowHandle, Entity<Shell>),
+    Node(AnyWindowHandle, NodeAction),
     Close(AnyWindowHandle),
     Quit,
     #[cfg(target_os = "macos")]
@@ -42,8 +43,8 @@ pub(super) fn restart(cx: &mut App) {
 pub(super) fn install(version: String, cx: &mut App) {
     request(Action::Install(version), cx);
 }
-pub(super) fn disconnect(node: Entity<Shell>, window: &Window, cx: &mut App) {
-    request(Action::Disconnect(window.window_handle(), node), cx);
+pub(super) fn node_action(action: NodeAction, window: &Window, cx: &mut App) {
+    request(Action::Node(window.window_handle(), action), cx);
 }
 
 pub(crate) fn close(window: &mut Window, cx: &mut App) -> bool {
@@ -106,7 +107,7 @@ fn label(shell: &Shell, edit: &Edit) -> String {
 impl Action {
     fn scan(&self, cx: &App) -> Option<Scope> {
         let windows = match self {
-            Self::Disconnect(window, _) | Self::Close(window) => vec![*window],
+            Self::Node(window, _) | Self::Close(window) => vec![*window],
             _ => cx.windows(),
         };
         let mut scope = Scope {
@@ -123,8 +124,14 @@ impl Action {
             let Some(workbench) = Workbench::from_root(handle.read(cx).ok()?) else {
                 continue;
             };
+            if matches!(self, Self::Node(_, NodeAction::RemoveSaved { .. })) {
+                // A saved address owns no editors. Do not prompt for another node's files.
+                scope.host = Some(window);
+                scope.locale = workbench.read(cx).active().read(cx).preferences.locale;
+                return Some(scope);
+            }
             for node in workbench.read(cx).nodes() {
-                if matches!(self, Self::Disconnect(_, target) if target != node) {
+                if matches!(self, Self::Node(_, action) if action.target() != Some(node)) {
                     continue;
                 }
                 found = true;
@@ -141,7 +148,7 @@ impl Action {
                 }
             }
         }
-        if !found && matches!(self, Self::Disconnect(..) | Self::Close(_)) {
+        if !found && matches!(self, Self::Node(..) | Self::Close(_)) {
             return None;
         }
         scope.files.sort_by(|(a, x), (b, y)| {
@@ -156,7 +163,10 @@ impl Action {
 
     fn save_label(&self, locale: Locale) -> &'static str {
         match self {
-            Self::Disconnect(..) => locale.text("全部保存并断开", "Save All and Disconnect"),
+            Self::Node(_, NodeAction::Disconnect(_)) => {
+                locale.text("全部保存并断开", "Save All and Disconnect")
+            }
+            Self::Node(..) => locale.text("全部保存并移除", "Save All and Remove"),
             Self::Close(_) => locale.text("全部保存并关闭", "Save All and Close"),
             #[cfg(target_os = "macos")]
             Self::SystemQuit => locale.text("全部保存并退出", "Save All and Quit"),
@@ -169,8 +179,8 @@ impl Action {
 
     fn finish(self, cx: &mut App) {
         match self {
-            Self::Disconnect(window, node) => {
-                let _ = window.update(cx, |_, window, cx| Workbench::disconnect(node, window, cx));
+            Self::Node(window, action) => {
+                let _ = window.update(cx, |_, window, cx| action.finish(window, cx));
             }
             Self::Close(window) => {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -266,7 +276,7 @@ async fn resolve(mut action: Action, cx: &mut AsyncApp) -> Option<()> {
         let next = step(
             &scope.files,
             !scope.writes.is_empty(),
-            matches!(action, Action::Disconnect(..)),
+            matches!(action, Action::Node(..)),
             approval
                 .as_ref()
                 .map(|(files, choice)| (files.as_slice(), *choice)),
@@ -324,30 +334,59 @@ async fn resolve(mut action: Action, cx: &mut AsyncApp) -> Option<()> {
                     })
                     .ok()?;
                 let mut buttons = Vec::new();
+                let removal_label = match &action {
+                    Action::Node(_, NodeAction::RemoveSaved { address, .. }) => {
+                        Some(address.clone())
+                    }
+                    Action::Node(_, NodeAction::Remove(target)) => Some(
+                        cx.update(|cx| target.read(cx).navigation_node_label())
+                            .ok()?,
+                    ),
+                    _ => None,
+                };
+                let removing = removal_label.is_some();
                 let message = if n == 0 {
-                    buttons.push(PromptButton::ok(locale.text("断开连接", "Disconnect")));
-                    locale
-                        .text("断开此节点？", "Disconnect this node?")
-                        .to_owned()
+                    if removing {
+                        buttons.push(PromptButton::ok(locale.text("移除节点", "Remove Node")));
+                        locale
+                            .text("从此设备移除节点？", "Remove this node from this device?")
+                            .to_owned()
+                    } else {
+                        buttons.push(PromptButton::ok(locale.text("断开连接", "Disconnect")));
+                        locale
+                            .text("断开此节点？", "Disconnect this node?")
+                            .to_owned()
+                    }
                 } else {
                     buttons.push(PromptButton::ok(action.save_label(locale)));
-                    buttons.push(PromptButton::new(
-                        locale.text("放弃更改", "Discard Changes"),
-                    ));
+                    buttons.push(PromptButton::new(if removing {
+                        locale.text("放弃更改并移除", "Discard Changes and Remove")
+                    } else {
+                        locale.text("放弃更改", "Discard Changes")
+                    }));
                     match locale {
                         Locale::ZhCn => format!("有 {n} 个文件尚未保存，是否保存修改？"),
                         Locale::EnUs if n == 1 => "Save changes to this file?".into(),
                         Locale::EnUs => format!("Save changes to {n} files?"),
                     }
                 };
-                if matches!(action, Action::Disconnect(..)) {
+                if matches!(action, Action::Node(..)) {
                     if !paths.is_empty() {
                         paths.push_str("\n\n");
                     }
-                    paths.push_str(locale.text(
-                        "节点上运行的任务会继续。",
-                        "Tasks on the node will continue running.",
-                    ));
+                    if let Some(label) = removal_label {
+                        paths.push_str(&label);
+                        paths.push('\n');
+                        paths.push_str(locale.text(
+                            "将从左栏和最近连接中移除。保留本机已记住的密码，远端项目、会话和运行中的任务不受影响。",
+                            "Removes the node from the sidebar and recent connections. Saved passwords, remote projects, conversations and running tasks are kept.",
+                        ));
+                    } else {
+                        paths.push_str(locale.text(
+                            "节点上运行的任务会继续。",
+                            "Tasks on the node will continue running.",
+                        ));
+                    }
                 }
                 buttons.push(PromptButton::cancel(locale.text("取消", "Cancel")));
                 let choice =

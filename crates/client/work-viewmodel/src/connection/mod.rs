@@ -112,6 +112,27 @@ impl NodeHistory {
         self.select_with_limit(address, node_id, usize::MAX);
     }
 
+    /// Remove a remote node and its known aliases. A reused address with a
+    /// different confirmed identity belongs to a different node.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn forget_desktop(&mut self, address: Option<&str>, node_id: Option<&str>) -> bool {
+        let matches = |candidate: &str| {
+            candidate != "rpi-work://local"
+                && match (node_id, self.node_ids.get(candidate)) {
+                    (Some(id), Some(known)) => id == known,
+                    _ => address == Some(candidate),
+                }
+        };
+        let count = self.recent.len();
+        self.recent.retain(|item| !matches(item));
+        let selected = self.selected.as_deref().is_some_and(matches);
+        if selected {
+            self.selected = None;
+        }
+        self.node_ids.retain(|key, _| self.recent.contains(key));
+        selected || count != self.recent.len()
+    }
+
     pub fn identity(&self, address: &str) -> Option<&str> {
         self.node_ids.get(address).map(String::as_str)
     }
@@ -855,6 +876,33 @@ mod tests {
                 .any(|address| address == "https://old.test")
         );
         assert_eq!(NodeHistory::restore(&restored.value()).recent.len(), 8);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    #[test]
+    fn forgetting_a_desktop_node_preserves_other_nodes_and_reused_addresses() {
+        let mut history = NodeHistory::restore_desktop(&json!({
+            "version": 1,
+            "recent": ["https://first.test", "https://alias.test", "https://reused.test", "https://legacy.test"],
+            "selected": "https://alias.test",
+            "nodeIds": {"https://first.test": "a", "https://alias.test": "a", "https://reused.test": "b"}
+        }));
+        assert!(history.forget_desktop(Some("https://reused.test"), Some("a")));
+        assert!(history.selected.is_none());
+        assert_eq!(
+            history.recent,
+            ["https://reused.test", "https://legacy.test"]
+        );
+        assert_eq!(history.identity("https://first.test"), None);
+        assert_eq!(history.identity("https://alias.test"), None);
+        let mut restored = NodeHistory::restore_desktop(&history.value());
+        assert_eq!(restored.identity("https://reused.test"), Some("b"));
+        assert!(!restored.forget_desktop(Some("https://reused.test"), Some("a")));
+        restored.select("rpi-work://local");
+        assert!(restored.forget_desktop(Some("https://legacy.test"), None));
+        assert_eq!(restored.recent, ["https://reused.test"]);
+        assert!(!restored.forget_desktop(Some("rpi-work://local"), None));
+        assert_eq!(restored.selected.as_deref(), Some("rpi-work://local"));
     }
 
     #[test]

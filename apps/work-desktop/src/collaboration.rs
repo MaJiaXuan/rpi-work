@@ -2798,6 +2798,7 @@ impl Shell {
             ("collaboration-node-connect-menu", target.entity_id()),
             row,
             cx,
+            super::node_actions::NodeAction::Remove(target.clone()),
             move |shell, window, cx| shell.open_node_reconnect(target.clone(), window, cx),
         )
     }

@@ -1,6 +1,9 @@
 //! Read-only facts about the selected session.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use work_core::{ConnectionState, RunPhase};
 
@@ -21,6 +24,9 @@ pub(super) struct RunTiming {
     start: Option<Instant>,
     elapsed: Option<Duration>,
     joined_in_progress: bool,
+    pub(super) recorded: Option<(String, Duration)>,
+    cursor: Option<u64>,
+    settlement: Option<Arc<work_client::SessionSettlement>>,
 }
 
 impl RunTiming {
@@ -35,6 +41,25 @@ impl RunTiming {
             // Resync temporarily replaces the projection with an empty one.
             return false;
         }
+        // A subscription can miss the end of one turn and the start of another.
+        // Only reuse the previous start if the snapshot has no newer settlement.
+        if matches!(frame.event.as_str(), "" | "connection_online")
+            && let Some(current) = frame.settlement.as_deref()
+            && match current.seq.zip(self.cursor) {
+                Some((seq, cursor)) => seq > cursor,
+                None => {
+                    crate::prompt::settlement_identity_changed(current, self.settlement.as_deref())
+                        == Some(true)
+                }
+            }
+        {
+            *self = Self::default();
+        }
+        self.cursor = frame
+            .projection
+            .cursor
+            .or_else(|| frame.settlement.as_ref()?.seq);
+        self.settlement.clone_from(&frame.settlement);
         match frame.projection.phase {
             RunPhase::Ready | RunPhase::Settled(_) => {
                 if frame.event == "agent_settled" && self.start.is_some() {
@@ -59,6 +84,7 @@ impl RunTiming {
                 if self.start.is_some() {
                     return false;
                 }
+                self.recorded = None;
                 self.start = Some(now);
                 self.elapsed = None;
                 self.joined_in_progress =
@@ -68,16 +94,12 @@ impl RunTiming {
         }
     }
 
-    pub(super) fn duration(&self) -> Option<Duration> {
-        self.elapsed
-    }
-
     pub(super) fn running_duration(&self) -> Option<Duration> {
         self.start.map(|start| start.elapsed())
     }
 
     pub(super) fn elapsed(&self) -> Option<String> {
-        self.duration().map(format_run_duration)
+        self.elapsed.map(format_turn_duration)
     }
 }
 
@@ -90,12 +112,13 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
     }
 }
 
-fn format_running_duration(duration: Duration) -> String {
+fn format_turn_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
+    let tenths = duration.subsec_millis() / 100;
     if seconds < 60 {
-        format!("{seconds} s")
+        format!("{seconds}.{tenths} s")
     } else {
-        format_run_duration(duration)
+        format!("{}:{:02}.{tenths}", seconds / 60, seconds % 60)
     }
 }
 
@@ -189,11 +212,26 @@ fn usage_anchor(frame: &SessionFrame) -> Option<&str> {
 }
 
 impl Shell {
+    pub(super) fn running_turn_duration(&self) -> Option<Duration> {
+        self.runtime
+            .turn_timings
+            .get(self.session?)?
+            .running_duration()
+    }
+
+    pub(super) fn refresh_activity_clock(&mut self, cx: &Context<Self>) {
+        // The footer has its own clock. Only visible activity and the open
+        // context panel need the slower shell-wide refresh.
+        let panel_running = self.session_context.open && self.running_turn_duration().is_some();
+        self.runtime.tool_timings.refresh_elapsed(panel_running, cx);
+    }
+
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
-        if let Some(running) = self.runtime.run_timing.running_duration() {
+        let timing = self.runtime.turn_timings.get(self.session?)?;
+        if let Some(running) = timing.running_duration() {
             return Some((
-                format_running_duration(running),
-                if self.runtime.run_timing.joined_in_progress {
+                format_turn_duration(running),
+                if timing.joined_in_progress {
                     self.tr(
                         "本轮耗时（从桌面看到任务运行起）",
                         "Current turn duration (since first seen running)",
@@ -208,14 +246,14 @@ impl Shell {
         }
         if let Some(recorded) = self.latest_recorded_turn_duration() {
             return Some((
-                format_run_duration(recorded),
+                format_turn_duration(recorded),
                 self.tr(
                     "最近一轮耗时（节点记录）",
                     "Latest turn duration (recorded by node)",
                 ),
             ));
         }
-        self.runtime.run_timing.elapsed().map(|elapsed| {
+        timing.elapsed().map(|elapsed| {
             (
                 elapsed,
                 self.tr(
@@ -544,6 +582,7 @@ impl Shell {
         self.browser.restore_composer_focus();
         self.composer.inputs.end_drag();
         self.session_context.open = true;
+        self.refresh_activity_clock(cx);
         self.session_context.close.focus(window);
         self.refresh_session_usage(cx);
         cx.notify();
@@ -551,6 +590,7 @@ impl Shell {
 
     fn close_session_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session_context.open = false;
+        self.refresh_activity_clock(cx);
         self.session_context.prefix_read = None;
         self.session_context
             .scroll
@@ -1087,21 +1127,116 @@ mod tests {
     }
 
     #[test]
-    fn running_duration_changes_only_on_whole_seconds() {
+    fn turn_duration_uses_tenths_even_below_one_second_and_above_one_minute() {
         for (millis, expected) in [
-            (0, "0 s"),
-            (999, "0 s"),
-            (1000, "1 s"),
-            (1999, "1 s"),
-            (59_999, "59 s"),
-            (60_000, "1:00"),
-            (61_999, "1:01"),
+            (0, "0.0 s"),
+            (99, "0.0 s"),
+            (100, "0.1 s"),
+            (999, "0.9 s"),
+            (1000, "1.0 s"),
+            (1999, "1.9 s"),
+            (59_999, "59.9 s"),
+            (60_000, "1:00.0"),
+            (61_999, "1:01.9"),
         ] {
             assert_eq!(
-                format_running_duration(Duration::from_millis(millis)),
+                format_turn_duration(Duration::from_millis(millis)),
                 expected
             );
         }
+    }
+
+    #[test]
+    fn switching_sessions_keeps_independent_running_and_finished_times() {
+        use crate::shell::turn_timing::TurnTimings;
+        let mut timings = TurnTimings::default();
+        let a = Instant::now();
+        let b = a + Duration::from_secs(4);
+        timings.observe(0, &timing_frame("agent_start", RunPhase::Accepted, a));
+        timings.rebind();
+        assert!(timings.get(1).is_none());
+        timings.observe(1, &timing_frame("agent_start", RunPhase::Accepted, b));
+        timings.rebind();
+        let returned = b + Duration::from_millis(750);
+        timings.observe(0, &timing_frame("", RunPhase::Tool, returned));
+        assert_eq!(timings.get(0).unwrap().start, Some(a));
+        assert_eq!(timings.get(1).unwrap().start, Some(b));
+        timings.observe(
+            0,
+            &timing_frame(
+                "agent_settled",
+                RunPhase::Settled(work_core::SettlementOutcome::Completed),
+                returned,
+            ),
+        );
+        timings.rebind();
+        timings.observe(1, &timing_frame("", RunPhase::Text, returned));
+        assert_eq!(timings.get(1).unwrap().start, Some(b));
+        timings.rebind();
+        timings.observe(
+            0,
+            &timing_frame("", RunPhase::Ready, returned + Duration::from_secs(500)),
+        );
+        assert_eq!(timings.get(0).unwrap().elapsed().as_deref(), Some("4.7 s"));
+        timings.forget(0);
+        assert!(timings.get(0).is_none());
+        assert_eq!(timings.get(1).unwrap().start, Some(b));
+    }
+
+    #[test]
+    fn returning_after_settlement_never_counts_idle_time_or_reuses_an_old_start() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(400);
+        let mut timing = RunTiming::default();
+        let mut first = timing_frame("agent_start", RunPhase::Accepted, start);
+        first.projection.cursor = Some(10);
+        timing.observe(&first);
+        let mut snapshot = timing_frame("", RunPhase::Tool, later);
+        snapshot.projection.cursor = Some(30);
+        snapshot.settlement = Some(Arc::new(work_client::SessionSettlement {
+            seq: Some(20),
+            run_id: Some("ended".into()),
+            execution_id: None,
+            request_id: None,
+        }));
+        assert!(timing.observe(&snapshot));
+        assert_eq!(timing.start, Some(later));
+        assert!(timing.joined_in_progress);
+        snapshot.observed_at += Duration::from_secs(1);
+        assert!(!timing.observe(&snapshot));
+        assert_eq!(timing.start, Some(later));
+        timing.observe(&timing_frame(
+            "",
+            RunPhase::Ready,
+            later + Duration::from_secs(600),
+        ));
+        assert!(timing.running_duration().is_none());
+        assert!(timing.elapsed().is_none());
+    }
+
+    #[test]
+    fn native_snapshot_without_event_sequence_distinguishes_turns_by_identity() {
+        let start = Instant::now();
+        let mut timing = RunTiming::default();
+        let mut frame = timing_frame("agent_start", RunPhase::Accepted, start);
+        frame.projection.cursor = Some(10);
+        timing.observe(&frame);
+        frame.event.clear();
+        for (id, offset, restarted) in [
+            ("first", 5, true),
+            ("first", 8, false),
+            ("second", 20, true),
+        ] {
+            frame.observed_at = start + Duration::from_secs(offset);
+            frame.settlement = Some(Arc::new(work_client::SessionSettlement {
+                seq: None,
+                run_id: Some(id.into()),
+                execution_id: None,
+                request_id: None,
+            }));
+            assert_eq!(timing.observe(&frame), restarted);
+        }
+        assert_eq!(timing.start, Some(frame.observed_at));
     }
 
     #[test]

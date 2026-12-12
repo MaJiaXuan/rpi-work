@@ -495,12 +495,21 @@ fn new_settlement(
     if let Some(seq) = current.seq {
         return Some(after < seq && seq <= through);
     }
+    // A non-empty cursor can also lack a usable baseline on an older host.
+    if after != 0 && previous.is_none() {
+        return None;
+    }
+    settlement_identity_changed(current, previous)
+}
+
+pub(crate) fn settlement_identity_changed(
+    current: &SessionSettlement,
+    previous: Option<&SessionSettlement>,
+) -> Option<bool> {
     let Some(previous) = previous else {
-        // A non-empty cursor can also lack a usable baseline on an older host.
-        return (after == 0
-            && (current.run_id.is_some()
-                || current.execution_id.is_some()
-                || current.request_id.is_some()))
+        return (current.run_id.is_some()
+            || current.execution_id.is_some()
+            || current.request_id.is_some())
         .then_some(true);
     };
     let mut comparable = [

@@ -61,6 +61,7 @@ impl Shell {
                             if !shell.background_queue(index) {
                                 return false;
                             }
+                            shell.runtime.turn_timings.observe(index, &frame);
                             shell.queue.observe_session(index, &frame);
                             shell.observe_requests(index, &frame, cx);
                             if shell.queue.waiting(index).is_none() {

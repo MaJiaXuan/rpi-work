@@ -1,19 +1,96 @@
 //! Shortcuts for the nodes shown in the project sidebar.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Pixels, SharedString,
-    Task, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Pixels,
+    SharedString, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, PopupMenuItem},
+    menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
 };
 
-use super::{Shell, workbench::Workbench};
+use super::{Shell, exit_guard, node_connection, workbench::Workbench};
 use crate::{
     data::{AbortRead, ProjectItem},
     icons::remote_node_icon,
 };
+
+#[derive(Clone)]
+pub(super) enum NodeAction {
+    Disconnect(Entity<Shell>),
+    Remove(Entity<Shell>),
+    RemoveSaved {
+        address: String,
+        identity: Option<String>,
+    },
+}
+
+impl NodeAction {
+    pub(super) fn target(&self) -> Option<&Entity<Shell>> {
+        match self {
+            Self::Disconnect(target) | Self::Remove(target) => Some(target),
+            Self::RemoveSaved { .. } => None,
+        }
+    }
+
+    pub(super) fn finish(self, window: &Window, cx: &mut App) {
+        let Some(workbench) = Workbench::from_window(window, cx) else {
+            return;
+        };
+        let views = workbench.read(cx).nodes().to_vec();
+        let (address, identity) = match &self {
+            Self::Disconnect(target) => {
+                Workbench::disconnect(target.clone(), window, cx);
+                return;
+            }
+            Self::Remove(target) => {
+                let shell = target.read(cx);
+                if !views.contains(target)
+                    || shell.node.as_ref().is_none_or(crate::data::Node::is_local)
+                {
+                    return;
+                }
+                (
+                    shell.collaboration_address(),
+                    shell.collaboration_identity().map(str::to_owned),
+                )
+            }
+            Self::RemoveSaved { address, identity } => {
+                // A newly opened node needs its own unsaved-file check.
+                if views
+                    .iter()
+                    .any(|view| view.read(cx).is_current_node(address, identity.as_deref()))
+                {
+                    return;
+                }
+                (Some(address.clone()), identity.clone())
+            }
+        };
+        let Ok(history) = node_connection::forget_node(address.as_deref(), identity.as_deref())
+        else {
+            workbench.read(cx).active().update(cx, |shell, cx| {
+                shell.show_workbench_notice(
+                    shell.tr(
+                        "无法更新最近连接，节点未移除。",
+                        "Could not update recent connections. The node was kept.",
+                    ),
+                    std::time::Duration::from_secs(5),
+                    cx,
+                );
+            });
+            return;
+        };
+        for view in views {
+            view.update(cx, |shell, cx| {
+                shell.node_connection.history = history.clone();
+                cx.notify();
+            });
+        }
+        if let Self::Remove(target) = self {
+            Workbench::disconnect(target, window, cx);
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -87,6 +164,7 @@ impl Shell {
             self.tr("连接", "Connect")
         };
         let disconnect = self.tr("断开连接", "Disconnect");
+        let remove = self.tr("移除节点", "Remove Node");
         self.sidebar_row_menu(
             row,
             ("node-actions", view.entity_id()),
@@ -141,12 +219,19 @@ impl Shell {
                         },
                     ));
                     let target = view.clone();
-                    let source = owner.clone();
                     menu = menu.item(PopupMenuItem::new(disconnect).on_click(
                         move |_, window, cx| {
-                            let _ = source.update(cx, |shell, cx| {
-                                shell.confirm_node_disconnect(target.clone(), window, cx)
-                            });
+                            exit_guard::node_action(
+                                NodeAction::Disconnect(target.clone()),
+                                window,
+                                cx,
+                            )
+                        },
+                    ));
+                    let target = view.clone();
+                    menu = menu.separator().item(PopupMenuItem::new(remove).on_click(
+                        move |_, window, cx| {
+                            exit_guard::node_action(NodeAction::Remove(target.clone()), window, cx)
                         },
                     ));
                 }
@@ -198,9 +283,18 @@ impl Shell {
                 .child(self.text(disconnected, 11.0, palette.muted).flex_none()),
             tooltip,
         );
-        self.node_row_connect_action(row_id, row, cx, move |shell, window, cx| {
-            shell.connect_known_node(address.clone(), identity.clone(), window, cx);
-        })
+        self.node_row_connect_action(
+            row_id,
+            row,
+            cx,
+            NodeAction::RemoveSaved {
+                address: address.clone(),
+                identity: identity.clone(),
+            },
+            move |shell, window, cx| {
+                shell.connect_known_node(address.clone(), identity.clone(), window, cx);
+            },
+        )
     }
 
     pub(super) fn node_row_connect_action(
@@ -208,6 +302,7 @@ impl Shell {
         id: impl Into<ElementId>,
         row: gpui::Stateful<Div>,
         cx: &Context<Self>,
+        removal: NodeAction,
         connect: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
     ) -> AnyElement {
         let label = self.tr("连接", "Connect");
@@ -216,15 +311,26 @@ impl Shell {
             let connect = connect.clone();
             move |shell, _, window, cx| connect(shell, window, cx)
         })));
-        div()
-            .id(id)
-            .child(row.context_menu(move |menu, _, _| {
-                let source = source.clone();
-                let connect = connect.clone();
-                menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    let _ = source.update(cx, |shell, cx| connect(shell, window, cx));
-                }))
+        let remove = self.tr("移除节点", "Remove Node");
+        let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let source = source.clone();
+            let connect = connect.clone();
+            let removal = removal.clone();
+            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                let _ = source.update(cx, |shell, cx| connect(shell, window, cx));
             }))
+            .separator()
+            .item(PopupMenuItem::new(remove).on_click(move |_, window, cx| {
+                exit_guard::node_action(removal.clone(), window, cx);
+            }))
+        };
+        if !self.navigation_keyboard_enabled() {
+            return div()
+                .id(id)
+                .child(row.context_menu(menu))
+                .into_any_element();
+        }
+        self.sidebar_row_menu(row, id, self.tr("节点操作", "Node Actions"), menu)
             .into_any_element()
     }
 
@@ -280,15 +386,6 @@ impl Shell {
             )
         };
         self.show_workbench_notice(message, std::time::Duration::from_secs(4), cx);
-    }
-
-    fn confirm_node_disconnect(
-        &self,
-        target: Entity<Self>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        super::exit_guard::disconnect(target, window, cx);
     }
 
     fn edit_node_name(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {

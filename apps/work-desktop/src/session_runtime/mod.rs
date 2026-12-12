@@ -1,8 +1,6 @@
 //! Project selection, session switching and subscription lifetime.
 
-use super::{
-    Overlay, Shell, composer_commands, project_files, session_context, tool_timing, turn_timing,
-};
+use super::{Overlay, Shell, composer_commands, project_files, tool_timing, turn_timing};
 use gpui::Context;
 use std::time::{Duration, Instant};
 
@@ -20,7 +18,6 @@ pub(super) struct State {
     pub(super) next_action: u64,
     pub(super) load_error: Option<String>,
     pub(super) error_view: Option<composer_error::ErrorView>,
-    pub(super) run_timing: session_context::RunTiming,
     pub(super) turn_timings: turn_timing::TurnTimings,
     pub(super) tool_timings: tool_timing::ToolTimings,
     pub(super) turn_changes: turn_changes::Cache,
@@ -31,12 +28,9 @@ impl State {
         self.watcher.is_some() && self.frame.is_none()
     }
 
-    fn rebind(&mut self, selected: Option<usize>, displayed: Option<usize>) {
+    fn rebind(&mut self) {
         self.frame = None;
-        if selected.is_none() || selected != displayed {
-            self.run_timing = Default::default();
-        }
-        self.turn_timings = Default::default();
+        self.turn_timings.rebind();
         self.tool_timings = Default::default();
         self.load_error = None;
         self.error_view = None;
@@ -226,7 +220,7 @@ impl Shell {
         self.transcript.earlier.cancel_read();
         self.composer.reset_session();
         self.queue.select();
-        self.runtime.rebind(self.session, self.transcript.session);
+        self.runtime.rebind();
         self.session_context.clear_observation();
         self.watch_selected_session(cx);
         cx.notify();
@@ -282,10 +276,7 @@ impl Shell {
                                         composer_commands::SessionCatalog::default();
                                     shell.runtime.tool_timings =
                                         tool_timing::ToolTimings::default();
-                                    shell.runtime.tool_timings.refresh_elapsed(
-                                        shell.runtime.run_timing.running_duration().is_some(),
-                                        cx,
-                                    );
+                                    shell.refresh_activity_clock(cx);
                                     shell.composer.config.close_menu();
                                     shell.composer.config.reset_observation();
                                     shell.session_context.clear_observation();
@@ -350,7 +341,7 @@ mod tests {
             next_action: 41,
             ..State::default()
         };
-        state.rebind(Some(2), Some(1));
+        state.rebind();
         assert!(state.load_error.is_none());
         assert!(!state.waiting_for_frame());
         assert_eq!(state.next_action, 41);
