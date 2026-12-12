@@ -197,7 +197,9 @@ impl Shell {
         let final_access = matches!(frame.event.as_str(), "" | "access" | "connection_online");
         let refresh_queue = final_access
             || matches!(frame.event.as_str(), "agent_start" | "turn_end")
-            || (self.queue.has_deferred(index) && frame.event == "agent_settled");
+            || (frame.event == "agent_settled"
+                && (self.queue.has_deferred(index)
+                    || self.queue.immediate_rows().next().is_some()));
         let refresh_config = final_access;
         let clear_config = frame.access.is_none();
         if matches!(

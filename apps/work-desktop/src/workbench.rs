@@ -177,6 +177,7 @@ impl Render for Workbench {
 
 impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_help(cx);
         self.window_active = false;
         self.composer.inputs.stop_blink();
         self.drafts.finish_composition(self.draft_key());

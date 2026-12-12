@@ -241,22 +241,6 @@ fn permits_reply(dialog: &PendingDialog, answer: Option<&Answer>) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum StopPlacement {
-    Composer,
-    QueuePanel,
-}
-
-impl StopPlacement {
-    pub(super) fn for_draft(busy: bool, has_content: bool) -> Option<Self> {
-        busy.then_some(if has_content {
-            Self::QueuePanel
-        } else {
-            Self::Composer
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunButtonAction {
     Send,
     Resume,
@@ -270,7 +254,7 @@ impl RunButtonAction {
             Self::Send
         } else if resuming {
             Self::Resuming
-        } else if StopPlacement::for_draft(busy, has_content) == Some(StopPlacement::Composer) {
+        } else if busy {
             Self::Stop
         } else if can_resume {
             Self::Resume
@@ -800,16 +784,16 @@ mod tests {
     }
 
     #[test]
-    fn drafting_text_or_attaching_a_file_keeps_a_separate_stop_control_during_a_run() {
+    fn busy_composer_switches_between_stop_and_send_for_text_and_attachments() {
         let mut draft = crate::prompt::Draft::default();
         assert_eq!(
-            StopPlacement::for_draft(true, draft.has_content()),
-            Some(StopPlacement::Composer)
+            RunButtonAction::for_draft(draft.has_content(), true, false, false),
+            RunButtonAction::Stop
         );
         draft.input.replace(None, "next question");
         assert_eq!(
-            StopPlacement::for_draft(true, draft.has_content()),
-            Some(StopPlacement::QueuePanel)
+            RunButtonAction::for_draft(draft.has_content(), true, false, false),
+            RunButtonAction::Send
         );
         draft.input.clear_after_send();
         draft.add_attachments(vec![super::super::attachments::Attachment::inline(
@@ -819,10 +803,9 @@ mod tests {
             },
         )]);
         assert_eq!(
-            StopPlacement::for_draft(true, draft.has_content()),
-            Some(StopPlacement::QueuePanel)
+            RunButtonAction::for_draft(draft.has_content(), true, false, false),
+            RunButtonAction::Send
         );
-        assert_eq!(StopPlacement::for_draft(false, draft.has_content()), None);
     }
 
     #[test]

@@ -217,6 +217,7 @@ pub struct Shell {
     composer: composer_view::State,
     snapshot: Snapshot,
     node: Option<Node>,
+    help: Option<help::Help>,
     startup: Option<startup::Setup>,
     local_recovery: Option<startup::LocalRecovery>,
     desktop_tools: Option<gpui::Task<()>>,
@@ -318,6 +319,7 @@ impl Shell {
             project,
             snapshot,
             node,
+            help: None,
             startup: None,
             local_recovery: None,
             desktop_tools: None,
@@ -864,7 +866,10 @@ impl Render for Shell {
                     .when(navigation > 0.0, |body| {
                         body.child(self.sidebar(navigation, window, cx))
                     })
-                    .children((!inspector_fullscreen).then(|| {
+                    .when(!inspector_fullscreen, |body| {
+                        body.children(self.help_conversation(composer_width, window, cx))
+                    })
+                    .children((!inspector_fullscreen && self.help.is_none()).then(|| {
                         div()
                             .id("conversation-body")
                             .flex()

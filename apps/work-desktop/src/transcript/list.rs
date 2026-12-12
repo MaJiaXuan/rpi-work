@@ -142,8 +142,13 @@ impl Shell {
             .filter_map(|summary| summary.fork_reply_index)
             .collect();
         let can_fork_replies = fork_messages && !browsing;
+        let immediate = self
+            .queue
+            .immediate_rows()
+            .filter(|_| show_live && !browsing && context.is_none());
         let row_keys: Vec<_> = rows
             .iter()
+            .chain(immediate.clone())
             .map(|row| (row.key().to_owned(), row.has_durable_key()))
             .collect();
         let measurement = (rows.len() >= 32
@@ -231,7 +236,7 @@ impl Shell {
         let scrollbar = reading.scrollbar(scroll, cx);
         let reading_layout = self.transcript_search_layout(reading_layout, cx);
         let active_find_row = self.transcript.search.active_row();
-        let has_messages = !rows.is_empty();
+        let has_messages = !rows.is_empty() || immediate.clone().next().is_some();
         let compacting = !browsing && self.session_is_compacting();
         let compaction_label = self.tr("正在压缩消息…", "Compacting messages…");
         let progress_label = if compacting {
@@ -241,7 +246,8 @@ impl Shell {
         };
         let inline_progress =
             progress_label.filter(|_| !compacting && !self.preferences.expand_tool_activity);
-        let rendered_rows = rows.iter().enumerate().map(|(index, row)| {
+        let visible_rows = rows.iter().chain(immediate);
+        let rendered_rows = visible_rows.enumerate().map(|(index, row)| {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
             let outer = div()
                 .id(SharedString::from(row.key().to_owned()))
@@ -296,14 +302,24 @@ impl Shell {
                     .when(!attachments.is_empty(), |row| {
                         row.child(self.attachment_cards(history, attachments, prompt_width))
                     })
-                    .children(self.user_message_actions(
-                        key,
-                        entry_id.as_deref().filter(|_| fork_messages),
-                        text,
-                        edit_messages,
-                        sent_time.as_ref(),
-                        cx,
-                    ))
+                    .map(|row| {
+                        if index >= rows.len() {
+                            row.child(self.text(
+                                self.tr("已发送 · 等待处理", "Sent · Awaiting processing"),
+                                11.0,
+                                palette.muted,
+                            ))
+                        } else {
+                            row.children(self.user_message_actions(
+                                key,
+                                entry_id.as_deref().filter(|_| fork_messages),
+                                text,
+                                edit_messages,
+                                sent_time.as_ref(),
+                                cx,
+                            ))
+                        }
+                    })
                     .into_any_element(),
                 Row::Notice {
                     key,
@@ -461,7 +477,9 @@ impl Shell {
                 })
                 .when_some(
                     match row {
-                        Row::User { text, .. } => self.plugin_message_menu(row.key(), text, cx),
+                        Row::User { text, .. } if index < rows.len() => {
+                            self.plugin_message_menu(row.key(), text, cx)
+                        }
                         Row::Assistant { source, .. } => {
                             self.plugin_message_menu(row.key(), source, cx)
                         }

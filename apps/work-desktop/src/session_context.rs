@@ -90,6 +90,15 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
     }
 }
 
+fn format_running_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < 60 {
+        format!("{seconds} s")
+    } else {
+        format_run_duration(duration)
+    }
+}
+
 pub(super) struct Panel {
     pub(super) open: bool,
     close: FocusHandle,
@@ -183,7 +192,7 @@ impl Shell {
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
         if let Some(running) = self.runtime.run_timing.running_duration() {
             return Some((
-                format_run_duration(running),
+                format_running_duration(running),
                 if self.runtime.run_timing.joined_in_progress {
                     self.tr(
                         "本轮耗时（从桌面看到任务运行起）",
@@ -1074,6 +1083,24 @@ mod tests {
             thinking_boundary: None,
             compaction_active: None,
             observed_at,
+        }
+    }
+
+    #[test]
+    fn running_duration_changes_only_on_whole_seconds() {
+        for (millis, expected) in [
+            (0, "0 s"),
+            (999, "0 s"),
+            (1000, "1 s"),
+            (1999, "1 s"),
+            (59_999, "59 s"),
+            (60_000, "1:00"),
+            (61_999, "1:01"),
+        ] {
+            assert_eq!(
+                format_running_duration(Duration::from_millis(millis)),
+                expected
+            );
         }
     }
 

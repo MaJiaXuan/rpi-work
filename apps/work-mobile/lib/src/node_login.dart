@@ -96,7 +96,8 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
     } on NodeException catch (error) {
       if (isCurrent()) {
         setState(() {
-          _error = error;
+          // A first challenge is the next login step, not a failed code.
+          _error = error.status == 428 && !_codeRequired ? null : error;
           if (error is NodeCertificateException) {
             _fingerprintRequired = true;
             _codeRequired = false;
@@ -257,6 +258,13 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
               maxLength: 6,
               decoration: InputDecoration(
                 labelText: context.tr('动态验证码', 'Verification code'),
+                helperText: _error == null
+                    ? context.tr(
+                        '此节点已开启两步验证，请输入验证器中的 6 位数字。',
+                        'This node requires two-step verification. Enter the six digits from your authenticator.',
+                      )
+                    : null,
+                helperMaxLines: 4,
                 counterText: '',
               ),
               onFieldSubmitted: (_) => _submit(),

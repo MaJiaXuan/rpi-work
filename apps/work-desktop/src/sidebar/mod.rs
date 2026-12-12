@@ -58,7 +58,9 @@ impl Shell {
                     ),
                 )
             })
-            .child(self.sidebar_help_button(cx))
+            .when(self.node.is_some(), |row| {
+                row.child(self.sidebar_help_button(cx))
+            })
     }
 
     fn create_sidebar_conversation(
@@ -67,6 +69,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.help = None;
         if self.creation.readback_project().is_some() {
             self.close_resource_catalog();
             self.dismiss_drawer(window);
