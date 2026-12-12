@@ -289,6 +289,23 @@ class _WorkHomeState extends State<WorkHome> {
   Future<void> _connect(PairingCode code, bool Function() isCurrent) async {
     final node = await WorkNode.connect(code, isCurrent: isCurrent);
     _acceptNode(node, isCurrent);
+    if (mounted && isCurrent()) _showPairingResult(code, node);
+  }
+
+  void _showPairingResult(PairingCode code, WorkNode node) {
+    if (!code.bindsDevice) return;
+    final id = node.bindingId;
+    final message = id == null
+        ? context.tr(
+            '已登录，但未收到外网发现凭据。请在电脑上重新签发绑定授权码。',
+            'Signed in without a remote credential. Issue a new pairing code on the computer.',
+          )
+        : context.tr(
+            '已绑定 · $id。切换网络后，从「最近连接」打开这台电脑。',
+            'Paired · $id. Open this computer in Recent connections after switching networks.',
+          );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _login(
@@ -421,6 +438,9 @@ class _WorkHomeState extends State<WorkHome> {
               );
               _acceptRenewal(node, authorized, isCurrent);
               if (screenContext.mounted && isCurrent()) {
+                if (mounted && identical(_node, node)) {
+                  _showPairingResult(code, node);
+                }
                 Navigator.of(screenContext).pop();
               }
             },

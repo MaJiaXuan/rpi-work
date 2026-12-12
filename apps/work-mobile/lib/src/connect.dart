@@ -590,7 +590,14 @@ class _ConnectScreenState extends State<ConnectScreen>
         if (openRecent != null) ...[
           _sectionTitle(context.tr('最近连接', 'Recent connections')),
           if (recent.isEmpty)
-            _sectionNote(context.tr('暂无最近连接', 'No recent connections')),
+            _sectionNote(context.tr('暂无最近连接', 'No recent connections'))
+          else if (defaultTargetPlatform == TargetPlatform.android)
+            _sectionNote(
+              context.tr(
+                '已绑定的设备切换网络后，从这里打开原电脑。',
+                'After changing networks, open your paired computer here.',
+              ),
+            ),
           for (final node in recent) ...[
             _nodeRow(
               id: node.nodeId,
@@ -706,12 +713,12 @@ class _ConnectScreenState extends State<ConnectScreen>
             Text(
               widget.pairingLabel != null
                   ? context.tr(
-                      '在目标电脑上打开「工作协同 → 扫码授权」，生成并扫描授权二维码。',
-                      'On the computer you want to connect to, open Work Collaboration → QR Authorization and scan the generated code.',
+                      '在目标电脑的「工作协同」中选择「用手机连接这台电脑」或「外网发现」，签发授权码。',
+                      'In Collaboration on the target computer, choose Connect a Phone or Remote Discovery to issue a code.',
                     )
                   : context.tr(
-                      '在电脑的 WorkrPi 中打开「工作协同」，查看连接地址、授权二维码或共享密码。',
-                      'Open Work Collaboration in WorkrPi on your computer to find the connection address, authorization QR code, or shared password.',
+                      '在电脑「工作协同」中签发授权码。需要跨网重连时，请在「外网发现」中绑定手机。',
+                      'Issue a code in Collaboration on your computer. To reconnect across networks, bind the phone under Remote Discovery.',
                     ),
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,
@@ -722,7 +729,9 @@ class _ConnectScreenState extends State<ConnectScreen>
               Semantics(
                 header: true,
                 child: Text(
-                  context.tr('确认一次性授权', 'Confirm one-time authorization'),
+                  code.bindsDevice
+                      ? context.tr('绑定设备并登录', 'Bind device and sign in')
+                      : context.tr('确认一次性授权', 'Confirm one-time authorization'),
                   style: theme.textTheme.titleSmall,
                 ),
               ),
@@ -749,10 +758,20 @@ class _ConnectScreenState extends State<ConnectScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                context.tr(
-                  '仅在你确认这台电脑后授权。',
-                  'Authorize only after you verify this computer.',
-                ),
+                code.bindsDevice
+                    ? context.tr(
+                        '请核对电脑地址。确认后，本机将申请 30 天外网发现凭据。换网后从「最近连接」打开这台电脑。',
+                        'Verify the address. This phone will request a 30-day remote credential. Use Recent connections after switching networks.',
+                      )
+                    : code.offersRemoteDiscovery
+                    ? context.tr(
+                        '仅 Android 支持外网绑定。此设备只会登录，请先核对地址。',
+                        'Remote pairing requires Android. Verify the address before signing in without pairing.',
+                      )
+                    : context.tr(
+                        '请核对电脑地址。此码仅用于登录，不会绑定外网发现。',
+                        'Verify the computer address. This code only signs you in without remote pairing.',
+                      ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -805,7 +824,9 @@ class _ConnectScreenState extends State<ConnectScreen>
                     _connecting
                         ? context.tr('正在授权…', 'Authorizing…')
                         : code != null
-                        ? context.tr('授权并打开', 'Authorize and open')
+                        ? code.bindsDevice
+                              ? context.tr('确认绑定并登录', 'Bind and sign in')
+                              : context.tr('授权并打开', 'Authorize and open')
                         : context.tr('打开相机', 'Open camera'),
                   ),
                 ),

@@ -24,7 +24,7 @@ pub(super) struct Share {
     background: Option<BackgroundEntry>,
     pending: Option<Task<()>>,
     allow_relay: bool,
-    ready: Option<(String, Qr)>,
+    ready: Option<(String, Qr, u64)>,
     expiry: Option<Task<()>>,
     error: Option<String>,
 }
@@ -359,8 +359,14 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_node_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_node_share(
+        &mut self,
+        remote: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reset_node_share();
+        self.node_share.allow_relay = remote && self.relay_available();
         self.node_share.open = true;
         self.node_share.scope.focus(window);
         cx.notify();
@@ -397,6 +403,9 @@ impl Shell {
             cx.notify();
             return;
         }
+        if self.node_share.allow_relay {
+            self.refresh_relay_devices(cx)
+        }
         self.reset_node_share();
         self.input_dragging = false;
         self.node_share.trigger.focus(window);
@@ -417,6 +426,10 @@ impl Shell {
         else {
             return;
         };
+        let remote = self.node_share.allow_relay;
+        if remote && !self.relay_available() {
+            return;
+        }
         let expected = expected.to_owned();
         let issuance =
             node.issue_mobile_authorization(address.clone(), self.node_share.allow_relay);
@@ -426,6 +439,9 @@ impl Shell {
                 .await
                 .unwrap_or_else(|_| Err("无法签发授权。".into()))
                 .and_then(|grant| {
+                    if grant.allow_relay != remote {
+                        return Err("节点返回的授权范围与请求不符，请重新签发。".into());
+                    }
                     let expiry = grant.expires_at;
                     let payload =
                         authorization_payload(&address, &expected, grant, unix_seconds())?;
@@ -437,23 +453,32 @@ impl Shell {
                 shell.node_share.pending = None;
                 match result {
                     Ok((code, expiry)) => {
-                        shell.node_share.ready = Some((address, code));
-                        let delay = Duration::from_secs(expiry.saturating_sub(unix_seconds()));
-                        let timer = cx.background_executor().timer(delay);
+                        shell.node_share.ready = Some((address, code, expiry));
                         shell.node_share.expiry = Some(cx.spawn(async move |this, cx| {
-                            timer.await;
-                            let _ = this.update(cx, |shell, cx| {
-                                shell.node_share.ready = None;
-                                shell.node_share.error = Some(
-                                    shell
-                                        .tr(
-                                            "授权已过期，请重新签发。",
-                                            "The code expired. Generate a new one.",
-                                        )
-                                        .into(),
-                                );
-                                cx.notify();
-                            });
+                            loop {
+                                cx.background_executor().timer(Duration::from_secs(1)).await;
+                                let expired = unix_seconds() >= expiry;
+                                if this
+                                    .update(cx, |shell, cx| {
+                                        if expired {
+                                            shell.node_share.ready = None;
+                                            shell.node_share.error = Some(
+                                                shell
+                                                    .tr(
+                                                        "授权已过期，请重新签发。",
+                                                        "The code expired. Generate a new one.",
+                                                    )
+                                                    .into(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })
+                                    .is_err()
+                                    || expired
+                                {
+                                    break;
+                                }
+                            }
                         }));
                     }
                     Err(error) => shell.node_share.error = Some(error),
@@ -476,7 +501,7 @@ impl Shell {
         let ready = share.ready.is_some();
         let background = share.is_background();
         let target = self.app_authorization_target();
-        let can_issue = target.is_some() && !busy;
+        let can_issue = target.is_some() && !busy && (!share.allow_relay || self.relay_available());
         let summary = if background {
             self.tr(
                 "隐藏工作窗口后，本机节点和当前任务会继续运行。可从系统菜单栏恢复桌面。",
@@ -492,6 +517,8 @@ impl Shell {
         let max_height = (height - 32.0).max(0.0);
         let title = if background {
             self.tr("后台模式", "Background Mode")
+        } else if share.allow_relay {
+            self.tr("绑定设备 · 外网发现", "Pair Device · Remote Discovery")
         } else {
             self.tr("扫码授权", "QR Authorization")
         };
@@ -502,7 +529,8 @@ impl Shell {
             .min_w_0()
             .gap_3()
             .child(self.text(summary, 13.0, palette.muted))
-            .when_some(share.ready.as_ref(), |dialog, (address, code)| {
+            .when_some(share.ready.as_ref(), |dialog, (address, code,expiry)| {
+                let seconds=expiry.saturating_sub(unix_seconds());
                 dialog
                     .when(background, |dialog| dialog.child(self.text(self.tr(
                         "用手机 WorkrPi 扫码连接。授权仅可使用一次，最多有效两分钟。",
@@ -510,6 +538,7 @@ impl Shell {
                     ), 13.0, palette.muted)))
                     .child(div().flex_none().child(code.element(px(208.0))))
                     .child(self.text(address.clone(), 12.0, palette.muted))
+                    .child(self.text(format!("{} {:02}:{:02}",self.tr("剩余有效时间","Expires in"),seconds/60,seconds%60),12.,palette.muted))
             })
             .when(!ready && !background, |dialog| match target {
                 Some((address, _)) => dialog
@@ -538,6 +567,11 @@ impl Shell {
                     cx.notify();
                 }))))
             })
+            .when(!background, |dialog|dialog.child(self.text(if share.allow_relay {
+                self.tr("首次扫码需能访问上述地址。Android 确认后获得 30 天独立凭据。切换网络后，从「最近连接」打开这台电脑。","The phone must reach this address. Confirm on Android to get a 30-day credential. Use Recent connections after switching networks.")
+            }else{
+                self.tr("仅授权登录，不签发外网发现凭据。","Sign-in only. No remote discovery credential will be issued.")
+            },12.,palette.muted)))
             .when_some(share.error.as_ref(), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
@@ -573,7 +607,11 @@ impl Shell {
                         let label = if busy {
                             self.tr("正在签发…", "Issuing…")
                         } else {
-                            self.tr("签发授权", "Issue Code")
+                            if share.allow_relay {
+                                self.tr("签发绑定授权码", "Issue Pairing Code")
+                            } else {
+                                self.tr("签发授权", "Issue Code")
+                            }
                         };
                         actions.child(
                             self.dialog_button("issue-node-authorization", label, can_issue, true)
@@ -908,6 +946,18 @@ mod tests {
             assert_eq!(code.expires_at, 120);
             assert!(parse_node_code(raw, 120).is_err());
         }
+        let mut remote = grant("node-a", 120);
+        remote.allow_relay = true;
+        let bound = authorization_payload(address, "node-a", remote, 60).unwrap();
+        let binding: serde_json::Value =
+            serde_json::from_str(&work_viewmodel::qr::open(&bound).unwrap()).unwrap();
+        assert_eq!(binding["v"], 4);
+        assert_eq!(binding["allowRelay"], true);
+        assert!(binding.get("easyTier").is_none());
+        assert!(matches!(
+            parse_node_code(&bound, 60),
+            Ok(NodeCode::Authorization(..))
+        ));
         let mut invalid = value.clone();
         invalid["address"] = serde_json::json!("http://work.example.invalid:13032");
         assert!(parse_node_code(&invalid.to_string(), 60).is_err());

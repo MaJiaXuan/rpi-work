@@ -350,6 +350,8 @@ async fn check_web_domain(executable: std::path::PathBuf, reopened: bool) {
     .unwrap();
     let info = work_host::http::sharing().await;
     assert!(info.web.listening, "{}", info.web.status);
+    assert_eq!(info.password_configured, Some(reopened));
+    assert!(info.password.is_empty());
     let status = info.web_public_url.unwrap();
     assert!(!status.overridden && !status.restart_required);
     if reopened {
@@ -368,6 +370,25 @@ async fn check_web_domain(executable: std::path::PathBuf, reopened: bool) {
         assert_eq!(value["webPublicUrl"]["configured"], ORIGIN);
         assert_eq!(value["webPublicUrl"]["restartRequired"], true);
         assert_eq!(value["web"]["url"], info.web.url);
+        // The Web-only form never submits or changes the shared password.
+        let client = work_host::client().unwrap();
+        let domains = serde_json::json!({"webTrustedHosts": ["work.example.com"]});
+        let changed = client
+            .component_capability("node.sharing.configure", domains)
+            .await
+            .unwrap();
+        assert_eq!(changed["passwordConfigured"], false);
+        let password = serde_json::json!({"newPassword": "fixture-only-new-passphrase"});
+        let updated = client
+            .component_capability("node.sharing.configure", password)
+            .await
+            .unwrap();
+        assert_eq!(updated["passwordConfigured"], true);
+        assert!(updated.get("password").is_none());
+        assert_eq!(
+            updated["webTrustedHosts"],
+            serde_json::json!(["work.example.com"])
+        );
     }
     guard.checked_shutdown().unwrap();
     if !reopened {
@@ -479,6 +500,8 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     .unwrap();
     let info = sharing().await;
     assert!(info.listening && info.web.listening);
+    assert_eq!(info.password_configured, Some(true));
+    assert!(info.password.is_empty());
     assert_eq!(info.public_url, "http://legacy.example/");
     assert!(info.app_cert_sha256.is_none());
     assert!(issue_mobile_authorization(APP_URL).is_err());
@@ -514,6 +537,8 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
             assert!(relay_grant.allow_relay);
             let encoded = serde_json::to_value(&relay_grant).unwrap();
             assert!(encoded.get("easyTier").is_none());
+            let control = std::env::var_os("RPI_NODE_EASYTIER_CONTROL_DIR").unwrap();
+            check_device_revocation(control.into()).await;
         }
         assert!(remote.redeem_qr_authorization(&grant.ticket).await.is_err());
         let port = std::env::var("RPI_WORK_APP_TLS_PORT").unwrap();
@@ -538,6 +563,57 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     guard.checked_shutdown().unwrap();
     assert_eq!(sharing().await.app_url, "");
     assert!(issue_mobile_authorization(APP_URL).is_err());
+}
+
+// Exercise the real owner-only capability against an isolated EasyTier control
+// directory. Only the external extension's list/revoke responses are simulated.
+async fn check_device_revocation(directory: std::path::PathBuf) {
+    use serde_json::json;
+    const A: &str = "21345678-aaaa-bbbb-cccc-123456789abc";
+    const B: &str = "87654321-aaaa-bbbb-cccc-123456789abc";
+    let responder = std::thread::spawn(move || {
+        for (expected, result) in [
+            (json!({"op":"list"}), json!([{"id": A},{"id": B}])),
+            (json!({"op":"revoke","id":A}), serde_json::Value::Null),
+            (json!({"op":"list"}), json!([{"id": B}])),
+        ] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            loop {
+                assert!(std::time::Instant::now() < deadline, "no device request");
+                let request = std::fs::read_dir(&directory)
+                    .unwrap()
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .find(|path| {
+                        path.join("request.json").is_file() && !path.join("response.json").exists()
+                    });
+                if let Some(path) = request {
+                    let bytes = std::fs::read(path.join("request.json")).unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                        expected
+                    );
+                    let tmp = path.join("fixture-response");
+                    std::fs::write(&tmp, json!({"result":result}).to_string()).unwrap();
+                    std::fs::rename(tmp, path.join("response.json")).unwrap();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    let client = work_host::client().unwrap();
+    let list = client
+        .component_capability("node.easytier.credentials", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list, json!([{"id":A},{"id":B}]));
+    let remaining = client
+        .component_capability("node.easytier.credentials", json!({"revoke":A}))
+        .await
+        .unwrap();
+    assert_eq!(remaining, json!([{"id":B}]));
+    responder.join().unwrap();
 }
 
 async fn verify_live_password_change(entrances: &[work_client::WorkClient], old: &str) {

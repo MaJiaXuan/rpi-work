@@ -50,6 +50,7 @@ pub struct Sharing {
     pub app_cert_sha256: Option<String>,
     pub address_hint: String,
     pub password: String,
+    pub password_configured: Option<bool>,
     /// Actual bound HTTP origin (including the OS-selected port), not a QR suggestion.
     pub address: String,
     /// Persistent identity from the owner's data directory.
@@ -241,6 +242,7 @@ pub fn configure(request: Configure) -> Result<(), String> {
             control.revoke_access();
         }
         state.info.password.clear();
+        state.info.password_configured = Some(true);
     }
     if password_changed || web_trusted_hosts_changed {
         let enabled = state.snapshot().web.enabled;
@@ -681,7 +683,7 @@ fn prepare(
         .unwrap_or_else(|| "13031".into())
         .parse::<u16>()
         .map_err(|_| "invalid RPI_WORK_HTTP_PORT")?;
-    let password = match options
+    let (password, explicit_password) = match options
         .password
         .clone()
         .ok_or(std::env::VarError::NotPresent)
@@ -689,8 +691,8 @@ fn prepare(
         .or_else(|_| std::env::var("RPI_HTTP_PASSWORD"))
     {
         Ok(value) if value.is_empty() => return Err("HTTP password must not be empty".into()),
-        Ok(value) => value,
-        Err(_) => work_node_service::random_secret()?,
+        Ok(value) => (value, true),
+        Err(_) => (work_node_service::random_secret()?, false),
     };
     let mut allowed_hosts: Vec<String> = std::env::var("RPI_WORK_HTTP_ALLOWED_HOSTS")
         .unwrap_or_default()
@@ -912,6 +914,7 @@ fn prepare(
             app_url,
             address_hint,
             password,
+            password_configured: Some(explicit_password || password_digest.is_some()),
             address: bound_address,
             node_id,
             web_hosted: legacy_web || attached_settings.is_some(),

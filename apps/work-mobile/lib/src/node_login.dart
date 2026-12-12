@@ -227,8 +227,8 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
               decoration: InputDecoration(
                 labelText: context.tr('证书指纹', 'Certificate fingerprint'),
                 helperText: context.tr(
-                  '从电脑的「工作协同 → 允许 WorkrPi 连接 → 高级设置」复制 App 登录证书指纹。',
-                  'Copy the App sign-in fingerprint from Work Collaboration → Allow WorkrPi Connections → Advanced Settings on the computer.',
+                  '从电脑的「工作协同 → 地址与证书」复制 App 登录证书指纹。',
+                  'Copy the App sign-in fingerprint from Collaboration → Addresses and Certificate on the computer.',
                 ),
                 helperMaxLines: 4,
               ),

@@ -62,6 +62,13 @@ pub fn bundle() -> Result<Bundle, String> {
                     },
                 ),
                 (
+                    "manage-remote-devices".into(),
+                    Action {
+                        capability: "node.easytier.credentials".into(),
+                        local_only: true,
+                    },
+                ),
+                (
                     "set-discovery-enabled".into(),
                     Action {
                         capability: "node.discovery.write".into(),
@@ -118,6 +125,8 @@ pub struct Snapshot {
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_code_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_configured: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_available: bool,
     #[serde(default)]
@@ -385,6 +394,9 @@ pub fn register(
             }
             let mut s = read.snapshot();
             s.can_configure = local;
+            if !local {
+                s.password_configured = None;
+            }
             serde_json::to_value(s).map_err(|e| e.to_string())
         }),
     )?;

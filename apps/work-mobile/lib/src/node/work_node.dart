@@ -60,6 +60,7 @@ class WorkNode {
   String? _lastConnectionRoute;
   String? get lastConnectionRoute => _lastConnectionRoute;
   bool get hasRemoteCredential => _relay != null;
+  String? get bindingId => _relay?.profile.id.substring(0, 8);
 
   HttpClient _createClient() {
     final pin = _certificatePin;
@@ -267,12 +268,9 @@ class WorkNode {
       checkCode();
       final relay = await node._authorize(
         ['auth', 'qr', 'redeem'],
-        {
-          'ticket': code._ticket,
-          if (code._allowRelay && Platform.isAndroid) 'easyTier': true,
-        },
+        {'ticket': code._ticket, if (code.bindsDevice) 'easyTier': true},
       );
-      if (code._allowRelay && Platform.isAndroid && relay != null) {
+      if (code.bindsDevice && relay != null) {
         node._setRelay(relay);
       }
       return node;

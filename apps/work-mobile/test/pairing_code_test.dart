@@ -69,6 +69,11 @@ void main() {
       final direct = jsonDecode(_plaintext()) as Map<String, dynamic>;
       final qr = {...direct, 'v': 4, 'allowRelay': true};
       final code = PairingCode.parse(jsonEncode(qr), now: _now);
+      expect(code.offersRemoteDiscovery, isTrue);
+      expect(
+        PairingCode.parse(jsonEncode(direct), now: _now).offersRemoteDiscovery,
+        isFalse,
+      );
       expect(code.nodeId, 'node-a');
       expect(
         () => PairingCode.parse(

@@ -31,7 +31,7 @@ class _Node extends Fake implements WorkNode {
   @override
   String get serviceProtocol => 'rpi';
   @override
-  bool get hasRemoteCredential => true;
+  String get bindingId => '0ac1def2';
   final check = Completer<void>();
   int checks = 0;
   @override
@@ -111,6 +111,7 @@ void main() {
       expect(find.text('alpha'), findsOneWidget);
       expect(find.text('1.2.3'), findsOneWidget);
       expect(find.text('未知'), findsOneWidget);
+      expect(find.text('0ac1def2'), findsOneWidget);
       expect(find.text('正在检查…'), findsOneWidget);
       node.check.completeError(Exception('private-error'));
       await tester.pumpAndSettle();
