@@ -148,6 +148,34 @@ impl Shell {
             .is_some_and(|access| access.supports_command(kind))
     }
 
+    pub(super) fn can_compact_for_recovery(&self) -> bool {
+        self.session.is_some_and(|index| {
+            self.supports_slash_rpc("compact")
+                && self.session_controls().send
+                && !self.session_is_compacting()
+                && !self.queue.has_deferred(index)
+                && !self
+                    .selecting_attachments
+                    .contains(&DraftKey::Session(index))
+        })
+    }
+
+    pub(super) fn compact_for_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.session.filter(|_| self.can_compact_for_recovery()) else {
+            return;
+        };
+        // This is a separate command. Never consume the draft or its attachments.
+        self.submit_prompt(
+            index,
+            Prompt::Command {
+                kind: "compact",
+                payload: json!({"customInstructions": null}),
+            },
+            false,
+            cx,
+        );
+    }
+
     pub(super) fn has_btw_command(&self) -> bool {
         self.slash_catalog.result.as_ref().is_some_and(|catalog| {
             catalog

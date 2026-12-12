@@ -782,6 +782,7 @@ impl Shell {
         self.node = Some(node);
         if self.snapshot.node_id.is_some() && self.snapshot.node_id == snapshot.node_id {
             self.snapshot.node = snapshot.node;
+            self.snapshot.device_name = snapshot.device_name;
         }
         self.start_remote_health(cx);
         self.start_session_catalog(cx);

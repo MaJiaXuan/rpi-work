@@ -634,41 +634,35 @@ impl Updates {
         .detach();
     }
 
-    pub fn install(cx: &mut App) {
+    // Shutdown belongs to the quit hook, after the last editor check.
+    pub fn install(expected: &str, cx: &mut App) -> Option<gpui::Task<bool>> {
         let state = cx.global_mut::<Self>();
         let Status::Ready { version, update } = &state.status else {
-            return;
+            return None;
         };
+        if version != expected {
+            return None;
+        }
         let update = update.clone();
         let version = version.clone();
         let arguments = state.arguments.clone();
-        let owner = state.local_owner.clone();
         state.status = Status::Installing;
         state.install_problem = None;
         let install = cx.background_executor().spawn(async move {
             let result = installer::start_install(&update, arguments);
-            if result.is_ok()
-                && let Some(owner) = owner
-            {
-                owner.shutdown();
-            }
             (result, update)
         });
-        cx.spawn(async move |cx| {
+        Some(cx.spawn(async move |cx| {
             let (result, update) = install.await;
-            let _ = cx.update(|cx| match result {
-                Ok(()) => {
-                    drop(update);
-                    cx.quit();
-                }
-                Err(error) => {
+            if let Err(error) = result {
+                let _ = cx.update(|cx| {
                     let state = cx.global_mut::<Self>();
                     state.status = Status::Ready { version, update };
-                    // Keep the verified package for another attempt.
                     state.install_problem = Some(error);
-                }
-            });
-        })
-        .detach();
+                });
+                return false;
+            }
+            true
+        }))
     }
 }

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #import <UserNotifications/UserNotifications.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,6 +9,46 @@ static NSStatusItem *workbenchStatusItem;
 static NSApplicationActivationPolicy foregroundPolicy;
 static bool backgroundMode;
 static void (*openBackgroundMode)(void);
+
+// The Dock and status menu send terminate: directly, bypassing GPUI actions.
+// Let AppKit wait for the editor guard's answer, including during logout.
+static void (*requestQuit)(void);
+static bool approvedTermination;
+
+static NSApplicationTerminateReply work_should_terminate(id delegate, SEL selector, NSApplication *app) {
+    (void)delegate;
+    (void)selector;
+    (void)app;
+    if (approvedTermination) {
+        approvedTermination = false;
+        return NSTerminateNow;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        requestQuit();
+    });
+    return NSTerminateLater;
+}
+
+void work_mac_guard_termination(void (*request)(void)) {
+    requestQuit = request;
+    SEL selector = @selector(applicationShouldTerminate:);
+    Class delegate = object_getClass(NSApp.delegate);
+    if (!delegate || [NSApp.delegate respondsToSelector:selector]) return;
+    struct objc_method_description method = protocol_getMethodDescription(
+        @protocol(NSApplicationDelegate), selector, NO, YES);
+    if (method.types) class_addMethod(delegate, selector, (IMP)work_should_terminate, method.types);
+}
+
+void work_mac_reply_to_termination(bool approved) {
+    // The window close callbacks must run after GPUI releases its App borrow.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSApp replyToApplicationShouldTerminate:approved];
+    });
+}
+
+void work_mac_approve_termination(void) {
+    approvedTermination = true;
+}
 
 void work_mac_notify(const char *bytes, size_t length) {
     if (!NSBundle.mainBundle.bundleIdentifier.length) return;

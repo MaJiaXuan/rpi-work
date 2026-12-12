@@ -1,8 +1,8 @@
 //! Shortcuts for the nodes shown in the project sidebar.
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Pixels, PromptButton,
-    PromptLevel, SharedString, Task, Window, div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Pixels, SharedString,
+    Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
     input::{Input, InputEvent, InputState},
@@ -256,25 +256,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            self.tr("断开此节点？", "Disconnect This Node?"),
-            Some(self.tr(
-                "节点上运行的任务会继续。",
-                "Tasks on the node will continue running.",
-            )),
-            &[
-                PromptButton::ok(self.tr("断开连接", "Disconnect")),
-                PromptButton::cancel(self.tr("取消", "Cancel")),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |_, cx| {
-            if answer.await == Ok(0) {
-                let _ = cx.update(|window, cx| Workbench::disconnect(target, window, cx));
-            }
-        })
-        .detach();
+        super::exit_guard::disconnect(target, window, cx);
     }
 
     fn edit_node_name(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {

@@ -11,8 +11,313 @@ use work_core::api::{
 use super::{CredentialChange, Panel, Shell, quick_setup};
 use crate::shell::editor::SearchInput;
 
-const PREVIEW_MODELS: usize = 4;
-const MODEL_PAGE: usize = 8;
+pub(super) const MODEL_PAGE: usize = 5;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ModelFilter {
+    #[default]
+    All,
+    Recent,
+    Favorites,
+}
+
+fn page_index(requested: usize, total: usize) -> usize {
+    requested.min(total.saturating_sub(1) / MODEL_PAGE)
+}
+
+fn matches_provider(provider: &ProviderEntry, query: &str) -> bool {
+    provider.id.to_lowercase().contains(query)
+        || quick_setup::entry_name(&provider.id, Some(provider))
+            .to_lowercase()
+            .contains(query)
+}
+
+impl Shell {
+    pub(in crate::shell) fn record_recent_model(&mut self, provider: &str, id: &str) {
+        let key = (
+            self.navigation_node_key(),
+            provider.to_owned(),
+            id.to_owned(),
+        );
+        let recent = &mut self.preferences.recent_models;
+        if recent.first() == Some(&key) {
+            return;
+        }
+        recent.retain(|item| item != &key);
+        recent.insert(0, key);
+        recent.truncate(50);
+        self.save_device_preferences();
+    }
+
+    pub(super) fn favorite_button(
+        &self,
+        provider: &str,
+        id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let key = (
+            self.navigation_node_key(),
+            provider.to_owned(),
+            id.to_owned(),
+        );
+        let favorite = self.preferences.favorite_models.contains(&key);
+        self.navigation_tooltip(
+            self.button(
+                SharedString::from(format!("favorite-model-{provider}-{index}")),
+                "",
+            )
+            .size(px(30.))
+            .px_0()
+            .tab_index(0)
+            .focus(|b| b.bg(self.palette.hover))
+            .child(self.text(
+                if favorite { "★" } else { "☆" },
+                18.,
+                if favorite {
+                    self.palette.info
+                } else {
+                    self.palette.muted
+                },
+            ))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                let items = &mut shell.preferences.favorite_models;
+                if !items.remove(&key) {
+                    items.insert(key.clone());
+                }
+                shell.save_device_preferences();
+                cx.notify();
+            })),
+            if favorite {
+                self.tr("取消收藏", "Remove favorite")
+            } else {
+                self.tr("收藏模型", "Favorite model")
+            },
+        )
+    }
+
+    pub(super) fn model_filter_bar(&self, provider: &str, cx: &mut Context<Self>) -> Div {
+        let active = self
+            .provider_settings
+            .model_filters
+            .get(provider)
+            .copied()
+            .unwrap_or_default();
+        div().flex().flex_wrap().gap_1().items_center().children(
+            [
+                (ModelFilter::All, self.tr("全部", "All")),
+                (ModelFilter::Recent, self.tr("最近使用", "Recent")),
+                (ModelFilter::Favorites, self.tr("收藏", "Favorites")),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (filter, title))| {
+                let key = provider.to_owned();
+                self.setting_choice(
+                    SharedString::from(format!("model-filter-{key}-{index}")),
+                    title,
+                    active == filter,
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell
+                        .provider_settings
+                        .model_filters
+                        .insert(key.clone(), filter);
+                    shell.provider_settings.model_pages.remove(&key);
+                    cx.notify();
+                }))
+            }),
+        )
+    }
+
+    pub(super) fn filtered_models<'a>(
+        &self,
+        provider: &str,
+        models: &'a [ProviderModel],
+        query: &str,
+    ) -> Vec<(usize, &'a ProviderModel)> {
+        let node = self.navigation_node_key();
+        let filter = self
+            .provider_settings
+            .model_filters
+            .get(provider)
+            .copied()
+            .unwrap_or_default();
+        let recent = |id: &str| {
+            self.preferences
+                .recent_models
+                .iter()
+                .position(|(n, p, m)| n == &node && p == provider && m == id)
+        };
+        let mut result: Vec<_> = models
+            .iter()
+            .enumerate()
+            .filter(|(_, model)| {
+                matches_model(model, query)
+                    && match filter {
+                        ModelFilter::All => true,
+                        ModelFilter::Recent => recent(&model.id).is_some(),
+                        ModelFilter::Favorites => self.preferences.favorite_models.contains(&(
+                            node.clone(),
+                            provider.to_owned(),
+                            model.id.clone(),
+                        )),
+                    }
+            })
+            .collect();
+        if filter == ModelFilter::Recent {
+            result.sort_by_key(|(_, m)| recent(&m.id));
+        }
+        result
+    }
+
+    pub(super) fn model_pager(&self, id: &str, total: usize, cx: &mut Context<Self>) -> Div {
+        let page = self.provider_settings.model_page(id, total);
+        let pages = total.div_ceil(MODEL_PAGE);
+        let mut bar = div().flex().items_center().flex_wrap().gap_1();
+        if pages <= 1 {
+            return bar;
+        }
+        bar = bar.child(
+            self.text(
+                format!(
+                    "{}–{} / {} · {} / {}",
+                    page * MODEL_PAGE + 1,
+                    ((page + 1) * MODEL_PAGE).min(total),
+                    total,
+                    page + 1,
+                    pages
+                ),
+                12.,
+                self.palette.muted,
+            )
+            .mr_auto(),
+        );
+        for (action, label, target) in [
+            ("prev", self.tr("上一页", "Previous"), page.checked_sub(1)),
+            (
+                "next",
+                self.tr("下一页", "Next"),
+                (page + 1 < pages).then_some(page + 1),
+            ),
+        ] {
+            let provider = id.to_owned();
+            bar = bar.child(
+                self.provider_button(
+                    SharedString::from(format!("model-page-{action}-{provider}")),
+                    label,
+                )
+                .when(target.is_none(), |b| b.opacity(0.5).tab_stop(false))
+                .when_some(target, |b, next| {
+                    b.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell
+                            .provider_settings
+                            .model_pages
+                            .insert(provider.clone(), next);
+                        cx.notify();
+                    }))
+                }),
+            );
+        }
+        bar
+    }
+
+    pub(super) fn model_switch_button(
+        &self,
+        provider: &str,
+        id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let choice = crate::shell::composer_config::Choice::Model {
+            provider: provider.into(),
+            id: id.into(),
+        };
+        let enabled = self.can_choose_config(work_viewmodel::config_requests::ConfigField::Model)
+            && self.provider_settings.pending.is_none()
+            && !self.provider_settings.definition_dirty();
+        self.navigation_tooltip(
+            self.provider_button(
+                SharedString::from(format!("switch-provider-{provider}-{index}")),
+                self.tr("切换", "Switch"),
+            )
+            .when(!enabled, |b| b.opacity(0.5).tab_stop(false))
+            .when(enabled, |b| {
+                b.on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell.provider_settings.pending.is_some()
+                        || shell.provider_settings.definition_dirty()
+                        || !shell
+                            .can_choose_config(work_viewmodel::config_requests::ConfigField::Model)
+                    {
+                        return;
+                    }
+                    if shell.provider_settings.editing() {
+                        shell.provider_settings.leave();
+                        shell.search.clear();
+                        shell.focus_settings_title(window);
+                    }
+                    shell.change_config(choice.clone(), cx);
+                }))
+            }),
+            if enabled {
+                self.tr(
+                    "切换当前会话并更新全局默认模型",
+                    "Switch this session and update the global default",
+                )
+            } else {
+                self.tr(
+                    "请先应用更改并打开可切换模型的会话",
+                    "Apply edits and open a session with model switching available",
+                )
+            },
+        )
+    }
+}
+impl Panel {
+    pub(super) fn model_page(&self, provider: &str, total: usize) -> usize {
+        page_index(self.model_pages.get(provider).copied().unwrap_or(0), total)
+    }
+    pub(in crate::shell) fn reset_model_page(&mut self, field: ProviderSearch) {
+        match field {
+            ProviderSearch::Discovery => self.reset_discovery_page(),
+            ProviderSearch::Models => {
+                self.model_pages.clear();
+                self.model_filters.clear();
+            }
+            ProviderSearch::Configured => self.model_pages.clear(),
+            ProviderSearch::DefaultModel => self.default_page = 0,
+            ProviderSearch::Directory => {}
+        }
+    }
+
+    // Built-in providers can expose a runtime catalog without an editable definition.
+    fn listed_models<'a>(
+        &'a self,
+        provider: &'a ProviderEntry,
+    ) -> std::borrow::Cow<'a, [ProviderModel]> {
+        if let Some(d) = &provider.definition
+            && !d.models.is_empty()
+        {
+            return std::borrow::Cow::Borrowed(&d.models);
+        }
+        let models = self
+            .catalog
+            .as_ref()
+            .and_then(|c| c.as_ref().ok())
+            .into_iter()
+            .flat_map(|c| &c.available_models)
+            .filter(|m| m.provider == provider.id)
+            .map(|m| ProviderModel {
+                id: m.id.clone(),
+                name: String::new(),
+                reasoning: false,
+                context_window: None,
+                max_tokens: None,
+            })
+            .collect();
+        std::borrow::Cow::Owned(models)
+    }
+}
 
 fn matches_model(model: &ProviderModel, query: &str) -> bool {
     model.id.to_lowercase().contains(query) || model.name.to_lowercase().contains(query)
@@ -55,14 +360,19 @@ pub(in crate::shell) enum ProviderSearch {
     Directory,
     Discovery,
     DefaultModel,
+    Configured,
 }
 
 impl ProviderSearch {
     pub(in crate::shell) fn placeholder(self, shell: &Shell) -> &'static str {
         match self {
             Self::Models => shell.tr(
-                "搜索模型 ID 或显示名称",
-                "Search model IDs or display names",
+                "搜索供应商、模型 ID 或显示名称 · 每页 5 个",
+                "Search providers, model IDs or names · 5 per page",
+            ),
+            Self::Configured => shell.tr(
+                "搜索此供应商的模型 ID 或名称",
+                "Search this provider’s models",
             ),
             Self::Directory => shell.tr("搜索供应商", "Search providers"),
             Self::Discovery => shell.tr("搜索模型 ID", "Search model IDs"),
@@ -91,7 +401,7 @@ impl Panel {
         let fields: &[ProviderSearch] = if self.choosing_provider() {
             &[ProviderSearch::Directory]
         } else if self.editing() {
-            &[ProviderSearch::Discovery]
+            &[ProviderSearch::Discovery, ProviderSearch::Configured]
         } else {
             &[ProviderSearch::DefaultModel, ProviderSearch::Models]
         };
@@ -167,18 +477,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(input) = self
-            .provider_settings
-            .focused_search(window)
-            .and_then(|field| self.provider_settings.search_input_mut(field))
-        else {
+        let Some(field) = self.provider_settings.focused_search(window) else {
+            return false;
+        };
+        let Some(input) = self.provider_settings.search_input_mut(field) else {
             return false;
         };
         if input.buffer.text.is_empty() {
             return false;
         }
         input.clear();
-        self.provider_settings.reset_discovery_page();
+        self.provider_settings.reset_model_page(field);
         cx.notify();
         true
     }
@@ -220,9 +529,7 @@ impl Shell {
                                     input.clear();
                                     input.focus.focus(window);
                                 }
-                                if field == ProviderSearch::Discovery {
-                                    shell.provider_settings.reset_discovery_page();
-                                }
+                                shell.provider_settings.reset_model_page(field);
                                 cx.notify();
                             },
                         )),
@@ -241,13 +548,12 @@ impl Shell {
         let matching: Vec<_> = providers
             .iter()
             .filter(|provider| {
-                query.is_empty()
-                    || provider.definition.as_ref().is_some_and(|definition| {
-                        definition
-                            .models
-                            .iter()
-                            .any(|model| matches_model(model, &query))
-                    })
+                matches_provider(provider, &query)
+                    || self
+                        .provider_settings
+                        .listed_models(provider)
+                        .iter()
+                        .any(|m| matches_model(m, &query))
             })
             .collect();
         div()
@@ -255,12 +561,17 @@ impl Shell {
             .flex_col()
             .gap_3()
             .when(!query.is_empty(), |list| {
-                let count = matching
+                let count: usize = matching
                     .iter()
-                    .filter_map(|provider| provider.definition.as_ref())
-                    .flat_map(|definition| &definition.models)
-                    .filter(|model| matches_model(model, &query))
-                    .count();
+                    .map(|provider| {
+                        let models = self.provider_settings.listed_models(provider);
+                        if matches_provider(provider, &query) {
+                            models.len()
+                        } else {
+                            models.iter().filter(|m| matches_model(m, &query)).count()
+                        }
+                    })
+                    .sum();
                 list.child(self.text(
                     format!("{} {}", count, self.tr("个匹配模型", "matching models")),
                     12.0,
@@ -295,7 +606,7 @@ impl Shell {
                 .is_some_and(|observed| {
                     observed.runtime.provider.as_deref() == Some(provider.id.as_str())
                 });
-        let count = provider.definition.as_ref().map_or(0, |d| d.models.len());
+        let count = self.provider_settings.listed_models(provider).len();
         let host = provider.definition.as_ref().and_then(|d| {
             reqwest::Url::parse(&d.base_url)
                 .ok()?
@@ -451,7 +762,15 @@ impl Shell {
                             .pl(px(52.0))
                             .pr_3()
                             .pb_1()
-                            .child(self.provider_models(provider, query, cx)),
+                            .child(self.provider_models(
+                                provider,
+                                if matches_provider(provider, query) {
+                                    ""
+                                } else {
+                                    query
+                                },
+                                cx,
+                            )),
                     )
                 },
             )
@@ -655,13 +974,8 @@ impl Shell {
                     && observed.runtime.provider.as_deref() == Some(provider.id.as_str())
             })
             .and_then(|observed| observed.runtime.model_id.as_deref());
-        let mut models: Vec<_> = provider
-            .definition
-            .as_ref()
-            .into_iter()
-            .flat_map(|definition| definition.models.iter().enumerate())
-            .filter(|(_, model)| matches_model(model, query))
-            .collect();
+        let listed = self.provider_settings.listed_models(provider);
+        let mut models = self.filtered_models(&provider.id, &listed, query);
         let defaults = self
             .provider_settings
             .catalog
@@ -671,24 +985,32 @@ impl Shell {
         let default_model = defaults
             .filter(|d| d.provider.as_deref() == Some(&provider.id))
             .and_then(|d| d.model.as_deref());
-        models.sort_by_key(|(_, model)| {
-            (
-                Some(model.id.as_str()) != default_model,
-                Some(model.id.as_str()) != current_model,
-            )
-        });
+        if self.provider_settings.model_filters.get(&provider.id) != Some(&ModelFilter::Recent) {
+            models.sort_by_key(|(_, model)| {
+                (
+                    Some(model.id.as_str()) != default_model,
+                    Some(model.id.as_str()) != current_model,
+                )
+            });
+        }
         let count = models.len();
-        let limit = self
-            .provider_settings
-            .visible_models
-            .get(&provider.id)
-            .copied()
-            .unwrap_or(PREVIEW_MODELS);
+        let page = self.provider_settings.model_page(&provider.id, count);
         div()
             .flex()
             .flex_col()
             .gap_2()
             .min_w_0()
+            .child(self.model_filter_bar(&provider.id, cx))
+            .when(count > MODEL_PAGE, |list| {
+                list.child(self.text(
+                    self.tr(
+                        "每页最多 5 个，可搜索或翻页。",
+                        "Up to 5 per page. Search or page through the list.",
+                    ),
+                    12.,
+                    palette.muted,
+                ))
+            })
             .when(self.provider_settings.editing(), |list| {
                 list.border_t_1().border_color(palette.line).pt_2().child(
                     self.text(
@@ -701,7 +1023,7 @@ impl Shell {
             })
             .when(count == 0, |list| {
                 list.child(self.text(
-                    if !query.is_empty() {
+                    if !query.is_empty() || !listed.is_empty() {
                         self.tr("没有匹配的模型。", "No matching models.")
                     } else {
                         self.tr(
@@ -713,96 +1035,75 @@ impl Shell {
                     palette.muted,
                 ))
             })
-            .children(models.into_iter().take(limit).map(|(index, model)| {
-                let copy_id = model.id.clone();
-                let is_default = default_model == Some(&model.id);
-                let in_session = Some(model.id.as_str()) == current_model;
-                let row = div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .py_1()
-                    .child(self.provider_model_identity(model))
-                    .when(is_default || in_session, |row| {
-                        let status = match (is_default, in_session) {
-                            (true, true) => self.tr("全局默认 · 本会话", "Default · This session"),
-                            (true, false) => self.tr("全局默认", "Global default"),
-                            _ => self.tr("本会话", "This session"),
-                        };
-                        row.child(self.text(status, 11.0, palette.muted).flex_none())
-                    })
-                    .child(
-                        self.provider_icon_action(
+            .children(
+                models
+                    .into_iter()
+                    .skip(page * MODEL_PAGE)
+                    .take(MODEL_PAGE)
+                    .map(|(index, model)| {
+                        let copy_id = model.id.clone();
+                        let is_default = default_model == Some(&model.id);
+                        let in_session = Some(model.id.as_str()) == current_model;
+                        let row = div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(self.provider_model_identity(model))
+                            .when(is_default || in_session, |row| {
+                                let status = match (is_default, in_session) {
+                                    (true, true) => {
+                                        self.tr("全局默认 · 本会话", "Default · This session")
+                                    }
+                                    (true, false) => self.tr("全局默认", "Global default"),
+                                    _ => self.tr("本会话", "This session"),
+                                };
+                                row.child(self.text(status, 11.0, palette.muted).flex_none())
+                            })
+                            .child(self.favorite_button(&provider.id, &model.id, index, cx))
+                            .when(!in_session && self.session.is_some(), |row| {
+                                row.child(self.model_switch_button(
+                                    &provider.id,
+                                    &model.id,
+                                    index,
+                                    cx,
+                                ))
+                            })
+                            .child(
+                                self.provider_icon_action(
+                                    SharedString::from(format!(
+                                        "copy-provider-model-{}-{index}",
+                                        provider.id
+                                    )),
+                                    "copy",
+                                    format!(
+                                        "{} · {}",
+                                        self.tr("复制模型 ID", "Copy model ID"),
+                                        model.id
+                                    ),
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_id.clone(),
+                                        ));
+                                    },
+                                )),
+                            );
+                        self.provider_focus_region(
                             SharedString::from(format!(
-                                "copy-provider-model-{}-{index}",
+                                "provider-model-region-{}-{index}",
                                 provider.id
                             )),
-                            "copy",
-                            format!("{} · {}", self.tr("复制模型 ID", "Copy model ID"), model.id),
+                            row,
+                            cx,
                         )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_id.clone()));
-                        })),
-                    );
-                self.provider_focus_region(
-                    SharedString::from(format!("provider-model-region-{}-{index}", provider.id)),
-                    row,
-                    cx,
-                )
-            }))
-            .when(count > limit || limit > PREVIEW_MODELS, |list| {
-                list.child(
-                    self.provider_focus_region(
-                        SharedString::from(format!(
-                            "provider-model-pagination-region-{}",
-                            provider.id
-                        )),
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .when(count > limit, |actions| {
-                                let id = provider.id.clone();
-                                actions.child(
-                                    self.setting_choice(
-                                        SharedString::from(format!("more-provider-models-{id}")),
-                                        self.tr("显示更多模型", "Show More Models"),
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            shell.provider_settings.visible_models.insert(
-                                                id.clone(),
-                                                limit.saturating_add(MODEL_PAGE),
-                                            );
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                            .when(limit > PREVIEW_MODELS, |actions| {
-                                let id = provider.id.clone();
-                                actions.child(
-                                    self.setting_choice(
-                                        SharedString::from(format!(
-                                            "collapse-provider-models-{id}"
-                                        )),
-                                        self.tr("收起模型列表", "Collapse Models"),
-                                        false,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            shell.provider_settings.visible_models.remove(&id);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }),
-                        cx,
-                    ),
-                )
+                    }),
+            )
+            .when(count > MODEL_PAGE, |list| {
+                list.child(self.model_pager(&provider.id, count, cx))
             })
     }
 }
@@ -811,6 +1112,12 @@ impl Shell {
 mod tests {
     use super::*;
 
+    #[test]
+    fn model_pages_are_bounded_and_clamp_after_filtering() {
+        for (total, page) in [(0, 0), (5, 0), (6, 1), (10, 1), (11, 2), (128, 25)] {
+            assert_eq!(page_index(usize::MAX, total), page);
+        }
+    }
     #[test]
     fn configured_model_labels_show_the_id_once_and_keep_distinct_names() {
         let mut model = ProviderModel {

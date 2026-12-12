@@ -190,6 +190,8 @@ fn prepare_workbench(
     macos::install(window, cx);
     #[cfg(target_os = "windows")]
     windows_tray::install(window);
+    #[cfg(not(target_os = "macos"))]
+    window.on_window_should_close(cx, shell::exit_guard::close);
     #[cfg(target_os = "linux")]
     window.set_app_id("com.pirust.rpiwork");
     prepare_node_view(view, window, cx, ready);

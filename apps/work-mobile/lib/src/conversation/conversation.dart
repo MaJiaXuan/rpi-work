@@ -17,6 +17,7 @@ import '../work_language.dart';
 import '../work_settings.dart';
 import '../work_theme.dart';
 import 'draft_attachment.dart';
+import 'draft_store.dart';
 import 'execution_trace.dart';
 import 'history_rail.dart';
 import 'live_questions.dart';
@@ -31,6 +32,69 @@ typedef _ConversationText = (String, String);
 typedef _StatusAction = ({String label, IconData icon, VoidCallback run});
 
 class SessionSubmission extends ChangeNotifier {
+  SessionSubmission({this._writer});
+  final DraftWriter? _writer;
+  bool _restoring = false;
+  bool _checkDelivery = false;
+  bool _missingFiles = false;
+  bool get _needsConfirmation => _checkDelivery || _missingFiles;
+  bool _submittingDraft = false;
+
+  Future<void> restoreDraft({required VoidCallback onError}) async {
+    final writer = _writer;
+    if (writer == null || hasDraft || _restoring) return;
+    _restoring = true;
+    final revision = draftRevision;
+    try {
+      final saved = await writer.restore();
+      if (revision != draftRevision || hasDraft) return;
+      draft = saved.text;
+      _attachments.addAll(saved.files);
+      _checkDelivery = saved.unconfirmed;
+      _missingFiles = saved.missingFiles;
+      draftRevision++;
+    } catch (_) {
+      onError();
+    } finally {
+      _restoring = false;
+      notifyListeners();
+    }
+  }
+
+  void _checkpoint() {
+    if (_restoring) return;
+    if (!hasDraft && !_submittingDraft) {
+      _checkDelivery = false;
+      _missingFiles = false;
+    }
+    _writer?.update(
+      DraftSnapshot(
+        draft,
+        files: _attachments,
+        unconfirmed: _checkDelivery || _submittingDraft,
+        missingFiles: _missingFiles,
+      ),
+    );
+  }
+
+  Future<bool> flushDraft() => _writer?.flush() ?? Future.value(true);
+
+  Future<bool> _beforeDelivery() {
+    _submittingDraft = true;
+    _checkpoint();
+    return flushDraft();
+  }
+
+  void _consume(int revision, List<DraftAttachment> files) {
+    _checkDelivery = false;
+    _missingFiles = false;
+    _submittingDraft = false;
+    _attachments.removeWhere(files.contains);
+    if (revision == draftRevision) changeDraft('');
+    _checkpoint();
+    unawaited(flushDraft());
+  }
+
   String draft = '';
   int draftRevision = 0;
   int? _firstPromptRevision;
@@ -95,7 +159,10 @@ class SessionSubmission extends ChangeNotifier {
     _configureOnEntry = picker;
   }
 
-  void refresh() => notifyListeners();
+  void refresh() {
+    _checkpoint();
+    notifyListeners();
+  }
 
   bool sending = false;
   bool unknown = false;
@@ -327,6 +394,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _receiptTimer?.cancel();
     _cancelLive();
     _submission.removeListener(_submissionChanged);
+    unawaited(_submission.flushDraft());
     _draft.dispose();
     _scroll.dispose();
     _toolUpdates.dispose();
@@ -683,6 +751,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   bool get _caughtUp => _online && (_transcript?.cursor ?? -1) >= _targetSeq;
   bool get _canSend =>
+      !_submission._restoring &&
       !_submission._runtimeBlocksSend &&
       _caughtUp &&
       _canReadState &&
@@ -694,6 +763,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _submission.cursor == null;
 
   bool get _canAddAttachments =>
+      !_submission._restoring &&
       _access?.commands.contains('prompt') == true &&
       !_submission.sending &&
       !_submission._readingAttachments;
@@ -787,6 +857,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   bool get _canQueue =>
+      !_submission._restoring &&
       !_submission._runtimeBlocksSend &&
       _caughtUp &&
       _transcript?.running == true &&
@@ -855,16 +926,58 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
+  Future<bool> _confirmResend() async {
+    final submission = _submission;
+    final revision = submission.draftRevision;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          submission._missingFiles
+              ? context.tr('部分附件未能恢复', 'Some attachments could not be restored')
+              : context.tr('上次发送结果未确认', 'Previous delivery unconfirmed'),
+        ),
+        content: Text(
+          [
+            if (submission._missingFiles)
+              context.tr(
+                '请返回重新添加缺失的附件，或仅发送当前内容。',
+                'Go back to reattach missing files or send only the current contents.',
+              ),
+            if (submission._checkDelivery)
+              context.tr(
+                '请先核对会话记录和消息队列，避免重复发送。',
+                'Check the conversation and queue first to avoid sending twice.',
+              ),
+          ].join('\n'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(context.tr('返回核对', 'Go back')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.tr('仍然发送', 'Send anyway')),
+          ),
+        ],
+      ),
+    );
+    return mounted && confirmed == true && submission.draftRevision == revision;
+  }
+
   Future<void> _enqueue() async {
     if (!_canQueue) return;
+    if (_submission._needsConfirmation &&
+        (!await _confirmResend() || !_canQueue)) {
+      return;
+    }
     final submission = _submission;
     final revision = submission.draftRevision;
     try {
       final accepted = await _submitQueued(
         _draft.text,
-        consumeDraft: () {
-          if (revision == submission.draftRevision) submission.changeDraft('');
-        },
+        consumeDraft: () => submission._consume(revision, const []),
       );
       if (!mounted) return;
       if (accepted && _access?.commands.contains('get_queue') != true) {
@@ -916,6 +1029,16 @@ class _ConversationScreenState extends State<ConversationScreen>
         ChatMessage.pendingPrompt(text, hasImage: false),
         _transcript!,
       )..consumeDraft = consumeDraft;
+      if (submission._writer != null) {
+        await submission._beforeDelivery();
+        if (!mounted) return false;
+        if (!_caughtUp ||
+            _stopping ||
+            _cancelRequested ||
+            _transcript?.running != true) {
+          return false;
+        }
+      }
       final accepted = await widget.node.enqueueMessage(_id, text);
       if (accepted) {
         pending.confirm();
@@ -1023,6 +1146,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         submission._readingAttachments) {
       return;
     }
+    if (submission._needsConfirmation &&
+        (!await _confirmResend() || !_canSend)) {
+      return;
+    }
     final files = List.of(submission._attachments);
     final images = files.where((file) => file.mime != null);
     if (images.isNotEmpty && _access?.imagePrompts != true) {
@@ -1045,11 +1172,20 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final revision = submission.draftRevision;
     final pending = _showSentPrompt(text, hasImage: images.isNotEmpty)
-      ..consumeDraft = () {
-        submission._attachments.removeWhere(files.contains);
-        if (revision == submission.draftRevision) submission.changeDraft('');
-      };
+      ..consumeDraft = () => submission._consume(revision, files);
     try {
+      if (!continueRun && submission._writer != null) {
+        await submission._beforeDelivery();
+        if (pending.accepted) return;
+        if (!mounted ||
+            !_caughtUp ||
+            _transcript?.running != false ||
+            _transcript!.dialogs.isNotEmpty) {
+          submission._localPrompts.remove(pending);
+          if (identical(submission._activePrompt, pending)) _settled();
+          return;
+        }
+      }
       if (images.isEmpty) {
         await widget.node.prompt(_id, text);
       } else {
@@ -1135,7 +1271,14 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _submissionFinished(SessionSubmission submission) {
     submission.sending = false;
+    if (submission._submittingDraft) {
+      submission._submittingDraft = false;
+      if (submission.unknown || submission.queueOutcomeUnknown) {
+        submission._checkDelivery = true;
+      }
+    }
     submission.refresh();
+    unawaited(submission.flushDraft());
     if (mounted) _scheduleReadback();
   }
 
@@ -2388,6 +2531,16 @@ class _ConversationScreenState extends State<ConversationScreen>
       _ => null,
     };
     final notices = [
+      if (_submission._missingFiles)
+        context.tr(
+          '部分草稿附件未能恢复，请重新添加。',
+          'Some draft attachments are missing. Please add them again.',
+        ),
+      if (_submission._checkDelivery)
+        context.tr(
+          '上次发送结果未确认，请先核对会话和消息队列。',
+          'Check the conversation and queue before resending.',
+        ),
       ?runtimeNotice,
       if (!running && _runError != null) _runError!,
       if (_connectionError case final error? when !widget.node.keepsHistory)
@@ -3321,6 +3474,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                       },
                       child: TextField(
                         controller: _draft,
+                        readOnly: _submission._restoring,
                         contextMenuBuilder: _pasteMenu,
                         minLines: 1,
                         maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),

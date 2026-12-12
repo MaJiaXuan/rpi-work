@@ -1269,6 +1269,9 @@ impl Shell {
             });
         let actions = self
             .resource_form_actions()
+            .when(editing && !updating, |row| {
+                row.children(self.resource_action_target(form.scope))
+            })
             .child(
                 self.dialog_button(
                     "portal-back",

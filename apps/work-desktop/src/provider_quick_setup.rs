@@ -227,7 +227,87 @@ impl Shell {
         let query = self
             .provider_settings
             .search_query(ProviderSearch::Directory);
-        let panel = div().flex().flex_col().gap_3();
+        let advanced = self.provider_settings.advanced_setup;
+        let hint = if advanced {
+            self.tr(
+                "自定义连接、协议与模型能力，或管理已有供应商。",
+                "Configure connections, protocols and model capabilities or manage a provider.",
+            )
+        } else {
+            self.tr(
+                "选择供应商 → 登录或填写密钥 → 选择模型",
+                "Choose provider → Sign in or enter key → Choose model",
+            )
+        };
+        let modes = [
+            (false, self.tr("普通模式", "Basic mode")),
+            (true, self.tr("高级模式", "Advanced mode")),
+        ]
+        .into_iter()
+        .map(|(mode, label)| {
+            self.setting_choice(
+                ("provider-setup-mode", mode as usize),
+                label,
+                advanced == mode,
+            )
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                shell.provider_settings.advanced_setup = mode;
+                cx.notify();
+            }))
+        });
+        let panel = div().flex().flex_col().gap_3().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(modes)
+                .child(self.text(hint, 12., palette.muted)),
+        );
+        if advanced {
+            let configured: Vec<_> = catalog
+                .providers
+                .iter()
+                .filter(|entry| {
+                    entry.id.to_lowercase().contains(&query)
+                        || entry_name(&entry.id, Some(entry))
+                            .to_lowercase()
+                            .contains(&query)
+                })
+                .collect();
+            return panel
+                .when(writable, |body| {
+                    body.child(
+                        self.provider_button(
+                            "add-provider-definition",
+                            self.tr("添加自定义供应商", "Add custom provider"),
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.open_new_provider(None, window, cx)
+                        })),
+                    )
+                })
+                .children(configured.into_iter().map(|entry| {
+                    let id = entry.id.clone();
+                    self.provider_button(
+                        gpui::SharedString::from(format!("advanced-provider-{id}")),
+                        "",
+                    )
+                    .justify_start()
+                    .gap_2()
+                    .h(px(44.))
+                    .child(self.provider_logo(&id))
+                    .child(
+                        self.text(entry_name(&id, Some(entry)).to_owned(), 13., palette.text)
+                            .truncate(),
+                    )
+                    .child(self.text(id.clone(), 12., palette.muted).truncate())
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.provider_settings.begin_provider_setup();
+                        shell.open_provider_management(&id, window, cx);
+                    }))
+                }));
+        }
         let body = match &self.provider_settings.quick_setup {
             None => panel,
             Some(QuickSetup::Loading { .. }) => panel.child(self.text(
@@ -327,7 +407,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .child(self.text(
-                        self.tr("自定义连接", "Custom Connection"),
+                        self.tr("其他连接", "Other connections"),
                         12.0,
                         palette.muted,
                     ))
@@ -352,8 +432,8 @@ impl Shell {
                                         .child(crate::icons::icon("plus", 14.0, palette.muted)),
                                 )
                                 .child(self.provider_tile_label(
-                                    self.tr("自定义地址", "Custom URL"),
-                                    self.tr("兼容接口 URL", "Compatible API URL"),
+                                    self.tr("高级模式", "Advanced mode"),
+                                    self.tr("自定义地址与协议", "Custom URL and protocol"),
                                 ))
                                 .on_click(cx.listener(
                                     |shell, _, window, cx| {
@@ -835,6 +915,7 @@ impl Shell {
                 panel.notice = Some(match result {
                     Some((receipt, catalog)) => {
                         panel.catalog = Some(Ok(catalog));
+                        panel.reveal_provider(provider.id().to_owned());
                         Notice::Saved {
                             requires_restart: receipt.requires_restart,
                         }

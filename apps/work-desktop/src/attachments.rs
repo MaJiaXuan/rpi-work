@@ -6,6 +6,7 @@ use std::{
     io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -37,12 +38,30 @@ enum AttachmentSource {
     RawScreenshot(arboard::ImageData<'static>),
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileOrigin {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    size: u64,
+}
+
+impl FileOrigin {
+    pub(super) fn unchanged(&self) -> bool {
+        self.path.is_absolute()
+            && self.modified.is_some()
+            && self.path.metadata().is_ok_and(|info| {
+                info.is_file() && info.len() == self.size && info.modified().ok() == self.modified
+            })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Attachment {
+    pub(super) origin: Option<FileOrigin>,
     pub(crate) id: u64,
     pub(crate) name: String,
     pub(crate) block: PromptBlock,
-    project_file: Option<Arc<[u8]>>,
+    pub(super) project_file: Option<Arc<[u8]>>,
 }
 
 impl Attachment {
@@ -52,6 +71,7 @@ impl Attachment {
             name,
             block,
             project_file: None,
+            origin: None,
         }
     }
 
@@ -196,10 +216,15 @@ fn load(mut paths: Vec<PathBuf>, local: bool) -> Result<Vec<Attachment>, String>
         .collect()
 }
 
-fn load_file(path: PathBuf, local: bool, total: &mut usize) -> Result<Attachment, String> {
+pub(super) fn load_file(
+    path: PathBuf,
+    local: bool,
+    total: &mut usize,
+) -> Result<Attachment, String> {
     let name = attachment_name(&path).ok_or("文件名无效或过长。")?;
     let read_error = |error| format!("无法读取 {name}：{error}");
-    if !path.is_absolute() || !path.metadata().map_err(read_error)?.is_file() {
+    let info = path.metadata().map_err(read_error)?;
+    if !path.is_absolute() || !info.is_file() {
         return Err(format!("{name} 不是普通文件。"));
     }
     let limit = if local {
@@ -208,24 +233,41 @@ fn load_file(path: PathBuf, local: bool, total: &mut usize) -> Result<Attachment
         prompt::MAX_IMAGE_BYTES
     };
     let mut bytes = Vec::new();
-    File::open(path)
+    File::open(&path)
         .map_err(read_error)?
         .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
-    let remote_error =
-        || format!("远程节点支持 PNG、JPEG 和小型 UTF-8 文本附件。{name} 需要在本机项目中发送。");
     if bytes.len() > limit {
         return Err(if local {
             format!("{name} 超过 24 MiB。")
         } else {
-            remote_error()
+            remote_file_error(&name)
         });
     }
     *total += bytes.len();
     if *total > MAX_PROJECT_TOTAL {
         return Err("附件总大小超过 48 MiB。".into());
     }
+    let mut item = file_attachment(name, bytes, local)?;
+    if path.to_str().is_some() {
+        item.origin = Some(FileOrigin {
+            path,
+            modified: info
+                .modified()
+                .ok()
+                .filter(|t| *t >= SystemTime::UNIX_EPOCH),
+            size: info.len(),
+        });
+    }
+    Ok(item)
+}
+
+fn remote_file_error(name: &str) -> String {
+    format!("远程节点支持 PNG、JPEG 和小型 UTF-8 文本附件。{name} 需要在本机项目中发送。")
+}
+
+fn file_attachment(name: String, bytes: Vec<u8>, local: bool) -> Result<Attachment, String> {
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -248,7 +290,7 @@ fn load_file(path: PathBuf, local: bool, total: &mut usize) -> Result<Attachment
         ));
     }
     if !local {
-        return Err(remote_error());
+        return Err(remote_file_error(&name));
     }
     let digest = Sha256::digest(&bytes);
     let text = format!("\n\n项目附件 · {name}\n路径：{PROJECT_ATTACHMENTS}/{digest:x}/{name}");
@@ -257,6 +299,7 @@ fn load_file(path: PathBuf, local: bool, total: &mut usize) -> Result<Attachment
         name,
         block: PromptBlock::Text { text },
         project_file: Some(bytes.into()),
+        origin: None,
     })
 }
 

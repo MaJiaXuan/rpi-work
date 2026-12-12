@@ -93,6 +93,7 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
 pub(super) struct Panel {
     pub(super) open: bool,
     close: FocusHandle,
+    capabilities: FocusHandle,
     scroll: ScrollHandle,
     read: Option<(Task<()>, AbortRead)>,
     prefix_read: Option<(Task<()>, AbortRead)>,
@@ -138,6 +139,7 @@ impl Panel {
         Self {
             open: false,
             close: cx.focus_handle(),
+            capabilities: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             read: None,
             prefix_read: None,
@@ -646,12 +648,24 @@ impl Shell {
                 self.tr("会话消息数", "Session messages"),
                 message_count.map_or_else(|| missing.into(), |count| count.to_string()),
             ),
-            (
-                "后续消息",
-                self.queue
+            ("后续消息", {
+                let node = self
+                    .queue
                     .pending_count()
-                    .map_or_else(|| missing.into(), |count| count.to_string()),
-            ),
+                    .map_or_else(|| missing.to_owned(), |count| count.to_string());
+                let local = self
+                    .session
+                    .map_or(0, |index| self.queue.local_count(index));
+                if local == 0 {
+                    node
+                } else {
+                    format!(
+                        "{} {node} · {} {local}",
+                        self.tr("节点", "Node"),
+                        self.tr("本机", "Local")
+                    )
+                }
+            }),
             ("权限", "节点未报告".into()),
         ];
         div()
@@ -672,7 +686,11 @@ impl Shell {
                             shell.close_session_context(window, cx)
                         }
                         "tab" if !modifiers.alt && !modifiers.control && !modifiers.platform => {
-                            shell.session_context.close.focus(window)
+                            if shell.session_context.close.is_focused(window) {
+                                shell.session_context.capabilities.focus(window)
+                            } else {
+                                shell.session_context.close.focus(window)
+                            }
                         }
                         key @ ("up" | "down" | "pageup" | "pagedown" | "home" | "end")
                             if !modifiers.modified() =>
@@ -724,6 +742,27 @@ impl Shell {
                             .child(
                                 self.text("会话上下文", 16.0, palette.text)
                                     .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                self.setting_choice(
+                                    "context-capabilities",
+                                    self.tr("当前会话能力", "Capabilities"),
+                                    false,
+                                )
+                                .track_focus(&self.session_context.capabilities)
+                                .tab_index(0)
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        if let Some(session) = shell
+                                            .session
+                                            .and_then(|i| shell.snapshot.sessions.get(i))
+                                        {
+                                            let id = session.id.clone();
+                                            shell.close_session_context(window, cx);
+                                            shell.open_session_capabilities(&id, window, cx);
+                                        }
+                                    },
+                                )),
                             )
                             .child(
                                 self.navigation_tooltip(

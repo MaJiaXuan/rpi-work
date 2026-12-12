@@ -3,7 +3,7 @@
 use std::{
     cell::Cell,
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     time::Duration,
@@ -43,6 +43,38 @@ const PROJECT_SESSION_PREVIEW: usize = 5;
 const PROJECT_PREVIEW_GAP: Pixels = px(8.0);
 const PROJECT_PREVIEW_ROW_HEIGHT: Pixels = px(30.0);
 
+// Session indices are local to one shell. Only rows actually rendered in an
+// expanded project may suppress their corresponding Recent shortcut.
+#[derive(Default)]
+struct ProjectRows {
+    rows: Vec<(ElementId, AnyElement)>,
+    visible: HashSet<(Option<gpui::EntityId>, usize)>,
+}
+
+impl ProjectRows {
+    fn section(
+        &self,
+        node: Option<gpui::EntityId>,
+        index: usize,
+        attention: bool,
+        pinned: bool,
+    ) -> Section {
+        if attention {
+            Section::Attention
+        } else if pinned {
+            Section::Pinned
+        } else if self.visible.contains(&(node, index)) {
+            Section::Projects
+        } else {
+            Section::Recent
+        }
+    }
+}
+
+fn preview_includes(position: usize, expanded: bool) -> bool {
+    expanded || position < PROJECT_SESSION_PREVIEW
+}
+
 enum ProjectSessions<'a> {
     Current(Option<usize>),
     Inactive(&'a Entity<Shell>),
@@ -64,6 +96,7 @@ pub(super) struct Panel {
     pub(super) scope: FocusHandle,
     pub(super) first: FocusHandle,
     pub(super) last: FocusHandle,
+    add_trigger: FocusHandle,
     display_trigger: FocusHandle,
     display_menu: Option<display::Menu>,
     icon_menu: Option<icons::IconMenu>,
@@ -128,6 +161,7 @@ impl Panel {
             scope: cx.focus_handle(),
             first: cx.focus_handle(),
             last: cx.focus_handle(),
+            add_trigger: cx.focus_handle(),
             display_trigger: cx.focus_handle(),
             display_menu: None,
             icon_menu: None,
@@ -275,9 +309,10 @@ pub(super) struct ProjectMenu {
     items: Vec<(ProjectAction, FocusHandle)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Projects,
+    Attention,
     Pinned,
     Recent,
 }
@@ -286,6 +321,7 @@ impl Section {
     fn key(self) -> &'static str {
         match self {
             Self::Projects => "projects",
+            Self::Attention => "needs-attention",
             Self::Pinned => "pinned",
             Self::Recent => "recent",
         }
@@ -294,6 +330,7 @@ impl Section {
     fn label(self, locale: super::settings::Locale) -> &'static str {
         match self {
             Self::Projects => locale.text("项目", "Projects"),
+            Self::Attention => locale.text("需要处理", "Needs Attention"),
             Self::Pinned => locale.text("置顶", "Pinned"),
             Self::Recent => locale.text("最近", "Recent"),
         }
@@ -492,6 +529,8 @@ impl Shell {
             self.tr("此电脑", "This Computer").into()
         } else if target.node.is_none() {
             target.snapshot.mode.clone()
+        } else if let Some(name) = &target.snapshot.device_name {
+            name.clone()
         } else {
             normalize_address(&target.snapshot.node, false)
                 .unwrap_or_else(|_| self.tr("已连接节点", "Connected Node").into())
@@ -591,7 +630,7 @@ impl Shell {
         }
     }
 
-    fn navigation_heading(&self, section: Section, cx: &Context<Self>) -> Div {
+    fn navigation_heading(&self, section: Section, count: usize, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let key = section.key();
         let open = !self.preferences.navigation.collapsed_sections.contains(key);
@@ -628,6 +667,13 @@ impl Shell {
                             12.0,
                             palette.muted,
                         ))
+                        .when(section == Section::Attention, |row| {
+                            row.child(div().flex_1()).child(
+                                self.text(count.to_string(), 12.0, palette.text)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .px_2(),
+                            )
+                        })
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             toggle(&mut shell.preferences.navigation.collapsed_sections, key);
                             shell.project_menu = None;
@@ -638,7 +684,9 @@ impl Shell {
                 )
             })
             .when(projects, |heading| {
-                heading.child(self.sidebar_display_button(cx))
+                heading
+                    .child(self.sidebar_display_button(display::MenuKind::Add, cx))
+                    .child(self.sidebar_display_button(display::MenuKind::Display, cx))
             })
     }
 
@@ -761,10 +809,10 @@ impl Shell {
             .sessions
             .iter()
             .enumerate()
-            .filter(move |(_, session)| {
+            .filter(move |(index, session)| {
                 session.visible()
                     && !navigation.archived(&node, &session.project_id)
-                    && filter.matches(session.activity)
+                    && filter.matches(target.live_session_activity(*index).or(session.activity))
             })
     }
 
@@ -827,27 +875,45 @@ impl Shell {
                 }
             }
         }
+        let has_matches = !shortcuts.is_empty();
+        let palette = self.palette;
         let current = self.session;
-        let project_selection = current.and_then(|index| {
-            let session = self.snapshot.sessions.get(index)?;
-            let section = if session.pinned {
+        let project_selection = current.filter(|&index| {
+            let Some(session) = self.snapshot.sessions.get(index) else {
+                return false;
+            };
+            let Some(sessions) = by_project.get(session.project_id.as_str()) else {
+                return false;
+            };
+            let section = if self.session_attention(index).is_some() {
+                Section::Attention
+            } else if session.pinned {
                 Section::Pinned
             } else {
                 Section::Recent
             };
-            ((self.navigation.selected_in_project || collapsed(section))
-                && by_project.contains_key(session.project_id.as_str()))
-            .then_some(index)
+            self.navigation.selected_in_project
+                || collapsed(section)
+                || (section == Section::Recent
+                    && sessions
+                        .iter()
+                        .position(|(i, _)| *i == index)
+                        .is_some_and(|position| {
+                            preview_includes(
+                                position,
+                                self.navigation
+                                    .full_project_sessions
+                                    .contains(&session.project_id),
+                            )
+                        }))
         });
         let shortcut_selection = current.filter(|_| project_selection.is_none());
-        let (pinned, recent): (Vec<_>, Vec<_>) =
-            shortcuts.into_iter().partition(|row| row.session.pinned);
-        let palette = self.palette;
-        let mut rows = vec![(
+        let mut tree = ProjectRows::default();
+        tree.rows.push((
             "projects-heading".into(),
-            self.navigation_heading(Section::Projects, cx)
+            self.navigation_heading(Section::Projects, 0, cx)
                 .into_any_element(),
-        )];
+        ));
         if show_projects {
             if navigation.layout == Layout::Nodes
                 && (multiple_nodes || self.node.is_some() || !projects.is_empty())
@@ -926,7 +992,7 @@ impl Shell {
                         && !self.remote_online(),
                     |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
                 );
-                rows.push((
+                tree.rows.push((
                     "node-heading".into(),
                     self.sidebar_node_menu(row, cx.entity(), self, cx),
                 ));
@@ -939,14 +1005,14 @@ impl Shell {
                 };
                 for (index, project) in projects {
                     let sessions = by_project.get(project.id.as_str());
-                    rows.push((
+                    tree.rows.push((
                         ("project-row", index).into(),
                         self.project_navigation_row(index, &node, depth, sessions.is_some(), cx)
                             .into_any_element(),
                     ));
                     if let Some(sessions) = sessions {
                         self.project_session_rows(
-                            &mut rows,
+                            &mut tree,
                             index,
                             sessions,
                             depth + 1,
@@ -977,7 +1043,7 @@ impl Shell {
                         && !self.remote_online(),
                     |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
                 );
-            rows.insert(
+            tree.rows.insert(
                 1,
                 (
                     "current-node-actions".into(),
@@ -987,55 +1053,73 @@ impl Shell {
         }
         if multiple_nodes && (navigation.layout == Layout::Merged || !collapsed(Section::Projects))
         {
-            let current_rows = rows.split_off(1);
+            let current_rows = tree.rows.split_off(1);
             let mut current_rows = Some(current_rows);
             for view in node_views {
                 if view.entity_id() == cx.entity_id() {
-                    rows.extend(current_rows.take().unwrap_or_default());
+                    tree.rows.extend(current_rows.take().unwrap_or_default());
                 } else {
-                    self.inactive_node_rows(&mut rows, view, cx);
+                    self.inactive_node_rows(&mut tree, view, cx);
                 }
             }
-            rows.extend(saved_nodes.into_iter().map(|(address, id)| {
-                let key = SharedString::from(format!("disconnected-node:{address}"));
-                (
-                    key.into(),
-                    self.saved_node_row(address, id, tree_inset(1), cx),
-                )
-            }));
+            tree.rows
+                .extend(saved_nodes.into_iter().map(|(address, id)| {
+                    let key = SharedString::from(format!("disconnected-node:{address}"));
+                    (
+                        key.into(),
+                        self.saved_node_row(address, id, tree_inset(1), cx),
+                    )
+                }));
         }
-        for (section, sessions) in [(Section::Pinned, &pinned), (Section::Recent, &recent)] {
-            if matches!(section, Section::Pinned) && sessions.is_empty() {
+        let mut attention = Vec::new();
+        let mut pinned = Vec::new();
+        let mut recent = Vec::new();
+        for row in shortcuts {
+            let target = row.inactive.map_or(self, |view| view.read(cx));
+            let node = row.inactive.map(|view| view.entity_id());
+            match tree.section(
+                node,
+                row.index,
+                target.session_attention(row.index).is_some(),
+                row.session.pinned,
+            ) {
+                Section::Attention => attention.push(row),
+                Section::Pinned => pinned.push(row),
+                Section::Recent => recent.push(row),
+                Section::Projects => {}
+            }
+        }
+        let mut rows = tree.rows;
+        for (section, sessions) in [
+            (Section::Attention, &attention),
+            (Section::Pinned, &pinned),
+            (Section::Recent, &recent),
+        ] {
+            if sessions.is_empty() && (section != Section::Recent || has_matches) {
                 continue;
             }
             rows.push((
                 section.key().into(),
-                self.navigation_heading(section, cx)
+                self.navigation_heading(section, sessions.len(), cx)
                     .mt_2()
                     .into_any_element(),
             ));
-            if matches!(section, Section::Recent) {
-                if let Some(notice) =
-                    self.session_filter_notice(!pinned.is_empty() || !recent.is_empty())
-                {
-                    rows.push(("filter-notice".into(), notice.into_any_element()));
-                }
-                if !collapsed(section)
-                    && recent.is_empty()
-                    && filter == super::session_filter::Filter::All
-                {
-                    rows.push((
-                        "empty-recent".into(),
-                        self.text(
-                            self.tr("暂无最近会话", "No recent conversations"),
-                            12.0,
-                            palette.muted,
-                        )
-                        .pl(tree_inset(1))
-                        .py_1()
-                        .into_any_element(),
-                    ));
-                }
+            if section == Section::Recent
+                && !collapsed(section)
+                && !has_matches
+                && filter == super::session_filter::Filter::All
+            {
+                rows.push((
+                    "empty-recent".into(),
+                    self.text(
+                        self.tr("暂无最近会话", "No recent conversations"),
+                        12.0,
+                        palette.muted,
+                    )
+                    .pl(tree_inset(1))
+                    .py_1()
+                    .into_any_element(),
+                ));
             }
             if !collapsed(section) {
                 rows.extend(sessions.iter().map(|&row| {
@@ -1055,12 +1139,15 @@ impl Shell {
                 }));
             }
         }
+        if let Some(notice) = self.session_filter_notice(has_matches) {
+            rows.push(("filter-notice".into(), notice.into_any_element()));
+        }
         rows
     }
 
     fn inactive_node_rows(
         &self,
-        rows: &mut Vec<(ElementId, AnyElement)>,
+        tree: &mut ProjectRows,
         view: &gpui::Entity<Shell>,
         cx: &Context<Self>,
     ) {
@@ -1158,7 +1245,7 @@ impl Shell {
                     && !target.remote_online(),
                 |row| row.child(self.sidebar_node_reconnect(view.clone(), cx)),
             );
-            rows.push((
+            tree.rows.push((
                 ("inactive-node", view.entity_id()).into(),
                 self.sidebar_node_menu(row, view.clone(), target, cx),
             ));
@@ -1167,15 +1254,12 @@ impl Shell {
             return;
         }
         projects.sort_by_key(|(_, project)| !navigation.pinned(&node, &project.id));
-        let filter = self.session_filter.filter();
         let mut by_project = BTreeMap::<&str, Vec<_>>::new();
-        for (index, session) in target.snapshot.sessions.iter().enumerate() {
+        for (index, session) in self.sidebar_sessions(target) {
             if target
                 .navigation
                 .open_projects
                 .contains(&session.project_id)
-                && session.visible()
-                && filter.matches(session.activity)
             {
                 by_project
                     .entry(&session.project_id)
@@ -1272,12 +1356,12 @@ impl Shell {
                     }
                 },
             );
-            rows.push((row_id.into(), row.into_any_element()));
+            tree.rows.push((row_id.into(), row.into_any_element()));
             if opened {
                 let mut sessions = by_project.remove(project.id.as_str()).unwrap_or_default();
                 sessions.sort_by_key(|(_, session)| Reverse(navigation.order.timestamp(session)));
                 self.project_session_rows(
-                    rows,
+                    tree,
                     index,
                     &sessions,
                     depth + 1,
@@ -1290,7 +1374,7 @@ impl Shell {
 
     fn project_session_rows(
         &self,
-        rows: &mut Vec<(ElementId, AnyElement)>,
+        tree: &mut ProjectRows,
         project: usize,
         sessions: &[(usize, &SessionItem)],
         depth: usize,
@@ -1317,7 +1401,7 @@ impl Shell {
                     "No conversations match the filter",
                 )
             };
-            rows.push((
+            tree.rows.push((
                 row_id("empty-project-sessions", project),
                 self.text(label, 12.0, self.palette.muted)
                     .pl(tree_inset(depth + 1))
@@ -1331,98 +1415,23 @@ impl Shell {
         let show_all = target.navigation.full_project_sessions.contains(id);
         let mut hidden = 0;
         for (position, &(index, session)) in sessions.iter().enumerate() {
-            let visible = position < PROJECT_SESSION_PREVIEW || selected == Some(index);
+            let visible = preview_includes(position, false) || selected == Some(index);
             hidden += usize::from(!visible);
             if visible || show_all {
-                let row = if let Some(view) = view {
-                    let target_view = view.clone();
-                    let title = target.session_title(session);
-                    let palette = self.palette;
-                    let unread = target.session_shows_unread_dot(session);
-                    let activity = target.live_session_activity(index).or(session.activity);
-                    let button = self.navigation_tooltip(
-                        self.navigation_control(self.button("inactive-project-session", ""), true)
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(30.0))
-                            .pl(tree_inset(depth + 1))
-                            .justify_start()
-                            .gap_1()
-                            .child(icon(target.session_icon(session), 13.0, palette.muted))
-                            .child(
-                                self.text(title.to_owned(), 13.0, palette.text)
-                                    .font_weight(if unread {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                Workbench::switch_to(
-                                    target_view.clone(),
-                                    window,
-                                    cx,
-                                    move |shell, window, cx| {
-                                        if shell
-                                            .snapshot
-                                            .sessions
-                                            .get(index)
-                                            .is_some_and(SessionItem::visible)
-                                        {
-                                            shell.select_session(index, cx);
-                                            shell.navigation.selected_in_project = true;
-                                            shell.focus_composer(window);
-                                        }
-                                    },
-                                );
-                            })),
-                        if unread {
-                            format!("{title}{}", self.tr(" · 未读", " · Unread"))
-                        } else {
-                            title.to_owned()
-                        },
-                    );
-                    let row = div()
-                        .group(super::session_menu::INACTIVE_SESSION_GROUP)
-                        .flex()
-                        .items_center()
-                        .mb(px(4.0))
-                        .child(button)
-                        .when(activity == Some(SessionActivity::Running), |row| {
-                            row.child(
-                                self.text(self.tr("执行中", "Running"), 11.0, palette.muted)
-                                    .flex_none(),
-                            )
-                        })
-                        .when(activity == Some(SessionActivity::AwaitingApproval), |row| {
-                            row.child(
-                                self.text(
-                                    self.tr("待审批", "Approval Required"),
-                                    11.0,
-                                    palette.danger,
-                                )
-                                .flex_none(),
-                            )
-                        });
-                    self.inactive_session_actions(row, view.clone(), index, cx)
-                        .when(unread, |row| row.child(self.session_unread_dot()))
-                        .into_any_element()
-                } else {
-                    self.session_row(
-                        SessionRow {
-                            index,
-                            session,
-                            inactive: None,
-                        },
-                        depth,
-                        true,
-                        selected == Some(index),
-                        cx,
-                    )
-                };
-                rows.push((row_id("project-session-row", index), row));
+                tree.visible
+                    .insert((view.map(|view| view.entity_id()), index));
+                let row = self.session_row(
+                    SessionRow {
+                        index,
+                        session,
+                        inactive: view,
+                    },
+                    depth,
+                    true,
+                    selected == Some(index),
+                    cx,
+                );
+                tree.rows.push((row_id("project-session-row", index), row));
             }
         }
         if hidden > 0 {
@@ -1432,7 +1441,7 @@ impl Shell {
                 format!("显示更多（{hidden}）")
             };
             let target_view = view.cloned();
-            rows.push((
+            tree.rows.push((
                 row_id("project-sessions-more", project),
                 self.navigation_control(self.button(("show-more-sessions", project), ""), true)
                     .w_full()
@@ -1572,7 +1581,11 @@ impl Shell {
                         .h(px(30.0))
                         .px_0()
                         .child(icon("plus", 13.0, palette.muted)),
-                    format!("在 {} 中新建对话", project.name),
+                    format!(
+                        "{} · {}",
+                        self.tr("新建对话", "New Conversation"),
+                        self.project_target_label(&project.id)
+                    ),
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.create_project_session(index, super::SessionCreation::New, window, cx)
@@ -2170,14 +2183,15 @@ impl Shell {
             )
             .when_some(project, |welcome, project| {
                 let name = self
-                    .text(project.name.clone(), 13.0, palette.muted)
+                    .text(self.project_target_label(&project.id), 13.0, palette.muted)
                     .min_w_0()
                     .line_clamp(1)
                     .truncate();
                 if choose_project {
                     welcome.child(
                         self.button("welcome-project-picker", "")
-                            .max_w(px(262.0))
+                            .max_w(px(360.0))
+                            .min_w_0()
                             .gap_2()
                             .tab_index(0)
                             .tab_stop(keyboard)
@@ -2358,6 +2372,27 @@ mod tests {
     }
 
     #[test]
+    fn recent_keeps_hidden_rows_and_same_index_on_other_nodes() {
+        let mut tree = ProjectRows::default();
+        let node = Some(gpui::EntityId::from(1));
+        let other = Some(gpui::EntityId::from(2));
+        for index in 0..8 {
+            if preview_includes(index, false) {
+                tree.visible.insert((node, index));
+            }
+        }
+        assert_eq!(tree.section(node, 4, false, false), Section::Projects);
+        assert_eq!(tree.section(node, 5, false, false), Section::Recent);
+        assert!(preview_includes(5, true));
+        assert_eq!(tree.section(other, 4, false, false), Section::Recent);
+        assert_eq!(tree.section(None, 4, false, false), Section::Recent);
+        assert_eq!(tree.section(node, 4, false, true), Section::Pinned);
+        assert_eq!(tree.section(node, 4, true, true), Section::Attention);
+        tree.visible.clear();
+        assert_eq!(tree.section(node, 4, false, false), Section::Recent);
+    }
+
+    #[test]
     fn navigation_preferences_round_trip_with_node_scoped_projects() {
         let previous = Preferences::load(&Value::Null);
         assert_eq!(previous.layout, Layout::Nodes);
@@ -2366,7 +2401,7 @@ mod tests {
         assert!(!previous.archived("node:desktop", "work"));
         let stored = json!({
             "layout": "flat",
-            "collapsedSections": ["recent"],
+            "collapsedSections": ["needs-attention", "recent"],
             "collapsedNodes": ["node:desktop"],
             "pinnedProjects": {"node:desktop": ["work"]},
             "archivedProjects": {"node:remote": ["work"]},

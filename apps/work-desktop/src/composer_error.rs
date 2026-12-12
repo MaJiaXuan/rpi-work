@@ -1,32 +1,205 @@
-//! Dismissible conversation errors above the composer.
+//! Recovery actions for the current conversation. A failed turn, a rejected
+//! request and an unconfirmed delivery require different handling.
+use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px};
+use work_core::{ConnectionState, RunPhase, SettlementOutcome};
+use work_viewmodel::config_requests::ConfigField;
 
-use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px};
-use work_core::{RunPhase, SettlementOutcome};
+use super::{DraftKey, Row, Shell, icon};
 
-use super::{Row, Shell, icon};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ErrorKind {
     Load,
     Reply,
+    Rejected,
+    Offline,
+    Delivery,
 }
 
-pub(super) struct DismissedError {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    Credentials,
+    Model,
+    Compact,
+    Reconnect,
+    Resources,
+    Reload,
+    Verify,
+}
+
+// A matching detail is part of the identity, so expanding or dismissing one
+// error cannot reveal or suppress a different error in the same session.
+#[derive(Clone, PartialEq, Eq)]
+struct ErrorId {
     kind: ErrorKind,
     detail: String,
 }
 
+pub(super) struct ErrorView {
+    id: ErrorId,
+    dismissed: bool,
+}
+
+fn classify(kind: ErrorKind, detail: &str) -> Recovery {
+    match kind {
+        ErrorKind::Delivery => return Recovery::Verify,
+        ErrorKind::Offline => return Recovery::Reconnect,
+        _ => {}
+    }
+    // Failures from different model hosts are plain text. Do not interpret an
+    // arbitrary HTTP 401/404 or generic rate limit as a model configuration error.
+    let text = detail.to_ascii_lowercase().replace(['_', '-'], " ");
+    let has = |terms: &[&str]| terms.iter().any(|term| text.contains(term));
+    if has(&[
+        "invalid api key",
+        "incorrect api key",
+        "api key not valid",
+        "api key invalid",
+        "invalid x api key",
+        "api key is missing",
+        "api key not found",
+        "api key is not valid",
+        "api key is invalid",
+        "api key expired",
+        "missing api key",
+        "no api key",
+        "api key 无效",
+        "api key无效",
+        "api key 不正确",
+        "无效的 api key",
+        "未配置 api key",
+        "密钥无效",
+    ]) {
+        Recovery::Credentials
+    } else if has(&[
+        "context length exceeded",
+        "context limit exceeded",
+        "exceeds the maximum context",
+        "exceeds context window",
+        "context window limit",
+        "上下文长度超限",
+        "上下文窗口已满",
+        "maximum context length",
+        "context window exceeded",
+        "context overflow",
+        "context too long",
+        "prompt is too long",
+        "prompt too long",
+        "too many input tokens",
+        "exceeds the context",
+        "上下文超限",
+        "上下文长度超过",
+        "上下文过长",
+        "超过上下文",
+        "超出上下文",
+    ]) {
+        Recovery::Compact
+    } else if has(&[
+        "model not found",
+        "unknown model",
+        "unsupported model",
+        "model unavailable",
+        "model is not available",
+        "model does not exist",
+        "model is not supported",
+        "模型暂不可用",
+        "model is unavailable",
+        "model not available",
+        "no model selected",
+        "no models available",
+        "模型不可用",
+        "模型不存在",
+        "未找到模型",
+        "找不到模型",
+        "不支持的模型",
+        "未配置模型",
+    ]) || text.split_once("model ").is_some_and(|(_, rest)| {
+        let suffix = rest.split_once(' ').map_or("", |(_, suffix)| suffix);
+        suffix.starts_with("does not exist")
+            || suffix.starts_with("is not available")
+            || suffix.starts_with("is not supported")
+            || suffix.starts_with("not found")
+    }) {
+        Recovery::Model
+    } else if has(&[
+        "resource load failed",
+        "resource loading failed",
+        "session resources failed",
+        "failed to load native resource",
+        "resources could not be loaded",
+        "加载资源失败",
+        "failed to load resource",
+        "failed to load session resource",
+        "failed to load package",
+        "failed to load extension",
+        "failed to load skill",
+        "resource not found",
+        "package not found",
+        "extension not found",
+        "skill not found",
+        "资源加载失败",
+        "无法加载资源",
+        "加载会话资源失败",
+        "主包加载失败",
+        "扩展加载失败",
+        "技能加载失败",
+    ]) {
+        Recovery::Resources
+    } else if has(&[
+        "node offline",
+        "node is offline",
+        "node disconnected",
+        "node connection lost",
+        "节点离线",
+        "节点已离线",
+        "节点连接断开",
+        "节点连接已断开",
+        "操作未发送到节点",
+    ]) || (kind == ErrorKind::Load
+        && has(&[
+            "connection refused",
+            "connection reset",
+            "http request failed",
+            "websocket transport handshake failed",
+            "api returned http 401",
+            "remembered session is invalid",
+        ]))
+    {
+        Recovery::Reconnect
+    } else {
+        Recovery::Reload
+    }
+}
+
 impl Shell {
     fn conversation_error(&self) -> Option<(ErrorKind, &str)> {
-        if self.session.is_none() || self.user_history.browsing() {
+        let index = self.session?;
+        if self.user_history.browsing() {
             return None;
         }
         if let Some(detail) = self.load_error.as_deref() {
             return Some((ErrorKind::Load, detail));
         }
         let frame = self.frame.as_ref()?;
-        if self.transcript_session != self.session
-            || frame.projection.phase != RunPhase::Settled(SettlementOutcome::Failed)
+        if self.transcript_session != self.session {
+            return None;
+        }
+        if frame.projection.connection == ConnectionState::Offline && !self.local_node_unavailable()
+        {
+            return Some((ErrorKind::Offline, ""));
+        }
+        if let Some(draft) = self.drafts.get(&DraftKey::Session(index)) {
+            if draft.pending().uncertain {
+                return Some((
+                    ErrorKind::Delivery,
+                    draft.notice.as_deref().unwrap_or_default(),
+                ));
+            }
+            if let Some(reason) = draft.rejection.as_deref() {
+                return Some((ErrorKind::Rejected, reason));
+            }
+        }
+        if frame.projection.phase != RunPhase::Settled(SettlementOutcome::Failed)
+            || self.session_is_compacting()
         {
             return None;
         }
@@ -44,36 +217,329 @@ impl Shell {
         Some((ErrorKind::Reply, detail))
     }
 
-    fn error_is_dismissed(&self, kind: ErrorKind, detail: &str) -> bool {
-        self.dismissed_conversation_error
+    fn error_view(&self, kind: ErrorKind, detail: &str) -> Option<&ErrorView> {
+        self.conversation_error_view
             .as_ref()
-            .is_some_and(|error| error.kind == kind && error.detail == detail)
+            .filter(|view| view.id.kind == kind && view.id.detail == detail)
+    }
+
+    pub(super) fn clear_offline_error(&mut self) {
+        if self.error_view(ErrorKind::Offline, "").is_some() {
+            self.conversation_error_view = None;
+        }
     }
 
     pub(super) fn load_error_dismissed(&self, detail: &str) -> bool {
-        self.error_is_dismissed(ErrorKind::Load, detail)
+        self.error_view(ErrorKind::Load, detail)
+            .is_some_and(|view| view.dismissed)
+    }
+
+    pub(super) fn delivery_banner_visible(&self) -> bool {
+        self.session
+            .and_then(|index| self.drafts.get(&DraftKey::Session(index)))
+            .is_some_and(|draft| draft.pending().uncertain)
+            && self.conversation_error().is_some_and(|(kind, detail)| {
+                kind == ErrorKind::Delivery
+                    && !self
+                        .error_view(kind, detail)
+                        .is_some_and(|view| view.dismissed)
+            })
+    }
+
+    fn recovery(&self, kind: ErrorKind, detail: &str) -> Recovery {
+        if kind == ErrorKind::Load
+            && self.node.as_ref().is_some_and(|node| !node.is_local())
+            && self.remote_health_revision() > 0
+            && !self.remote_online()
+        {
+            return Recovery::Reconnect;
+        }
+        classify(kind, detail)
+    }
+
+    fn recover_conversation(
+        &mut self,
+        action: Recovery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.session else { return };
+        match action {
+            Recovery::Credentials => self.recover_provider_credentials(window, cx),
+            Recovery::Model if self.can_choose_config(ConfigField::Model) => {
+                self.composer_config.close_menu();
+                self.toggle_config(ConfigField::Model, cx);
+            }
+            Recovery::Model => self.open_provider_settings(window, cx),
+            Recovery::Compact => self.compact_for_recovery(cx),
+            Recovery::Resources => {
+                let id = self.snapshot.sessions[index].id.clone();
+                self.open_quick_session_resources(&id, window, cx);
+            }
+            Recovery::Reconnect
+                if self.node.as_ref().is_some_and(|node| !node.is_local())
+                    && self.collaboration_address().is_some() =>
+            {
+                self.open_node_reconnect(cx.entity(), window, cx)
+            }
+            Recovery::Verify => {
+                // A history reload can help a human compare messages, but never
+                // establishes an acknowledgement or authorizes a second send.
+                if self
+                    .drafts
+                    .get(&DraftKey::Session(index))
+                    .and_then(|d| d.receipt())
+                    .is_some()
+                {
+                    self.check_receipt(cx);
+                } else {
+                    self.rebind_session(cx);
+                }
+            }
+            Recovery::Reconnect | Recovery::Reload => {
+                if let Some(draft) = self.drafts.get_mut(&DraftKey::Session(index)) {
+                    draft.rejection = None;
+                }
+                self.rebind_session(cx);
+            }
+        }
+    }
+
+    fn recovery_labels(
+        &self,
+        kind: ErrorKind,
+        action: Recovery,
+    ) -> (&'static str, &'static str, &'static str) {
+        match action {
+            Recovery::Credentials => (
+                self.tr("模型凭据无效或缺失", "Invalid or missing model credentials"),
+                self.tr(
+                    "请检查当前模型服务商的 API Key。",
+                    "Check the API key for the current provider.",
+                ),
+                self.tr("修改凭据", "Edit Credentials"),
+            ),
+            Recovery::Model => (
+                self.tr("当前模型不可用", "Model unavailable"),
+                self.tr(
+                    "请选择其他可用模型后重试。",
+                    "Choose an available model and try again.",
+                ),
+                self.tr("切换模型", "Switch Model"),
+            ),
+            Recovery::Compact => (
+                self.tr("会话上下文超限", "Context limit reached"),
+                if self.can_compact_for_recovery() {
+                    self.tr(
+                        "压缩历史消息后再试，当前草稿会保留。",
+                        "Compact the history and try again. Your draft will be kept.",
+                    )
+                } else {
+                    self.tr("当前无法手动压缩，可切换到上下文更长的模型。", "Manual compaction is unavailable. Try a model with a larger context window.")
+                },
+                self.tr("压缩上下文", "Compact Context"),
+            ),
+            Recovery::Resources => (
+                self.tr("会话资源加载失败", "Could not load conversation resources"),
+                self.tr(
+                    "请检查会话使用的主包、技能和扩展。",
+                    "Check the package, skills and extensions for this conversation.",
+                ),
+                self.tr("检查资源配置", "Check Resources"),
+            ),
+            Recovery::Reconnect => (
+                self.tr("与节点的连接中断", "Node connection lost"),
+                self.tr(
+                    "重新连接后再检查会话状态。",
+                    "Reconnect to check the conversation status.",
+                ),
+                self.tr("重新连接", "Reconnect"),
+            ),
+            Recovery::Verify => (
+                self.tr("发送结果未知", "Delivery unconfirmed"),
+                if let Some(draft) = self
+                    .drafts
+                    .get(&self.draft_key())
+                    .filter(|d| d.receipt().is_some())
+                {
+                    if draft.notice.as_deref() == Some(super::NO_DELIVERY_RECEIPT) {
+                        self.tr(
+                            "节点暂未确认结果，草稿已保留。请稍后再核对。",
+                            "No confirmed result yet. Your draft is kept. Check again later.",
+                        )
+                    } else {
+                        self.tr(
+                            "核对只查询发送回执，不会重复发送。",
+                            "Verification checks the receipt without sending again.",
+                        )
+                    }
+                } else {
+                    self.tr("没有可查询的回执。请重新读取会话并对照记录，避免重复发送。", "No receipt is available. Reload and review the history before sending again.")
+                },
+                self.tr("核对发送结果", "Verify Delivery"),
+            ),
+            Recovery::Reload => (
+                match kind {
+                    ErrorKind::Load => self.tr("读取会话失败", "Could not load the conversation"),
+                    ErrorKind::Rejected => self.tr("发送失败", "Send failed"),
+                    _ => self.tr("回复生成失败", "Reply failed"),
+                },
+                "",
+                self.tr("重新读取会话", "Reload Conversation"),
+            ),
+        }
     }
 
     pub(super) fn composer_error_banner(&self, cx: &Context<Self>) -> Option<Div> {
         let (kind, detail) = self.conversation_error()?;
-        if self.error_is_dismissed(kind, detail) {
-            return None;
-        }
-        let title = match kind {
-            ErrorKind::Load => self.tr("读取会话失败", "Could not load the conversation"),
-            ErrorKind::Reply => self.tr("回复生成失败", "Reply failed"),
+        let expanded = match self.error_view(kind, detail) {
+            Some(view) if view.dismissed => return None,
+            Some(_) => true,
+            None => false,
+        };
+        let problem = self.recovery(kind, detail);
+        let (title, hint, label) = self.recovery_labels(kind, problem);
+        let (action, label) = if problem == Recovery::Compact && !self.can_compact_for_recovery() {
+            (Recovery::Model, self.tr("切换模型", "Switch Model"))
+        } else {
+            (problem, label)
         };
         let color = self.palette.danger;
         let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
-        let session = self.session;
+        let session = self.session?;
         let revision = self.navigation_revision;
+        let id = ErrorId {
+            kind,
+            detail: detail.to_owned(),
+        };
+        let current = move |shell: &Shell, id: &ErrorId| {
+            shell.session == Some(session)
+                && shell.navigation_revision == revision
+                && shell.conversation_error().is_some_and(|(kind, detail)| {
+                    kind == id.kind
+                        && detail == id.detail
+                        && shell.recovery(kind, detail) == problem
+                })
+        };
+        let enabled = keyboard
+            && match action {
+                Recovery::Compact => self.can_compact_for_recovery(),
+                Recovery::Verify => {
+                    !self.checking_receipts.contains(&session) && self.session_controls().online
+                }
+                _ => self.node.is_some(),
+            };
         let copy_text = if detail.trim().is_empty() {
             title
         } else {
             detail
         }
         .to_owned();
-        let error_detail = detail.to_owned();
+        let dismiss = id.clone();
+        let recover = id.clone();
+        let palette = self.palette;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(icon("circle-alert", 15., color).flex_none())
+            .child(
+                self.text(title, 13., palette.text)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                self.navigation_tooltip(
+                    self.navigation_control(
+                        self.icon_button("copy-conversation-error", "copy", 24.),
+                        keyboard,
+                    )
+                    .h(px(24.))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()))
+                    }),
+                    self.tr("复制错误详情", "Copy Error Details"),
+                ),
+            )
+            .child(
+                self.navigation_tooltip(
+                    self.navigation_control(
+                        self.icon_button("dismiss-conversation-error", "x", 24.),
+                        keyboard,
+                    )
+                    .h(px(24.))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if current(shell, &dismiss) {
+                            shell.conversation_error_view = Some(ErrorView {
+                                id: dismiss.clone(),
+                                dismissed: true,
+                            });
+                            shell.focus_composer(window);
+                            cx.notify();
+                        }
+                    })),
+                    self.tr("关闭错误提示", "Dismiss Error"),
+                ),
+            );
+        let controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .ml(px(23.))
+            .child(
+                self.navigation_control(self.button("recover-conversation-error", label), enabled)
+                    .h(px(25.))
+                    .bg(palette.subtle)
+                    .when(!enabled, |button| button.opacity(0.5).cursor_default())
+                    .when(enabled, |button| {
+                        button.on_click(cx.listener(move |shell, _, window, cx| {
+                            if current(shell, &recover)
+                                && shell.navigation_keyboard_enabled()
+                                && shell.overlay.is_none()
+                            {
+                                shell.recover_conversation(action, window, cx);
+                            }
+                        }))
+                    }),
+            )
+            .when(!detail.trim().is_empty(), |row| {
+                row.child(
+                    self.navigation_control(
+                        self.button(
+                            "toggle-conversation-error",
+                            if expanded {
+                                self.tr("收起错误详情", "Hide Details")
+                            } else {
+                                self.tr("查看错误详情", "Show Details")
+                            },
+                        ),
+                        keyboard,
+                    )
+                    .h(px(25.))
+                    .gap_1()
+                    .child(icon(
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        12.,
+                        palette.muted,
+                    ))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if current(shell, &id) {
+                            shell.conversation_error_view = (!expanded).then(|| ErrorView {
+                                id: id.clone(),
+                                dismissed: false,
+                            });
+                            cx.notify();
+                        }
+                    })),
+                )
+            });
         Some(
             div()
                 .flex()
@@ -84,104 +550,106 @@ impl Shell {
                 .mb_2()
                 .px_3()
                 .py_2()
-                .rounded(px(10.0))
+                .rounded(px(10.))
                 .border_1()
                 .border_color(color.opacity(0.3))
                 .bg(color.opacity(0.08))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(icon("circle-alert", 15.0, color).flex_none())
-                        .child(
-                            self.text(title, 13.0, self.palette.text)
-                                .flex_1()
-                                .min_w_0()
-                                .line_clamp(1)
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            self.navigation_tooltip(
-                                self.navigation_control(
-                                    self.icon_button("copy-conversation-error", "copy", 24.0),
-                                    keyboard,
-                                )
-                                .h(px(24.0))
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_text.clone(),
-                                    ))
-                                }),
-                                self.tr("复制错误详情", "Copy Error Details"),
-                            ),
-                        )
-                        .child(
-                            self.navigation_tooltip(
-                                self.navigation_control(
-                                    self.icon_button("dismiss-conversation-error", "x", 24.0),
-                                    keyboard,
-                                )
-                                .h(px(24.0))
-                                .on_click(cx.listener(
-                                    move |shell, _, window, cx| {
-                                        if shell.session == session
-                                            && shell.navigation_revision == revision
-                                            && shell.conversation_error().is_some_and(
-                                                |(current, detail)| {
-                                                    current == kind && detail == error_detail
-                                                },
-                                            )
-                                        {
-                                            shell.dismissed_conversation_error =
-                                                Some(DismissedError {
-                                                    kind,
-                                                    detail: error_detail.clone(),
-                                                });
-                                            shell.focus_composer(window);
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                                self.tr("关闭错误提示", "Dismiss Error"),
-                            ),
-                        ),
-                )
-                .when(!detail.trim().is_empty(), |banner| {
-                    banner.child(
+                .child(header)
+                .when(!hint.is_empty(), |row| {
+                    row.child(self.text(hint, 12., palette.muted).ml(px(23.)))
+                })
+                .child(controls)
+                .when(expanded, |row| {
+                    row.child(
                         div()
                             .id("conversation-error-detail")
-                            .ml(px(23.0))
+                            .ml(px(23.))
                             .min_w_0()
-                            .max_h(px(90.0))
+                            .max_h(px(90.))
                             .overflow_y_scroll()
-                            .text_size(px(12.0))
-                            .line_height(px(18.0))
-                            .text_color(self.palette.muted)
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(palette.muted)
                             .child(self.selectable_message(detail)),
                     )
-                })
-                .child(
-                    div().flex().ml(px(23.0)).child(
-                        self.button(
-                            "reload-conversation-error",
-                            self.tr("重新读取会话", "Reload Conversation"),
-                        )
-                        .h(px(24.0))
-                        .tab_stop(keyboard)
-                        .tab_index(0)
-                        .focus(|button| button.bg(self.palette.hover))
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            if shell.session == session
-                                && shell.navigation_revision == revision
-                                && shell.conversation_error().is_some()
-                            {
-                                shell.rebind_session(cx);
-                            }
-                        })),
-                    ),
-                ),
+                }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_and_connection_state_take_precedence_over_error_text() {
+        assert_eq!(
+            classify(ErrorKind::Delivery, "model unavailable"),
+            Recovery::Verify
+        );
+        assert_eq!(
+            classify(ErrorKind::Offline, "invalid API key"),
+            Recovery::Reconnect
+        );
+        assert_eq!(
+            classify(ErrorKind::Load, "API returned HTTP 401: expired"),
+            Recovery::Reconnect
+        );
+        assert_eq!(
+            classify(ErrorKind::Load, "could not read transcript"),
+            Recovery::Reload
+        );
+    }
+
+    #[test]
+    fn model_and_resource_errors_have_specific_actions() {
+        for (detail, action) in [
+            (
+                r#"{"error":{"code":"invalid_api_key"}}"#,
+                Recovery::Credentials,
+            ),
+            ("No API key found for provider", Recovery::Credentials),
+            ("API Key 无效", Recovery::Credentials),
+            (
+                "The saved provider or model is unavailable. Choose a model to continue.",
+                Recovery::Model,
+            ),
+            (
+                "The model 'test' does not exist or you do not have access to it.",
+                Recovery::Model,
+            ),
+            ("MODEL_NOT_FOUND", Recovery::Model),
+            ("当前模型不可用", Recovery::Model),
+            ("context_length_exceeded", Recovery::Compact),
+            ("上下文长度超限", Recovery::Compact),
+            ("Maximum context length is 8192 tokens", Recovery::Compact),
+            ("Failed to load session resources", Recovery::Resources),
+            ("会话资源加载失败", Recovery::Resources),
+            ("操作未发送到节点。重新连接后可重试。", Recovery::Reconnect),
+        ] {
+            for kind in [ErrorKind::Reply, ErrorKind::Rejected] {
+                assert_eq!(classify(kind, detail), action, "{detail}");
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_http_and_file_errors_keep_the_reload_fallback() {
+        for detail in [
+            "",
+            "HTTP 401",
+            "HTTP 404",
+            "rate_limit_exceeded",
+            "model response: file does not exist",
+            "model does not support images",
+            "工具输入过长",
+            "connection refused by upstream",
+        ] {
+            assert_eq!(
+                classify(ErrorKind::Reply, detail),
+                Recovery::Reload,
+                "{detail}"
+            );
+        }
     }
 }

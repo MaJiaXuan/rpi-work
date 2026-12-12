@@ -1,7 +1,12 @@
 //! Follow-up delivery and queue controls for the bound session.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
+#[path = "queue_background.rs"]
+mod background;
+#[path = "queue_storage.rs"]
+mod storage;
 use std::time::Duration;
 
 use gpui::{
@@ -13,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::task::AbortHandle;
 use work_client::{ClientError, QueueSnapshot, canonical_entry_id};
 use work_core::api::{
-    HostResponse, QueueItem,
+    HostResponse, QueueItem, QueueMutation,
     realtime::{OperationOutcome, OperationRef, OperationStatus},
 };
 use work_core::{ConnectionState, RunPhase, SettlementOutcome};
@@ -36,6 +41,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum RowAction {
+    SendNow,
     Send { next_turn: bool },
     Edit,
     Remove,
@@ -44,6 +50,11 @@ enum RowAction {
 impl RowAction {
     fn appearance(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::SendNow => (
+                "arrow-up",
+                "立即发送给当前任务，正在执行的工具可能会先完成",
+                "Send now to the current task. Running tools may finish first.",
+            ),
             Self::Send { next_turn: true } => {
                 ("play", "下一轮优先发送", "Send first on the next turn")
             }
@@ -58,9 +69,16 @@ enum Cancellation {
     Remove,
     Restore(QueuedMessage),
     SendNext(QueuedMessage),
+    SendNow(QueuedMessage),
+}
+
+enum SendSource {
+    Draft(SubmittedDraft),
+    Local(u64),
 }
 
 enum Action {
+    SendNow(SendSource),
     Enqueue(SubmittedDraft),
     Cancel {
         entry: String,
@@ -74,9 +92,31 @@ enum Action {
 impl Action {
     fn command(&self) -> &'static str {
         match self {
-            Self::Enqueue(_) => "queue_message",
+            Self::SendNow(_) | Self::Enqueue(_) => "queue_message",
             Self::Cancel { .. } => "cancel_queued",
             Self::Resume { .. } => "resume_pending",
+        }
+    }
+
+    fn submits_draft(&self) -> bool {
+        matches!(self, Self::Enqueue(_) | Self::SendNow(SendSource::Draft(_)))
+    }
+
+    fn immediate_admission(&self, result: QueueMutation) -> Option<Result<Admission, String>> {
+        if !matches!(self, Self::SendNow(_)) {
+            return None;
+        }
+        match result.accepted? {
+            false => Some(Err("节点未接受立即发送请求。".into())),
+            true if result.queue.as_deref() == Some("steer")
+                && result
+                    .entry_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty()) =>
+            {
+                Some(Ok(Admission::Complete))
+            }
+            true => None,
         }
     }
 
@@ -88,6 +128,12 @@ impl Action {
                     ResumeAdmission::Skipped => Admission::NothingToResume,
                 })
             });
+        }
+        if matches!(self, Self::SendNow(_)) && reply.success {
+            if reply.response_type != "response" || reply.command != self.command() {
+                return None;
+            }
+            return self.immediate_admission(serde_json::from_value(reply.data?).ok()?);
         }
         let data = reply.data.clone();
         let requires_acceptance = reply.success && matches!(self, Self::Enqueue(_));
@@ -146,6 +192,22 @@ struct Request {
     checking: bool,
 }
 
+impl Request {
+    // Cancellation and re-enqueue are separate node operations. A late response
+    // must not redirect text into a different turn or a reconnected session.
+    fn invalidate_redirect(&mut self) {
+        if matches!(
+            self.action,
+            Action::Cancel {
+                purpose: Cancellation::SendNow(_),
+                ..
+            }
+        ) {
+            self.settled = true;
+        }
+    }
+}
+
 // The native queue accepts text. Keep attachments with the local entry until
 // its session admits the prompt or the user takes it back into the composer.
 struct QueuedMessage {
@@ -154,6 +216,12 @@ struct QueuedMessage {
 }
 
 impl QueuedMessage {
+    fn can_send_now(&self) -> bool {
+        self.attachments.is_empty()
+            && !self.text.trim().is_empty()
+            && !self.text.trim_start().starts_with('/')
+    }
+
     fn from_node(item: &QueueItem) -> Option<Self> {
         if !can_take_node_item(item) {
             return None;
@@ -210,6 +278,29 @@ fn node_item_content(item: &QueueItem) -> Option<&Value> {
         .or_else(|| message.get("message")?.get("content"))
 }
 
+// Steer accepts one text string only. Never promote a preview in place of the
+// full content, or silently drop a non-text block from a queued message.
+fn immediate_node_text(item: &QueueItem) -> Option<&str> {
+    if item.queue != "followUp" || !can_take_node_item(item) {
+        return None;
+    }
+    let text = match node_item_content(item) {
+        None => &item.text,
+        Some(Value::String(text)) => text,
+        Some(Value::Array(blocks)) => {
+            let [block] = blocks.as_slice() else {
+                return None;
+            };
+            if block["type"] != "text" {
+                return None;
+            }
+            block["text"].as_str()?
+        }
+        _ => return None,
+    };
+    (!text.trim().is_empty() && !text.trim_start().starts_with('/')).then_some(text)
+}
+
 fn node_item_preview(item: &QueueItem) -> Option<&str> {
     queue_preview_line(&item.text).or_else(|| {
         let content = node_item_content(item)?;
@@ -251,6 +342,7 @@ fn can_take_node_item(item: &QueueItem) -> bool {
 }
 
 struct DeferredPrompt {
+    record: Option<PathBuf>,
     id: u64,
     message: QueuedMessage,
     label: String,
@@ -276,6 +368,7 @@ enum SendFeedback {
 
 #[derive(Debug, PartialEq, Eq)]
 enum DeferredStage {
+    Recovered,
     Waiting,
     Sending,
     Paused,
@@ -350,6 +443,9 @@ fn remove_delivered(snapshot: &mut QueueSnapshot, history: &[Value]) {
 
 #[derive(Default)]
 pub(super) struct Panel {
+    restored: HashSet<usize>,
+    recalls: HashMap<usize, PathBuf>,
+    workers: HashMap<usize, gpui::Task<()>>,
     deferred: HashMap<usize, VecDeque<DeferredPrompt>>,
     next_deferred_id: u64,
     collapsed: bool,
@@ -363,6 +459,67 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn restore_local(&mut self, snapshot: &crate::data::Snapshot, index: usize) {
+        let Some(dir) = storage::directory(snapshot, index) else {
+            return;
+        };
+        if !self.restored.insert(index) {
+            return;
+        }
+        self.restore_records(index, &dir);
+    }
+
+    fn restore_records(&mut self, index: usize, dir: &std::path::Path) {
+        let Ok(records) = storage::records(dir) else {
+            self.notices.insert(index, "无法读取本机后续消息。".into());
+            return;
+        };
+        for path in records {
+            let Ok(message) = storage::load(&path) else {
+                self.notices
+                    .insert(index, "部分本机后续消息损坏，已保留原文件。".into());
+                continue;
+            };
+            let label = queue_preview_line(&message.text)
+                .unwrap_or("附件")
+                .to_owned();
+            self.push_record(
+                index,
+                message,
+                label,
+                false,
+                DeferredStage::Recovered,
+                Some(path),
+            );
+        }
+    }
+
+    pub(super) fn forget_session(&mut self, snapshot: &crate::data::Snapshot, index: usize) {
+        self.workers.remove(&index);
+        self.deferred.remove(&index);
+        self.recalls.remove(&index);
+        self.requests.remove(&index);
+        if let Some(dir) = storage::directory(snapshot, index)
+            && let Ok(records) = storage::records(&dir)
+        {
+            for path in records {
+                self.remove_record(index, Some(path));
+            }
+        }
+    }
+
+    fn remove_record(&mut self, index: usize, path: Option<PathBuf>) {
+        if let Some(path) = path
+            && let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.notices.insert(
+                index,
+                "无法清理本机记录。重启后请核对历史，避免重复发送。".into(),
+            );
+        }
+    }
+
     fn node_item(&self, id: &str) -> Option<&QueueItem> {
         self.snapshot
             .as_ref()?
@@ -393,6 +550,7 @@ impl Panel {
         }
     }
 
+    #[cfg(test)]
     fn push_deferred(
         &mut self,
         index: usize,
@@ -401,8 +559,21 @@ impl Panel {
         priority: bool,
         stage: DeferredStage,
     ) {
+        self.push_record(index, message, label, priority, stage, None);
+    }
+
+    fn push_record(
+        &mut self,
+        index: usize,
+        message: QueuedMessage,
+        label: String,
+        priority: bool,
+        stage: DeferredStage,
+        record: Option<PathBuf>,
+    ) {
         self.next_deferred_id = self.next_deferred_id.wrapping_add(1);
         let entry = DeferredPrompt {
+            record,
             id: self.next_deferred_id,
             message,
             label,
@@ -417,8 +588,36 @@ impl Panel {
                     .is_some_and(|first| first.stage == DeferredStage::Sending),
             );
             queue.insert(position, entry);
+        } else if entry.stage == DeferredStage::Waiting
+            && let Some(pos) = queue
+                .iter()
+                .position(|e| e.stage == DeferredStage::Recovered)
+        {
+            queue.insert(pos, entry);
         } else {
             queue.push_back(entry);
+        }
+    }
+
+    fn sending_now(&self, index: usize, id: u64) -> bool {
+        matches!(self.requests.get(&index).map(|r| &r.action), Some(Action::SendNow(SendSource::Local(target))) if *target == id)
+    }
+
+    fn finish_immediate(&mut self, index: usize, id: u64, accepted: bool) {
+        let Some(items) = self.deferred.get_mut(&index) else {
+            return;
+        };
+        let Some(position) = items.iter().position(|item| item.id == id) else {
+            return;
+        };
+        if accepted {
+            let path = items.remove(position).and_then(|item| item.record);
+            if items.is_empty() {
+                self.deferred.remove(&index);
+            }
+            self.remove_record(index, path);
+        } else {
+            items[position].stage = DeferredStage::Paused;
         }
     }
 
@@ -433,6 +632,13 @@ impl Panel {
             return false;
         };
         let mut entry = queue.remove(position).expect("queue position was checked");
+        if let Some(path) = &mut entry.record
+            && storage::prioritize(path).is_err()
+        {
+            queue.insert(position, entry);
+            self.notices.insert(index, "无法保存本机消息顺序。".into());
+            return false;
+        }
         entry.priority = true;
         entry.stage = DeferredStage::Waiting;
         let position = usize::from(
@@ -449,10 +655,39 @@ impl Panel {
         let entry = entries.remove(position)?;
         if entries.is_empty() {
             self.deferred.remove(&index);
-        } else if position == 0 && entry.stage == DeferredStage::Paused && !entries[0].priority {
+        } else if position == 0
+            && entry.stage == DeferredStage::Paused
+            && !entries[0].priority
+            && entries[0].stage == DeferredStage::Waiting
+        {
             entries[0].stage = DeferredStage::Paused;
         }
+        self.remove_record(index, entry.record.clone());
         Some(entry)
+    }
+
+    fn waiting(&self, index: usize) -> Option<&DeferredPrompt> {
+        self.deferred
+            .get(&index)?
+            .front()
+            .filter(|entry| entry.stage == DeferredStage::Waiting)
+    }
+
+    // Explicit priority is a new prompt. Ordinary follow-ups yield to both
+    // unfinished node work and a pending resume, even after navigation.
+    fn can_dispatch(
+        &self,
+        index: usize,
+        controls: &SessionControls,
+        snapshot: Option<&QueueSnapshot>,
+    ) -> bool {
+        controls.send
+            && self.waiting(index).is_some_and(|entry| {
+                entry.priority
+                    || ((controls.resume_pending.is_none() || self.skipped_resume.contains(&index))
+                        && (!controls.queue_read
+                            || snapshot.is_some_and(|q| q.count == 0 && q.items.is_empty())))
+            })
     }
 
     pub(super) fn has_deferred(&self, index: usize) -> bool {
@@ -463,7 +698,9 @@ impl Panel {
         self.deferred
             .get(&index)
             .and_then(VecDeque::front)
-            .is_some_and(|entry| entry.stage != DeferredStage::Paused)
+            .is_some_and(|entry| {
+                matches!(entry.stage, DeferredStage::Sending | DeferredStage::Waiting)
+            })
     }
 
     pub(super) fn pause_deferred(&mut self, index: usize) {
@@ -472,7 +709,7 @@ impl Panel {
             .get_mut(&index)
             .into_iter()
             .flatten()
-            .find(|entry| entry.stage != DeferredStage::Sending)
+            .find(|entry| entry.stage == DeferredStage::Waiting)
         {
             entry.stage = DeferredStage::Paused;
         }
@@ -489,10 +726,11 @@ impl Panel {
             return;
         };
         if accepted {
-            queue.pop_front();
+            let path = queue.pop_front().and_then(|item| item.record);
             if queue.is_empty() {
                 self.deferred.remove(&index);
             }
+            self.remove_record(index, path);
         } else {
             entry.stage = DeferredStage::Paused;
         }
@@ -501,7 +739,7 @@ impl Panel {
     pub(super) fn enqueue_unconfirmed(&self, index: usize) -> bool {
         self.requests
             .get(&index)
-            .is_some_and(|request| matches!(request.action, Action::Enqueue(_)))
+            .is_some_and(|request| request.action.submits_draft())
     }
 
     pub(super) fn operation_pending(&self, index: usize) -> bool {
@@ -535,6 +773,10 @@ impl Panel {
         self.snapshot = Some(snapshot);
     }
 
+    pub(super) fn local_count(&self, index: usize) -> usize {
+        self.deferred.get(&index).map_or(0, VecDeque::len)
+    }
+
     pub(super) fn pending_count(&self) -> Option<u64> {
         (!self.read_failed).then_some(self.snapshot.as_ref()?.count)
     }
@@ -552,6 +794,9 @@ impl Panel {
     }
 
     pub(super) fn select(&mut self) {
+        for request in self.requests.values_mut() {
+            request.invalidate_redirect();
+        }
         self.collapsed = false;
         self.snapshot = None;
         self.read_failed = false;
@@ -574,6 +819,15 @@ impl Panel {
     }
 
     pub(super) fn observe(&mut self, index: usize, frame: &SessionFrame) {
+        if (frame.projection.connection != ConnectionState::Online
+            || matches!(
+                frame.event.as_str(),
+                "agent_start" | "agent_settled" | "connection_online" | "resync_required"
+            ))
+            && let Some(request) = self.requests.get_mut(&index)
+        {
+            request.invalidate_redirect();
+        }
         if frame.projection.connection != ConnectionState::Online {
             self.cancel_read();
             return;
@@ -585,12 +839,17 @@ impl Panel {
         {
             remove_delivered(snapshot, &frame.history);
         }
-        if frame.event == "agent_settled"
-            && matches!(
-                frame.projection.phase,
-                RunPhase::Settled(SettlementOutcome::Interrupted | SettlementOutcome::Suspended)
-            )
-        {
+        self.observe_session(index, frame);
+    }
+
+    fn observe_session(&mut self, index: usize, frame: &SessionFrame) {
+        if matches!(
+            frame.event.as_str(),
+            "agent_settled" | "" | "connection_online"
+        ) && matches!(
+            frame.projection.phase,
+            RunPhase::Settled(SettlementOutcome::Interrupted | SettlementOutcome::Suspended)
+        ) {
             self.pause_deferred(index);
         }
         if !frame.pending_resume || frame.event == "agent_settled" {
@@ -716,6 +975,89 @@ impl Shell {
             })
     }
 
+    fn immediate_available(&self, controls: &SessionControls) -> bool {
+        self.queue_available(controls)
+            && !self.composer_config.has_pending_choices(self.session)
+            && self.frame.as_ref().is_some_and(|frame| {
+                frame.dialogs.is_empty()
+                    && frame.projection.compaction_active != Some(true)
+                    && matches!(
+                        frame.projection.phase,
+                        RunPhase::Accepted | RunPhase::Preparing | RunPhase::Text | RunPhase::Tool
+                    )
+            })
+    }
+
+    fn immediate_draft(&self, controls: &SessionControls) -> Option<&Draft> {
+        if !self.immediate_available(controls) || !self.can_enqueue(controls) {
+            return None;
+        }
+        self.drafts.get(&self.draft_key()).filter(|draft| {
+            draft.attachments.is_empty() && !draft.input.text.trim_start().starts_with('/')
+        })
+    }
+
+    fn send_now(&mut self, index: usize, source: SendSource, text: String, cx: &mut Context<Self>) {
+        self.track_queue_operation(
+            index,
+            Action::SendNow(source),
+            move |node, session| node.send_now(session, text),
+            Action::immediate_admission,
+            cx,
+        );
+    }
+
+    fn send_local_now(&mut self, index: usize, id: u64, cx: &mut Context<Self>) {
+        if self.session != Some(index) || !self.immediate_available(&self.session_controls()) {
+            return;
+        }
+        let Some(entry) = self
+            .queue
+            .deferred
+            .get_mut(&index)
+            .and_then(|items| items.iter_mut().find(|entry| entry.id == id))
+            .filter(|entry| {
+                matches!(entry.stage, DeferredStage::Waiting | DeferredStage::Paused)
+                    && entry.message.can_send_now()
+            })
+        else {
+            return;
+        };
+        // Keep the durable copy, excluded from automated dispatch until the ACK.
+        entry.stage = DeferredStage::Paused;
+        let text = entry.message.text.clone();
+        self.send_now(index, SendSource::Local(id), text, cx);
+    }
+
+    fn save_local_message(
+        &mut self,
+        index: usize,
+        message: &QueuedMessage,
+        priority: bool,
+    ) -> Option<PathBuf> {
+        let Some(dir) = storage::directory(&self.snapshot, index) else {
+            self.queue.notices.insert(
+                index,
+                self.tr(
+                    "无法确认节点身份或本机存储位置，未移动消息。",
+                    "No verified node or local storage. Message unchanged.",
+                )
+                .into(),
+            );
+            return None;
+        };
+        match storage::save(&dir, message, priority) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                self.queue.notices.insert(
+                    index,
+                    format!("无法保存本机后续消息，原消息已保留。{error}"),
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn enqueue(&mut self, cx: &mut Context<Self>) {
         if !self.can_enqueue(&self.session_controls()) {
             return;
@@ -735,14 +1077,13 @@ impl Shell {
             self.start_queue_operation(index, action, payload, cx);
             return;
         }
-        let result =
-            if self.queue.deferred.get(&index).map_or(0, VecDeque::len) >= MAX_DEFERRED_PROMPTS {
-                Err(self
-                    .tr("本机后续消息已满。", "The desktop queue is full.")
-                    .to_owned())
-            } else {
-                self.attachment_prompt(index, message.clone(), &draft.attachments)
-            };
+        let result = if self.queue.local_count(index) >= MAX_DEFERRED_PROMPTS {
+            Err(self
+                .tr("本机后续消息已满。", "The desktop queue is full.")
+                .to_owned())
+        } else {
+            self.attachment_prompt(index, message.clone(), &draft.attachments)
+        };
         if let Err(error) = result {
             self.drafts.entry(key).or_default().attachment_notice = Some(error);
             cx.notify();
@@ -753,8 +1094,18 @@ impl Shell {
             text: message,
             attachments: draft.attachments.clone(),
         };
-        self.queue
-            .push_deferred(index, message, label, false, DeferredStage::Waiting);
+        let Some(record) = self.save_local_message(index, &message, false) else {
+            cx.notify();
+            return;
+        };
+        self.queue.push_record(
+            index,
+            message,
+            label,
+            false,
+            DeferredStage::Waiting,
+            Some(record),
+        );
         let draft = self.drafts.entry(key).or_default();
         draft.clear_submitted(submitted);
         draft.attachment_notice = None;
@@ -774,31 +1125,43 @@ impl Shell {
     pub(super) fn send_deferred_prompt(&mut self, cx: &mut Context<Self>) {
         self.apply_pending_config(cx);
         let Some(index) = self.session else { return };
-        let Some(entry) = self
+        let snapshot = self
             .queue
-            .deferred
-            .get(&index)
-            .and_then(VecDeque::front)
-            .filter(|entry| entry.stage == DeferredStage::Waiting)
-        else {
-            return;
-        };
-        let controls = self.session_controls();
-        if !controls.send
-            || (!entry.priority
-                && ((controls.resume_pending.is_some()
-                    && !self.queue.skipped_resume.contains(&index))
-                    || (controls.queue_read
-                        && (self.queue.read.is_some() || self.queue.pending_count() != Some(0)))))
+            .snapshot
+            .as_ref()
+            .filter(|_| self.queue.read.is_none() && !self.queue.read_failed);
+        if !self
+            .queue
+            .can_dispatch(index, &self.session_controls(), snapshot)
         {
             return;
         }
-        // A priority entry is an explicit new prompt. Normal follow-ups still
-        // respect the node's queue and the option to resume a stopped run.
-        let input = self.attachment_prompt(
+        let Some(frame) = &self.frame else { return };
+        self.dispatch_deferred(
+            index,
+            self.supports_attachments(),
+            frame.projection.cursor,
+            frame.settlement.clone(),
+            cx,
+        );
+    }
+
+    fn dispatch_deferred(
+        &mut self,
+        index: usize,
+        attachments: bool,
+        cursor: Option<u64>,
+        settlement: Option<Arc<work_client::SessionSettlement>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.queue.waiting(index) else {
+            return;
+        };
+        let input = self.attachment_prompt_for(
             index,
             entry.message.text.clone(),
             &entry.message.attachments,
+            attachments,
         );
         let entry = self
             .queue
@@ -809,7 +1172,7 @@ impl Shell {
         match input {
             Ok(input) => {
                 entry.stage = DeferredStage::Sending;
-                self.submit_prompt(index, input, false, cx);
+                self.dispatch_prompt(index, input, false, cursor, settlement, cx);
             }
             Err(error) => {
                 entry.stage = DeferredStage::Paused;
@@ -830,12 +1193,19 @@ impl Shell {
         if self.session != Some(index) {
             return;
         }
+        if self.queue.sending_now(index, id) {
+            return;
+        }
+        if matches!(action, RowAction::SendNow) {
+            self.send_local_now(index, id, cx);
+            return;
+        }
         if matches!(action, RowAction::Send { .. }) {
             if self.queue.prioritize(index, id) {
                 self.queue.clear_notice(index);
                 self.send_deferred_prompt(cx);
-                cx.notify();
             }
+            cx.notify();
             return;
         }
         let Some(entries) = self.queue.deferred.get_mut(&index) else {
@@ -860,8 +1230,8 @@ impl Shell {
                 storage.persist(key, &self.drafts, &self.queue);
             }
         }
-        self.queue.take_deferred(index, position);
         self.queue.clear_notice(index);
+        self.queue.take_deferred(index, position);
         self.send_deferred_prompt(cx);
         cx.notify();
     }
@@ -900,6 +1270,18 @@ impl Shell {
             return;
         };
         let purpose = match action {
+            RowAction::SendNow => {
+                if !self.immediate_available(&controls) {
+                    return;
+                }
+                let Some(text) = immediate_node_text(item) else {
+                    return;
+                };
+                Cancellation::SendNow(QueuedMessage {
+                    text: text.to_owned(),
+                    attachments: Vec::new(),
+                })
+            }
             RowAction::Remove => Cancellation::Remove,
             RowAction::Edit | RowAction::Send { .. } => {
                 let Some(message) = QueuedMessage::from_node(item) else {
@@ -923,6 +1305,17 @@ impl Shell {
         purpose: Cancellation,
         cx: &mut Context<Self>,
     ) {
+        // Checkpoint before the node can remove its copy, including a lost cancellation ACK.
+        if let Cancellation::SendNext(message)
+        | Cancellation::Restore(message)
+        | Cancellation::SendNow(message) = &purpose
+        {
+            let Some(path) = self.save_local_message(index, message, true) else {
+                cx.notify();
+                return;
+            };
+            self.queue.recalls.insert(index, path);
+        }
         let payload = json!({"type":"cancel_queued","entryId":entry});
         self.start_queue_operation(index, Action::Cancel { entry, purpose }, payload, cx);
     }
@@ -963,11 +1356,30 @@ impl Shell {
         payload: Value,
         cx: &mut Context<Self>,
     ) {
+        self.track_queue_operation(
+            index,
+            action,
+            move |node, session| node.queue_command(session, payload),
+            Action::admission,
+            cx,
+        );
+    }
+
+    fn track_queue_operation<T: 'static>(
+        &mut self,
+        index: usize,
+        action: Action,
+        start: impl FnOnce(
+            &crate::data::Node,
+            String,
+        ) -> tokio::task::JoinHandle<Result<T, ClientError>>,
+        admit: fn(&Action, T) -> Option<Result<Admission, String>>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(node), Some(session)) = (&self.node, self.snapshot.sessions.get(index)) else {
             return;
         };
-        let session_id = session.id.clone();
-        let enqueue = matches!(action, Action::Enqueue(_));
+        let enqueue = action.submits_draft();
         self.queue.notices.remove(&index);
         self.queue.requests.insert(
             index,
@@ -982,7 +1394,7 @@ impl Shell {
         if enqueue && let Some(storage) = &mut self.draft_storage {
             storage.persist(super::DraftKey::Session(index), &self.drafts, &self.queue);
         }
-        let task = node.queue_command(session_id, payload);
+        let task = start(node, session.id.clone());
         cx.spawn(async move |this, cx| {
             let reply = task.await;
             let _ = this.update(cx, move |shell, cx| {
@@ -990,7 +1402,7 @@ impl Shell {
                     return;
                 };
                 let outcome = match reply {
-                    Ok(Ok(reply)) => request.action.admission(reply),
+                    Ok(Ok(reply)) => admit(&request.action, reply),
                     Ok(Err(ClientError::OperationOutcomeUnknown { operation })) => {
                         request.stage = Stage::Unknown(Some(operation));
                         cx.notify();
@@ -1020,65 +1432,93 @@ impl Shell {
         let Some(mut request) = self.queue.requests.remove(&index) else {
             return;
         };
+        let mut recall = self.queue.recalls.remove(&index);
         match outcome {
-            Ok(Admission::Complete) => match request.action {
-                Action::Enqueue(submitted) => {
-                    self.drafts
-                        .entry(super::DraftKey::Session(index))
-                        .or_default()
-                        .clear_submitted(submitted);
-                }
-                Action::Cancel { entry, purpose } => {
-                    if self.session == Some(index)
-                        && let Some(snapshot) = &mut self.queue.snapshot
-                        && let Some(position) = snapshot
-                            .items
-                            .iter()
-                            .position(|item| item.entry_id == entry)
-                    {
-                        snapshot.items.remove(position);
-                        snapshot.count = snapshot.count.saturating_sub(1);
+            Ok(Admission::Complete) => {
+                match request.action {
+                    Action::SendNow(SendSource::Local(id)) => {
+                        self.queue.finish_immediate(index, id, true)
                     }
-                    match purpose {
-                        Cancellation::Restore(mut message) => {
-                            let key = DraftKey::Session(index);
-                            match message.restore(self.drafts.entry(key).or_default()) {
-                                Ok(()) => {
-                                    if let Some(storage) = &mut self.draft_storage {
-                                        storage.persist(key, &self.drafts, &self.queue);
+                    Action::SendNow(SendSource::Draft(submitted)) | Action::Enqueue(submitted) => {
+                        self.drafts
+                            .entry(super::DraftKey::Session(index))
+                            .or_default()
+                            .clear_submitted(submitted);
+                    }
+                    Action::Cancel { entry, purpose } => {
+                        if self.session == Some(index)
+                            && let Some(snapshot) = &mut self.queue.snapshot
+                            && let Some(position) = snapshot
+                                .items
+                                .iter()
+                                .position(|item| item.entry_id == entry)
+                        {
+                            snapshot.items.remove(position);
+                            snapshot.count = snapshot.count.saturating_sub(1);
+                        }
+                        match purpose {
+                            Cancellation::Restore(mut message) => {
+                                let key = DraftKey::Session(index);
+                                match message.restore(self.drafts.entry(key).or_default()) {
+                                    Ok(()) => {
+                                        if let Some(storage) = &mut self.draft_storage {
+                                            storage.persist(key, &self.drafts, &self.queue);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        let label = self.queued_label(&message.text);
+                                        self.queue.push_record(
+                                            index,
+                                            message,
+                                            label,
+                                            true,
+                                            DeferredStage::Paused,
+                                            recall.take(),
+                                        );
+                                        self.queue.notices.insert(
+                                            index,
+                                            format!("已撤回到本机队列，暂时无法放回草稿。{error}"),
+                                        );
                                     }
                                 }
-                                Err(error) => {
-                                    let label = self.queued_label(&message.text);
-                                    self.queue.push_deferred(
-                                        index,
-                                        message,
-                                        label,
-                                        true,
-                                        DeferredStage::Paused,
-                                    );
-                                    self.queue.notices.insert(
-                                        index,
-                                        format!("已撤回到本机队列，暂时无法放回草稿。{error}"),
-                                    );
+                            }
+                            Cancellation::SendNow(message) => {
+                                let label = self.queued_label(&message.text);
+                                self.queue.push_record(
+                                    index,
+                                    message,
+                                    label,
+                                    true,
+                                    DeferredStage::Paused,
+                                    recall.take(),
+                                );
+                                let id = self.queue.next_deferred_id;
+                                if !request.settled
+                                    && self.session == Some(index)
+                                    && self.immediate_available(&self.session_controls())
+                                {
+                                    self.send_local_now(index, id, cx);
+                                } else {
+                                    self.queue.notices.insert(index, self.tr("任务状态已变化，已撤回到本机，未立即发送。","Task changed. The message was kept locally and not sent.").into());
                                 }
                             }
+                            Cancellation::SendNext(message) => {
+                                let label = self.queued_label(&message.text);
+                                self.queue.push_record(
+                                    index,
+                                    message,
+                                    label,
+                                    true,
+                                    DeferredStage::Waiting,
+                                    recall.take(),
+                                );
+                            }
+                            Cancellation::Remove => {}
                         }
-                        Cancellation::SendNext(message) => {
-                            let label = self.queued_label(&message.text);
-                            self.queue.push_deferred(
-                                index,
-                                message,
-                                label,
-                                true,
-                                DeferredStage::Waiting,
-                            );
-                        }
-                        Cancellation::Remove => {}
                     }
+                    Action::Resume { .. } => {}
                 }
-                Action::Resume { .. } => {}
-            },
+            }
             Ok(Admission::NothingToResume) => {
                 if !request.settled {
                     self.queue.skipped_resume.insert(index);
@@ -1094,9 +1534,13 @@ impl Shell {
                 }
             }
             Err(error) => {
+                if let Action::SendNow(SendSource::Local(id)) = request.action {
+                    self.queue.finish_immediate(index, id, false);
+                }
                 self.queue.notices.insert(index, error);
             }
         }
+        self.queue.remove_record(index, recall);
         if self.session == Some(index) {
             self.refresh_queue(cx);
             self.send_deferred_prompt(cx);
@@ -1336,7 +1780,8 @@ impl Shell {
         let target = QueueEntry::Deferred(id);
         let preview = self.queue_image_buttons(index, target.clone(), cx);
         let show_attachment_icon = preview.is_none() && !entry.message.attachments.is_empty();
-        let available = entry.stage != DeferredStage::Sending;
+        let immediate = self.queue.sending_now(index, id);
+        let available = entry.stage != DeferredStage::Sending && !immediate;
         let feedback = entry.send_feedback(
             self.drafts
                 .get(&DraftKey::Session(index))
@@ -1363,14 +1808,37 @@ impl Shell {
                     .line_clamp(1)
                     .truncate(),
             )
-            .when(
-                entry.priority && entry.stage == DeferredStage::Waiting,
-                |row| {
-                    row.child(
-                        self.text(self.tr("下一轮", "Next turn"), 11.0, palette.muted)
-                            .flex_none(),
-                    )
-                },
+            .child(
+                self.text(
+                    match entry.stage {
+                        DeferredStage::Recovered => self.tr("本机 · 待核对", "Local · Review"),
+                        DeferredStage::Paused if immediate => {
+                            self.tr("等待节点确认", "Awaiting node")
+                        }
+                        DeferredStage::Paused => self.tr("本机 · 已暂停", "Local · Paused"),
+                        DeferredStage::Sending
+                            if self
+                                .drafts
+                                .get(&DraftKey::Session(index))
+                                .is_some_and(|d| d.pending().uncertain) =>
+                        {
+                            self.tr("待核对回执", "Verify delivery")
+                        }
+                        DeferredStage::Sending => self.tr("本机 · 发送中", "Local · Sending"),
+                        DeferredStage::Waiting
+                            if self.composer_config.has_pending_choices(Some(index)) =>
+                        {
+                            self.tr("本机 · 等待配置", "Local · Settings")
+                        }
+                        DeferredStage::Waiting if entry.priority => {
+                            self.tr("本机 · 下一轮", "Local · Next turn")
+                        }
+                        DeferredStage::Waiting => self.tr("本机待发送", "Local · Waiting"),
+                    },
+                    11.,
+                    palette.muted,
+                )
+                .flex_none(),
             )
             .child(
                 div()
@@ -1378,6 +1846,22 @@ impl Shell {
                     .flex_none()
                     .items_center()
                     .gap(px(2.0))
+                    .when(
+                        available
+                            && entry.stage != DeferredStage::Recovered
+                            && entry.message.can_send_now()
+                            && self.immediate_available(controls),
+                        |row| {
+                            row.child(self.queue_row_button(
+                                index,
+                                target.clone(),
+                                RowAction::SendNow,
+                                true,
+                                None,
+                                cx,
+                            ))
+                        },
+                    )
                     .child(self.queue_row_button(
                         index,
                         target.clone(),
@@ -1416,6 +1900,29 @@ impl Shell {
             .drafts
             .get(&DraftKey::Session(index))
             .is_some_and(Draft::has_content);
+        let send_now = self.immediate_draft(controls).map(|_| {
+            let button = self
+                .button("send-now", self.tr("立即发送", "Send now"))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    if shell.session != Some(index) {
+                        return;
+                    }
+                    if let Some(draft) = shell.immediate_draft(&shell.session_controls()) {
+                        shell.send_now(
+                            index,
+                            SendSource::Draft(draft.submitted()),
+                            draft.message(),
+                            cx,
+                        );
+                        shell.focus_composer(window);
+                    }
+                }));
+            let (_, zh, en) = RowAction::SendNow.appearance();
+            self.navigation_tooltip(
+                self.navigation_control(button, self.overlay.is_none()),
+                self.tr(zh, en),
+            )
+        });
         let stop = (StopPlacement::for_draft(controls.busy, has_content)
             == Some(StopPlacement::QueuePanel)
             && self.can_abort(controls))
@@ -1429,7 +1936,9 @@ impl Shell {
             self.navigation_control(button, self.overlay.is_none())
         });
         if !self.queue.shows_panel(index) {
-            return panel.items_end().children(stop);
+            return panel
+                .items_end()
+                .child(div().flex().gap_1().children(send_now).children(stop));
         }
         let snapshot = self.queue.snapshot.as_ref();
         let deferred = self.queue.deferred.get(&index);
@@ -1545,7 +2054,10 @@ impl Shell {
             .rounded(px(12.0))
             .p_1()
             .mb_2()
-            .child(header.children(stop))
+            .child(header.children(send_now).children(stop))
+            .when(deferred.is_some_and(|items| items.iter().any(|item| item.stage == DeferredStage::Recovered)), |panel| {
+                panel.child(self.text(self.tr("已恢复本机消息，未自动发送。请核对历史、节点队列和模型后逐条发送或移除。", "Local messages restored, not sent. Check history, node queue and model before sending or removing each one."),12.,palette.muted).px_2().py_1())
+            })
             .when_some(notice, |panel, notice| {
                 panel.child(
                     self.text(notice.to_owned(), 12.0, palette.muted)
@@ -1612,18 +2124,21 @@ impl Shell {
                                                 .line_clamp(1)
                                                 .truncate(),
                                         )
-                                        .when(item.queue == "steer", |row| {
-                                            row.child(
-                                                self.text("引导本轮", 11.0, palette.muted)
-                                                    .flex_none(),
-                                            )
-                                        })
+                                        .child(self.text(if item.queue == "steer" {
+                                            self.tr("立即发送 · 待处理", "Send now · Pending")
+                                        } else {
+                                            self.tr("节点已排队", "Node · Queued")
+                                        }, 11., palette.muted).flex_none())
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_none()
                                                 .items_center()
                                                 .gap(px(2.0))
+                                                .when(editable && self.immediate_available(controls)
+                                                    && immediate_node_text(item).is_some(), |row| {
+                                                    row.child(self.queue_row_button(index,entry.clone(),RowAction::SendNow,true,None,cx))
+                                                })
                                                 .child(self.queue_row_button(
                                                     index,
                                                     entry.clone(),
@@ -1978,6 +2493,117 @@ mod tests {
         panel.finish_deferred(0, false);
         assert_eq!(panel.deferred[&0][0].send_feedback(false), None);
         assert_eq!(panel.deferred[&0][1].send_feedback(false), None);
+    }
+
+    #[test]
+    fn immediate_admission_requires_steer_queue_and_new_entry_id() {
+        let action = Action::SendNow(SendSource::Draft(Draft::default().submitted()));
+        assert!(action.submits_draft());
+        for data in [
+            json!({"accepted":true,"queue":"followUp","entryId":"other"}),
+            json!({"accepted":true,"queue":"steer"}),
+            json!({"accepted":true,"queue":"steer","entryId":""}),
+            json!({"queue":"steer","entryId":"a"}),
+        ] {
+            assert_eq!(action.admission(response("queue_message", data)), None);
+        }
+        let ack = response(
+            "queue_message",
+            json!({"accepted":true,"queue":"steer","entryId":"new"}),
+        );
+        assert_eq!(action.admission(ack.clone()), Some(Ok(Admission::Complete)));
+        assert_eq!(
+            action.receipt(OperationStatus::KnownResult {
+                outcome: OperationOutcome::Succeeded { value: json!(ack) }
+            }),
+            Some(Ok(Admission::Complete))
+        );
+        assert!(matches!(
+            action.admission(response("queue_message", json!({"accepted":false}))),
+            Some(Err(_))
+        ));
+    }
+
+    #[test]
+    fn send_now_uses_full_plain_text_only_and_never_promotes_twice() {
+        let mut item: QueueItem = serde_json::from_value(json!({
+            "entryId":"p","queue":"followUp","text":"preview",
+            "message":{"content":[{"type":"text","text":"full message"}]}
+        }))
+        .unwrap();
+        assert_eq!(immediate_node_text(&item), Some("full message"));
+        item.queue = "steer".into();
+        assert_eq!(immediate_node_text(&item), None);
+        item.queue = "followUp".into();
+        item.message = Some(
+            json!({"content":[{"type":"text","text":"full message"},{"type":"image","data":"x","mimeType":"image/png"}]}),
+        );
+        assert_eq!(immediate_node_text(&item), None);
+        item.message = Some(json!({"content":"  /compact"}));
+        assert_eq!(immediate_node_text(&item), None);
+    }
+
+    #[test]
+    fn late_withdrawal_cannot_redirect_into_another_turn() {
+        let mut panel = Panel::default();
+        let action = Action::Cancel {
+            entry: "before".into(),
+            purpose: Cancellation::SendNow(QueuedMessage {
+                text: "urgent".into(),
+                attachments: vec![],
+            }),
+        };
+        assert!(matches!(
+            action.admission(response(
+                "cancel_queued",
+                json!({"entryId":"before","outcome":"alreadyconsumed"})
+            )),
+            Some(Err(_))
+        ));
+        panel.requests.insert(
+            0,
+            Request {
+                action,
+                stage: Stage::Sending,
+                saw_activity: false,
+                settled: false,
+                checking: false,
+            },
+        );
+        panel.select();
+        assert!(panel.requests[&0].settled);
+        assert_eq!(
+            panel.requests[&0].action.admission(response(
+                "cancel_queued",
+                json!({"entryId":"before","outcome":"cancelled"})
+            )),
+            Some(Ok(Admission::Complete))
+        );
+    }
+
+    #[test]
+    fn immediate_receipt_removes_only_the_selected_local_copy() {
+        let mut panel = Panel::default();
+        for text in ["keep", "send now"] {
+            panel.push_deferred(
+                0,
+                QueuedMessage {
+                    text: text.into(),
+                    attachments: vec![],
+                },
+                text.into(),
+                false,
+                DeferredStage::Waiting,
+            );
+        }
+        let id = panel.deferred[&0][1].id;
+        panel.finish_immediate(0, id, false);
+        assert_eq!(panel.deferred[&0][1].stage, DeferredStage::Paused);
+        panel.finish_immediate(1, id, true);
+        assert_eq!(panel.local_count(0), 2);
+        panel.finish_immediate(0, id, true);
+        assert_eq!(panel.local_count(0), 1);
+        assert_eq!(panel.waiting(0).unwrap().message.text, "keep");
     }
 
     #[test]

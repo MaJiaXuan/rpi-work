@@ -14,7 +14,9 @@ use crate::shell::{
 const MAX_FEEDBACK: usize = 32;
 const MAX_DRAFT: usize = 32_000;
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Feedback {
+    #[serde(skip)]
     pub id: u64,
     pub diff: Option<DiffAnchor>,
     pub location: String,
@@ -22,6 +24,7 @@ pub struct Feedback {
     message: String,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DiffAnchor {
     pub path: String,
     pub staged: bool,
@@ -29,9 +32,13 @@ pub struct DiffAnchor {
     pub revision: String,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileReference {
+    pub(crate) revision: Option<String>,
+    #[serde(skip)]
     pub(crate) id: u64,
     pub(crate) path: String,
+    #[serde(skip)]
     message: String,
 }
 
@@ -39,6 +46,7 @@ pub(crate) struct FileReference {
 pub struct Draft {
     pub input: Buffer,
     pub(crate) confirm_restored_delivery: bool,
+    pub(crate) missing_attachments: bool,
     pub feedback: Vec<Feedback>,
     next_feedback: u64,
     pub(crate) references: Vec<FileReference>,
@@ -47,6 +55,7 @@ pub struct Draft {
     pub attachment_notice: Option<String>,
     next_attachment: u64,
     request: Option<Submission>,
+    pub(crate) rejection: Option<String>,
     pub notice: Option<String>,
 }
 
@@ -125,6 +134,8 @@ impl Draft {
             self.add_attachments(attachments);
         }
         self.confirm_restored_delivery = false;
+        self.missing_attachments = false;
+        self.rejection = None;
         self.notice = None;
     }
 
@@ -229,10 +240,33 @@ impl Draft {
         self.next_reference += 1;
         self.references.push(FileReference {
             id: self.next_reference,
+            revision: None,
             path: path.to_owned(),
             message,
         });
         self.attachment_notice = None;
+        true
+    }
+
+    // Reassign local IDs so later edits and partial submission use the same
+    // ordering as a freshly composed draft. Text may have grown beyond the
+    // combined limit since the last chip was added, so restore it last.
+    pub(crate) fn restore_chips(
+        &mut self,
+        references: Vec<FileReference>,
+        feedback: Vec<Feedback>,
+    ) -> bool {
+        for reference in references {
+            if !self.add_file_reference(&reference.path) {
+                return false;
+            }
+            self.references.last_mut().unwrap().revision = reference.revision;
+        }
+        for item in feedback {
+            if !self.push_feedback(item.diff, item.location, item.comment, item.message) {
+                return false;
+            }
+        }
         true
     }
 
@@ -264,6 +298,7 @@ impl Draft {
 
     pub fn can_send(&self) -> bool {
         !self.confirm_restored_delivery
+            && !self.missing_attachments
             && self.input.is_committed()
             && self.has_content()
             && !self.message_over_limit()
@@ -280,6 +315,7 @@ impl Draft {
         after: Option<u64>,
         previous_settlement: Option<Arc<SessionSettlement>>,
     ) {
+        self.rejection = None;
         self.notice = None;
         if include_draft {
             self.attachment_notice = None;
@@ -335,12 +371,14 @@ impl Draft {
         if let Some(submitted) = submitted {
             self.clear_submitted(submitted);
         }
+        self.rejection = None;
         self.notice = None;
     }
 
     pub fn reject(&mut self, reason: String) {
         self.request = None;
-        self.notice = Some(reason);
+        self.rejection = Some(reason);
+        self.notice = None;
     }
 
     pub fn unknown(&mut self, operation: Option<OperationRef>) {
@@ -509,6 +547,31 @@ mod tests {
         draft.confirm_restored_delivery = true;
         assert!(draft.has_content());
         assert!(!draft.can_send());
+    }
+
+    #[test]
+    fn recovery_compaction_does_not_consume_a_rejected_draft() {
+        use rpi_extcore::prompt::PromptBlock;
+        let mut draft = Draft::default();
+        draft.input.replace(None, "keep this draft");
+        draft.add_attachments(vec![Attachment::inline(
+            "note".into(),
+            PromptBlock::Text {
+                text: "attached".into(),
+            },
+        )]);
+        assert!(draft.add_file_reference("src/main.rs"));
+        let message = draft.message();
+        draft.begin(true, "prompt", None, None);
+        draft.reject("context_length_exceeded".into());
+        assert_eq!(draft.rejection.as_deref(), Some("context_length_exceeded"));
+        assert!(!draft.pending().uncertain);
+        draft.begin(false, "compact", None, None);
+        assert!(draft.rejection.is_none());
+        draft.accept();
+        assert_eq!(draft.message(), message);
+        assert_eq!(draft.attachments.len(), 1);
+        assert_eq!(draft.references.len(), 1);
     }
 
     #[test]

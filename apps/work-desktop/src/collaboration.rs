@@ -667,7 +667,7 @@ impl Shell {
                             .tab_stop(true)
                             .on_click(cx.listener(move |shell, _, _, cx| {
                                 if ready {
-                                    cx.restart();
+                                    super::exit_guard::restart(cx);
                                 } else {
                                     shell.prepare_local_collaboration(cx);
                                 }

@@ -169,14 +169,22 @@ async fn global_model_selection_worker() {
         )
         .await
         .unwrap();
-    assert_selection(&owner, &first, "provider-b", "low").await;
+    owner
+        .command_data::<Value>(
+            &first,
+            "set_thinking_level",
+            json!({"level":"high","rememberDefault":true}),
+        )
+        .await
+        .unwrap();
+    assert_selection(&owner, &first, "provider-b", "high").await;
     assert_selection(&owner, &second, "provider-a", "low").await;
-    assert_selection(&owner, &fresh, "provider-b", "low").await;
+    assert_selection(&owner, &fresh, "provider-b", "high").await;
     assert!(owner.command_data::<Value>(&first, "set_model", json!({"modelId":"shared-model","provider":"missing-provider","rememberDefault":true})).await.is_err());
     let saved: Value = serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
     assert_eq!(
         saved,
-        json!({"defaultProvider":"provider-b","defaultModel":"shared-model","theme":"dark"})
+        json!({"defaultProvider":"provider-b","defaultModel":"shared-model","defaultThinkingLevel":"high","theme":"dark"})
     );
     owner.shutdown().await;
 }

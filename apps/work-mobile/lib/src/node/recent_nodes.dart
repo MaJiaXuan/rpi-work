@@ -146,6 +146,9 @@ class RecentNodes {
   Future<Directory> _folder() async =>
       Directory('${(await _directory()).path}/node-history-v1');
 
+  Future<Directory> draftDirectory(RecentNode node) async =>
+      Directory('${(await _folder()).path}/${node.key}/drafts-v1');
+
   Future<Json?> _read(String name) async {
     try {
       final file = File('${(await _folder()).path}/$name');

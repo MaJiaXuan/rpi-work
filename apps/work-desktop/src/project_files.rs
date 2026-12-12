@@ -32,6 +32,7 @@ mod lookup;
 mod source_editor;
 pub(super) use file_preview::local_file;
 use source_editor::DocumentId;
+pub(super) use source_editor::{Edit, Save};
 
 pub(super) const SPLIT_VIEW_WIDTH: f32 = 570.0;
 const DEFAULT_FILE_TREE_WIDTH: f32 = 152.0;
@@ -2007,6 +2008,17 @@ impl Shell {
     fn source_header(&self, path: &str, text: bool, rendered: bool, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let (parent, name) = split_source_path(path);
+        let target = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .map(|project| self.project_target_label(&project.id));
+        let location = match (&target, parent) {
+            (Some(target), ".") => target.clone(),
+            (Some(target), _) => format!("{target} / {parent}"),
+            (None, _) => parent.to_owned(),
+        };
+        let full_path =
+            target.map_or_else(|| path.to_owned(), |target| format!("{target} / {path}"));
         div()
             .flex()
             .flex_none()
@@ -2036,14 +2048,15 @@ impl Shell {
                                 .min_w_0()
                                 .truncate(),
                         )
-                        .when(parent != ".", |row| {
+                        .when(location != ".", |row| {
                             row.child(
-                                self.text(parent.to_owned(), 11.0, palette.muted)
+                                self.text(location, 11.0, palette.muted)
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate(),
                             )
                         }),
-                    path.to_owned(),
+                    full_path,
                 ),
             )
             .when(text, |header| {

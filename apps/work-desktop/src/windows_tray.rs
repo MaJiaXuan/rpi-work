@@ -157,7 +157,7 @@ fn delete_icon(owner: HWND) {
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(owner)) };
 }
 
-fn restore_workbenches() {
+pub(crate) fn restore_workbenches() {
     // SAFETY: GetForegroundWindow takes no parameters and returns a borrowed HWND.
     let foreground = unsafe { GetForegroundWindow() };
     let (hidden, target) = TRAY.with_borrow_mut(|tray| {
@@ -220,7 +220,7 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
         QUIT => {
             let app = TRAY.with_borrow(|tray| tray.app.clone());
             if let Some(app) = app {
-                let _ = app.update(|cx| cx.quit());
+                let _ = app.update(crate::shell::exit_guard::quit);
             }
         }
         _ => {

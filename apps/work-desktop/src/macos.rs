@@ -11,7 +11,12 @@ const MENU_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-256.png");
 actions!(workbench, [Quit]);
 
 pub(crate) fn install_app_menu(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    APP.with(|app| {
+        app.get_or_init(|| cx.to_async());
+    });
+    // SAFETY: Both callbacks run on the AppKit main thread for the app lifetime.
+    unsafe { work_mac_guard_termination(request_quit) };
+    cx.on_action(|_: &Quit, cx| crate::shell::exit_guard::quit(cx));
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus(vec![Menu {
         name: crate::PRODUCT_NAME.into(),
@@ -24,6 +29,9 @@ thread_local! {
 }
 
 unsafe extern "C" {
+    fn work_mac_guard_termination(request: extern "C" fn());
+    fn work_mac_approve_termination();
+    fn work_mac_reply_to_termination(approved: bool);
     fn work_mac_install_icons(
         view: *mut c_void,
         dock_bytes: *const u8,
@@ -40,6 +48,27 @@ unsafe extern "C" {
     fn work_mac_notify(bytes: *const u8, length: usize);
 }
 
+extern "C" fn request_quit() {
+    APP.with(|app| {
+        let started = app
+            .get()
+            .and_then(|app| app.update(crate::shell::exit_guard::system_quit).ok());
+        if started != Some(true) {
+            reply_to_termination(false);
+        }
+    });
+}
+
+pub(crate) fn reply_to_termination(approved: bool) {
+    // SAFETY: This answers a pending applicationShouldTerminate: on the main thread.
+    unsafe { work_mac_reply_to_termination(approved) };
+}
+
+pub(crate) fn approve_termination() {
+    // SAFETY: Called on the main thread immediately before GPUI quit/restart.
+    unsafe { work_mac_approve_termination() };
+}
+
 pub(crate) fn notify(message: &str) {
     // SAFETY: AppKit copies the UTF-8 bytes before this call returns.
     unsafe { work_mac_notify(message.as_ptr(), message.len()) };
@@ -51,6 +80,7 @@ pub(crate) fn double_click_interval() -> Duration {
 }
 
 pub(crate) fn install(window: &Window, cx: &App) {
+    window.on_window_should_close(cx, crate::shell::exit_guard::close);
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -70,18 +100,15 @@ pub(crate) fn install(window: &Window, cx: &App) {
         )
     };
     if installed {
-        APP.with(|app| {
-            app.get_or_init(|| cx.to_async());
-        });
-        window.on_window_should_close(cx, |window, _| {
-            let Ok(handle) = HasWindowHandle::window_handle(window) else {
-                return true;
-            };
-            let RawWindowHandle::AppKit(host) = handle.as_raw() else {
-                return true;
-            };
-            // SAFETY: This callback runs on the AppKit thread with a live NSView.
-            !unsafe { work_mac_hide_window(host.ns_view.as_ptr()) }
+        window.on_window_should_close(cx, |window, cx| {
+            if let Ok(handle) = HasWindowHandle::window_handle(window)
+                && let RawWindowHandle::AppKit(host) = handle.as_raw()
+                // SAFETY: This callback runs on the AppKit thread with a live NSView.
+                && unsafe { work_mac_hide_window(host.ns_view.as_ptr()) }
+            {
+                return false;
+            }
+            crate::shell::exit_guard::close(window, cx)
         });
     }
 }

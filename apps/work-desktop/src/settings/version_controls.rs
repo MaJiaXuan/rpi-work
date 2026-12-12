@@ -458,7 +458,7 @@ impl Shell {
                         == Some((version.as_str(), ready))
                     {
                         if ready {
-                            Updates::install(cx)
+                            crate::shell::exit_guard::install(version, cx)
                         } else {
                             Updates::download(cx)
                         }

@@ -99,7 +99,7 @@ impl Action {
             ),
             Self::Resources => (
                 "settings",
-                locale.text("会话资源配置", "Conversation Resources"),
+                locale.text("当前会话能力", "Conversation Capabilities"),
                 "",
             ),
             Self::Archive => ("archive-box", locale.text("归档", "Archive"), "A"),
@@ -300,11 +300,7 @@ impl Shell {
                 cx.write_to_clipboard(ClipboardItem::new_string(session_id.to_owned()))
             }
             Action::Status => self.open_session_status(index, window, cx),
-            Action::Resources => {
-                self.open_project_resource_settings(window, cx);
-                self.open_session_resource_configuration(session_id, window, cx);
-                self.enable_quick_resources();
-            }
+            Action::Resources => self.open_session_capabilities(session_id, window, cx),
             Action::Archive => self.quick_session_edit(index, true, cx),
             Action::Delete => self.confirm_session_deletion(index, window, cx),
         }

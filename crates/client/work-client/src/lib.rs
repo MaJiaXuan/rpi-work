@@ -463,13 +463,20 @@ impl WorkClient {
         self.get("api/v1/health").await
     }
     pub async fn node_identity(&self) -> Result<String, ClientError> {
+        self.node_identity_with_name().await.map(|(id, _)| id)
+    }
+
+    /// Fetch the optional display name alongside the stable identity. Never use
+    /// a device name to select a connection or a storage namespace.
+    pub async fn node_identity_with_name(&self) -> Result<(String, Option<String>), ClientError> {
         let health: Value = self.get("api/v1/health").await?;
-        health
+        let id = health
             .get("nodeId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty() && id.len() <= 256)
             .map(str::to_owned)
-            .ok_or_else(|| ClientError::ProtocolMismatch("Node identity missing".into()))
+            .ok_or_else(|| ClientError::ProtocolMismatch("Node identity missing".into()))?;
+        Ok((id, node_probe::device_name(&health)))
     }
     /// Construct only for a child process supervised by this application. The
     /// capability is never accepted by public node listeners or sent to proxies.

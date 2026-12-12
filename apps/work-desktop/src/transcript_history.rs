@@ -15,6 +15,47 @@ use crate::data::{AbortRead, HistoryPage, HistoryQuery, SessionFrame};
 
 type SharedHistory = Weak<Vec<Value>>;
 
+/// Share the scrollback reader, but only rebuild a long transcript at
+/// progressively larger intervals (pages 1, 2, 4, 8, ... and the last page).
+#[derive(Default)]
+struct Scan {
+    pages: usize,
+    pending: Vec<Value>,
+    seen: HashSet<String>,
+    limit: Option<u64>,
+}
+
+impl Scan {
+    fn stage(&mut self, page: &mut MessagePage) -> Result<bool, ()> {
+        let limit = *self.limit.get_or_insert(page.total);
+        for message in &page.messages {
+            let id = canonical_entry_id(message).ok_or(())?;
+            if !self.seen.insert(id.to_owned()) || self.seen.len() as u64 >= limit {
+                return Err(());
+            }
+        }
+        self.pages += 1;
+        // Keep the next cursor at the end, without shifting prior pages.
+        self.pending.extend(page.messages.drain(..).rev());
+        if page.has_more && !self.pages.is_power_of_two() {
+            return Ok(false);
+        }
+        self.pending.reverse();
+        page.messages = std::mem::take(&mut self.pending);
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchScope {
+    Loaded,
+    All,
+    Available,
+    Scanning(usize),
+    Retry,
+    Unavailable,
+}
+
 #[derive(Default)]
 pub(super) struct History {
     earlier: Vec<Value>,
@@ -22,13 +63,33 @@ pub(super) struct History {
     boundary: Option<String>,
     has_more: bool,
     request: Option<(Task<()>, AbortRead)>,
+    scan: Option<Scan>,
     error: Option<String>,
 }
 
 impl History {
     pub(super) fn cancel_read(&mut self) {
         self.request = None;
+        self.scan = None;
         self.error = None;
+    }
+
+    pub(super) fn search_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(super) fn cancel_search(&mut self) {
+        if self.scan.is_some() {
+            self.cancel_read();
+        }
+    }
+
+    fn next_cursor<'a>(&'a self, frame: &'a SessionFrame) -> Option<&'a str> {
+        self.scan
+            .as_ref()
+            .and_then(|scan| scan.pending.last())
+            .and_then(canonical_entry_id)
+            .or_else(|| self.cursor(frame))
     }
 
     pub(super) fn has_more(&self, frame: &SessionFrame) -> bool {
@@ -52,6 +113,9 @@ impl History {
     }
 
     pub(super) fn merge(&mut self, frame: &SessionFrame, previous: &[Value]) -> Arc<Vec<Value>> {
+        if frame.projection.connection != ConnectionState::Online {
+            self.cancel_search();
+        }
         let Some(boundary) = self.boundary.as_deref() else {
             return Arc::clone(&frame.history);
         };
@@ -121,8 +185,53 @@ impl History {
 }
 
 impl Shell {
+    pub(super) fn history_search_scope(&self) -> SearchScope {
+        let history = &self.earlier_history;
+        let Some(frame) = self
+            .frame
+            .as_ref()
+            .filter(|_| self.session == self.transcript_session)
+        else {
+            return SearchScope::Loaded;
+        };
+        if !history.has_more(frame) {
+            return SearchScope::All;
+        }
+        if self.node.is_none()
+            || self.user_history.browsing()
+            || frame.projection.connection != ConnectionState::Online
+            || history.cursor(frame).is_none()
+        {
+            return SearchScope::Unavailable;
+        }
+        if let Some(scan) = &history.scan {
+            return SearchScope::Scanning(scan.pages);
+        }
+        if history.error.is_some() {
+            SearchScope::Retry
+        } else {
+            SearchScope::Available
+        }
+    }
+
+    pub(super) fn toggle_history_search(&mut self, cx: &mut Context<Self>) {
+        match self.history_search_scope() {
+            SearchScope::Scanning(_) => self.earlier_history.cancel_search(),
+            SearchScope::Available | SearchScope::Retry => {
+                self.earlier_history.scan = Some(Scan::default());
+                // An in-flight scrollback page already has the correct cursor.
+                self.load_earlier_messages(cx);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     pub(super) fn load_earlier_near_top(&mut self, offset: Pixels, cx: &mut Context<Self>) {
-        if offset >= px(-96.0) && self.earlier_history.error.is_none() {
+        if offset >= px(-96.0)
+            && self.earlier_history.error.is_none()
+            && self.earlier_history.scan.is_none()
+        {
             self.load_earlier_messages(cx);
         }
     }
@@ -140,7 +249,7 @@ impl Shell {
         if frame.projection.connection != ConnectionState::Online {
             return;
         }
-        let Some(cursor) = self.earlier_history.cursor(frame).map(str::to_owned) else {
+        let Some(cursor) = self.earlier_history.next_cursor(frame).map(str::to_owned) else {
             return;
         };
         let read = node.read_message_history(
@@ -168,16 +277,35 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.earlier_history.request = None;
-        let Some(frame) = self
-            .frame
-            .as_ref()
-            .filter(|frame| self.earlier_history.cursor(frame) == Some(cursor))
-        else {
+        let Some(frame) = self.frame.as_ref().filter(|frame| {
+            self.earlier_history.next_cursor(frame) == Some(cursor)
+                && frame.projection.connection == ConnectionState::Online
+        }) else {
+            self.earlier_history.cancel_search();
             cx.notify();
             return;
         };
+        let mut changed = false;
         let error = match result {
-            Ok(HistoryPage::Earlier(page)) if page.before_id.as_deref() == Some(cursor) => {
+            Ok(HistoryPage::Earlier(mut page)) if page.validate_before(cursor).is_ok() => {
+                if let Some(scan) = &mut self.earlier_history.scan {
+                    match scan.stage(&mut page) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.load_earlier_messages(cx);
+                            return;
+                        }
+                        Err(()) => {
+                            self.earlier_history.scan = None;
+                            self.earlier_history.error = Some(
+                                self.tr("历史消息分页不连续。", "Inconsistent history pages.")
+                                    .into(),
+                            );
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
                 if self
                     .earlier_history
                     .prepend(frame, &self.transcript_history, page)
@@ -196,7 +324,7 @@ impl Shell {
                         pending,
                         &self.rows,
                     );
-                    self.refresh_transcript_search(true);
+                    changed = true;
                     None
                 } else {
                     Some(
@@ -217,14 +345,31 @@ impl Shell {
             ),
             Err(error) => Some(error.to_string()),
         };
+        let more = self.earlier_history.has_more(frame);
         self.earlier_history.error = error;
+        if changed {
+            self.refresh_transcript_search(true);
+        }
+        if self.earlier_history.scan.is_some() {
+            if self.earlier_history.error.is_none() && more {
+                self.load_earlier_messages(cx);
+            } else {
+                self.earlier_history.scan = None;
+            }
+        }
         cx.notify();
     }
 
     pub(super) fn earlier_history_status(&self, cx: &mut Context<Self>) -> Option<Div> {
         let loading = self.earlier_history.request.is_some();
         let error = self.earlier_history.error.as_ref();
-        if self.user_history.browsing() || (!loading && error.is_none()) {
+        if self.earlier_history.scan.is_some()
+            || (self.transcript_search.open
+                && error.is_some()
+                && !self.transcript_search.input.buffer.text.trim().is_empty())
+            || self.user_history.browsing()
+            || (!loading && error.is_none())
+        {
             return None;
         }
         Some(
@@ -364,6 +509,85 @@ mod tests {
         live = frame(&["unrelated"]);
         assert_eq!(ids(&history.merge(&live, &loaded)), ["unrelated"]);
         assert_eq!(history.cursor(&live), Some("unrelated"));
+    }
+
+    #[test]
+    fn full_search_batches_pages_in_chronological_order_and_stops_at_the_start() {
+        let mut history = History {
+            scan: Some(Scan::default()),
+            ..Default::default()
+        };
+        let mut live = frame(&["e", "f"]);
+        live.projection.connection = ConnectionState::Online;
+        let mut loaded = live.history.clone();
+        for (id, before, flush) in [
+            ("d", "e", true),
+            ("c", "d", true),
+            ("b", "c", false),
+            ("a", "b", true),
+        ] {
+            assert_eq!(history.next_cursor(&live), Some(before));
+            let mut incoming = page(id, before, id != "a");
+            assert_eq!(
+                history.scan.as_mut().unwrap().stage(&mut incoming),
+                Ok(flush)
+            );
+            if flush {
+                assert!(history.prepend(&live, &loaded, incoming));
+                loaded = history.merge(&live, &loaded);
+            }
+        }
+        assert_eq!(ids(&loaded), ["a", "b", "c", "d", "e", "f"]);
+        assert!(!history.has_more(&live));
+        assert_eq!(history.next_cursor(&live), None);
+    }
+
+    #[test]
+    fn cancellation_or_disconnect_discards_only_unmerged_pages() {
+        let mut history = History::default();
+        let mut live = frame(&["e", "f"]);
+        live.projection.connection = ConnectionState::Online;
+        assert!(history.prepend(&live, &live.history, page("d", "e", true)));
+        let loaded = history.merge(&live, &live.history);
+        for offline in [false, true] {
+            history.scan = Some(Scan {
+                pages: 2,
+                ..Default::default()
+            });
+            assert_eq!(
+                history
+                    .scan
+                    .as_mut()
+                    .unwrap()
+                    .stage(&mut page("c", "d", true)),
+                Ok(false)
+            );
+            assert_eq!(history.next_cursor(&live), Some("c"));
+            if offline {
+                live.projection.connection = ConnectionState::Offline;
+                history.merge(&live, &loaded);
+            } else {
+                history.cancel_search();
+            }
+            assert!(history.scan.is_none());
+            assert_eq!(history.next_cursor(&live), Some("d"));
+            assert!(history.has_more(&live));
+            assert_eq!(ids(&history.earlier), ["d"]);
+        }
+    }
+
+    #[test]
+    fn full_search_rejects_cycles_and_respects_the_initial_page_limit() {
+        let mut scan = Scan::default();
+        let mut first = page("c", "d", true);
+        first.total = 3;
+        scan.stage(&mut first).unwrap();
+        scan.stage(&mut page("b", "c", true)).unwrap();
+        assert!(scan.stage(&mut page("a", "b", false)).is_err());
+        let mut scan = Scan::default();
+        scan.stage(&mut page("c", "d", true)).unwrap();
+        scan.stage(&mut page("b", "c", true)).unwrap();
+        assert!(scan.stage(&mut page("c", "b", true)).is_err());
     }
 
     #[test]

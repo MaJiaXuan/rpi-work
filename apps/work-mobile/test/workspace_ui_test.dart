@@ -13,6 +13,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -1051,6 +1052,138 @@ void main() {
     expect(find.text('Background job'), findsOneWidget);
     expect(find.text('Finished work'), findsOneWidget);
   });
+
+  testWidgets(
+    'restored unconfirmed session asks before resending and cleans up after acceptance',
+    (tester) async {
+      final store = _Drafts();
+      final key = draftKey('alpha', 'a');
+      store.saved[key] = DraftSnapshot('等我确认', unconfirmed: true);
+      final node = _Node(_catalog(sessions: [_session('a', 'First work')]))
+        ..commands = {'prompt'};
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            draftStore: store,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_statusIcon('有草稿'), findsOneWidget);
+      await tester.tap(find.text('First work'));
+      await tester.pumpAndSettle();
+      expect(find.text('等我确认'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('返回核对'));
+      await tester.pumpAndSettle();
+      expect(node.prompts, isEmpty);
+      expect(store.saved[key]!.unconfirmed, isTrue);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仍然发送'));
+      await tester.pumpAndSettle();
+      expect(node.prompts, [('a', '等我确认')]);
+      expect(store.saved.containsKey(key), isFalse);
+    },
+  );
+
+  testWidgets('welcome drafts follow their own project and flush on pause', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(390, 820));
+    final store = _Drafts();
+    store.saved[draftKey('alpha', null)] = DraftSnapshot('Alpha draft');
+    store.saved[draftKey('beta', null)] = DraftSnapshot('Beta draft');
+    final node = _Node(
+      _catalog(sessions: [_session('b', 'Beta work', project: 'beta')]),
+    )..commands = {'prompt'};
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkspaceScreen(
+          node: node,
+          draftStore: store,
+          welcomeDraft: draft,
+          disconnect: (_) {},
+          authorizationLost: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(draft.text, 'Alpha draft');
+    await tester.enterText(
+      find.byKey(const ValueKey('welcome-composer')),
+      'Updated',
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(store.saved[draftKey('alpha', null)]!.text, 'Updated');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('切换会话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('switch-b')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(draft.text, 'Beta draft');
+    expect(node.prompts, isEmpty);
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    expect(node.prompts, [('new', 'Beta draft')]);
+    expect(store.saved[draftKey('alpha', null)]!.text, 'Updated');
+    expect(store.saved.containsKey(draftKey('beta', null)), isFalse);
+    expect(store.saved.containsKey(draftKey('beta', 'new')), isFalse);
+  });
+
+  testWidgets(
+    'checkpoint precedes delivery and a late receipt keeps the newer edit',
+    (tester) async {
+      final store = _Drafts();
+      final key = draftKey('alpha', 'a');
+      final node = _DelayedPromptNode(
+        _catalog(sessions: [_session('a', 'First work')]),
+        () {
+          expect(store.saved[key]?.text, '第一条');
+          expect(store.saved[key]?.unconfirmed, isTrue);
+        },
+      )..commands = {'prompt'};
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            draftStore: store,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('First work'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '第一条');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pump();
+      expect(node.prompts, [('a', '第一条')]);
+      await tester.enterText(find.byType(TextField), '下一条');
+      node.receipt.complete();
+      await tester.pumpAndSettle();
+      expect(store.saved[key]?.text, '下一条');
+      expect(store.saved[key]?.unconfirmed, isFalse);
+      expect(find.text('下一条'), findsOneWidget);
+    },
+  );
 
   testWidgets('draft indicator follows edits across list and switcher', (
     tester,
@@ -2448,4 +2581,54 @@ Future<void> _waitForWidget(WidgetTester tester, Finder finder) async {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   expect(finder, findsOneWidget);
+}
+
+class _Drafts extends Fake implements DraftStore {
+  final saved = <String, DraftSnapshot>{};
+  @override
+  Future<Set<String>> keys() async => saved.keys.toSet();
+  @override
+  DraftWriter open(
+    String? project,
+    String? session, {
+    required VoidCallback onError,
+  }) => _Writer(saved, draftKey(project, session));
+}
+
+class _Writer extends Fake implements DraftWriter {
+  _Writer(this.saved, this.key);
+  final Map<String, DraftSnapshot> saved;
+  final String key;
+  DraftSnapshot? edited;
+  @override
+  Future<DraftSnapshot> restore() async => saved[key] ?? DraftSnapshot('');
+  @override
+  void update(DraftSnapshot next) {
+    edited = next;
+  }
+
+  @override
+  Future<bool> flush() async {
+    final draft = edited;
+    if (draft != null) {
+      if (draft.empty) {
+        saved.remove(key);
+      } else {
+        saved[key] = draft;
+      }
+    }
+    return true;
+  }
+}
+
+class _DelayedPromptNode extends _Node {
+  _DelayedPromptNode(super.data, this.beforePrompt);
+  final VoidCallback beforePrompt;
+  final receipt = Completer<void>();
+  @override
+  Future<void> prompt(String id, String text) async {
+    beforePrompt();
+    prompts.add((id, text));
+    await receipt.future;
+  }
 }

@@ -416,6 +416,7 @@ pub struct Workspace {
     pub sessions: Vec<SessionSummary>,
     pub projects: Vec<Project>,
     pub node_id: Option<String>,
+    pub device_name: Option<String>,
 }
 
 pub enum ConnectionOutcome {
@@ -493,11 +494,12 @@ pub async fn open_with_code(
             .map_err(|error| format!("项目加载失败：{error}"))?;
         // Identity is a best-effort alias key. Older nodes may not expose it;
         // that must not make an otherwise usable connection fail.
-        let node_id = if client.is_local() {
+        let identity = if client.is_local() {
             None
         } else {
-            client.node_identity().await.ok()
+            client.node_identity_with_name().await.ok()
         };
+        let (node_id, device_name) = identity.unzip();
         Ok(ConnectionOutcome::Ready(Box::new(Workspace {
             transport: descriptor,
             auth,
@@ -505,6 +507,7 @@ pub async fn open_with_code(
             sessions,
             projects,
             node_id,
+            device_name: device_name.flatten(),
         })))
     })
     .await?

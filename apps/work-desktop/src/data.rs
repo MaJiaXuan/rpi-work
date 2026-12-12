@@ -156,6 +156,7 @@ pub enum Creation {
 pub struct Snapshot {
     pub node: String,
     pub node_id: Option<String>,
+    pub device_name: Option<String>,
     pub mode: String,
     pub projects: Vec<ProjectItem>,
     pub sessions: Vec<SessionItem>,
@@ -178,12 +179,14 @@ impl Snapshot {
     fn connected(
         origin: String,
         node_id: Option<String>,
+        device_name: Option<String>,
         projects: Vec<Project>,
         sessions: Vec<SessionSummary>,
     ) -> Self {
         Self {
             node: origin,
             node_id,
+            device_name,
             mode: "已连接节点".into(),
             projects: projects.into_iter().map(ProjectItem::from).collect(),
             sessions: sessions.into_iter().map(SessionItem::from).collect(),
@@ -195,7 +198,7 @@ impl Snapshot {
     }
 
     pub(super) fn disconnected() -> Self {
-        let mut snapshot = Self::connected(String::new(), None, Vec::new(), Vec::new());
+        let mut snapshot = Self::connected(String::new(), None, None, Vec::new(), Vec::new());
         snapshot.mode = "未连接".into();
         snapshot
     }
@@ -206,6 +209,7 @@ impl Snapshot {
         Self {
             node: "fixture-node".into(),
             node_id: None,
+            device_name: None,
             mode: "示例 · 未连接".into(),
             projects: vec![
                 ProjectItem {
@@ -428,13 +432,17 @@ impl Node {
                 .sessions()
                 .await
                 .map_err(|error| format!("会话读取失败：{error}"))?;
-            let node_id =
-                work_viewmodel::config_requests::bounded("读取节点身份", client.node_identity())
-                    .await
-                    .ok();
+            let (node_id, device_name) = work_viewmodel::config_requests::bounded(
+                "读取节点身份",
+                client.node_identity_with_name(),
+            )
+            .await
+            .ok()
+            .unzip();
             Ok::<_, String>(Snapshot::connected(
                 origin.to_owned(),
                 node_id,
+                device_name.flatten(),
                 projects,
                 sessions,
             ))
@@ -463,6 +471,7 @@ impl Node {
                 );
                 Ok::<_, ClientError>(Snapshot::connected(
                     "rpi-work://local".into(),
+                    None,
                     None,
                     projects?,
                     sessions?,
@@ -562,6 +571,7 @@ impl Node {
                 let snapshot = Snapshot::connected(
                     origin,
                     workspace.node_id,
+                    workspace.device_name,
                     workspace.projects,
                     workspace.sessions,
                 );
@@ -1775,6 +1785,16 @@ impl Node {
         self.runtime.spawn(async move {
             work_viewmodel::config_requests::bounded("读取消息队列", client.queue(&id, false)).await
         })
+    }
+
+    pub(super) fn send_now(
+        &self,
+        session: String,
+        message: String,
+    ) -> JoinHandle<Result<work_core::api::QueueMutation, ClientError>> {
+        let client = self.client.clone();
+        self.runtime
+            .spawn(async move { client.queue_message(&session, &message, "steer").await })
     }
 
     pub fn queue_command(

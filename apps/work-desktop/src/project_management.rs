@@ -781,10 +781,10 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                self.text(project.name.clone(), 14.0, palette.text)
-                    .truncate(),
-            )
+            .child(self.text(self.project_target_label(&project.id), 14.0, palette.text))
+            .when(!project.path.is_empty(), |body| {
+                body.child(self.target_caption("remove-project-path", project.path.clone()))
+            })
             .child(
                 div().flex().flex_col().gap_1().children(
                     [

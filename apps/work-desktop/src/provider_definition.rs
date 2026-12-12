@@ -12,8 +12,10 @@ use super::{Panel, ProviderSearch, Shell, quick_setup};
 use crate::shell::{editor::SearchInput, settings::Locale};
 use work_client::provider_probe;
 
+#[path = "provider_model_list.rs"]
+mod model_list;
 const MAX_MODELS: usize = 128;
-const DISCOVERY_PAGE: usize = 12;
+const DISCOVERY_PAGE: usize = super::cards::MODEL_PAGE;
 const APPLY_CONNECTION_FIRST: &str =
     "请先应用服务地址或 API 协议的更改，再打开管理使用节点保存的授权。";
 
@@ -32,7 +34,10 @@ pub(super) struct Draft {
     saved_models: usize,
     confirm_model_removal: bool,
     removed_model: Option<(usize, ProviderModel, bool)>,
-    show_all_models: bool,
+    batch: Option<model_list::Batch>,
+    hide_configured: bool,
+    last_edited: Option<String>,
+    pub(super) switch_on_save: Option<(String, String)>,
     discovered_page: usize,
     only_selected: bool,
     error: Option<&'static str>,
@@ -127,7 +132,10 @@ impl Draft {
             saved_models: value.models.len(),
             confirm_model_removal: false,
             removed_model: None,
-            show_all_models: false,
+            batch: None,
+            hide_configured: true,
+            last_edited: None,
+            switch_on_save: None,
             discovered_page: 0,
             only_selected: false,
             original,
@@ -198,6 +206,7 @@ impl Draft {
     fn discovery_matches(&self, query: &str) -> Vec<&String> {
         self.discovered
             .iter()
+            .filter(|id| !self.hide_configured || !self.has_model(id))
             .filter(|id| !self.only_selected || self.selected.contains(id.as_str()))
             .filter(|id| id.to_lowercase().contains(query))
             .collect()
@@ -218,9 +227,7 @@ impl Draft {
         if !self.selected.remove(id) && self.model_count() < MAX_MODELS && !self.has_model(id) {
             self.selected.insert(id.to_owned());
         }
-        if self.selected.is_empty() {
-            self.only_selected = false;
-        }
+        self.finish_discovery_selection();
     }
 
     fn toggle_matching_models(&mut self, query: &str) {
@@ -242,8 +249,31 @@ impl Draft {
                 self.selected.insert(id);
             }
         }
-        if self.selected.is_empty() {
+        self.finish_discovery_selection();
+    }
+
+    pub(super) fn provider_id(&self) -> &str {
+        &self.value.id
+    }
+
+    fn switch_candidate(&self) -> Option<&str> {
+        if self.model.is_some() || self.batch.is_some() {
+            return None;
+        }
+        if self.selected.len() == 1 {
+            return self.selected.first().map(String::as_str);
+        }
+        if !self.selected.is_empty() {
+            return None;
+        }
+        self.last_edited.as_deref().filter(|id| self.has_model(id))
+    }
+
+    fn finish_discovery_selection(&mut self) {
+        if self.selected.is_empty() && self.only_selected {
             self.only_selected = false;
+            self.hide_configured = false;
+            self.discovered_page = 0;
         }
     }
 
@@ -543,6 +573,7 @@ impl Panel {
 
     fn load_definition_inputs(&mut self, cx: &Context<Shell>) {
         self.init_search(ProviderSearch::Discovery, cx);
+        self.init_search(ProviderSearch::Configured, cx);
         let Some(Editor::Definition(draft)) = &self.definition else {
             return;
         };
@@ -619,6 +650,10 @@ impl Panel {
         if let Some(draft) = self.definition_draft() {
             draft.discovered_page = 0;
         }
+    }
+
+    pub(super) fn editing_batch(&self) -> bool {
+        matches!(&self.definition,Some(Editor::Definition(draft)) if draft.batch.is_some())
     }
 
     fn definition_draft(&mut self) -> Option<&mut Draft> {
@@ -703,7 +738,9 @@ impl Shell {
         };
         let editor = match &entry.definition {
             Some(definition) if panel.writable_catalog().is_some() => {
-                Editor::Definition(Box::new(Draft::new(Some(definition.clone()))))
+                let mut draft = Draft::new(Some(definition.clone()));
+                draft.connection_expanded = panel.add_step.is_some() && panel.advanced_setup;
+                Editor::Definition(Box::new(draft))
             }
             _ => Editor::Manage(id.to_owned()),
         };
@@ -717,6 +754,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let panel = &mut self.provider_settings;
+        panel.init_search(ProviderSearch::Configured, cx);
         panel.definition = Some(editor);
         panel.notice = None;
         if matches!(panel.definition, Some(Editor::Definition(_))) {
@@ -779,7 +817,6 @@ impl Shell {
         };
         draft.clear_probe_feedback();
         draft.confirm_model_removal = false;
-        draft.show_all_models |= index >= 8;
         draft.model = Some(index);
         panel.modal_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
         for field in Field::MODEL {
@@ -830,6 +867,7 @@ impl Shell {
             if remove {
                 draft.remove_model(index);
             } else {
+                draft.last_edited = Some(draft.value.models[index].id.clone());
                 draft.selected.remove(&draft.value.models[index].id);
                 draft.only_selected &= !draft.selected.is_empty();
             }
@@ -841,7 +879,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn save_provider_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_provider_definition(
+        &mut self,
+        switch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(
             self.provider_settings.definition.as_ref(),
             Some(Editor::Definition(draft)) if draft.model.is_some()
@@ -891,6 +934,12 @@ impl Shell {
         };
         if draft.original.is_some() && !draft.changed() {
             return;
+        }
+        if switch {
+            let Some(id) = draft.switch_candidate() else {
+                return;
+            };
+            draft.switch_on_save = Some((draft.value.id.clone(), id.to_owned()));
         }
         draft.stage_selected_models();
         let definition = draft.value.clone();
@@ -1161,6 +1210,22 @@ impl Shell {
             .rounded(px(8.0))
             .p_2()
             .child(self.provider_search(ProviderSearch::Discovery, cx))
+            .when(!draft.value.models.is_empty(), |list| {
+                list.child(
+                    self.setting_choice(
+                        "hide-configured-models",
+                        self.tr("仅看未添加", "Not added yet"),
+                        draft.hide_configured,
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        if let Some(d) = shell.provider_settings.definition_draft() {
+                            d.hide_configured = !d.hide_configured;
+                            d.discovered_page = 0;
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
             .child(
                 self.provider_focus_region(
                     "discovered-model-batch-region",
@@ -1438,8 +1503,17 @@ impl Shell {
                     )
                     .when_some(entry.definition.as_ref(), |body, definition| {
                         body.child(self.provider_connection_summary(definition))
-                            .child(self.provider_models(entry, "", cx))
                     })
+                    .child(self.provider_search(ProviderSearch::Configured, cx))
+                    .child(
+                        self.provider_models(
+                            entry,
+                            &self
+                                .provider_settings
+                                .search_query(ProviderSearch::Configured),
+                            cx,
+                        ),
+                    )
                     .when_some(entry.diagnostic.as_ref(), |body, diagnostic| {
                         body.child(self.text(diagnostic.clone(), 13.0, palette.danger))
                     })
@@ -1522,7 +1596,9 @@ impl Shell {
                     palette.muted,
                 ))
             });
-        if draft.model.is_some() {
+        if let Some(batch) = &draft.batch {
+            self.model_batch_form(body, draft, batch, cx)
+        } else if draft.model.is_some() {
             self.provider_model_form(body, draft, cx)
         } else {
             let entry = draft
@@ -1546,9 +1622,9 @@ impl Shell {
                         self.provider_button(
                             "edit-provider-connection",
                             if draft.connection_expanded {
-                                self.tr("收起连接表单", "Collapse Connection")
+                                self.tr("普通模式", "Basic mode")
                             } else {
-                                self.tr("编辑连接", "Edit Connection")
+                                self.tr("高级模式 · 编辑连接", "Advanced · Edit connection")
                             },
                         )
                         .on_click(cx.listener(|shell, _, window, cx| {
@@ -1587,12 +1663,15 @@ impl Shell {
             .when(entry.is_none(), |body| {
                 body.child(
                     self.text(
-                        self.tr("添加自定义供应商", "Add Custom Provider"),
+                        self.tr("高级模式 · 自定义供应商", "Advanced · Custom provider"),
                         16.0,
                         palette.text,
                     )
                     .font_weight(FontWeight::SEMIBOLD),
                 )
+            })
+            .when_some(entry, |body, entry| {
+                body.child(self.provider_management_actions(entry, cx))
             })
             .when(draft.connection_expanded, |body| {
                 body.child(self.provider_connection_fields(draft, cx))
@@ -1654,56 +1733,7 @@ impl Shell {
                 )
             })
             .when(!draft.value.models.is_empty(), |form| {
-                form.child(self.text(
-                    format!(
-                        "{} · {}",
-                        self.tr("已配置模型", "Configured models"),
-                        draft.value.models.len()
-                    ),
-                    12.0,
-                    self.palette.muted,
-                ))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(self.palette.line)
-                        .overflow_hidden()
-                        .children(
-                            draft
-                                .value
-                                .models
-                                .iter()
-                                .enumerate()
-                                .take(if draft.show_all_models { usize::MAX } else { 8 })
-                                .map(|(index, model)| {
-                                    self.provider_edit_model_row(index, model, cx)
-                                }),
-                        ),
-                )
-            })
-            .when(draft.value.models.len() > 8, |form| {
-                form.child(
-                    self.provider_button(
-                        "expand-provider-editor-models",
-                        if draft.show_all_models {
-                            self.tr("收起模型列表", "Show Fewer Models")
-                        } else {
-                            self.tr("显示全部模型", "Show All Models")
-                        },
-                    )
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(draft) = shell.provider_settings.definition_draft() {
-                            draft.show_all_models = !draft.show_all_models;
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
-            .when_some(entry, |body, entry| {
-                body.child(self.provider_management_actions(entry, cx))
+                form.child(self.configured_model_list(draft, cx))
             })
         }
     }
@@ -1813,7 +1843,6 @@ impl Shell {
                 .justify_between()
                 .gap_2()
                 .rounded_none()
-                .when(index > 0, |row| row.border_t_1().border_color(palette.line))
                 .tab_index(0)
                 .focus(|button| button.bg(palette.hover))
                 .child(self.provider_model_identity(model))
@@ -1886,7 +1915,7 @@ impl Shell {
                     })),
                 )
                 .child(
-                    self.provider_button("test-provider-model", self.tr("测试模型", "Test Model"))
+                    self.provider_button("test-provider-model", self.tr("检测连接并测试模型", "Test connection and model"))
                         .when(draft.probe.is_some(), |button| button.opacity(0.55).tab_stop(false))
                         .when(draft.probe.is_none(), |button| button.on_click(cx.listener(|shell, _, window, cx| {
                             shell.run_provider_probe(false, window, cx)
@@ -2021,6 +2050,19 @@ impl Shell {
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(Editor::Definition(d)) = &self.provider_settings.definition
+            && let Some(batch) = &d.batch
+        {
+            return self.model_batch_footer(batch, cx);
+        }
+        let candidate = match &self.provider_settings.definition {
+            Some(Editor::Definition(d))
+                if self.can_choose_config(work_viewmodel::config_requests::ConfigField::Model) =>
+            {
+                d.switch_candidate()
+            }
+            _ => None,
+        };
         let removing = matches!(self.provider_settings.definition, Some(Editor::Remove(_)));
         let selected = match &self.provider_settings.definition {
             Some(Editor::Definition(draft)) if draft.model.is_none() => draft.selected.len(),
@@ -2057,27 +2099,50 @@ impl Shell {
                 ),
             )
             .when(show_apply, |footer| {
-                footer.child(
-                    self.provider_button("save-provider-definition", "")
-                        .when(removing, |button| button.border_color(self.palette.danger))
-                        .when(!removing, |button| {
-                            button
-                                .bg(self.palette.subtle)
-                                .border_color(self.palette.strong_line)
-                        })
-                        .child(self.text(
-                            label,
-                            12.0,
-                            if removing {
-                                self.palette.danger
-                            } else {
-                                self.palette.text
-                            },
-                        ))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.save_provider_definition(window, cx)
-                        })),
-                )
+                footer
+                    .when_some(candidate, |footer, id| {
+                        footer.child(
+                            self.navigation_tooltip(
+                                self.provider_button(
+                                    "save-and-switch-model",
+                                    self.tr("保存并切换到当前会话", "Save and switch this session"),
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        shell.save_provider_definition(true, window, cx)
+                                    },
+                                )),
+                                format!(
+                                    "{} · {id}",
+                                    self.tr(
+                                        "也会更新全局默认模型",
+                                        "Also updates the global default"
+                                    )
+                                ),
+                            ),
+                        )
+                    })
+                    .child(
+                        self.provider_button("save-provider-definition", "")
+                            .when(removing, |button| button.border_color(self.palette.danger))
+                            .when(!removing, |button| {
+                                button
+                                    .bg(self.palette.subtle)
+                                    .border_color(self.palette.strong_line)
+                            })
+                            .child(self.text(
+                                label,
+                                12.0,
+                                if removing {
+                                    self.palette.danger
+                                } else {
+                                    self.palette.text
+                                },
+                            ))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.save_provider_definition(false, window, cx)
+                            })),
+                    )
             })
     }
 }
@@ -2368,6 +2433,19 @@ mod tests {
             assert_eq!(draft.discovery_matches("").len(), 2);
             assert_eq!(draft.value.models.len(), 1);
         }
+    }
+
+    #[test]
+    fn discovery_can_hide_saved_models_and_switch_only_an_unambiguous_selection() {
+        let mut d = Draft::new(Some(definition_with_models()));
+        d.replace_discovered(vec!["first".into(), "third".into(), "fourth".into()]);
+        assert_eq!(d.discovery_matches(""), ["fourth", "third"]);
+        d.toggle_discovered("third");
+        assert_eq!(d.switch_candidate(), Some("third"));
+        d.toggle_discovered("fourth");
+        assert_eq!(d.switch_candidate(), None);
+        d.hide_configured = false;
+        assert_eq!(d.discovery_matches("").len(), 3);
     }
 
     #[test]

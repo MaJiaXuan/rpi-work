@@ -78,6 +78,9 @@ fn main() {
             serde_json::from_slice(&std::fs::read(path.join("settings.json")).unwrap()).unwrap();
         provider = settings["defaultProvider"].clone();
         model = settings["defaultModel"].clone();
+        if let Some(level) = settings.get("defaultThinkingLevel") {
+            thinking = level.clone();
+        }
     }
     let mut ready = json!({
         "type":"ready", "protocol":"rpi", "piCompatibilityTarget":"1.2.0",

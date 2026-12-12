@@ -21,6 +21,9 @@ use super::{ProjectTarget, Shell};
 use crate::data::{AbortRead, ProjectResourceWrite, ResourceManagement, SessionResourceWrite};
 use crate::icons::icon;
 
+#[path = "session_capabilities.rs"]
+mod capabilities;
+
 #[derive(Default)]
 pub(super) struct Activity {
     drafts: HashMap<EditTarget, (u64, NativeSelection)>,
@@ -185,6 +188,7 @@ impl ProjectDefaults {
 }
 
 pub(super) struct Form {
+    capabilities: capabilities::Overview,
     target: ProjectTarget,
     session: String,
     name: String,
@@ -272,6 +276,19 @@ fn applied_request(state: &NativeSessionResources, request: &NativeApply) -> boo
                 && op.expected_revision == request.expected_revision
                 && op.result_revision == Some(revision(state))
         })
+}
+
+fn session_request(base: &NativeSessionResources, target: NativeSelection) -> NativeApply {
+    NativeApply {
+        expected_revision: revision(base),
+        operation_id: resource_operation_id(),
+        target,
+        supersedes_operation_id: base
+            .operations
+            .last()
+            .filter(|operation| operation.status == NativeOperationStatus::Blocked)
+            .map(|operation| operation.operation_id.clone()),
+    }
 }
 
 fn empty_selection() -> NativeSelection {
@@ -1117,6 +1134,19 @@ impl Shell {
             .child(self.text(label.to_owned(), 13.0, self.palette.text))
     }
 
+    pub(in crate::shell) fn open_quick_session_resources(
+        &mut self,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_resource_settings(window, cx);
+        if self.settings.open {
+            self.open_session_resource_configuration(session, window, cx);
+            self.enable_quick_resources();
+        }
+    }
+
     pub(in crate::shell) fn open_session_resource_configuration(
         &mut self,
         id: &str,
@@ -1142,6 +1172,7 @@ impl Shell {
             .expanded_configuration_projects
             .insert(target.clone());
         self.resource_settings.editor = Some(Editor::Session(Box::new(Form {
+            capabilities: Default::default(),
             target,
             session: session.id.clone(),
             name: if session.title.is_empty() {
@@ -1200,6 +1231,7 @@ impl Shell {
             return;
         }
         let focus = form.back.clone();
+        form.capabilities.clear_observation();
         let read = node.read_session_resources(key.1.clone());
         let cancel = AbortRead(read.abort_handle());
         form.pending = Some(cx.spawn(async move |this, cx| {
@@ -1247,6 +1279,7 @@ impl Shell {
                     }
                 }
                 shell.restore_resource_choices();
+                shell.read_capability_details(cx);
                 if rebind {
                     shell.rebind_resource_session(&key.1, cx);
                 }
@@ -1431,17 +1464,7 @@ impl Shell {
         let Some(base) = &form.baseline else {
             return;
         };
-        let request = NativeApply {
-            expected_revision: revision(base),
-            operation_id: resource_operation_id(),
-            target: form.draft.clone(),
-            supersedes_operation_id: base
-                .operations
-                .last()
-                .filter(|operation| operation.status == NativeOperationStatus::Blocked)
-                .map(|operation| operation.operation_id.clone()),
-        };
-        self.apply_resource_configuration(request, window, cx);
+        self.apply_resource_configuration(session_request(base, form.draft.clone()), window, cx);
     }
 
     fn apply_resource_configuration(
@@ -1550,6 +1573,8 @@ impl Shell {
                 self.show_workbench_notice(message, std::time::Duration::from_secs(3), cx);
             } else {
                 form.notice = Some((confirmed, message));
+                form.capabilities.clear_observation();
+                self.read_capability_details(cx);
             }
         }
         if same_node && (applied || confirmed) {
@@ -1759,12 +1784,18 @@ impl Shell {
                 cx,
             ))
             .child(self.resource_editor_heading(
-                self.tr("会话资源配置", "Conversation Resource Configuration"),
+                if form.capabilities.visible {
+                    self.tr("当前会话能力", "Conversation capabilities")
+                } else {
+                    self.tr("会话资源配置", "Conversation Resource Configuration")
+                },
                 &form.name,
                 &subtitle,
             ))
             .when_some(
-                form.baseline.as_ref().filter(|_| !form.readback_failed),
+                form.baseline
+                    .as_ref()
+                    .filter(|_| !form.readback_failed && !form.capabilities.visible),
                 |body, base| {
                     let package = base
                         .configuration
@@ -1892,6 +1923,9 @@ impl Shell {
                     ),
                 )
             });
+        if form.capabilities.visible {
+            return setup.child(self.capability_overview(form, catalog, cx));
+        }
         let setup = setup.when_some(save_block, |body, reason| {
             body.child(self.text(reason, 13.0, palette.muted))
         });
@@ -2002,28 +2036,56 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Div {
         let quick = self.quick_resources_open();
+        let session = self
+            .resource_settings
+            .editor
+            .as_ref()
+            .and_then(Editor::session);
+        let overview = session.is_some_and(|form| form.capabilities.visible);
         div()
             .flex()
             .flex_wrap()
             .justify_between()
             .gap_2()
-            .when(self.resource_settings.uninstall_return.is_none(), |bar| {
-                bar.child(
-                    self.configuration_button(
-                        "toggle-resource-editor",
-                        if quick {
-                            self.tr("完整资源配置", "Full configuration")
-                        } else {
-                            self.tr("快捷设置", "Quick settings")
-                        },
+            .when(
+                session.is_some()
+                    && !overview
+                    && can_reload
+                    && self.resource_settings.uninstall_return.is_none(),
+                |bar| {
+                    bar.child(
+                        self.configuration_button(
+                            "view-session-capabilities",
+                            self.tr("当前会话能力", "Capabilities"),
+                        )
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.show_capability_overview(true, window, cx)
+                        })),
                     )
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.resource_settings.quick = !quick;
-                        shell.focus_settings_title(window);
-                        cx.notify();
-                    })),
-                )
-            })
+                },
+            )
+            .when(
+                !overview && self.resource_settings.uninstall_return.is_none(),
+                |bar| {
+                    bar.child(
+                        self.configuration_button(
+                            "toggle-resource-editor",
+                            if quick {
+                                self.tr("完整资源配置", "Full configuration")
+                            } else {
+                                self.tr("快捷设置", "Quick settings")
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                shell.resource_settings.quick = !quick;
+                                shell.focus_settings_title(window);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                },
+            )
             .when(!quick, |bar| {
                 bar.child(
                     self.configuration_button(
@@ -2249,12 +2311,23 @@ impl Shell {
                 ))
             })
             .children(entries.into_iter().map(|entry| {
+                let checked = selected.contains(&entry.reference);
+                let mut caption = self.configuration_resource_caption(entry);
+                if let Some(Editor::Session(form)) = &self.resource_settings.editor {
+                    caption.push_str(" · ");
+                    caption.push_str(self.resource_choice_status(
+                        form,
+                        kind,
+                        &entry.reference,
+                        checked,
+                    ));
+                }
                 self.configuration_row(
                     kind,
                     entry.reference.clone(),
                     display_name(&entry.name),
-                    self.configuration_resource_caption(entry),
-                    selected.contains(&entry.reference),
+                    caption,
+                    checked,
                     cx,
                 )
             }))

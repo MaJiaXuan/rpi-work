@@ -209,6 +209,15 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
             "disabledDesktopActions 必须是动作 ID 的字符串数组。",
         ));
     }
+    for key in ["favoriteModels", "recentModels"] {
+        if object.get(key).is_some_and(|items| {
+            serde_json::from_value::<Vec<(String, String, String)>>(items.clone()).is_err()
+        }) {
+            return Err(invalid(format!(
+                "{key} 的每条记录应包含节点、服务商和模型 ID。"
+            )));
+        }
+    }
     one_of(value, "color", &["system", "light", "dark"])?;
     one_of(value, "locale", &Locale::OPTIONS.map(Locale::id))?;
     if let Some(backend) = object.get("agentBackend")
@@ -390,6 +399,23 @@ fn merge_changes(document: &mut Value, baseline: &Value, edited: &Value) {
 mod tests {
     use super::*;
     use work_viewmodel::theme::theme_contract;
+
+    #[test]
+    fn model_history_distinguishes_nodes_and_providers() {
+        let mut prefs = Preferences::default();
+        for (node, provider) in [("local", "a"), ("local", "b"), ("remote", "a")] {
+            let key = (node.to_string(), provider.to_string(), "shared".to_string());
+            prefs.favorite_models.insert(key.clone());
+            prefs.recent_models.push(key);
+        }
+        let mut saved = prefs.value();
+        validate(&saved).unwrap();
+        let loaded = Preferences::from_value(&saved);
+        assert_eq!(loaded.favorite_models, prefs.favorite_models);
+        assert_eq!(loaded.recent_models, prefs.recent_models);
+        saved["recentModels"] = json!([["a", "shared"]]);
+        assert!(validate(&saved).is_err());
+    }
 
     #[test]
     fn desktop_actions_default_to_enabled_and_merge_per_action() {

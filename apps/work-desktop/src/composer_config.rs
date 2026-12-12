@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{
     Bounds, Context, Corner, Div, FontWeight, MouseButton, Pixels, Task, Window, anchored,
-    deferred, div, prelude::*, px, relative,
+    deferred, div, prelude::*, px,
 };
 use work_client::{ClientError, RuntimeState, SessionConfiguration, WorkspaceClient};
 use work_core::api::realtime::OperationRef;
@@ -217,6 +217,8 @@ pub(crate) struct Panel {
     pub(super) open_after_bind: Option<ConfigField>,
     observation: Option<Task<()>>,
     menu: Option<Menu>,
+    settings_levels: Option<Menu>,
+    levels_task: Option<Task<()>>,
     catalog: Option<Task<()>>,
     updates: HashMap<usize, Update>,
 }
@@ -280,6 +282,8 @@ impl Panel {
         self.catalog = None;
         self.menu = None;
         self.observed = None;
+        self.settings_levels = None;
+        self.levels_task = None;
         self.observation = None;
     }
 
@@ -334,10 +338,20 @@ impl Shell {
             return;
         }
         let controls = self.session_controls();
-        let Some(observed) = &self.composer_config.observed else {
+        let Some(observed) = self.composer_config.observed.clone() else {
             return;
         };
-        if !controls.online || controls.busy {
+        self.apply_config_for(index, &observed, &controls, cx);
+    }
+
+    pub(super) fn apply_config_for(
+        &mut self,
+        index: usize,
+        observed: &Observed,
+        controls: &SessionControls,
+        cx: &mut Context<Self>,
+    ) {
+        if !controls.online || controls.busy || self.pending_for(Some(index)).configuring {
             return;
         }
         let update = self
@@ -360,11 +374,11 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !enabled(choice.field(), &controls) {
+        if !enabled(choice.field(), controls) {
             return;
         }
         let choice = slot.take().expect("pending slot");
-        self.submit_config(choice, None, cx);
+        self.submit_config(index, choice, None, cx);
     }
 
     pub(super) fn config_observation_target(&self) -> Option<(&crate::data::Node, &str)> {
@@ -398,6 +412,9 @@ impl Shell {
                     shell.composer_config.last_observed = Some(observed.clone());
                 }
                 shell.composer_config.observed = observed;
+                if shell.model_settings_open() {
+                    shell.load_settings_levels(cx);
+                }
                 if let Some(field) = shell.composer_config.open_after_bind.take()
                     && shell.navigation_keyboard_enabled()
                 {
@@ -424,7 +441,7 @@ impl Shell {
         }));
     }
 
-    fn toggle_config(&mut self, field: ConfigField, cx: &mut Context<Self>) {
+    pub(super) fn toggle_config(&mut self, field: ConfigField, cx: &mut Context<Self>) {
         if self.can_start_welcome_session() {
             self.create_session(SessionCreation::Configure(field), cx);
             return;
@@ -509,26 +526,33 @@ impl Shell {
     }
 
     pub(super) fn check_config(&mut self, cx: &mut Context<Self>) {
-        if let Some((choice, evidence)) = self.config_recovery(&self.session_controls()).cloned() {
-            self.submit_config(choice, Some(evidence), cx);
+        if let Some((index, (choice, evidence))) = self
+            .session
+            .zip(self.config_recovery(&self.session_controls()).cloned())
+        {
+            self.submit_config(index, choice, Some(evidence), cx);
         }
     }
 
     fn submit_config(
         &mut self,
+        index: usize,
         choice: Choice,
         evidence: Option<Evidence>,
         cx: &mut Context<Self>,
     ) {
-        let Some((node, index)) = self.node.as_ref().zip(self.session) else {
-            return;
-        };
-        let Some(frame) = self.frame.as_ref() else {
+        let Some(node) = self.node.as_ref() else {
             return;
         };
         let field = choice.field();
-        let work = node.update_config(frame.session_id.clone(), choice.clone(), evidence);
-        self.composer_config.reset_observation();
+        let work = node.update_config(
+            self.snapshot.sessions[index].id.clone(),
+            choice.clone(),
+            evidence,
+        );
+        if self.session == Some(index) {
+            self.composer_config.reset_observation();
+        }
         let update = self.composer_config.updates.entry(index).or_default();
         update.notice = None;
         update.task = Some(cx.spawn(async move |this, cx| {
@@ -542,6 +566,9 @@ impl Shell {
                 match result {
                     ResultState::Verified => {
                         if field == ConfigField::Model {
+                            if let Choice::Model { provider, id } = &choice {
+                                shell.record_recent_model(provider, id);
+                            }
                             shell.refresh_open_provider_catalog(cx);
                         }
                     }
@@ -772,6 +799,12 @@ impl Shell {
             .border_color(palette.line)
             .shadow_md()
             .p(px(5.0))
+            .child(
+                self.target_caption("config-target", self.conversation_target_label())
+                    .flex_none()
+                    .px_2()
+                    .py_1(),
+            )
             .when(is_model_menu, |menu| {
                 menu.child(
                     self.text(
@@ -919,6 +952,131 @@ impl Shell {
                 },
             ))
     }
+    pub(super) fn load_settings_levels(&mut self, cx: &mut Context<Self>) {
+        let field = ConfigField::Thinking;
+        if self.composer_config.levels_task.is_some() || !self.can_choose_config(field) {
+            return;
+        }
+        let Some((node, id)) = self.config_observation_target() else {
+            return;
+        };
+        let read = node.config_choices(id.to_owned(), field);
+        self.composer_config.levels_task = Some(cx.spawn(async move |this, cx| {
+            let choices = read.await.ok().and_then(Result::ok);
+            let _ = this.update(cx, |shell, cx| {
+                let panel = &mut shell.composer_config;
+                panel.levels_task = None;
+                panel.settings_levels = choices.filter(|v| !v.is_empty()).map(|items| Menu {
+                    field,
+                    choices: Some(Ok(items)),
+                    dragging_level: None,
+                });
+                cx.notify();
+            });
+        }));
+    }
+
+    fn thinking_menu(&mut self) -> Option<&mut Menu> {
+        if self.model_settings_open() {
+            self.composer_config.settings_levels.as_mut()
+        } else {
+            self.composer_config.menu.as_mut()
+        }
+    }
+
+    pub(super) fn provider_session_controls(&self, cx: &mut Context<Self>) -> Div {
+        let panel = &self.composer_config;
+        let Some(obs) = panel
+            .displayed_observation()
+            .filter(|_| self.session.is_some())
+        else {
+            return div();
+        };
+        let state = &obs.runtime;
+        let Some((provider, id)) = state.provider.as_deref().zip(state.model_id.as_deref()) else {
+            return div();
+        };
+        let online = self.config_observation_target().is_some();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .p_2()
+            .rounded(px(8.))
+            .bg(self.palette.subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.text(
+                            format!(
+                                "{} · {provider} · {id}",
+                                self.tr("当前会话", "Current session")
+                            ),
+                            13.,
+                            self.palette.text,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(self.text(
+                        if online {
+                            self.tr("节点已连接", "Node online")
+                        } else {
+                            self.tr("节点状态待核对", "Node status unconfirmed")
+                        },
+                        12.,
+                        if online {
+                            self.palette.success
+                        } else {
+                            self.palette.muted
+                        },
+                    )),
+            );
+        if online
+            && self.can_choose_config(ConfigField::Thinking)
+            && let Some(menu) = &panel.settings_levels
+            && let Some(Ok(options)) = &menu.choices
+        {
+            let selected = menu.dragging_level.or_else(|| {
+                options.iter().position(|(c, _)| {
+                    panel
+                        .pending_choice(self.session, ConfigField::Thinking)
+                        .map_or_else(|| c.matches(state), |pending| c == pending)
+                })
+            });
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(self.text(
+                        self.tr("思考等级", "Thinking level"),
+                        12.,
+                        self.palette.text,
+                    ))
+                    .child(
+                        self.thinking_track(options, selected, cx)
+                            .w(px(320.))
+                            .max_w_full(),
+                    ),
+            );
+        }
+        body.child(self.text(
+            self.tr(
+                "切换模型或思考等级会同步更新节点的全局默认值。",
+                "Changing the model or thinking level also updates this node’s defaults.",
+            ),
+            12.,
+            self.palette.muted,
+        ))
+    }
+
     fn thinking_slider(
         &self,
         menu: &Menu,
@@ -984,12 +1142,34 @@ impl Shell {
         if options.is_empty() {
             return body;
         }
+        body.child(self.thinking_track(options, selected, cx))
+            .child(self.text(
+                self.tr(
+                    "切换后同时更新全局默认值",
+                    "Changes also update the global default",
+                ),
+                11.0,
+                palette.muted,
+            ))
+    }
+
+    fn thinking_track(
+        &self,
+        options: &[(Choice, String)],
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let palette = self.palette;
         let bounds = Rc::new(Cell::new(None));
         let count = options.len();
         let track = div()
             .id("thinking-track")
-            .relative()
-            .h(px(24.0))
+            .flex()
+            .items_center()
+            .rounded(px(7.0))
+            .p(px(3.0))
+            .bg(palette.subtle)
+            .h(px(34.0))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1005,9 +1185,7 @@ impl Shell {
                 move |shell, event: &gpui::MouseMoveEvent, _, cx| {
                     if event.pressed_button == Some(MouseButton::Left)
                         && shell
-                            .composer_config
-                            .menu
-                            .as_ref()
+                            .thinking_menu()
                             .is_some_and(|menu| menu.dragging_level.is_some())
                     {
                         shell.preview_thinking_level(bounds.get(), event.position.x, count, cx);
@@ -1020,9 +1198,7 @@ impl Shell {
                     let bounds = bounds.clone();
                     move |shell, event: &gpui::MouseUpEvent, window, cx| {
                         if shell
-                            .composer_config
-                            .menu
-                            .as_ref()
+                            .thinking_menu()
                             .is_some_and(|menu| menu.dragging_level.is_some())
                         {
                             shell.preview_thinking_level(bounds.get(), event.position.x, count, cx);
@@ -1034,76 +1210,44 @@ impl Shell {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|shell, _, _, cx| {
-                    if let Some(menu) = &mut shell.composer_config.menu
+                    if let Some(menu) = shell.thinking_menu()
                         && menu.dragging_level.take().is_some()
                     {
                         cx.notify();
                     }
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(10.0))
-                    .right(px(10.0))
-                    .top(px(10.0))
-                    .h(px(4.0))
-                    .rounded_full()
-                    .bg(palette.line)
-                    .when_some(selected, |track, index| {
-                        track.child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(palette.info)
-                                .w(relative(level_position(index, count))),
-                        )
-                    })
-                    .children((0..count).map(|index| {
-                        let active = selected == Some(index);
-                        let size = if active { 12.0 } else { 6.0 };
-                        div()
-                            .absolute()
-                            .left(relative(level_position(index, count)))
-                            .top(px(2.0 - size / 2.0))
-                            .ml(px(-size / 2.0))
-                            .size(px(size))
-                            .rounded_full()
-                            .bg(if active { palette.info } else { palette.muted })
-                    })),
-            );
-        body.child(
-            div()
-                .on_children_prepainted(move |children, _, _| {
-                    bounds.set(children.first().copied());
-                })
-                .child(track),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .children(options.iter().enumerate().map(|(index, (choice, label))| {
-                    let choice = choice.clone();
-                    let label = self.thinking_label(label);
-                    let active = selected == Some(index);
-                    self.button(("thinking-level", index), "")
-                        .h(px(24.0))
-                        .px(px(5.0))
-                        .tab_index(0)
-                        .focus(|button| button.bg(palette.hover))
-                        .when(active, |button| button.bg(palette.subtle))
-                        .child(self.text(
-                            label.to_owned(),
+            .children(options.iter().enumerate().map(|(index, (choice, label))| {
+                let active = selected == Some(index);
+                let choice = choice.clone();
+                self.button(("thinking-level", index), "")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.0))
+                    .px_0()
+                    .tab_index(0)
+                    .focus(|b| b.border_1().border_color(palette.strong_line))
+                    .when(active, |b| b.bg(palette.bg))
+                    .child(
+                        self.text(
+                            self.thinking_label(label).to_owned(),
                             11.0,
-                            if active { palette.info } else { palette.muted },
-                        ))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.choose_composer_config(choice.clone(), window, cx)
-                        }))
-                })),
-        )
+                            if active { palette.text } else { palette.muted },
+                        )
+                        .truncate(),
+                    )
+                    // Mouse releases commit through the track, keyboard activation through the button.
+                    .on_click(
+                        cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                            if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                                shell.choose_composer_config(choice.clone(), window, cx);
+                            }
+                        }),
+                    )
+            }));
+        div()
+            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+            .child(track)
     }
 
     fn preview_thinking_level(
@@ -1113,15 +1257,15 @@ impl Shell {
         count: usize,
         cx: &mut Context<Self>,
     ) {
-        let (Some(bounds), Some(menu)) = (bounds, &mut self.composer_config.menu) else {
+        let (Some(bounds), Some(menu)) = (bounds, self.thinking_menu()) else {
             return;
         };
         if menu.field != ConfigField::Thinking {
             return;
         }
         let index = nearest_level(
-            f32::from(x - bounds.left()) - 10.0,
-            f32::from(bounds.size.width) - 20.0,
+            f32::from(x - bounds.left()) - 3.0,
+            f32::from(bounds.size.width) - 6.0,
             count,
         );
         if menu.dragging_level != Some(index) {
@@ -1131,7 +1275,7 @@ impl Shell {
     }
 
     fn commit_thinking_level(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let choice = self.composer_config.menu.as_mut().and_then(|menu| {
+        let choice = self.thinking_menu().and_then(|menu| {
             let index = menu.dragging_level.take()?;
             menu.choices
                 .as_ref()?
@@ -1152,7 +1296,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.change_config(choice, cx);
-        if self.composer_config.menu.is_none() {
+        if !self.model_settings_open() && self.composer_config.menu.is_none() {
             self.focus_composer(window);
         }
     }
@@ -1178,17 +1322,9 @@ fn enabled(field: ConfigField, controls: &SessionControls) -> bool {
     }
 }
 
-fn level_position(index: usize, count: usize) -> f32 {
-    if count <= 1 {
-        0.5
-    } else {
-        index as f32 / (count - 1) as f32
-    }
-}
-
 fn nearest_level(x: f32, width: f32, count: usize) -> usize {
     let fraction = (x / width.max(1.0)).clamp(0.0, 1.0);
-    (fraction * count.saturating_sub(1) as f32).round() as usize
+    ((fraction * count as f32) as usize).min(count.saturating_sub(1))
 }
 
 #[cfg(test)]
@@ -1198,10 +1334,10 @@ mod tests {
     #[test]
     fn slider_snaps_to_reported_levels_and_clamps_the_edges() {
         assert_eq!(nearest_level(-5.0, 200.0, 5), 0);
-        assert_eq!(nearest_level(124.0, 200.0, 5), 2);
-        assert_eq!(nearest_level(126.0, 200.0, 5), 3);
+        assert_eq!(nearest_level(119.0, 200.0, 5), 2);
+        assert_eq!(nearest_level(120.0, 200.0, 5), 3);
         assert_eq!(nearest_level(240.0, 200.0, 5), 4);
         assert_eq!(nearest_level(100.0, 200.0, 1), 0);
-        assert_eq!(level_position(0, 1), 0.5);
+        assert_eq!(nearest_level(50.0, 200.0, 4), 1);
     }
 }

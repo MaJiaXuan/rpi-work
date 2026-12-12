@@ -450,6 +450,26 @@ impl Shell {
         (self.resource_page_body(tab, width, window, cx), None)
     }
 
+    fn resource_action_target(&self, scope: NativeScope) -> Option<gpui::Stateful<Div>> {
+        let global = self.tr("节点全局", "Node Global");
+        let label = if let Some(picker) = &self.resource_settings.destination {
+            picker.display_label(scope, global)?
+        } else {
+            match scope {
+                NativeScope::Global => format!("{} / {global}", self.navigation_node_label()),
+                NativeScope::Project => {
+                    self.project_target_label(&self.resource_project_target()?.project)
+                }
+            }
+        };
+        Some(
+            self.target_caption("resource-action-target", label)
+                .flex_1()
+                .min_w(px(110.))
+                .max_w(px(380.)),
+        )
+    }
+
     fn resource_form_actions(&self) -> Div {
         div()
             .flex()

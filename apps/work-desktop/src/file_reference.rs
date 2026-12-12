@@ -250,6 +250,7 @@ impl Shell {
             draft.input.replace_completion(range, &value);
         } else if draft.add_file_reference(path) {
             draft.input.replace_completion(range, "");
+            self.track_reference(path, cx);
         }
         self.file_references.selected = 0;
         cx.notify();

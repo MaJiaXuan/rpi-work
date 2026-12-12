@@ -347,6 +347,7 @@ impl Shell {
                                     .entry(draft)
                                     .or_default()
                                     .add_file_reference(&path);
+                                shell.track_reference(&path, cx);
                                 if shell.overlay.is_none() {
                                     shell.focus_composer(window);
                                 }

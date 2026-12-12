@@ -212,8 +212,12 @@ impl WorkspaceClient {
     }
 
     pub async fn node_identity(&self) -> Result<String, ClientError> {
+        self.node_identity_with_name().await.map(|(id, _)| id)
+    }
+
+    pub async fn node_identity_with_name(&self) -> Result<(String, Option<String>), ClientError> {
         match self {
-            Self::Remote(client) => client.node_identity().await,
+            Self::Remote(client) => client.node_identity_with_name().await,
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
             Self::Local(_) => Err(crate::unsupported("node_identity", "local workspace")),
         }

@@ -1,6 +1,8 @@
 //! Native workbench layout. The shared view model owns transcript ordering, tool
 //! labels, code tokens and metrics.
 
+#[path = "attachment_storage.rs"]
+mod attachment_storage;
 #[path = "attachments.rs"]
 pub(crate) mod attachments;
 #[path = "browser.rs"]
@@ -29,6 +31,8 @@ mod desktop_tools;
 mod draft_storage;
 #[path = "composer.rs"]
 pub(crate) mod editor;
+#[path = "exit_guard.rs"]
+pub(crate) mod exit_guard;
 #[path = "feature_entries.rs"]
 mod feature_entries;
 #[path = "file_format.rs"]
@@ -93,6 +97,8 @@ mod settings;
 pub(crate) mod startup;
 #[path = "static_html.rs"]
 mod static_html;
+#[path = "target_context.rs"]
+mod target_context;
 #[path = "text_selection.rs"]
 mod text_selection;
 #[path = "tool_files.rs"]
@@ -155,6 +161,8 @@ use crate::data::{Creation, Node, Prompt, SessionFrame, Snapshot};
 use crate::icons::icon;
 use crate::prompt::Draft;
 use crate::theme::Palette;
+
+const NO_DELIVERY_RECEIPT: &str = "暂无可验证的发送回执，草稿已保留";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InstallFeedback {
@@ -458,7 +466,7 @@ pub struct Shell {
     next_action: u64,
     checking_receipts: HashSet<usize>,
     load_error: Option<String>,
-    dismissed_conversation_error: Option<composer_error::DismissedError>,
+    conversation_error_view: Option<composer_error::ErrorView>,
     run_timing: session_context::RunTiming,
     turn_timings: turn_timing::TurnTimings,
     tool_timings: tool_timing::ToolTimings,
@@ -630,7 +638,7 @@ impl Shell {
             next_action: 0,
             checking_receipts: HashSet::new(),
             load_error: None,
-            dismissed_conversation_error: None,
+            conversation_error_view: None,
             run_timing: session_context::RunTiming::default(),
             turn_timings: turn_timing::TurnTimings::default(),
             tool_timings: tool_timing::ToolTimings::default(),
@@ -727,6 +735,7 @@ impl Shell {
                 })
             },
             _draft_observer: cx.observe_self(|shell, cx| {
+                shell.sync_queue_workers(cx);
                 shell.persist_drafts(cx.background_executor());
                 gpui::App::notify(cx, shell.transcript_view.entity_id());
             }),
@@ -952,7 +961,7 @@ impl Shell {
                                 && existing.is_none()
                                 && !shell.snapshot.sessions[index].archived
                             {
-                                shell.move_draft(welcome_key, DraftKey::Session(index));
+                                shell.move_draft(welcome_key, DraftKey::Session(index), cx);
                             }
                             shell.select_session(index, cx);
                             if !shell.snapshot.sessions[index].archived {
@@ -1044,11 +1053,12 @@ impl Shell {
 
     fn change_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
         if let Some(index) = session {
+            self.queue.restore_local(&self.snapshot, index);
             self.visit_session_result(index);
         }
         let changed = self.session != session;
         if !changed && self.load_error.is_none() {
-            self.restore_draft(self.draft_key());
+            self.restore_draft(self.draft_key(), cx);
             cx.notify();
             return;
         }
@@ -1100,7 +1110,7 @@ impl Shell {
             }
         }
         self.session = session;
-        self.restore_draft(self.draft_key());
+        self.restore_draft(self.draft_key(), cx);
         if changed && session.is_none() {
             self.auto_hide_empty_changes = true;
             if self.files.tab == project_files::Tab::Changes && self.files.changes_empty().is_some()
@@ -1131,7 +1141,7 @@ impl Shell {
         self.turn_timings = turn_timing::TurnTimings::default();
         self.tool_timings = tool_timing::ToolTimings::default();
         self.load_error = None;
-        self.dismissed_conversation_error = None;
+        self.conversation_error_view = None;
         self.session_context.clear_observation();
         if let Some((_, request)) = self.watcher.take() {
             request.abort();
@@ -1270,6 +1280,38 @@ impl Shell {
         cx.notify();
     }
 
+    fn observe_requests(&mut self, index: usize, frame: &SessionFrame, cx: &mut Context<Self>) {
+        if self
+            .actions
+            .get_mut(&index)
+            .is_some_and(|request| request.observe(frame))
+        {
+            self.actions.remove(&index);
+        }
+
+        let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
+        if let Some((after, through)) =
+            draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
+            && let Some(node) = &self.node
+        {
+            let read = node.confirm_prompt_settlement(frame.session_id.clone(), after, through);
+            cx.spawn(async move |this, cx| {
+                if matches!(read.await, Ok(true)) {
+                    let _ = this.update(cx, |shell, cx| {
+                        if let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index)) {
+                            draft.confirm_settlement(Some(after));
+                            if shell.session == Some(index) {
+                                shell.send_deferred_prompt(cx);
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
     fn apply_frame(&mut self, index: usize, frame: SessionFrame, cx: &mut Context<Self>) {
         match frame.event.as_str() {
             "" | "connection_online" if frame.projection.connection == ConnectionState::Online => {
@@ -1286,7 +1328,12 @@ impl Shell {
             _ => {}
         }
         if frame.event == "agent_start" {
-            self.dismissed_conversation_error = None;
+            self.conversation_error_view = None;
+            if let Some(draft) = self.drafts.get_mut(&DraftKey::Session(index)) {
+                draft.rejection = None;
+            }
+        } else if frame.event == "connection_online" {
+            self.clear_offline_error();
         }
         self.run_timing.observe(&frame);
         self.tool_timings.observe(&frame);
@@ -1311,35 +1358,8 @@ impl Shell {
         if frame.projection.connection == ConnectionState::Online {
             self.reconcile_questions(index, &frame.dialogs);
         }
-        if self
-            .actions
-            .get_mut(&index)
-            .is_some_and(|request| request.observe(&frame))
-        {
-            self.actions.remove(&index);
-        }
         self.queue.observe(index, &frame);
-        let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
-        if let Some((after, through)) =
-            draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
-            && let Some(node) = &self.node
-        {
-            let read = node.confirm_prompt_settlement(frame.session_id.clone(), after, through);
-            cx.spawn(async move |this, cx| {
-                if matches!(read.await, Ok(true)) {
-                    let _ = this.update(cx, |shell, cx| {
-                        if let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index)) {
-                            draft.confirm_settlement(Some(after));
-                            if shell.session == Some(index) {
-                                shell.send_deferred_prompt(cx);
-                            }
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
+        self.observe_requests(index, &frame, cx);
         let pending = self.pending_session_requests();
         self.transcript_history = self.earlier_history.merge(&frame, &self.transcript_history);
         let rows = present_rows(
@@ -1455,16 +1475,26 @@ impl Shell {
     }
 
     fn pending_session_requests(&self) -> PendingRequests {
-        let draft = self.drafts.get(&self.draft_key());
-        let mut pending = draft.map(Draft::pending).unwrap_or_default();
+        self.pending_for(self.session)
+    }
+
+    fn pending_for(&self, session: Option<usize>) -> PendingRequests {
+        let key = session
+            .map(DraftKey::Session)
+            .unwrap_or_else(|| self.draft_key());
+        let mut pending = self
+            .drafts
+            .get(&key)
+            .map(Draft::pending)
+            .unwrap_or_default();
         pending.configuring |= self.provider_settings.reloading();
-        pending.submitting |= self.files.checking_review()
-            || self.session_management.blocks_session(self.session)
-            || self.session_fork.blocks_session(self.session);
-        if let Some(request) = self.session.and_then(|index| self.actions.get(&index)) {
-            request.apply_pending(&mut pending);
-        }
-        if let Some(index) = self.session {
+        pending.submitting |= (session == self.session && self.files.checking_review())
+            || self.session_management.blocks_session(session)
+            || self.session_fork.blocks_session(session);
+        if let Some(index) = session {
+            if let Some(request) = self.actions.get(&index) {
+                request.apply_pending(&mut pending);
+            }
             self.composer_config.pending(index, &mut pending);
             self.queue.pending(index, &mut pending);
         }
@@ -1472,26 +1502,32 @@ impl Shell {
     }
 
     fn session_controls(&self) -> SessionControls {
+        self.controls_for(
+            self.session,
+            self.frame.as_ref(),
+            self.composer_config.observed.as_ref(),
+        )
+    }
+
+    fn controls_for(
+        &self,
+        session: Option<usize>,
+        frame: Option<&SessionFrame>,
+        config: Option<&composer_config::Observed>,
+    ) -> SessionControls {
         if self.local_node_unavailable() {
             return SessionControls::default();
         }
-        let config = self.composer_config.observed.as_ref();
         let mut controls = controls(&SessionObservation {
-            projection: self.frame.as_ref().map(|frame| &frame.projection),
-            access: self.frame.as_ref().and_then(|frame| frame.access.as_ref()),
+            projection: frame.map(|frame| &frame.projection),
+            access: frame.and_then(|frame| frame.access.as_ref()),
             configuration: config.map(|config| &config.schema),
             runtime: config.map(|config| &config.runtime),
-            has_dialogs: self
-                .frame
-                .as_ref()
-                .is_some_and(|frame| !frame.dialogs.is_empty()),
-            pending_resume: self
-                .frame
-                .as_ref()
-                .is_some_and(|frame| frame.pending_resume),
-            pending: self.pending_session_requests(),
+            has_dialogs: frame.is_some_and(|frame| !frame.dialogs.is_empty()),
+            pending_resume: frame.is_some_and(|frame| frame.pending_resume),
+            pending: self.pending_for(session),
         });
-        if self.composer_config.has_pending_choices(self.session) {
+        if self.composer_config.has_pending_choices(session) {
             controls.send = false;
             controls.resume_pending = controls.resume_pending.map(|_| false);
         }
@@ -1545,10 +1581,20 @@ impl Shell {
         message: String,
         items: &[attachments::Attachment],
     ) -> Result<Prompt, String> {
+        self.attachment_prompt_for(index, message, items, self.supports_attachments())
+    }
+
+    fn attachment_prompt_for(
+        &self,
+        index: usize,
+        message: String,
+        items: &[attachments::Attachment],
+        supports_attachments: bool,
+    ) -> Result<Prompt, String> {
         if items.is_empty() {
             return Ok(Prompt::Text(message));
         }
-        if !self.supports_attachments() {
+        if !supports_attachments {
             return Err("当前会话尚未确认支持附件。".into());
         }
         let content = attachments::content_blocks(message, items)?;
@@ -1608,12 +1654,34 @@ impl Shell {
         include_draft: bool,
         cx: &mut Context<Self>,
     ) {
-        let (Some(node), Some(frame)) = (&self.node, &self.frame) else {
+        let Some(frame) = self.frame.as_ref().filter(|_| self.session == Some(index)) else {
+            return;
+        };
+        self.dispatch_prompt(
+            index,
+            input,
+            include_draft,
+            frame.projection.cursor,
+            frame.settlement.clone(),
+            cx,
+        );
+    }
+
+    fn dispatch_prompt(
+        &mut self,
+        index: usize,
+        input: Prompt,
+        include_draft: bool,
+        cursor: Option<u64>,
+        settlement: Option<Arc<work_client::SessionSettlement>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.node.as_ref() else {
             return;
         };
         let key = DraftKey::Session(index);
         let draft = self.drafts.entry(key).or_default();
-        let id = frame.session_id.clone();
+        let id = self.snapshot.sessions[index].id.clone();
         if self
             .actions
             .get(&index)
@@ -1623,15 +1691,13 @@ impl Shell {
         }
         self.queue.clear_notice(index);
         let kind = input.kind();
-        if kind == "prompt" && self.rows.is_empty() {
+        if self.session == Some(index) && kind == "prompt" && self.rows.is_empty() {
             self.reading.show_start(&self.transcript_scroll);
         }
-        draft.begin(
-            include_draft,
-            kind,
-            frame.projection.cursor,
-            frame.settlement.clone(),
-        );
+        if self.session == Some(index) {
+            self.conversation_error_view = None;
+        }
+        draft.begin(include_draft, kind, cursor, settlement);
         if include_draft && let Some(storage) = &mut self.draft_storage {
             storage.persist(key, &self.drafts, &self.queue);
         }
@@ -1677,7 +1743,7 @@ impl Shell {
                         "prompt acknowledgement: {}",
                         if draft.pending().uncertain {
                             "unknown"
-                        } else if kind != "execute_command" && draft.notice.is_some() {
+                        } else if draft.rejection.is_some() {
                             "rejected"
                         } else {
                             "accepted"
@@ -1732,7 +1798,7 @@ impl Shell {
                 }) {
                     Some(Ok(())) => shell.finish_prompt(index, Ok(())),
                     Some(Err(reason)) => shell.finish_prompt(index, Err(reason)),
-                    None => draft.notice = Some("暂无可验证的发送回执，草稿已保留".into()),
+                    None => draft.notice = Some(NO_DELIVERY_RECEIPT.into()),
                 }
                 shell.send_deferred_prompt(cx);
                 cx.notify();
@@ -1819,11 +1885,11 @@ impl Shell {
     fn title(&self) -> &str {
         self.session
             .and_then(|index| self.snapshot.sessions.get(index))
-            .map(|session| session.title.as_str())
-            .filter(|title| !title.is_empty())
+            .map(|session| self.session_title(session))
             .or_else(|| {
                 self.project
-                    .map(|index| self.snapshot.projects[index].name.as_str())
+                    .and_then(|index| self.snapshot.projects.get(index))
+                    .map(|project| project.name.as_str())
             })
             .unwrap_or(self.tr("工作台", "Workbench"))
     }
@@ -1908,22 +1974,36 @@ impl Shell {
             .gap(px(4.0))
             .flex_none()
             .when(self.node.is_some() && self.project.is_some(), |row| {
+                let project = self
+                    .creation_readback
+                    .as_ref()
+                    .map(|(index, _)| *index)
+                    .or(self.project);
+                let hint = project
+                    .and_then(|i| self.snapshot.projects.get(i))
+                    .map_or_else(
+                        || label.to_owned(),
+                        |p| format!("{label} · {}", self.project_target_label(&p.id)),
+                    );
                 row.child(
-                    self.navigation_control(self.button("new-session", ""), enabled)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .justify_start()
-                        .gap(px(8.0))
-                        .h(px(30.0))
-                        .child(icon("compose", 15.0, palette.text))
-                        .child(
-                            self.text(label, 12.0, palette.text)
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .when(enabled, |button| {
-                            button.on_click(cx.listener(Self::create_sidebar_conversation))
-                        })
-                        .when(!enabled, |button| button.opacity(0.6).cursor_default()),
+                    self.navigation_tooltip(
+                        self.navigation_control(self.button("new-session", ""), enabled)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .justify_start()
+                            .gap(px(8.0))
+                            .h(px(30.0))
+                            .child(icon("compose", 15.0, palette.text))
+                            .child(
+                                self.text(label, 12.0, palette.text)
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                            .when(enabled, |button| {
+                                button.on_click(cx.listener(Self::create_sidebar_conversation))
+                            })
+                            .when(!enabled, |button| button.opacity(0.6).cursor_default()),
+                        hint,
+                    ),
                 )
             })
             .child(self.sidebar_help_button(cx))
@@ -2164,11 +2244,20 @@ impl Shell {
         let unread = target.session_shows_unread_dot(session);
         let activity = target.live_session_activity(index).or(session.activity);
         let running = activity == Some(work_core::api::SessionActivity::Running);
-        let status = match activity {
-            Some(work_core::api::SessionActivity::AwaitingApproval) => {
+        use session_filter::Attention;
+        let attention = target.session_attention(index);
+        let show_location = !nested && attention.is_some();
+        let status = match attention {
+            Some(Attention::Input) => {
+                Some((self.tr("待审批或回复", "Input needed"), palette.warning))
+            }
+            Some(Attention::Approval) => {
                 Some((self.tr("待审批", "Approval Required"), palette.danger))
             }
-            _ => target.session_result_label(session),
+            Some(Attention::Reply) => Some((self.tr("待回复", "Reply needed"), palette.warning)),
+            Some(Attention::Failed) => Some((self.tr("执行失败", "Failed"), palette.danger)),
+            None if running => None,
+            None => target.session_result_label(session),
         };
         let row_key = (index, nested);
         let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
@@ -2187,10 +2276,19 @@ impl Shell {
             .iter()
             .find(|project| project.id == session.project_id)
             .map(|project| project.name.as_str());
-        let mut tooltip = project_name.map_or_else(
+        let location = show_location.then(|| {
+            let node = self.navigation_label_for(target);
+            project_name.map_or_else(|| node.clone(), |project| format!("{node} / {project}"))
+        });
+        let mut tooltip = location.as_deref().or(project_name).map_or_else(
             || title.to_owned(),
             |project| format!("{project} · {title}"),
         );
+        if let Some((label, _)) = status
+            && show_location
+        {
+            tooltip.push_str(&format!(" · {label}"));
+        }
         if running {
             tooltip.push_str(self.tr(" · 执行中", " · Running"));
         }
@@ -2211,10 +2309,10 @@ impl Shell {
             .gap_1()
             .justify_start()
             .child(icon(target.session_icon(session), 13.0, palette.muted))
-            .child(
-                // Use a single line so GPUI 0.2.2 cannot reuse already-truncated
-                // text runs while measuring a different wrap width.
-                self.text(title.to_owned(), 13.0, palette.text)
+            .child({
+                // Keep each line independent so GPUI can remeasure truncated text.
+                let title = self
+                    .text(title.to_owned(), 13.0, palette.text)
                     .font_weight(if unread {
                         FontWeight::MEDIUM
                     } else {
@@ -2222,11 +2320,30 @@ impl Shell {
                     })
                     .min_w_0()
                     .line_clamp(1)
-                    .truncate(),
-            )
+                    .truncate();
+                if let Some(location) = location {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .flex_1()
+                        .child(title.line_height(px(18.0)))
+                        .child(
+                            self.text(location, 11.0, palette.muted)
+                                .line_height(px(15.0))
+                                .min_w_0()
+                                .line_clamp(1)
+                                .truncate(),
+                        )
+                } else {
+                    title
+                }
+            })
             .when_some(
-                project_name
-                    .filter(|_| self.preferences.navigation.layout == navigation::Layout::Merged),
+                project_name.filter(|_| {
+                    !show_location
+                        && self.preferences.navigation.layout == navigation::Layout::Merged
+                }),
                 |row, project| {
                     row.child(
                         self.text(project.to_owned(), 11.0, palette.muted)
@@ -2281,7 +2398,7 @@ impl Shell {
             .items_center()
             .min_w_0()
             .w_full()
-            .h(px(30.0))
+            .h(px(if show_location { 44.0 } else { 30.0 }))
             .mb(px(4.0))
             .pr(px(4.0))
             .relative()
@@ -2332,7 +2449,9 @@ impl Shell {
                 button
             })
             .when(
-                !nested && target.node.as_ref().is_some_and(|node| !node.is_local()),
+                !nested
+                    && !show_location
+                    && target.node.as_ref().is_some_and(|node| !node.is_local()),
                 |row| {
                     let label = self.navigation_label_for(target);
                     row.child(
@@ -2360,7 +2479,9 @@ impl Shell {
                     row.child(self.text(label, 11.0, color).flex_none())
                 })
                 .when(
-                    !unread || running || (session.pinned && inactive.is_none()),
+                    (!unread && !show_location)
+                        || running
+                        || (session.pinned && inactive.is_none()),
                     |row| {
                         row.child(
                             div()
@@ -2793,6 +2914,7 @@ impl Shell {
 
     fn header(
         &self,
+        window: &Window,
         width: f32,
         inspector_visible: bool,
         cx: &mut Context<Self>,
@@ -2810,6 +2932,10 @@ impl Shell {
         } else {
             left_inset + if compact { 44.0 } else { 94.0 }
         };
+        let title_left = (width * 0.22).max(title_left);
+        let title_right = (width * 0.22).max(200.0);
+        let multiple_nodes = workbench::Workbench::from_window(window, cx)
+            .is_some_and(|view| view.read(cx).nodes().len() > 1);
         div()
             .relative()
             .flex()
@@ -2900,8 +3026,8 @@ impl Shell {
             .child(
                 div()
                     .absolute()
-                    .left(px((width * 0.22).max(title_left)))
-                    .right(px((width * 0.22).max(200.0)))
+                    .left(px(title_left))
+                    .right(px(title_right))
                     .top_0()
                     .bottom_0()
                     .flex()
@@ -2921,10 +3047,12 @@ impl Shell {
                             .filter(|shape| !matches!(*shape, "folder" | "message-circle")),
                         |title, shape| title.child(icon(shape, 14.0, palette.muted)),
                     )
+                    // Reserve room for the icon and conversation/plugin menus.
                     .child(
-                        self.text(self.title().to_owned(), 14.0, palette.text)
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate(),
+                        self.header_location(
+                            width - title_left - title_right - 90.,
+                            multiple_nodes,
+                        ),
                     )
                     .when(self.node.is_some() && self.session.is_some(), |header| {
                         header.child(div().occlude().child(self.session_actions_button(cx)))
@@ -3905,6 +4033,17 @@ impl Shell {
                                     .rounded_full()
                                     .bg(palette.info),
                             )
+                    },
+                )
+                .when_some(
+                    self.transcript_search.tool_preview(index),
+                    |row, preview| {
+                        row.child(
+                            self.text(preview.to_owned(), 12.0, palette.text)
+                                .px_2()
+                                .py_1()
+                                .line_clamp(2),
+                        )
                     },
                 )
                 .child(content)
@@ -5637,27 +5776,38 @@ impl Shell {
         )
     }
 
-    fn restored_draft_notice(&self, cx: &mut Context<Self>) -> Div {
+    fn restored_draft_notice(&self, missing: bool, cx: &mut Context<Self>) -> Div {
+        let (message, action) = if missing {
+            (
+                self.tr("草稿附件缓存缺失或损坏。请先移除失效记录，再按需重新添加附件。", "Draft attachments are unavailable. Remove their records, then reattach the files if needed."),
+                self.tr("移除失效附件", "Remove unavailable attachments"),
+            )
+        } else {
+            (
+                self.tr("上次发送结果未确认。请先检查会话和后续消息。", "The previous send is unconfirmed. Check the conversation for new messages first."),
+                self.tr("允许再次发送", "Allow Resending"),
+            )
+        };
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
             .px(px(4.0))
-            .child(self.text(
-                self.tr("上次发送结果未确认。请先检查会话和后续消息。", "The previous send is unconfirmed. Check the conversation for new messages first."),
-                12.0,
-                self.palette.muted,
-            ))
+            .child(self.text(message, 12.0, self.palette.muted))
             .child(
                 self.navigation_control(
-                    self.button("confirm-restored-draft", self.tr("允许再次发送", "Allow Resending")),
+                    self.button("confirm-restored-draft", action),
                     self.navigation_keyboard_enabled() && self.overlay.is_none(),
                 )
-                .on_click(cx.listener(|shell, _, window, cx| {
+                .on_click(cx.listener(move |shell, _, window, cx| {
                     let key = shell.draft_key();
                     if let Some(draft) = shell.drafts.get_mut(&key) {
-                        draft.confirm_restored_delivery = false;
+                        if missing {
+                            draft.missing_attachments = false;
+                        } else {
+                            draft.confirm_restored_delivery = false;
+                        }
                         shell.focus_composer(window);
                         cx.notify();
                     }
@@ -5744,11 +5894,19 @@ impl Shell {
         let checking = self
             .session
             .is_some_and(|index| self.checking_receipts.contains(&index));
-        let can_check = controls.online && !checking && draft.and_then(Draft::receipt).is_some();
+        let delivery_banner = self.delivery_banner_visible();
+        let can_check = !delivery_banner
+            && controls.online
+            && !checking
+            && draft.and_then(Draft::receipt).is_some();
         let action = self.session.and_then(|index| self.actions.get(&index));
         let notice = action
             .map(session_action::Request::status)
-            .or_else(|| draft.and_then(|draft| draft.notice.as_deref()))
+            .or_else(|| {
+                draft
+                    .filter(|_| !delivery_banner)
+                    .and_then(|draft| draft.notice.as_deref())
+            })
             .or_else(|| {
                 draft.filter(|draft| draft.message_over_limit()).map(|_| {
                     self.tr(
@@ -5880,8 +6038,15 @@ impl Shell {
                                 |composer| composer.child(div().h(px(47.0))),
                             )
                             .when(
-                                draft.is_some_and(|draft| draft.confirm_restored_delivery),
-                                |composer| composer.child(self.restored_draft_notice(cx)),
+                                draft.is_some_and(|draft| {
+                                    draft.confirm_restored_delivery || draft.missing_attachments
+                                }),
+                                |composer| {
+                                    composer.child(self.restored_draft_notice(
+                                        draft.is_some_and(|draft| draft.missing_attachments),
+                                        cx,
+                                    ))
+                                },
                             )
                             .when(
                                 welcome
@@ -6269,7 +6434,7 @@ impl Render for Shell {
             .flex_col()
             .size(relative(1.0))
             .bg(palette.bg)
-            .child(self.header(width, inspector_visible, cx))
+            .child(self.header(window, width, inspector_visible, cx))
             .child(
                 div()
                     .id("workbench-body")

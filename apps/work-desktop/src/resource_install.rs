@@ -1352,6 +1352,7 @@ impl Shell {
             });
         let actions =
             self.resource_form_actions()
+                .children(self.resource_action_target(form.scope))
                 .child(
                     self.resource_action_button("cancel-resource-install", "取消")
                         .when(!form.action.edits_source(), |button| {

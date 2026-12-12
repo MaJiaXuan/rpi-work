@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use futures_util::future::{FutureExt, Shared};
 use gpui::{
     AnyElement, ClipboardItem, Context, Corner, DismissEvent, Div, Entity, Focusable, MouseButton,
     Pixels, Point, PromptButton, PromptLevel, SharedString, Subscription, Task, Window, anchored,
@@ -21,9 +22,21 @@ use super::{Contents, Route, Shell};
 mod symbols;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub(super) struct DocumentId {
+pub(in crate::shell) struct DocumentId {
     pub project: String,
     pub path: String,
+}
+
+pub(in crate::shell) type Save = Shared<Task<bool>>;
+
+/// Identity and exact text covered by an exit prompt. A replacement editor,
+/// even at the same path, needs its own confirmation.
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::shell) struct Edit {
+    pub id: DocumentId,
+    editor: gpui::EntityId,
+    value: SharedString,
+    base: String,
 }
 
 pub(super) type Documents = HashMap<DocumentId, Document>;
@@ -37,7 +50,7 @@ pub(super) struct Document {
     sha256: String,
     crlf: bool,
     value: SharedString,
-    saving: Option<Task<()>>,
+    saving: Option<Save>,
     error: Option<String>,
     outline: Option<Outline>,
     line_input: Option<Entity<InputState>>,
@@ -250,12 +263,27 @@ impl Shell {
         });
     }
 
+    fn source_writable(&self, id: &DocumentId, cx: &gpui::App) -> bool {
+        !matches!(
+            cx.global::<crate::updates::Updates>().status,
+            crate::updates::Status::Installing
+        ) && !self.tree_file_locked(id)
+            && self.node.as_ref().is_some_and(|node| {
+                node.is_local() || self.file_write_capability(PROJECT_FILE_SAVE_ACTION)
+            })
+            && self
+                .snapshot
+                .projects
+                .iter()
+                .any(|project| project.id == id.project && !project.removed)
+    }
+
     pub(super) fn desktop_save_document(
         &mut self,
         id: &DocumentId,
         cx: &mut Context<Self>,
     ) -> Result<serde_json::Value, String> {
-        if !self.can_write_project_file(PROJECT_FILE_SAVE_ACTION) {
+        if !self.source_writable(id, cx) {
             return Err("Current source is read-only".into());
         }
         let document = self
@@ -274,15 +302,45 @@ impl Shell {
         }
         Ok(serde_json::json!({"status":"save_requested","path":id.path}))
     }
-    fn save_active_source(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
-        if self.tree_file_locked(&id.path) {
-            return;
+
+    pub(in crate::shell) fn retained_edits(
+        &self,
+    ) -> impl Iterator<Item = (Edit, Option<Save>)> + '_ {
+        self.files
+            .documents
+            .iter()
+            .filter(|(_, doc)| doc.retained())
+            .map(|(id, doc)| {
+                (
+                    Edit {
+                        id: id.clone(),
+                        editor: doc.input.entity_id(),
+                        value: doc.value.clone(),
+                        base: doc.sha256.clone(),
+                    },
+                    doc.saving.clone(),
+                )
+            })
+    }
+
+    pub(in crate::shell) fn save_for_exit(
+        &mut self,
+        edit: &Edit,
+        cx: &mut Context<Self>,
+    ) -> Option<Save> {
+        let doc = self.files.documents.get(&edit.id)?;
+        if doc.input.entity_id() != edit.editor
+            || doc.value != edit.value
+            || doc.sha256 != edit.base
+        {
+            return None;
         }
-        let Some(node) = self
-            .node
-            .as_ref()
-            .filter(|_| self.can_write_project_file(PROJECT_FILE_SAVE_ACTION))
-        else {
+        self.save_active_source(&edit.id, cx);
+        self.files.documents.get(&edit.id)?.saving.clone()
+    }
+
+    fn save_active_source(&mut self, id: &DocumentId, cx: &mut Context<Self>) {
+        let Some(node) = self.node.as_ref().filter(|_| self.source_writable(id, cx)) else {
             return;
         };
         let Some(document) = self.files.documents.get_mut(id) else {
@@ -317,26 +375,32 @@ impl Shell {
         );
         document.error = None;
         let id = id.clone();
-        document.saving = Some(cx.spawn(async move |this, cx| {
-            let result = work
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
-            let _ = this.update(cx, |shell, cx| {
-                let Some(document) = shell.files.documents.get_mut(&id) else {
-                    return;
-                };
-                document.saving = None;
-                match result {
-                    Ok(()) => {
-                        document.saved = value;
-                        document.sha256 = sha256;
+        document.saving = Some(
+            cx.spawn(async move |this, cx| {
+                let result = work
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result.map_err(|error| error.to_string()));
+                let saved = result.is_ok();
+                this.update(cx, |shell, cx| {
+                    let Some(document) = shell.files.documents.get_mut(&id) else {
+                        return false;
+                    };
+                    document.saving = None;
+                    match result {
+                        Ok(()) => {
+                            document.saved = value;
+                            document.sha256 = sha256;
+                        }
+                        Err(error) => document.error = Some(error),
                     }
-                    Err(error) => document.error = Some(error),
-                }
-                cx.notify();
-            });
-        }));
+                    cx.notify();
+                    saved
+                })
+                .unwrap_or(false)
+            })
+            .shared(),
+        );
         cx.notify();
     }
 
@@ -452,8 +516,7 @@ impl Shell {
 
     pub(super) fn source_editor_toolbar(&self, cx: &Context<Self>) -> Option<Div> {
         let (document, id) = self.active_document()?;
-        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
-            && !self.tree_file_locked(&id.path);
+        let writable = self.source_writable(&id, cx);
         let keyboard = self.project_keyboard_enabled();
         let palette = self.palette;
         let saving = document.saving.is_some();
@@ -507,6 +570,11 @@ impl Shell {
                 )
                 .when(writable, |row| {
                     let can_save = document.dirty() && !saving;
+                    let target = format!(
+                        "{} / {}",
+                        self.project_target_label(&save_id.project),
+                        save_id.path
+                    );
                     let save = self
                         .navigation_control(
                             self.button_frame("save-source").w(px(24.0)).px_0(),
@@ -540,11 +608,14 @@ impl Shell {
                         });
                     row.child(self.navigation_tooltip(
                         save,
-                        if saving {
-                            self.tr("保存中…", "Saving…")
-                        } else {
-                            self.tr("保存文件", "Save File")
-                        },
+                        format!(
+                            "{} · {target}",
+                            if saving {
+                                self.tr("保存中…", "Saving…")
+                            } else {
+                                self.tr("保存文件", "Save File")
+                            }
+                        ),
                     ))
                 })
                 .when(!writable, |row| {
@@ -662,8 +733,7 @@ impl Shell {
         }
         let view = document.input.clone();
         let focus = view.focus_handle(cx);
-        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
-            && !self.tree_file_locked(&id.path);
+        let writable = self.source_writable(&id, cx);
         let can_paste = writable
             && cx
                 .read_from_clipboard()
@@ -730,8 +800,7 @@ impl Shell {
 
     pub(super) fn source_editor_body(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (document, id) = self.active_document()?;
-        let writable = self.can_write_project_file(PROJECT_FILE_SAVE_ACTION)
-            && !self.tree_file_locked(&id.path);
+        let writable = self.source_writable(&id, cx);
         let error = document.error.as_deref().map(|error| {
             self.tr(
                 "未保存。修改已保留。",
@@ -954,5 +1023,32 @@ impl Shell {
 
     pub(super) fn source_tab_dirty(&self, id: &DocumentId) -> bool {
         self.files.documents.get(id).is_some_and(Document::dirty)
+    }
+}
+
+#[cfg(test)]
+mod exit_tests {
+    use super::*;
+
+    #[test]
+    fn approval_covers_only_the_same_editor_contents_and_disk_version() {
+        let edit = Edit {
+            id: DocumentId {
+                project: "p".into(),
+                path: "src/lib.rs".into(),
+            },
+            editor: gpui::EntityId::from(1),
+            value: "one".into(),
+            base: digest("saved"),
+        };
+        let mut next = edit.clone();
+        next.editor = gpui::EntityId::from(2);
+        assert!(next != edit);
+        next = edit.clone();
+        next.value = "other".into();
+        assert!(next != edit);
+        next = edit.clone();
+        next.base = digest("new base");
+        assert!(next != edit);
     }
 }

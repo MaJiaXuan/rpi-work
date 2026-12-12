@@ -95,6 +95,14 @@ impl Destination {
         })
     }
 
+    pub(super) fn display_label(&self, scope: NativeScope, global: &str) -> Option<String> {
+        let name = match scope {
+            NativeScope::Global => global,
+            NativeScope::Project => &self.selected_project()?.name,
+        };
+        Some(format!("{} / {name}", self.nodes.get(self.node)?.label))
+    }
+
     fn selected_project(&self) -> Option<&Project> {
         let id = self.project.as_ref()?;
         self.projects
@@ -523,7 +531,7 @@ mod tests {
 
     #[test]
     fn portal_global_target_remains_ready_without_projects() {
-        let destination = Destination {
+        let mut destination = Destination {
             nodes: vec![NodeChoice {
                 key: "node".into(),
                 label: "Node".into(),
@@ -554,5 +562,33 @@ mod tests {
         );
         assert!(destination.portal_target(NativeScope::Project).is_none());
         assert!(destination.selected().is_none());
+        assert_eq!(
+            destination
+                .display_label(NativeScope::Global, "节点全局")
+                .as_deref(),
+            Some("Node / 节点全局")
+        );
+        assert_eq!(
+            destination.display_label(NativeScope::Project, "节点全局"),
+            None
+        );
+        destination.scope = NativeScope::Project;
+        destination.project = Some("remote-app".into());
+        destination.projects = Some(Ok(vec![Project {
+            id: "remote-app".into(),
+            name: "网站".into(),
+            path: "/srv/app".into(),
+            package_appearance: None,
+        }]));
+        for scope in [NativeScope::Project, NativeScope::Global] {
+            let label = destination.display_label(scope, "节点全局").unwrap();
+            assert_eq!(label, destination.selected().unwrap().label(scope));
+        }
+        assert_eq!(
+            destination
+                .display_label(NativeScope::Project, "节点全局")
+                .unwrap(),
+            "Node / 网站"
+        );
     }
 }

@@ -1,0 +1,151 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/draft_attachment.dart';
+import 'package:work_mobile/src/conversation/draft_store.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late DraftStore store;
+  DraftStore at(String node) =>
+      DraftStore(() async => Directory('${root.path}/$node'));
+  DraftWriter open(DraftStore target, String? project, String? session) =>
+      target.open(
+        project,
+        session,
+        onError: () => fail('Unexpected storage error'),
+      );
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('mobile-drafts-');
+    store = at('a');
+  });
+  tearDown(() => root.delete(recursive: true));
+
+  test(
+    'scopes by node, project and session, including a separate welcome draft',
+    () async {
+      for (final (project, session, text) in [
+        ('alpha', null, '新对话'),
+        ('beta', 's', '另一个项目'),
+        ('alpha', 's', '已有会话'),
+        (null, 's', '未分配'),
+      ]) {
+        final writer = open(store, project, session)
+          ..update(DraftSnapshot(text));
+        expect(await writer.flush(), isTrue);
+      }
+      final reopened = at('a');
+      expect(await reopened.keys(), hasLength(4));
+      expect((await open(reopened, 'alpha', null).restore()).text, '新对话');
+      expect((await open(reopened, 'beta', 's').restore()).text, '另一个项目');
+      expect((await open(reopened, 'alpha', 's').restore()).text, '已有会话');
+      expect((await open(reopened, null, 's').restore()).text, '未分配');
+      expect((await open(at('b'), 'alpha', 's').restore()).empty, isTrue);
+      expect((await open(reopened, 'alpha', 'other').restore()).empty, isTrue);
+    },
+  );
+
+  test(
+    'attachment-only drafts restore in order and cleanup removes local bytes',
+    () async {
+      final png = await DraftAttachment.fromBytes(
+        '图片.png',
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAwUBAScY42YAAAAASUVORK5CYII=',
+        ),
+      );
+      final txt = await DraftAttachment.fromBytes(
+        '说明.txt',
+        utf8.encode('完整内容'),
+      );
+      final writer = open(store, 'p', 's')
+        ..update(DraftSnapshot('', files: [png, txt]));
+      await writer.flush();
+      final restored = open(at('a'), 'p', 's');
+      final draft = await restored.restore();
+      expect(draft.files.map((e) => e.name), ['图片.png', '说明.txt']);
+      expect(draft.files.first.bytes, png.bytes);
+      expect(draft.files.last.text, '完整内容');
+      final assets = Directory('${root.path}/a/${draftKey("p", "s")}');
+      expect(await assets.list().length, 2);
+      restored.update(
+        DraftSnapshot('新消息', files: [draft.files.last], unconfirmed: true),
+      );
+      await restored.flush();
+      expect(await assets.list().length, 1);
+      expect((await restored.restore()).unconfirmed, isTrue);
+      restored.update(DraftSnapshot(''));
+      await restored.flush();
+      expect(await assets.exists(), isFalse);
+      expect(await store.keys(), isEmpty);
+    },
+  );
+
+  test('a fast re-open waits for pending writes and stale callbacks cannot erase new edits', () async {
+    final old = open(store, 'p', 's')
+      ..update(DraftSnapshot('submitted', unconfirmed: true));
+    final pending = old.flush();
+    final current = open(store, 'p', 's');
+    expect((await current.restore()).unconfirmed, isTrue);
+    expect(await pending, isTrue);
+    current.update(DraftSnapshot('new'));
+    await current.flush();
+    old.update(DraftSnapshot(''));
+    expect(await old.flush(), isFalse);
+    expect((await current.restore()).text, 'new');
+  });
+
+  test(
+    'failed publication preserves previous checkpoint and can be retried',
+    () async {
+      var failed = 0;
+      final writer = store.open('p', 's', onError: () => failed++)
+        ..update(DraftSnapshot('old'));
+      await writer.flush();
+      writer.update(DraftSnapshot('x' * 1048576));
+      expect(await writer.flush(), isFalse);
+      expect(failed, 1);
+      expect((await writer.restore()).text, 'old');
+      writer.update(DraftSnapshot('new'));
+      expect(await writer.flush(), isTrue);
+      expect((await writer.restore()).text, 'new');
+    },
+  );
+
+  test('a corrupt attachment is never silently sent as valid', () async {
+    final file = await DraftAttachment.fromBytes(
+      'a.txt',
+      utf8.encode('original'),
+    );
+    final writer = open(store, 'p', 's')
+      ..update(DraftSnapshot('text', files: [file]));
+    await writer.flush();
+    final assets = Directory('${root.path}/a/${draftKey("p", "s")}');
+    await (await assets.list().single as File).writeAsString('changed');
+    final recovered = await writer.restore();
+    expect(recovered.text, 'text');
+    expect(recovered.files, isEmpty);
+    expect(recovered.missingFiles, isTrue);
+  });
+
+  test(
+    'submission saves the last edit on flush and restores without sending',
+    () async {
+      final submission = SessionSubmission(writer: open(store, 'p', 's'))
+        ..changeDraft('first')
+        ..changeDraft('second');
+      await submission.flushDraft();
+      final restarted = SessionSubmission(writer: open(at('a'), 'p', 's'));
+      await restarted.restoreDraft(onError: () => fail('Could not restore'));
+      expect(restarted.draft, 'second');
+      expect(restarted.sending, isFalse);
+      restarted.changeDraft('');
+      await restarted.flushDraft();
+      expect(await store.keys(), isEmpty);
+    },
+  );
+}

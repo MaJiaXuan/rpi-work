@@ -78,6 +78,35 @@ pub(super) enum ResultLabel {
     AwaitingApproval,
 }
 
+/// The session catalog groups questions and permission requests together.
+/// Only a live dialog lets us distinguish them without opening a background session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Attention {
+    Input,
+    Approval,
+    Reply,
+    Failed,
+}
+
+impl Attention {
+    fn classify(
+        activity: Option<SessionActivity>,
+        question: Option<bool>,
+        unread: Option<ResultLabel>,
+    ) -> Option<Self> {
+        match activity {
+            Some(SessionActivity::AwaitingApproval) => Some(match question {
+                Some(true) => Self::Reply,
+                Some(false) => Self::Approval,
+                None => Self::Input,
+            }),
+            Some(SessionActivity::Running) => None,
+            _ if unread == Some(ResultLabel::Failed) => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
 impl ResultLabel {
     fn from_run(run: &CatalogRun) -> Option<Self> {
         let data = run.settlement.as_ref()?;
@@ -219,7 +248,7 @@ impl Shell {
         })
     }
 
-    /// `has_matches` counts visible-status rows across both sidebar groups before collapse.
+    /// `has_matches` counts matches before collapsing groups or hiding duplicate shortcuts.
     pub(super) fn session_filter_notice(&self, has_matches: bool) -> Option<Div> {
         let filter = self.session_filter.filter;
         if filter == Filter::All {
@@ -651,6 +680,21 @@ impl Shell {
         }
     }
 
+    pub(super) fn session_attention(&self, index: usize) -> Option<Attention> {
+        let session = self.snapshot.sessions.get(index)?;
+        let live = self.live_session_activity(index);
+        let question = live
+            .filter(|activity| *activity == SessionActivity::AwaitingApproval)
+            .and_then(|_| self.frame.as_ref()?.dialogs.first())
+            .map(|dialog| super::question::Question::preview(dialog).is_some());
+        let unread = self
+            .session_filter
+            .observed
+            .get(&session.id)
+            .and_then(|entry| entry.unread);
+        Attention::classify(live.or(session.activity), question, unread)
+    }
+
     pub(super) fn session_result_label(
         &self,
         session: &SessionItem,
@@ -797,6 +841,48 @@ mod tests {
         merge_catalog_metadata,
     };
     use crate::data::Snapshot;
+
+    #[test]
+    fn attention_distinguishes_dialogs_from_waiting_for_model_output() {
+        use super::Attention;
+        let pending = Some(SessionActivity::AwaitingApproval);
+        let failed = Some(ResultLabel::Failed);
+        assert_eq!(
+            Attention::classify(pending, None, failed),
+            Some(Attention::Input)
+        );
+        assert_eq!(
+            Attention::classify(pending, Some(false), None),
+            Some(Attention::Approval)
+        );
+        assert_eq!(
+            Attention::classify(pending, Some(true), None),
+            Some(Attention::Reply)
+        );
+        assert_eq!(
+            Attention::classify(Some(SessionActivity::Running), None, failed),
+            None
+        );
+        let idle = Some(SessionActivity::Inactive);
+        assert_eq!(
+            Attention::classify(idle, None, failed),
+            Some(Attention::Failed)
+        );
+        assert_eq!(
+            Attention::classify(idle, None, Some(ResultLabel::Completed)),
+            None
+        );
+        let mut entry = CatalogEntry {
+            unread: failed,
+            ..Default::default()
+        };
+        entry.mark_read();
+        assert_eq!(Attention::classify(idle, None, entry.unread), None);
+        assert_eq!(
+            Attention::classify(pending, None, entry.unread),
+            Some(Attention::Input)
+        );
+    }
 
     #[test]
     fn catalog_moves_a_recently_updated_existing_session_ahead_of_its_peers() {

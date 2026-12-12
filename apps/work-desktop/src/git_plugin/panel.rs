@@ -98,6 +98,13 @@ impl Shell {
         self.navigation_tooltip(button, tooltip)
     }
 
+    fn git_action_hint(&self, action: &str) -> String {
+        self.git_plugin.project.as_deref().map_or_else(
+            || action.to_owned(),
+            |id| format!("{action} · {}", self.project_target_label(id)),
+        )
+    }
+
     fn git_panel_header(&self, cx: &mut Context<Self>) -> Div {
         let can_refresh = !self.git_plugin.busy;
         div()
@@ -107,8 +114,15 @@ impl Shell {
             .gap_2()
             .child(
                 self.text("Git", 15.0, self.palette.text)
-                    .font_weight(FontWeight::MEDIUM),
+                    .font_weight(FontWeight::MEDIUM)
+                    .flex_none(),
             )
+            .when_some(self.git_plugin.project.as_deref(), |row, id| {
+                row.child(
+                    self.target_caption("git-target", self.project_target_label(id))
+                        .flex_1(),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -173,7 +187,12 @@ impl Shell {
         };
         let push_hint = state.upstream.as_ref().map_or_else(
             || no_upstream.to_owned(),
-            |upstream| format!("{} · {upstream}", self.tr("推送", "Push")),
+            |upstream| {
+                format!(
+                    "{} · {upstream}",
+                    self.git_action_hint(self.tr("推送", "Push"))
+                )
+            },
         );
         let (commit_hint, draft_hint) = if state.index_tree.is_none() {
             (
@@ -235,12 +254,17 @@ impl Shell {
                 }),
             )
             .child(
-                self.git_icon_button("git-commit", "git-commit", commit_hint, can_commit)
-                    .when(can_commit, |button| {
-                        button.on_click(cx.listener(|shell, _, window, cx| {
-                            shell.edit_git_form(Form::Commit, window, cx);
-                        }))
-                    }),
+                self.git_icon_button(
+                    "git-commit",
+                    "git-commit",
+                    self.git_action_hint(commit_hint),
+                    can_commit,
+                )
+                .when(can_commit, |button| {
+                    button.on_click(cx.listener(|shell, _, window, cx| {
+                        shell.edit_git_form(Form::Commit, window, cx);
+                    }))
+                }),
             )
             .child(
                 self.git_icon_button("git-quick-draft", "sparkles", draft_hint, can_commit)
@@ -315,7 +339,10 @@ impl Shell {
                                     .to_owned()
                             },
                             |(_, upstream)| {
-                                format!("{} · {upstream}", self.tr("提交并推送", "Commit and Push"))
+                                format!(
+                                    "{} · {upstream}",
+                                    self.git_action_hint(self.tr("提交并推送", "Commit and Push"))
+                                )
                             },
                         ),
                     ),

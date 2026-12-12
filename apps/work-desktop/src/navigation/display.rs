@@ -101,7 +101,30 @@ impl SessionOrder {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MenuKind {
+    Add,
+    Display,
+}
+
+impl MenuKind {
+    fn choices(self, connected: bool) -> Vec<Choice> {
+        match self {
+            Self::Add => connected
+                .then_some(Choice::AddProject)
+                .into_iter()
+                .chain([Choice::AddNode])
+                .collect(),
+            Self::Display => [Layout::Projects, Layout::Nodes, Layout::Merged]
+                .into_iter()
+                .map(Choice::Layout)
+                .chain(SessionOrder::ALL.into_iter().map(Choice::Order))
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Choice {
     Layout(Layout),
     Order(SessionOrder),
@@ -110,12 +133,37 @@ enum Choice {
 }
 
 pub(super) struct Menu {
+    kind: MenuKind,
     anchor: Bounds<Pixels>,
     items: Vec<(Choice, FocusHandle)>,
 }
 
 impl Shell {
-    pub(super) fn sidebar_display_button(&self, cx: &Context<Self>) -> Div {
+    fn sidebar_menu_trigger(&self, kind: MenuKind) -> &FocusHandle {
+        match kind {
+            MenuKind::Add => &self.navigation.add_trigger,
+            MenuKind::Display => &self.navigation.display_trigger,
+        }
+    }
+
+    pub(super) fn sidebar_display_button(&self, kind: MenuKind, cx: &Context<Self>) -> Div {
+        let (id, glyph, label) = match kind {
+            MenuKind::Add => (
+                "sidebar-add",
+                "plus",
+                self.tr("添加项目或节点", "Add Project or Node"),
+            ),
+            MenuKind::Display => (
+                "sidebar-display",
+                "ellipsis",
+                self.tr("布局和排序", "Layout and Order"),
+            ),
+        };
+        let active = self
+            .navigation
+            .display_menu
+            .as_ref()
+            .is_some_and(|menu| menu.kind == kind);
         let bounds = Rc::new(Cell::new(None));
         div()
             .flex_none()
@@ -125,29 +173,30 @@ impl Shell {
             })
             .child(
                 self.navigation_tooltip(
-                    self.navigation_control(
-                        self.icon_button("sidebar-display", "settings", 28.0),
-                        true,
-                    )
-                    .track_focus(&self.navigation.display_trigger)
-                    .when(self.navigation.display_menu.is_some(), |button| {
-                        button.bg(self.palette.hover)
-                    })
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        if !shell.dismiss_sidebar_display(window)
-                            && let Some(anchor) = bounds.get()
-                        {
-                            shell.open_sidebar_display(anchor, window, cx);
-                        }
-                        cx.notify();
-                    })),
-                    self.tr("项目列表设置", "Project List Settings"),
+                    self.navigation_control(self.icon_button(id, glyph, 26.0), true)
+                        .track_focus(self.sidebar_menu_trigger(kind))
+                        .when(active, |button| button.bg(self.palette.hover))
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if shell
+                                .navigation
+                                .display_menu
+                                .as_ref()
+                                .is_some_and(|menu| menu.kind == kind)
+                            {
+                                shell.dismiss_sidebar_display(window);
+                            } else if let Some(anchor) = bounds.get() {
+                                shell.open_sidebar_display(kind, anchor, window, cx);
+                            }
+                            cx.notify();
+                        })),
+                    label,
                 ),
             )
     }
 
     fn open_sidebar_display(
         &mut self,
+        kind: MenuKind,
         anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -156,20 +205,21 @@ impl Shell {
         self.dismiss_project_menu(window);
         self.close_session_filter_menu();
         self.navigation.clear_project_preview();
-        let items: Vec<_> = [Layout::Projects, Layout::Nodes, Layout::Merged]
+        let items: Vec<_> = kind
+            .choices(self.node.is_some())
             .into_iter()
-            .map(Choice::Layout)
-            .chain(SessionOrder::ALL.into_iter().map(Choice::Order))
-            .chain(self.node.is_some().then_some(Choice::AddProject))
-            .chain([Choice::AddNode])
             .map(|choice| (choice, cx.focus_handle()))
             .collect();
         if let Some((_, focus)) = items.iter().find(|(choice, _)| {
             matches!(*choice, Choice::Layout(layout) if layout == self.preferences.navigation.layout)
-        }) {
+        }).or_else(|| items.first()) {
             focus.focus(window);
         }
-        self.navigation.display_menu = Some(Menu { anchor, items });
+        self.navigation.display_menu = Some(Menu {
+            kind,
+            anchor,
+            items,
+        });
     }
 
     pub(in crate::shell) fn close_sidebar_display(&mut self) -> bool {
@@ -177,10 +227,10 @@ impl Shell {
     }
 
     pub(in crate::shell) fn dismiss_sidebar_display(&mut self, window: &mut Window) -> bool {
-        if !self.close_sidebar_display() {
+        let Some(menu) = self.navigation.display_menu.take() else {
             return false;
-        }
-        self.navigation.display_trigger.focus(window);
+        };
+        self.sidebar_menu_trigger(menu.kind).focus(window);
         true
     }
 
@@ -253,7 +303,9 @@ impl Shell {
                     cx.stop_propagation();
                 }),
             )
-            .child(heading(self.tr("项目显示", "Project Layout")))
+            .when(menu.kind == MenuKind::Display, |menu| {
+                menu.child(heading(self.tr("项目显示", "Project Layout")))
+            })
             .children(
                 menu.items
                     .iter()
@@ -284,10 +336,6 @@ impl Shell {
                                 row.child(div().h(px(1.0)).my_1().mx_1().bg(palette.line))
                                     .child(heading(self.tr("会话排序", "Conversation Order")))
                             })
-                            .when(
-                                index == Layout::ALL.len() + SessionOrder::ALL.len(),
-                                |row| row.child(div().h(px(1.0)).my_1().mx_1().bg(palette.line)),
-                            )
                             .child(
                                 self.navigation_control(
                                     self.button(("navigation-display-option", index), ""),
@@ -333,5 +381,28 @@ impl Shell {
                 .snap_to_window_with_margin(px(8.0))
                 .child(popup),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_and_display_menus_keep_separate_keyboard_targets() {
+        assert_eq!(
+            MenuKind::Add.choices(true),
+            [Choice::AddProject, Choice::AddNode]
+        );
+        assert_eq!(MenuKind::Add.choices(false), [Choice::AddNode]);
+        let display = MenuKind::Display.choices(true);
+        assert_eq!(display, MenuKind::Display.choices(false));
+        assert_eq!(display.len(), Layout::ALL.len() + SessionOrder::ALL.len());
+        for layout in Layout::ALL {
+            assert!(display.contains(&Choice::Layout(layout)));
+        }
+        for order in SessionOrder::ALL {
+            assert!(display.contains(&Choice::Order(order)));
+        }
     }
 }

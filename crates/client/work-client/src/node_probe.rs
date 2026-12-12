@@ -28,6 +28,15 @@ pub struct NodeProbe {
     pub device_name: Option<String>,
 }
 
+pub(super) fn device_name(health: &Value) -> Option<String> {
+    health["deviceName"]
+        .as_str()
+        .filter(|name| !name.chars().any(char::is_control))
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && name.chars().count() <= 64)
+        .map(str::to_owned)
+}
+
 impl NodeProbe {
     /// Probe a root HTTP(S) origin without sending credentials.
     pub async fn probe(base_url: &str) -> Result<Self, ClientError> {
@@ -66,12 +75,7 @@ impl NodeProbe {
                 "node identity changed during probe".into(),
             ));
         }
-        let device_name = health_value["deviceName"]
-            .as_str()
-            .filter(|name| !name.chars().any(char::is_control))
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && name.chars().count() <= 64)
-            .map(str::to_owned);
+        let device_name = device_name(&health_value);
         let health = serde_json::from_value(health_value)?;
 
         let auth: AuthState = get_json(http, endpoint.join("api/v1/auth")?, MAX_AUTH_BYTES).await?;
@@ -211,7 +215,20 @@ fn validate_discovery(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_endpoint;
+    use super::{device_name, normalize_endpoint};
+
+    #[test]
+    fn optional_display_name_is_bounded_and_single_line() {
+        use serde_json::json;
+        assert_eq!(
+            device_name(&json!({"deviceName":" 开发机 "})).as_deref(),
+            Some("开发机")
+        );
+        assert!(device_name(&json!({})).is_none());
+        for name in [" ".to_owned(), "fake\nproject".into(), "x".repeat(65)] {
+            assert!(device_name(&json!({"deviceName":name})).is_none());
+        }
+    }
 
     #[test]
     fn probe_accepts_only_clean_root_http_origins() {

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/conversation.dart';
+import 'conversation/draft_store.dart';
 import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker;
 import 'node/work_node.dart';
@@ -37,6 +38,7 @@ class WorkspaceScreen extends StatefulWidget {
     this.authorizationRevision = 0,
     this.reauthorize,
     this.welcomeDraft,
+    this.draftStore,
     this.connectForInput,
   });
 
@@ -47,6 +49,7 @@ class WorkspaceScreen extends StatefulWidget {
   final int authorizationRevision;
   final VoidCallback? reauthorize;
   final TextEditingController? welcomeDraft;
+  final DraftStore? draftStore;
   final NodeConnectionsAction? connectForInput;
 
   @override
@@ -55,7 +58,116 @@ class WorkspaceScreen extends StatefulWidget {
 
 class _WorkspaceScreenState extends State<WorkspaceScreen>
     with WidgetsBindingObserver {
-  final _submissions = <String, SessionSubmission>{};
+  final _submissions = <(String?, String), SessionSubmission>{};
+  Set<String> _savedKeys = {};
+  DraftWriter? _welcomeWriter;
+  String? _boundProject;
+  bool _restoringWelcome = false;
+  bool _warnedAboutStorage = false;
+
+  void _storageError() {
+    if (!mounted || _warnedAboutStorage) return;
+    _warnedAboutStorage = true;
+    _snack(
+      context.tr(
+        '无法读写本机草稿，请在离开前保留副本。',
+        'Local draft storage is unavailable. Keep a copy before leaving.',
+      ),
+    );
+  }
+
+  Future<void> _indexDrafts(DraftStore store) async {
+    try {
+      final keys = await store.keys();
+      if (mounted) setState(() => _savedKeys = keys);
+    } catch (_) {
+      _storageError();
+    }
+  }
+
+  SessionSubmission _submission(
+    String? project,
+    String session, {
+    bool created = false,
+  }) => _submissions.putIfAbsent((project, session), () {
+    final writer = widget.draftStore?.open(
+      project,
+      session,
+      onError: _storageError,
+    );
+    final submission = SessionSubmission(writer: writer);
+    if (!created && writer != null) {
+      unawaited(submission.restoreDraft(onError: _storageError));
+    }
+    return submission;
+  });
+
+  void _flushDrafts() {
+    unawaited(_welcomeWriter?.flush());
+    for (final submission in _submissions.values) {
+      unawaited(submission.flushDraft());
+    }
+  }
+
+  void _welcomeChanged() {
+    if (!_restoringWelcome) {
+      _welcomeWriter?.update(DraftSnapshot(widget.welcomeDraft!.text));
+    }
+  }
+
+  void _bindWelcome() {
+    final store = widget.draftStore;
+    final controller = widget.welcomeDraft;
+    final project = _welcomeProject?.id;
+    if (store == null ||
+        controller == null ||
+        _selected != null ||
+        _boundProject == project) {
+      return;
+    }
+    final initial = _boundProject == null ? controller.text : '';
+    unawaited(_welcomeWriter?.flush());
+    _boundProject = project;
+    _restoringWelcome = true;
+    controller.clear();
+    if (project == null) {
+      _welcomeWriter = null;
+      _restoringWelcome = false;
+      return;
+    }
+    final writer = _welcomeWriter = store.open(
+      project,
+      null,
+      onError: _storageError,
+    );
+    unawaited(_restoreWelcome(writer, controller, initial));
+  }
+
+  Future<void> _restoreWelcome(
+    DraftWriter writer,
+    TextEditingController controller,
+    String initial,
+  ) async {
+    var text = initial;
+    try {
+      final saved = await writer.restore();
+      if (saved.text.isNotEmpty) {
+        text = initial.isEmpty || initial == saved.text
+            ? saved.text
+            : '${saved.text}\n\n$initial';
+      }
+    } catch (_) {
+      _storageError();
+    }
+    if (!mounted || writer != _welcomeWriter) return;
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    setState(() => _restoringWelcome = false);
+    if (initial.isNotEmpty) _welcomeChanged();
+  }
+
   final _uncertainBranches = <String>{};
   final _search = TextEditingController();
   final _welcomeFocus = FocusNode();
@@ -95,6 +207,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
+    widget.welcomeDraft?.addListener(_welcomeChanged);
+    if (widget.draftStore case final store?) unawaited(_indexDrafts(store));
     if (widget.node?.keepsHistory == true) unawaited(_restoreCatalog());
     unawaited(_refresh());
     unawaited(_loadPresentation());
@@ -116,6 +230,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final catalog = await widget.node?.cachedCatalog();
     if (mounted && _catalog == null && catalog != null) {
       setState(() => _catalog = catalog);
+      _bindWelcome();
     }
   }
 
@@ -134,6 +249,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _startRefreshTimer();
       unawaited(_refresh());
     } else {
+      _flushDrafts();
       _foregroundRevision++;
       _notificationBaseline = null;
       _refreshTimer?.cancel();
@@ -142,6 +258,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   @override
   void dispose() {
+    widget.welcomeDraft?.removeListener(_welcomeChanged);
+    _flushDrafts();
     _search.dispose();
     _welcomeFocus.dispose();
     _drawerSearch.dispose();
@@ -202,6 +320,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           _projectId = null;
         }
       });
+      _bindWelcome();
       if (node.keepsHistory) {
         unawaited(node.cacheRecentSessions(catalog));
       }
@@ -336,12 +455,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   Future<void> _startWelcomeConversation({RuntimePicker? picker}) async {
+    if (_restoringWelcome) return;
     final draft = widget.welcomeDraft!;
     if (picker == null && draft.text.trim().isEmpty) {
       await _focusWelcome();
       return;
     }
     final visibleProjectId = _welcomeProject?.id;
+    final sourceWriter = _welcomeWriter;
     if (!await _ensureWelcomeConnection(refresh: true) || !mounted) return;
     final node = widget.node!;
     _welcomeFocus.unfocus();
@@ -361,27 +482,45 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     final projectId = visibleProjectId ?? _welcomeProject!.id;
+    if (sourceWriter != _welcomeWriter || _restoringWelcome) return;
     if (_busy ||
         _selected != null ||
         (picker == null && draft.text.trim().isEmpty)) {
       return;
     }
     final text = draft.text;
+    if (sourceWriter != null) {
+      await sourceWriter.flush();
+      if (!mounted ||
+          _busy ||
+          _selected != null ||
+          sourceWriter != _welcomeWriter ||
+          text != draft.text) {
+        return;
+      }
+    }
     await _mutate(() async {
       final id = await node.createSession(projectId);
       if (!mounted) return;
-      final submission = _submissions.putIfAbsent(id, SessionSubmission.new);
+      final submission = _submission(projectId, id, created: true);
       final conversationDraft = picker != null && _selected == null
           ? draft.text
           : text;
-      if (draft.text == conversationDraft) draft.clear();
-      if (_selected != null) {
-        submission.changeDraft(conversationDraft);
-        return;
+      submission.changeDraft(conversationDraft);
+      // Publish the destination before removing the original project draft.
+      final moved = await submission.flushDraft();
+      if (!mounted) return;
+      if (moved &&
+          sourceWriter == _welcomeWriter &&
+          draft.text == conversationDraft) {
+        draft.clear();
+        await sourceWriter?.flush();
+        if (!mounted) return;
       }
+      if (_selected != null || sourceWriter != _welcomeWriter) return;
       if (picker != null) {
         submission.prepareRuntimeSetup(conversationDraft, picker);
-      } else {
+      } else if (moved) {
         submission.prepareFirstPrompt(conversationDraft);
       }
       _openConversation(
@@ -428,6 +567,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _nodeOpen = true;
         _openProjects.add(project.id);
       });
+      _bindWelcome();
     });
   }
 
@@ -438,6 +578,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _selected = null;
         _liveSessionStatus = null;
       });
+      _bindWelcome();
       return;
     }
     if (!mounted) return;
@@ -590,7 +731,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         if (status != null &&
             (!compact || status.icon != LucideIcons300.circle))
           status,
-        if (_submissions[session.id]?.hasDraft == true)
+        if (_submissions[(session.projectId, session.id)]?.hasDraft ??
+            (_savedKeys.isNotEmpty &&
+                _savedKeys.contains(draftKey(session.projectId, session.id))))
           (icon: LucideIcons300.squarePen, label: context.tr('有草稿', 'Draft')),
         if (session.archived)
           (icon: LucideIcons300.archive, label: context.tr('已归档', 'Archived')),
@@ -849,6 +992,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _selected = null;
       _liveSessionStatus = null;
     });
+    _bindWelcome();
     unawaited(_refresh(manual: true));
   }
 
@@ -911,7 +1055,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       selected: session.id == _selected?.id,
       onPressed: onPressed,
     );
-    final submission = _submissions[session.id];
+    final submission = _submissions[(session.projectId, session.id)];
     return submission == null
         ? action()
         : ListenableBuilder(
@@ -1056,7 +1200,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final colors = theme.colorScheme;
     final project = _welcomeProject;
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final busy = _busy || _checkingInput;
+    final busy = _busy || _checkingInput || _restoringWelcome;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: theme.appBarTheme.systemOverlayStyle!,
       child: Scaffold(
@@ -1151,7 +1295,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       draft: draft,
                       focus: _welcomeFocus,
                       keyboardOpen: keyboardOpen,
-                      online: _online,
+                      online: _online && !_restoringWelcome,
                       busy: busy,
                       onInput: _focusWelcome,
                       onConfigure: (picker) =>
@@ -1210,13 +1354,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         child: _ConversationReveal(
           key: ValueKey('reveal-${selected.id}'),
           child: ConversationScreen(
-            key: ValueKey(selected.id),
+            key: ValueKey((current.projectId, current.id)),
             node: node,
             session: current,
-            submission: _submissions.putIfAbsent(
-              selected.id,
-              SessionSubmission.new,
-            ),
+            submission: _submission(current.projectId, current.id),
             close: _closeConversation,
             previewChanged: (preview) {
               if (preview.isEmpty) {
@@ -1392,7 +1533,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         inDirectory: inDirectory,
         closeDrawer: closeDrawer,
       );
-      final submission = _submissions[session.id];
+      final submission = _submissions[(session.projectId, session.id)];
       return submission == null
           ? tile()
           : ListenableBuilder(

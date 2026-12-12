@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'src/android_updates.dart';
 import 'src/connect.dart';
+import 'src/conversation/draft_store.dart';
 import 'src/node/nearby_nodes.dart';
 import 'src/node/work_node.dart';
 import 'src/node_login.dart';
@@ -102,7 +103,8 @@ class WorkHome extends StatefulWidget {
 class _WorkHomeState extends State<WorkHome> {
   WorkNode? _node;
   late final _recent = widget.recentNodes ?? RecentNodes();
-  final _welcomeDraft = TextEditingController();
+  var _welcomeDraft = TextEditingController();
+  final _draftStores = <String, DraftStore>{};
   List<RecentNode> _connections = const [];
   Future<List<NearbyNode>>? _startupDiscovery;
   late final DateTime _startupScanTime;
@@ -228,6 +230,11 @@ class _WorkHomeState extends State<WorkHome> {
   }
 
   void _switchNode(WorkNode node) {
+    if (_node != null) {
+      final previous = _welcomeDraft;
+      _welcomeDraft = TextEditingController();
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
     _node?.close();
     setState(() => _node = node);
   }
@@ -351,8 +358,15 @@ class _WorkHomeState extends State<WorkHome> {
   @override
   Widget build(BuildContext context) {
     final node = _node;
+    final recent = node?.keepsHistory == true ? node!.recentNode : null;
     return WorkspaceScreen(
       key: ObjectKey(node),
+      draftStore: recent == null
+          ? null
+          : _draftStores.putIfAbsent(
+              recent.key,
+              () => DraftStore(() => _recent.draftDirectory(recent)),
+            ),
       node: node,
       welcomeDraft: _welcomeDraft,
       showUpdates: _updates == null ? null : _showUpdates,

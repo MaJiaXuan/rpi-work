@@ -7,7 +7,7 @@ use work_core::api::{ProviderAction, ProviderCatalog, StoredCredential};
 
 use super::{ProviderSearch, Shell};
 
-const INITIAL_MODEL_RESULTS: usize = 80;
+use super::cards::MODEL_PAGE;
 
 #[derive(Clone, Copy)]
 pub(super) enum ReloadStatus {
@@ -164,9 +164,12 @@ impl Shell {
                         .iter()
                         .any(|value| value.to_lowercase().contains(&query))
             })
-            .take(INITIAL_MODEL_RESULTS + 1)
             .collect::<Vec<_>>();
-        let truncated = matching.len() > INITIAL_MODEL_RESULTS;
+        let pages = matching.len().div_ceil(MODEL_PAGE);
+        let page = self
+            .provider_settings
+            .default_page
+            .min(pages.saturating_sub(1));
         div()
             .flex()
             .flex_col()
@@ -196,7 +199,8 @@ impl Shell {
                     .children(
                         matching
                             .into_iter()
-                            .take(INITIAL_MODEL_RESULTS)
+                            .skip(page * MODEL_PAGE)
+                            .take(MODEL_PAGE)
                             .enumerate()
                             .map(|(index, ((provider, model), name))| {
                                 let selected = catalog.defaults.as_ref().is_some_and(|defaults| {
@@ -251,12 +255,35 @@ impl Shell {
                             }),
                     ),
             )
-            .when(truncated, |list| {
-                list.child(self.text(
-                    self.tr("可搜索以缩小范围。", "Search to narrow the results."),
-                    12.0,
-                    palette.muted,
-                ))
+            .when(pages > 1, |list| {
+                list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.text(format!("{} / {}", page + 1, pages), 12., palette.muted)
+                                .mr_auto(),
+                        )
+                        .when(page > 0, |row| {
+                            row.child(
+                                self.provider_button("default-prev", self.tr("上一页", "Previous"))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.provider_settings.default_page = page - 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(page + 1 < pages, |row| {
+                            row.child(
+                                self.provider_button("default-next", self.tr("下一页", "Next"))
+                                    .on_click(cx.listener(move |shell, _, _, cx| {
+                                        shell.provider_settings.default_page = page + 1;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
             })
     }
 

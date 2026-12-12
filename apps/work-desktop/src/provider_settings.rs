@@ -32,14 +32,17 @@ pub(super) struct Panel {
     pending: Option<Task<()>>,
     catalog: Option<Result<ProviderCatalog, Option<String>>>,
     editor: Option<(String, CredentialChange)>,
+    recover_credentials: Option<(usize, String)>,
     definition: Option<definition::Editor>,
     subscription: Option<quick_setup::Dialog>,
     quick_setup: Option<quick_setup::QuickSetup>,
     add_step: Option<ProviderAddStep>,
+    advanced_setup: bool,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
-    searches: [Option<super::editor::SearchInput>; 4],
-    visible_models: BTreeMap<String, usize>,
+    searches: [Option<super::editor::SearchInput>; 5],
+    model_pages: BTreeMap<String, usize>,
+    model_filters: BTreeMap<String, cards::ModelFilter>,
     expanded_providers: BTreeSet<String>,
     return_to_management: Option<String>,
     discard_confirmation: bool,
@@ -48,6 +51,7 @@ pub(super) struct Panel {
     modal_scroll: gpui::ScrollHandle,
     pub(super) modal_focus: Option<FocusHandle>,
     default_model_open: bool,
+    default_page: usize,
     reload_status: Option<switching::ReloadStatus>,
     unconfirmed_definition: Option<Box<definition::Draft>>,
     notice: Option<Notice>,
@@ -95,6 +99,7 @@ enum Notice {
     Saved { requires_restart: bool },
     Unconfirmed,
     SubscriptionUnconfirmed,
+    SavedWithoutSwitch,
     InvalidKey,
 }
 
@@ -131,6 +136,7 @@ impl Panel {
     }
 
     pub(super) fn leave(&mut self) {
+        self.recover_credentials = None;
         self.editor = None;
         self.definition = None;
         self.subscription = None;
@@ -139,13 +145,24 @@ impl Panel {
         self.modal_focus = None;
         self.modal_scroll = gpui::ScrollHandle::default();
         self.searches[ProviderSearch::Discovery as usize] = None;
+        self.searches[ProviderSearch::Configured as usize] = None;
         self.return_to_management = None;
         self.discard_confirmation = false;
         self.default_model_open = false;
+        self.default_page = 0;
         self.searches[ProviderSearch::DefaultModel as usize] = None;
         if matches!(self.notice, Some(Notice::InvalidKey)) {
             self.notice = None;
         }
+    }
+
+    fn reveal_provider(&mut self, id: String) {
+        if let Some(input) = self.search_input_mut(ProviderSearch::Models) {
+            input.clear();
+        }
+        self.model_pages.remove(&id);
+        self.model_filters.remove(&id);
+        self.expanded_providers.insert(id);
     }
 
     fn provider_entry(&self, id: &str) -> Option<&ProviderEntry> {
@@ -203,6 +220,7 @@ impl Shell {
             self.provider_settings.init_search(search, cx);
         }
         let read = node.read_provider_catalog();
+        self.load_settings_levels(cx);
         self.provider_settings.catalog = None;
         self.provider_settings.pending = Some(cx.spawn(async move |this, cx| {
             let result = match read.await {
@@ -221,6 +239,57 @@ impl Shell {
         }));
         self.load_quick_providers(cx);
         cx.notify();
+    }
+
+    pub(super) fn recover_provider_credentials(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let provider = self
+            .composer_config
+            .observed
+            .as_ref()
+            .and_then(|observed| observed.runtime.provider.clone());
+        self.open_provider_settings(window, cx);
+        if self.model_settings_open() {
+            self.provider_settings.recover_credentials = self.session.zip(provider);
+        }
+    }
+
+    // Wait for the refreshed catalog before choosing an editor. Never infer
+    // the provider from a server error string or replace an OAuth login.
+    pub(super) fn sync_credential_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.provider_settings.pending.is_some() {
+            return;
+        }
+        let Some((session, id)) = self.provider_settings.recover_credentials.take() else {
+            return;
+        };
+        if !self.model_settings_open()
+            || self.provider_settings.editing()
+            || self.session != Some(session)
+            || self
+                .composer_config
+                .observed
+                .as_ref()
+                .and_then(|o| o.runtime.provider.as_ref())
+                != Some(&id)
+        {
+            return;
+        }
+        let Some(entry) = self.provider_settings.provider_entry(&id) else {
+            return;
+        };
+        if matches!(
+            entry.stored_credential,
+            StoredCredential::ApiKey | StoredCredential::None
+        ) && self.provider_settings.writable_catalog().is_some()
+        {
+            self.begin_credential_edit(&id, CredentialChange::SetKey, window, cx);
+        } else {
+            self.open_provider_management(&id, window, cx);
+        }
     }
 
     fn open_credential_editor(
@@ -263,6 +332,10 @@ impl Shell {
             self.provider_settings.discard_confirmation = false;
             self.focus_provider_modal(window, cx);
             cx.notify();
+            return;
+        }
+        if self.provider_settings.editing_batch() {
+            self.leave_model_batch(false, window, cx);
             return;
         }
         if self.provider_settings.definition_dirty() {
@@ -357,6 +430,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let origin = self.navigation_node_key();
         let panel = &mut self.provider_settings;
         let Some(catalog) = panel.writable_catalog() else {
             return;
@@ -366,8 +440,22 @@ impl Shell {
             expected_revision: catalog.revision.clone(),
             action,
         });
+        let mut requested_switch = None;
+        let mut reveal = match &panel.editor {
+            Some((id, CredentialChange::SetKey)) => Some(id.clone()),
+            _ => None,
+        };
         let submitted_definition = match panel.definition.take() {
             Some(definition::Editor::Definition(mut draft)) => {
+                reveal = Some(draft.provider_id().to_owned());
+                if let Some((provider, id)) = draft.switch_on_save.take() {
+                    requested_switch = self.session.map(|index| {
+                        (
+                            self.snapshot.sessions[index].id.clone(),
+                            crate::shell::composer_config::Choice::Model { provider, id },
+                        )
+                    });
+                }
                 draft.clear_submission();
                 Some(draft)
             }
@@ -380,9 +468,16 @@ impl Shell {
         panel.pending = Some(cx.spawn(async move |this, cx| {
             let result = write.await.ok();
             let _ = this.update(cx, |shell, cx| {
+                let same_node = origin == shell.navigation_node_key();
                 let panel = &mut shell.provider_settings;
                 panel.pending = None;
                 panel.writing = false;
+                if !same_node {
+                    panel.catalog = None;
+                    shell.refresh_open_provider_catalog(cx);
+                    cx.notify();
+                    return;
+                }
                 let (receipt, observed) =
                     result.map_or((None, None), |result| (result.receipt, result.observed));
                 let confirmed = receipt.and_then(|receipt| {
@@ -404,6 +499,24 @@ impl Shell {
                     None => Notice::Unconfirmed,
                 });
                 panel.catalog = Some(observed.ok_or(None));
+                if !panel.needs_refresh {
+                    if let Some(provider) = reveal {
+                        panel.reveal_provider(provider);
+                    }
+                    if let Some((session, choice)) = requested_switch {
+                        if shell
+                            .session
+                            .is_some_and(|index| shell.snapshot.sessions[index].id == session)
+                            && shell.can_choose_config(
+                                work_viewmodel::config_requests::ConfigField::Model,
+                            )
+                        {
+                            shell.change_config(choice, cx);
+                        } else {
+                            shell.provider_settings.notice = Some(Notice::SavedWithoutSwitch);
+                        }
+                    }
+                }
                 cx.notify();
             });
         }));
@@ -467,6 +580,7 @@ impl Shell {
             return;
         }
         panel.searches[ProviderSearch::Directory as usize] = None;
+        panel.advanced_setup = false;
         self.show_provider_directory(window, cx);
     }
 
@@ -661,6 +775,10 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(self.global_default_model_settings(cx))
+            .child(self.provider_session_controls(cx))
+            .when_some(self.config_notice(), |body, notice| {
+                body.child(self.text(notice.to_owned(), 12.0, palette.muted))
+            })
             .child(
                 div()
                     .flex()
@@ -729,6 +847,7 @@ impl Shell {
                 }
                 Notice::Unconfirmed => self.tr("目录已刷新。上次操作仍缺少可核对的回执。", "Catalog refreshed. The previous operation is still unconfirmed."),
                 Notice::SubscriptionUnconfirmed => self.tr("订阅登录未能确认。请刷新节点配置，再重新授权。", "Subscription sign-in could not be confirmed. Refresh the node configuration before trying again."),
+                Notice::SavedWithoutSwitch=>self.tr("配置已保存。原会话已切换或暂不可用，请在目标会话中选择模型。","Saved. The original session changed or is unavailable. Select the model in the intended session."),
                 Notice::InvalidKey => return body,
             };
             body.child(self.text(message, 13.0, palette.muted))
@@ -792,16 +911,8 @@ impl Shell {
                         palette.muted,
                     ))
                 } else {
-                    body.when(
-                        catalog.providers.iter().any(|entry| {
-                            entry
-                                .definition
-                                .as_ref()
-                                .is_some_and(|d| !d.models.is_empty())
-                        }) || !panel.search_query(ProviderSearch::Models).is_empty(),
-                        |body| body.child(self.provider_search(ProviderSearch::Models, cx)),
-                    )
-                    .child(self.provider_cards(&catalog.providers, cx))
+                    body.child(self.provider_search(ProviderSearch::Models, cx))
+                        .child(self.provider_cards(&catalog.providers, cx))
                 }
             }
         }

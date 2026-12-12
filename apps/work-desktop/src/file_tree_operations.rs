@@ -395,15 +395,16 @@ impl Shell {
         true
     }
 
-    pub(in crate::shell::project_files) fn tree_file_locked(&self, path: &str) -> bool {
-        self.tree_scope().is_some()
+    pub(in crate::shell::project_files) fn tree_file_locked(&self, id: &DocumentId) -> bool {
+        self.tree_scope()
+            .is_some_and(|scope| scope.project == id.project)
             && self
                 .files
                 .tree
                 .operations
                 .locked_paths
                 .iter()
-                .any(|locked| locked == path)
+                .any(|locked| locked == &id.path)
     }
 
     fn submit_tree_operation(&mut self, cx: &mut Context<Self>) {

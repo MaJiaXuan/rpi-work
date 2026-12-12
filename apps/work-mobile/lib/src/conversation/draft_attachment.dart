@@ -38,6 +38,8 @@ class DraftAttachment {
   final String? text;
   final String _englishName;
 
+  String get englishName => _englishName;
+
   String displayName({BuildContext? context}) =>
       context?.tr(name, _englishName) ?? name;
 

@@ -183,6 +183,8 @@ pub(super) struct Preferences {
     pub(super) locale: Locale,
     pub(super) agent_backend: String,
     agent_cli_paths: std::collections::BTreeMap<String, String>,
+    pub(super) favorite_models: std::collections::BTreeSet<(String, String, String)>,
+    pub(super) recent_models: Vec<(String, String, String)>,
     pub(super) disabled_desktop_actions: std::collections::BTreeSet<String>,
     color: ColorMode,
     theme: String,
@@ -211,6 +213,8 @@ impl Default for Preferences {
             locale: Locale::default(),
             agent_backend: DEFAULT_AGENT_BACKEND.into(),
             agent_cli_paths: Default::default(),
+            favorite_models: Default::default(),
+            recent_models: Default::default(),
             disabled_desktop_actions: Default::default(),
             color: ColorMode::default(),
             theme: "codex".into(),
@@ -251,6 +255,10 @@ impl Preferences {
                 .as_str()
                 .unwrap_or(DEFAULT_AGENT_BACKEND)
                 .into(),
+            favorite_models: serde_json::from_value(value["favoriteModels"].clone())
+                .unwrap_or_default(),
+            recent_models: serde_json::from_value(value["recentModels"].clone())
+                .unwrap_or_default(),
             disabled_desktop_actions: serde_json::from_value(
                 value["disabledDesktopActions"].clone(),
             )
@@ -306,6 +314,8 @@ impl Preferences {
             "locale": self.locale.id(),
             "agentBackend": self.agent_backend,
             "agentCliPaths": self.agent_cli_paths,
+            "favoriteModels": self.favorite_models,
+            "recentModels": self.recent_models,
             "disabledDesktopActions": self.disabled_desktop_actions,
             "color": self.color.id(),
             "theme": self.theme,
@@ -495,7 +505,7 @@ impl Section {
                     id: "settings-conversation-resources",
                     glyph: "folder",
                     labels: ("资源配置", "Resource Configuration"),
-                    terms: "项目资源配置 会话资源配置 扩展 导入技能 主包 project resource configuration conversation resources package packages extension import skill",
+                    terms: "项目资源配置 会话资源配置 当前会话能力 管理能力 恢复项目默认 扩展 导入技能 主包 project resource configuration conversation resources capabilities package packages extension import skill",
                 },
                 SectionLink {
                     section: Self::DesktopTools,
@@ -1457,6 +1467,7 @@ impl Shell {
     }
 
     pub(super) fn open_provider_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.browse = false;
         self.settings.section = Section::Configuration;
         self.settings
             .content_scroll
@@ -2272,6 +2283,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.sync_credential_recovery(window, cx);
         let palette = self.palette;
         if self.quick_resources_open() {
             return self
@@ -4414,6 +4426,7 @@ mod tests {
                 None,
             ),
             ("会话资源配置", Section::ResourceConfiguration, None),
+            ("当前会话能力", Section::ResourceConfiguration, None),
             (
                 "Conversation Resources",
                 Section::ResourceConfiguration,

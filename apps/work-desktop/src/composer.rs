@@ -360,9 +360,7 @@ impl Shell {
                     question.answer.text_edited();
                 }
             }
-            InputField::ProviderSearch(ProviderSearch::Discovery) => {
-                self.provider_settings.reset_discovery_page()
-            }
+            InputField::ProviderSearch(field) => self.provider_settings.reset_model_page(field),
             InputField::ProviderDefinition(field) => {
                 self.provider_settings.invalidate_provider_probe(field)
             }
@@ -1390,7 +1388,7 @@ impl Element for InputElement {
             if self.field == InputField::SettingsJson {
                 shell.tr("输入 JSON", "Enter JSON").into()
             } else if self.field == InputField::TranscriptFind {
-                shell.tr("在当前会话中查找", "Find in conversation").into()
+                shell.tr("查找消息", "Find messages").into()
             } else if let InputField::UpdateNetwork(field) = self.field {
                 match field {
                     NetworkField::Proxy => "http://127.0.0.1:7890",
