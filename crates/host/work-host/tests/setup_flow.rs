@@ -584,6 +584,9 @@ async fn check_device_revocation(directory: std::path::PathBuf) {
     const A: &str = "21345678-aaaa-bbbb-cccc-123456789abc";
     const B: &str = "87654321-aaaa-bbbb-cccc-123456789abc";
     let responder = std::thread::spawn(move || {
+        // Each request has a fresh temporary directory. The host may remove
+        // response.json before request.json while cleaning up the last one.
+        let mut handled = std::collections::HashSet::new();
         for (expected, result) in [
             (json!({"op":"list"}), json!([{"id": A},{"id": B}])),
             (json!({"op":"revoke","id":A}), serde_json::Value::Null),
@@ -596,9 +599,7 @@ async fn check_device_revocation(directory: std::path::PathBuf) {
                     .unwrap()
                     .flatten()
                     .map(|entry| entry.path())
-                    .find(|path| {
-                        path.join("request.json").is_file() && !path.join("response.json").exists()
-                    });
+                    .find(|path| !handled.contains(path) && path.join("request.json").is_file());
                 if let Some(path) = request {
                     let bytes = std::fs::read(path.join("request.json")).unwrap();
                     assert_eq!(
@@ -608,6 +609,7 @@ async fn check_device_revocation(directory: std::path::PathBuf) {
                     let tmp = path.join("fixture-response");
                     std::fs::write(&tmp, json!({"result":result}).to_string()).unwrap();
                     std::fs::rename(tmp, path.join("response.json")).unwrap();
+                    handled.insert(path);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
