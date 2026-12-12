@@ -246,8 +246,7 @@ impl Shell {
         if let Some(selector) = &mut self.project_form.node_selector {
             selector.expanded = false;
         }
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         true
     }
 
@@ -289,8 +288,7 @@ impl Shell {
     fn select_project_field(&mut self, field: Field, cx: &mut Context<Self>) {
         self.project_form.buffer_mut().finish_composition();
         self.project_form.field = field;
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         cx.notify();
     }
 
@@ -407,19 +405,19 @@ impl Shell {
 
     fn project_registration_blocker(&self) -> Option<&'static str> {
         if self.project_form.registering()
-            || self.creating_session.is_some()
+            || self.creation.in_flight()
             || self.session_fork.in_flight()
         {
             Some(self.tr(
                 "正在登记项目或创建会话，请完成后再添加或核对项目。",
                 "Wait for the current project registration or conversation creation before adding or verifying a project.",
             ))
-        } else if self.creation_readback.is_some() {
+        } else if self.creation.readback_project().is_some() {
             Some(self.tr(
                 "请先核对已创建的会话，再添加或核对项目。",
                 "Verify the created conversation before adding or verifying a project.",
             ))
-        } else if matches!(self.creation_error, Some(super::CreationError::Unknown)) {
+        } else if matches!(self.creation.error(), Some(super::CreationError::Unknown)) {
             Some(self.tr(
                 "会话创建结果未知，请重新连接并核对会话列表后再添加项目。",
                 "The conversation creation result is unknown. Reconnect and check the conversation list before adding a project.",
@@ -633,7 +631,7 @@ impl Shell {
         }
         let project = removal.project;
         let id = self.snapshot.projects[project].id.clone();
-        let busy = self.creating_session.is_some()
+        let busy = self.creation.in_flight()
             || self.session_fork.in_flight()
             || self
                 .snapshot
@@ -713,14 +711,7 @@ impl Shell {
             }
         }
         self.session_catalog_revision = self.session_catalog_revision.wrapping_add(1);
-        if self
-            .creation_readback
-            .as_ref()
-            .is_some_and(|(project, _)| *project == index)
-        {
-            self.creation_readback = None;
-            self.creation_error = None;
-        }
+        self.creation.forget_project(index);
         self.project_menu = None;
         self.session_menu = None;
         self.navigation.clear_project_preview();
@@ -761,7 +752,7 @@ impl Shell {
                 }))
             });
         let label = if enabled {
-            self.tr("移除项目", "Remove Project")
+            self.tr("确认移除", "Confirm Removal")
         } else {
             self.tr("正在移除…", "Removing…")
         };
@@ -781,20 +772,26 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.text(self.project_target_label(&project.id), 14.0, palette.text))
-            .when(!project.path.is_empty(), |body| {
-                body.child(self.target_caption("remove-project-path", project.path.clone()))
-            })
+            .child(
+                self.confirmation_target(&project.id)
+                    .when(!project.path.is_empty(), |fields| {
+                        fields.child(self.confirmation_field(
+                            "remove-project-path",
+                            self.tr("目录", "Folder"),
+                            project.path.clone(),
+                        ))
+                    }),
+            )
             .child(
                 div().flex().flex_col().gap_1().children(
                     [
                         self.tr(
-                            "项目将从此节点注销。",
-                            "This will unregister the project from this node.",
+                            "连接此节点的所有设备都将看不到这个项目。",
+                            "This project will disappear from all devices connected to this node.",
                         ),
                         self.tr(
-                            "项目目录和会话历史会保留。",
-                            "The project folder and conversation history will be kept.",
+                            "项目目录、文件和会话历史都会保留。",
+                            "The project folder, files and conversation history will be kept.",
                         ),
                         self.tr(
                             "重新添加同一目录可恢复访问。",
@@ -822,7 +819,7 @@ impl Shell {
             );
         Some(self.add_dialog(
             "remove-project-dialog",
-            self.tr("移除项目？", "Remove Project?"),
+            self.tr("从节点移除项目？", "Remove Project from Node?"),
             &removal.focus,
             content,
         ))
@@ -985,17 +982,15 @@ impl Shell {
         self.project_menu = None;
         self.close_session_filter_menu();
         self.cancel_comment();
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
-        self.input_dragging = false;
+        self.drafts.finish_composition(self.draft_key());
+        self.inputs.end_drag();
     }
 
     fn open_project_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_add_dialog(window);
         self.project_form.open = true;
         self.focus_composer(window);
-        self.input_layout = None;
+        self.inputs.clear_layout();
         cx.notify();
     }
 

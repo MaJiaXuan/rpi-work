@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 
@@ -14,6 +15,8 @@ import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
+import 'package:work_mobile/src/conversation/draft_attachment.dart';
+import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
 final _input = find.byWidgetPredicate(
@@ -1544,6 +1547,132 @@ void main() {
     },
   );
 
+  final fixture = jsonDecode(
+    File('../../tests/fixtures/session-interactions.json').readAsStringSync(),
+  ) as Json;
+  for (final item in (fixture['drafts'] as List).cast<Json>()) {
+    testWidgets(
+      'Shared draft lifecycle · ${item['outcome']} · edit ${item['edit'] != null}',
+      (t) async {
+        final node = _Node()
+          ..promptRequest = Completer<void>()
+          ..promptFailure = switch (item['outcome']) {
+            'rejected' => const NodeException('拒绝'),
+            'unknown' => _unknown,
+            'accepted' => null,
+            _ => throw StateError('Unexpected outcome'),
+          };
+        final submission = await _open(t, node, draft: '原文');
+        await t.tap(_send);
+        await t.pump();
+        if (item['edit'] case final String edit) {
+          await t.enterText(_input, edit);
+        }
+        node.promptRequest!.complete();
+        await t.pump();
+        expect(submission.draft, item['expected']);
+        expect(submission.unknown, item['outcome'] == 'unknown');
+        expect(node.prompts, ['原文']);
+      },
+    );
+  }
+
+  for (final status in ['stopping', 'cancelling']) {
+    testWidgets('Node $status disables enqueue and a second stop', (t) async {
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'abort'}
+        ..frame = _snapshot(status: status);
+      final submission = await _open(t, node, draft: '保留');
+      expect(_icon('加入消息队列'), findsNothing);
+      expect(_enabled(t, _stop), isFalse);
+      expect(submission.draft, '保留');
+      expect(node.queuedTexts, isEmpty);
+    });
+  }
+
+  for (final saved in [true, false]) {
+    testWidgets(
+      'Local attachment queue publishes before clearing (saved: $saved)',
+      (t) async {
+        final node = _Node()
+          ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+          ..frame = _snapshot(status: 'running');
+        final writer = _TestWriter()..succeeds = saved;
+        final submission = await _open(t, node, writer: writer, draft: '检查');
+        _picker('notes.md', '# 备注');
+        await t.tap(_icon('添加附件'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('选择文件'));
+        await t.pumpAndSettle();
+        await t.tap(_icon('关闭'));
+        await t.pumpAndSettle();
+        await t.tap(_icon('保存在本机，空闲后发送'));
+        await t.pumpAndSettle();
+        expect(node.queuedTexts, isEmpty);
+        expect(node.prompts, isEmpty);
+        expect(submission.draft, saved ? '' : '检查');
+        if (saved) {
+          expect(writer.latest.followUps.single.files.single.name, 'notes.md');
+          expect(find.textContaining('本机待发送'), findsOneWidget);
+          await t.enterText(_input, '后来编辑');
+        } else {
+          expect(writer.latest.files.single.name, 'notes.md');
+          expect(writer.latest.followUps, isEmpty);
+        }
+        node.emit('agent_settled', 8);
+        await t.pumpAndSettle();
+        expect(node.prompts, saved ? ['检查\n[附件：notes.md]\n# 备注'] : <String>[]);
+        expect(writer.latest.followUps, isEmpty);
+        expect(submission.draft, saved ? '后来编辑' : '检查');
+      },
+    );
+  }
+
+  testWidgets(
+    'Recovered follow-up remains paused and restores the complete file',
+    (t) async {
+      final writer = _TestWriter();
+      final file = await DraftAttachment.fromBytes(
+        'file.md',
+        utf8.encode('notes'),
+      );
+      writer.latest = DraftSnapshot(
+        '现有草稿',
+        followUps: [
+          LocalFollowUp('检查', [file]),
+        ],
+      );
+      final node = _Node();
+      final submission = await _open(t, node, writer: writer, restore: true);
+      await t.pumpAndSettle();
+      expect(node.prompts, isEmpty);
+      expect(find.textContaining('本机已暂停'), findsOneWidget);
+      await t.tap(_icon('放回草稿'));
+      await t.pumpAndSettle();
+      expect(submission.draft, '现有草稿\n\n检查');
+      expect(writer.latest.files.single.name, 'file.md');
+      expect(writer.latest.followUps, isEmpty);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
+  testWidgets('Missing echo requires confirmation before a manual resend', (
+    t,
+  ) async {
+    final node = _Node()..promptFailure = _unknown;
+    await _open(t, node, draft: '原文');
+    await t.tap(_send);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    await t.tap(_send);
+    await t.pumpAndSettle();
+    expect(find.text('上次发送结果未确认'), findsOneWidget);
+    await t.tap(find.text('返回核对'));
+    await t.pumpAndSettle();
+    expect(node.prompts, ['原文']);
+  });
+
   testWidgets('follow-ups can return to the composer or run next', (t) async {
     final node = _Node()
       ..commands = {
@@ -1896,13 +2025,29 @@ void _display(WidgetTester t, Size size, {required double scale}) {
   addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
 }
 
+class _TestWriter implements DraftWriter {
+  DraftSnapshot latest = DraftSnapshot('');
+  bool succeeds = true;
+  @override
+  Future<bool> flush() async => succeeds;
+  @override
+  Future<DraftSnapshot> restore() async => latest;
+  @override
+  void update(DraftSnapshot next) => latest = next;
+}
+
 Future<SessionSubmission> _open(
   WidgetTester t,
   _Node node, {
   String draft = '',
   ValueNotifier<bool>? aggregateTools,
+  DraftWriter? writer,
+  bool restore = false,
 }) async {
-  final submission = SessionSubmission()..changeDraft(draft);
+  final submission = SessionSubmission(writer: writer)..changeDraft(draft);
+  if (restore) {
+    await submission.restoreDraft(onError: () => fail('Restore failed'));
+  }
   addTearDown(() async {
     await t.pumpWidget(const SizedBox.shrink());
     await node.stream?.close();
@@ -2078,13 +2223,23 @@ class _Node extends Fake implements WorkNode {
   ];
 
   @override
-  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     configWrites.add('${model.provider}/${model.id}');
     if (acceptModel) selectedModel = model;
   }
 
   @override
-  Future<void> setRuntimeThinking(String id, String level) async {
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     configWrites.add(level);
     selectedLevel = level;
   }

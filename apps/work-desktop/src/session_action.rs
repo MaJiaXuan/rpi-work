@@ -299,8 +299,8 @@ impl Shell {
     }
 
     pub(super) fn stop_from_escape(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let conversation_focused =
-            self.focus.is_focused(window) || self.transcript_focus.contains_focused(window, cx);
+        let conversation_focused = self.inputs.focus.is_focused(window)
+            || self.transcript_focus.contains_focused(window, cx);
         if !conversation_focused
             || !self.navigation_keyboard_enabled()
             || !self.can_abort(&self.session_controls())
@@ -409,10 +409,7 @@ impl Shell {
             };
         }
         if let Some(data) = reclaimed {
-            let draft = self
-                .drafts
-                .entry(super::DraftKey::Session(index))
-                .or_default();
+            let draft = self.drafts.edit(super::DraftKey::Session(index));
             if draft.restore_queued(&data) {
                 draft.notice = Some("节点返还的后续消息已放回草稿。".into());
             } else if draft.attachment_notice.is_some() {

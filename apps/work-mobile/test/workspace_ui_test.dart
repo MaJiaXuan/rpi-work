@@ -184,27 +184,27 @@ void main() {
     expect(_statusIcon('未读'), findsNothing);
   });
 
-  testWidgets('archived project is excluded from recent sessions', (
+  testWidgets('hiding a project changes only this device and can be undone', (
     tester,
   ) async {
     _setViewport(tester, const Size(720, 1000));
     FlutterSecureStorage.setMockInitialValues({});
-    await _show(
-      tester,
-      _Node(
-        _catalog(sessions: [_session('aa', 'Hidden work', project: 'alpha')]),
-      ),
+    final node = _Node(
+      _catalog(sessions: [_session('aa', 'Hidden work', project: 'alpha')]),
     );
+    await _show(tester, node);
     await tester.tap(find.byTooltip('Alpha：项目操作'));
     await tester.pumpAndSettle();
-    await _pickPanelAction(tester, '归档项目');
+    await _pickPanelAction(tester, '在本设备隐藏项目');
     expect(find.byKey(const ValueKey('project-alpha')), findsNothing);
     expect(find.text('Hidden work'), findsNothing);
-    await tester.tap(find.text('已归档项目'));
+    await tester.tap(find.text('本设备隐藏的项目'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('恢复项目'));
+    await tester.tap(find.text('在本设备重新显示'));
     await tester.pumpAndSettle();
     expect(find.text('Hidden work'), findsOneWidget);
+    expect(node.projectRemovals, isEmpty);
+    expect(node.preferences, isEmpty);
   });
 
   testWidgets('opens connections from the sidebar or welcome input', (
@@ -476,6 +476,7 @@ void main() {
     );
     File('$cache/$key/catalog.json').writeAsStringSync(
       jsonEncode({
+        'syncedAt': DateTime(2026, 2, 12, 11, 35).millisecondsSinceEpoch,
         'projects': [
           {'id': 'alpha', 'name': 'Alpha', 'path': '/work/alpha'},
         ],
@@ -493,6 +494,7 @@ void main() {
     );
     File('$cache/$key/$sessionKey.snapshot.json').writeAsStringSync(
       jsonEncode({
+        'syncedAt': DateTime(2026, 2, 12, 10, 12).millisecondsSinceEpoch,
         'sessionId': 'a',
         'status': 'idle',
         'lastSeq': 1,
@@ -526,11 +528,13 @@ void main() {
         greaterThan(tester.getBottomLeft(nodeHeading).dy),
       );
       expect(_drawerText('Cached work'), findsOneWidget);
+      expect(find.textContaining(RegExp('上次同步 .*11:35')), findsOneWidget);
       expect(find.text('附近节点'), findsNothing);
       await tester.tap(find.text('Cached work'));
       await _waitForWidget(tester, find.text('Cached reply'));
     });
     expect(find.text('Cached reply'), findsOneWidget);
+    expect(find.textContaining(RegExp('上次同步 .*10:12')), findsOneWidget);
     expect(find.byTooltip('离线'), findsOneWidget);
     expect(
       find
@@ -760,71 +764,137 @@ void main() {
     );
   }
 
-  testWidgets('welcome setup keeps the first message unsent until configured', (
-    tester,
-  ) async {
-    _setViewport(tester, const Size(390, 820));
-    final node = _RuntimeNode(_catalog(sessions: []));
-    final draft = TextEditingController(text: 'Keep this draft');
-    addTearDown(draft.dispose);
-    await tester.pumpWidget(
-      WorkMobileApp(
-        home: WorkspaceScreen(
-          node: node,
-          welcomeDraft: draft,
-          disconnect: (_) => fail('Unexpected disconnect'),
-          authorizationLost: () => fail('Unexpected authorization loss'),
+  testWidgets(
+    'welcome search keeps a result reachable above a small keyboard',
+    (t) async {
+      _setViewport(t, const Size(320, 568));
+      final node = _RuntimeNode(_catalog());
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final model = find.byTooltip('选择模型');
-    final thinking = find.byTooltip('选择思考等级');
-    final composer = find.byKey(const ValueKey('welcome-composer'));
-    expect(model, findsNothing);
-    expect(thinking, findsNothing);
-    await tester.tap(composer);
-    await tester.pumpAndSettle();
-    expect(model.hitTestable(), findsOneWidget);
-    expect(thinking.hitTestable(), findsOneWidget);
-    expect(node.sessionProjects, isEmpty);
+      );
+      await t.pumpAndSettle();
+      expect(node.providerReads, 0);
+      await t.tap(find.byKey(const ValueKey('welcome-composer')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('选择模型'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, 'second');
+      t.view.viewInsets = const FakeViewPadding(bottom: 248);
+      addTearDown(t.view.resetViewInsets);
+      await t.pumpAndSettle();
+      final result = find.text('Second model');
+      expect(result.hitTestable(), findsOneWidget);
+      expect(t.getBottomRight(result).dy, lessThan(320));
+      await t.tap(result);
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
+      expect(find.text('低'), findsNothing);
+      await t.tap(find.byTooltip('选择模型'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('恢复默认'));
+      await t.pumpAndSettle();
+      expect(find.text('First model'), findsOneWidget);
+      expect(node.providerReads, 1);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.prompts, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 
-    await tester.tap(find.text('今天想做点什么？'));
-    await tester.pumpAndSettle();
-    expect(model, findsNothing);
-    expect(thinking, findsNothing);
-    expect(draft.text, 'Keep this draft');
+  testWidgets(
+    'welcome preview and cancellation create nothing until first send',
+    (tester) async {
+      _setViewport(tester, const Size(390, 820));
+      final node = _RuntimeNode(_catalog(sessions: []));
+      final draft = TextEditingController(text: 'Keep this draft');
+      addTearDown(draft.dispose);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) => fail('Unexpected disconnect'),
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final model = find.byTooltip('选择模型');
+      final thinking = find.byTooltip('选择思考等级');
+      final composer = find.byKey(const ValueKey('welcome-composer'));
+      expect(model, findsNothing);
+      expect(thinking, findsNothing);
+      expect(find.text('WorkrPi'), findsOneWidget);
+      expect(find.text('First model'), findsNothing);
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      expect(model.hitTestable(), findsOneWidget);
+      expect(thinking.hitTestable(), findsOneWidget);
+      expect(find.text('WorkrPi · Office Mac'), findsOneWidget);
+      expect(find.text('First model'), findsOneWidget);
+      expect(find.text('低'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
 
-    await tester.tap(composer);
-    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-    addTearDown(tester.view.resetViewInsets);
-    await tester.pumpAndSettle();
-    expect(model.hitTestable(), findsOneWidget);
-    expect(thinking.hitTestable(), findsOneWidget);
-    await tester.tap(model);
-    tester.view.resetViewInsets();
-    await tester.pumpAndSettle();
-    expect(find.text('选择模型'), findsOneWidget);
-    expect(node.sessionProjects, ['alpha']);
-    expect(node.prompts, isEmpty);
+      await tester.tap(find.text('今天想做点什么？'));
+      await tester.pumpAndSettle();
+      expect(model, findsNothing);
+      expect(thinking, findsNothing);
+      expect(draft.text, 'Keep this draft');
 
-    await tester.tap(find.text('Second model'));
-    await tester.pumpAndSettle();
-    expect(node.selectedModel.id, 'second');
-    expect(find.text('Keep this draft'), findsOneWidget);
-    expect(node.prompts, isEmpty);
+      await tester.tap(composer);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(model.hitTestable(), findsOneWidget);
+      expect(thinking.hitTestable(), findsOneWidget);
+      await tester.tap(model);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('选择模型'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.openedSessions, isEmpty);
+      expect(node.prompts, isEmpty);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(node.sessionProjects, isEmpty);
+      expect(draft.text, 'Keep this draft');
+      await tester.tap(model);
+      await tester.pumpAndSettle();
+      expect(find.text('fixture'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'second');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Second model'));
+      await tester.pumpAndSettle();
+      expect(node.selectedModel.id, 'first');
+      expect(find.text('Second model'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
+      expect(find.text('Keep this draft'), findsOneWidget);
+      expect(node.prompts, isEmpty);
 
-    await tester.tap(thinking);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('高'));
-    await tester.pumpAndSettle();
-    expect(node.selectedLevel, 'high');
-    expect(node.prompts, isEmpty);
-    await tester.tap(find.byTooltip('发送消息'));
-    await tester.pumpAndSettle();
-    expect(node.prompts, [('new', 'Keep this draft')]);
-    expect(node.settingsAtPrompt, ('second', 'high'));
-  });
+      await tester.tap(thinking);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('高'));
+      await tester.pumpAndSettle();
+      expect(node.selectedLevel, 'low');
+      expect(node.openedSessions, isEmpty);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.prompts, isEmpty);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pumpAndSettle();
+      expect(node.sessionProjects, ['alpha']);
+      expect(node.prompts, [('new', 'Keep this draft')]);
+      expect(node.settingsAtPrompt, ('second', 'high'));
+    },
+  );
 
   testWidgets(
     'recent sessions and the directory tree share their expansion state',
@@ -1204,7 +1274,7 @@ void main() {
     );
 
     await _selectProject(tester, 'Beta');
-    await _selectProject(tester, '包含归档');
+    await _selectProject(tester, '包含隐藏项目和归档会话');
     await _search(tester, 'unmatched');
     expect(find.text('没有符合条件的会话。'), findsOneWidget);
     await tester.tap(find.text('清除筛选'));
@@ -1233,15 +1303,15 @@ void main() {
 
         await tester.tap(_projectFilter);
         await tester.pumpAndSettle();
-        final control = find.bySemanticsLabel('包含归档');
-        expect(find.text('包含归档').hitTestable(), findsOneWidget);
+        final control = find.bySemanticsLabel('包含隐藏项目和归档会话');
+        expect(find.text('包含隐藏项目和归档会话').hitTestable(), findsOneWidget);
         expect(
           tester.getSemantics(control),
           isSemantics(hasSelectedState: true, isSelected: false),
         );
         expect(find.text('Archived work'), findsNothing);
         expect(find.text('暂无未归档会话。'), findsOneWidget);
-        await tester.tap(find.text('包含归档'));
+        await tester.tap(find.text('包含隐藏项目和归档会话'));
         await tester.pumpAndSettle();
         expect(find.text('Archived work'), findsOneWidget);
         expect(_statusIcon('已归档'), findsOneWidget);
@@ -1251,7 +1321,7 @@ void main() {
           tester.getSemantics(control),
           isSemantics(hasSelectedState: true, isSelected: true),
         );
-        await tester.tap(find.text('包含归档'));
+        await tester.tap(find.text('包含隐藏项目和归档会话'));
         await tester.pumpAndSettle();
         expect(find.text('Archived work'), findsNothing);
       } finally {
@@ -1521,9 +1591,13 @@ void main() {
 
       await tester.longPress(project);
       await tester.pumpAndSettle();
-      await _pickPanelAction(tester, '移除项目');
-      expect(find.text('移除项目 · New beta'), findsOneWidget);
-      expect(find.textContaining('目录及会话记录将保留'), findsOneWidget);
+      await _pickPanelAction(tester, '从节点移除项目');
+      expect(find.text('从节点移除项目？'), findsOneWidget);
+      expect(find.text('节点 · workstation.example:13031'), findsOneWidget);
+      expect(find.text('项目 · New beta'), findsOneWidget);
+      expect(find.textContaining('所有设备都将看不到这个项目'), findsOneWidget);
+      expect(find.textContaining('项目目录、文件和会话历史都会保留'), findsOneWidget);
+      expect(find.textContaining('重新添加同一目录可恢复访问'), findsOneWidget);
       node.data = WorkspaceCatalog(
         projects: node.data.projects,
         sessions: [
@@ -1532,24 +1606,48 @@ void main() {
       );
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, '移除项目'));
+      await tester.tap(find.widgetWithText(FilledButton, '确认移除'));
       await tester.pumpAndSettle();
       expect(node.projectRemovals, isEmpty);
       await tester.tap(find.byTooltip('New beta：项目操作'));
       await tester.pumpAndSettle();
-      expect(_menuEnabled(tester, '移除项目'), isFalse);
+      expect(_menuEnabled(tester, '从节点移除项目'), isFalse);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Alpha：项目操作'));
       await tester.pumpAndSettle();
-      await _pickPanelAction(tester, '移除项目');
-      await tester.tap(find.widgetWithText(FilledButton, '移除项目'));
+      await _pickPanelAction(tester, '从节点移除项目');
+      await tester.tap(find.widgetWithText(FilledButton, '确认移除'));
       await tester.pumpAndSettle();
       expect(node.projectRemovals, ['alpha']);
       expect(node.capabilityReads, 0);
       expect(project, findsOneWidget);
     },
   );
+
+  testWidgets('session deletion can be cancelled on a narrow screen at 2x', (
+    tester,
+  ) async {
+    _setViewport(tester, const Size(320, 568));
+    final platform = tester.platformDispatcher;
+    platform.textScaleFactorTestValue = 2;
+    addTearDown(platform.clearTextScaleFactorTestValue);
+    const title = '持续检查移动视口下的会话列表与会话操作';
+    final node = _Node(_catalog(sessions: [_session('a', title)]));
+    await _show(tester, node);
+    await _navigationAction(tester, 'Alpha · $title：会话操作');
+    await _pickPanelAction(tester, '永久删除会话');
+    expect(find.text('会话 · $title'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, '永久删除').hitTestable(),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('取消').hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(node.deletions, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'sidebar deletion requires confirmation and the same idle session scope',
@@ -1561,12 +1659,17 @@ void main() {
       Future<void> open(String project) =>
           _navigationAction(tester, '$project · Task：会话操作');
       await open('Alpha');
-      await _pickPanelAction(tester, '永久删除');
+      await _pickPanelAction(tester, '永久删除会话');
+      expect(find.text('永久删除会话？'), findsOneWidget);
+      expect(find.text('节点 · workstation.example:13031'), findsOneWidget);
+      expect(find.text('项目 · Alpha'), findsOneWidget);
+      expect(find.text('会话 · Task'), findsOneWidget);
+      expect(find.textContaining('所有设备都将无法访问。此操作无法撤销'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(node.deletions, isEmpty);
       await open('Alpha');
-      await _pickPanelAction(tester, '永久删除');
+      await _pickPanelAction(tester, '永久删除会话');
       node.data = _catalog(
         sessions: [
           _session(
@@ -1583,7 +1686,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(node.deletions, isEmpty);
       await open('Beta');
-      expect(_menuEnabled(tester, '永久删除'), isFalse);
+      expect(_menuEnabled(tester, '永久删除会话'), isFalse);
       expect(_menuEnabled(tester, '打开会话以恢复运行'), isTrue);
       expect(find.text('停止运行'), findsNothing);
       await _pickPanelAction(tester, '查看会话状态');
@@ -1596,14 +1699,14 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pumpAndSettle();
       await open('Beta');
-      await _pickPanelAction(tester, '永久删除');
+      await _pickPanelAction(tester, '永久删除会话');
       await tester.tap(find.widgetWithText(FilledButton, '永久删除'));
       await tester.pumpAndSettle();
       expect(node.deletions, isEmpty);
       expect(find.text('节点不支持此操作。'), findsOneWidget);
       node.actions = {'session_organization'};
       await open('Beta');
-      await _pickPanelAction(tester, '永久删除');
+      await _pickPanelAction(tester, '永久删除会话');
       await tester.tap(find.widgetWithText(FilledButton, '永久删除'));
       await tester.pumpAndSettle();
       expect(node.deletions, [('a', 'beta')]);
@@ -1691,7 +1794,7 @@ void main() {
     );
     await _show(tester, node);
 
-    await _sessionAction(tester, 'Alpha · Review：会话操作', '归档');
+    await _sessionAction(tester, 'Alpha · Review：会话操作', '归档会话（所有设备）');
     expect(node.preferences, [(id: 'a', pinned: null, archived: true)]);
     expect(find.text('Review'), findsNothing);
     expect(find.text('Wrap up'), findsOneWidget);
@@ -1704,11 +1807,11 @@ void main() {
         _catalog(sessions: [_session('a', 'Old work', archived: true)]),
       );
       await _show(tester, node);
-      await _selectProject(tester, '包含归档');
+      await _selectProject(tester, '包含隐藏项目和归档会话');
 
-      await _sessionAction(tester, 'Alpha · Old work：会话操作', '恢复会话');
+      await _sessionAction(tester, 'Alpha · Old work：会话操作', '恢复会话（所有设备）');
       expect(node.preferences, [(id: 'a', pinned: null, archived: false)]);
-      await _selectProject(tester, '包含归档');
+      await _selectProject(tester, '包含隐藏项目和归档会话');
       expect(find.text('Old work'), findsOneWidget);
       expect(_statusIcon('已归档'), findsNothing);
     },
@@ -2279,7 +2382,7 @@ void main() {
       find.descendant(of: _drawer, matching: _statusIcon('已归档')),
       findsNothing,
     );
-    await _selectProject(tester, '包含归档');
+    await _selectProject(tester, '包含隐藏项目和归档会话');
 
     final search = find.descendant(
       of: _drawer,
@@ -2851,6 +2954,12 @@ double _contrast(Color foreground, Color background) {
 }
 
 class _RecentTestEntry extends Fake implements RecentNode {
+  @override
+  bool get usesPairing => true;
+  @override
+  String? get bindingProblem => null;
+  @override
+  bool get hasSavedBinding => false;
   _RecentTestEntry(String host) : origin = Uri.https(host);
   @override
   final Uri origin;
@@ -2907,6 +3016,10 @@ class _Node extends Fake implements WorkNode {
 
   @override
   final nodeId = 'workstation-fixture';
+  @override
+  String? get deviceName => 'Office Mac';
+  @override
+  Future<RuntimeCatalog> runtimeCatalog() async => const RuntimeCatalog();
 
   _Node(this.data);
 
@@ -3111,6 +3224,21 @@ class _RuntimeNode extends _Node {
     };
   }
 
+  int providerReads = 0;
+  @override
+  Future<RuntimeCatalog> runtimeCatalog() async {
+    providerReads++;
+    return RuntimeCatalog(
+      models: [selectedModel, secondModel],
+      model: const ('fixture', 'first'),
+      thinking: 'low',
+      levels: const {
+        ('fixture', 'first'): ['low'],
+        ('fixture', 'second'): ['low', 'high'],
+      },
+    );
+  }
+
   final secondModel = _TestModel('second', 'Second model');
   RuntimeModel selectedModel = _TestModel('first', 'First model');
   String selectedLevel = 'low';
@@ -3137,12 +3265,22 @@ class _RuntimeNode extends _Node {
   ];
 
   @override
-  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     selectedModel = model;
   }
 
   @override
-  Future<void> setRuntimeThinking(String id, String level) async {
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     selectedLevel = level;
   }
 

@@ -6,7 +6,8 @@
 | --- | --- |
 | `dev/sync-theme-tokens.cjs` | 设计原型主题 token 生成与校验 |
 | `review/ui-review-server.mjs` | 原型、模块及图册的只读预览 |
-| `review/check-structure.cjs` | 本地引用、文档链接、资源边界及原型基准检查 |
+| `review/check-structure.cjs` | 本地引用、文档链接、产品说明、资源边界及原型基准检查 |
+| `review/check-product-docs.cjs` | 单独核对桌面和移动端控件、菜单路径、数量上限，以及内置帮助引用 |
 | `review/audit-ui-pages.cjs` | 按设备能力生成适用页面截图和布局报告 |
 | `review/audit-ui-responsive-geometry.cjs` | 主界面严格布局对照 |
 | `review/build-style-gallery.cjs` | 从当前构建与报告生成对照图册 |

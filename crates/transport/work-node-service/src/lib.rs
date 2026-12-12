@@ -11,6 +11,7 @@ mod realtime;
 mod routes;
 pub use mobile_tls::MobileTlsIdentity;
 pub(crate) use work_http_runtime::access;
+pub use work_http_runtime::pairing::DeviceStatus;
 pub(crate) use work_http_runtime::security;
 pub use work_http_runtime::security::PasswordVerifier;
 pub use work_http_runtime::totp::Totp;
@@ -495,6 +496,14 @@ impl HttpServer {
         self.pairing.issue(&self.sharing, self.sharing.snapshot())
     }
     /// Configure credential issuance on the dedicated App TLS entrance.
+    pub fn set_device_callbacks(
+        &self,
+        issue: work_http_runtime::pairing::DeviceIssuer,
+        lookup: work_http_runtime::pairing::DeviceLookup,
+    ) {
+        self.pairing.set_devices(issue, lookup);
+    }
+
     pub fn set_relay_issuer(&self, issuer: work_http_runtime::pairing::RelayIssuer) {
         self.pairing.set_relay_issuer(issuer);
     }
@@ -523,6 +532,14 @@ impl HttpServer {
             pairing.issue_with_relay(&sharing, sharing.snapshot(), allow_relay)
         })
     }
+    pub fn qr_receipts(
+        &self,
+    ) -> impl Fn(&str) -> Result<serde_json::Value, String> + Send + Sync + 'static + use<> {
+        let pairing = self.pairing.clone();
+        let sharing = self.sharing.clone();
+        move |id| pairing.receipt(&sharing, id)
+    }
+
     pub fn begin_shutdown(&self) {
         let _ = self.shutdown.send(true);
     }

@@ -87,6 +87,23 @@ class _Pairing {
 }
 
 void main() {
+  testWidgets('a remote grant shows the scope before redeeming', (
+    tester,
+  ) async {
+    final flow = _Pairing(tester);
+    await flow.open();
+    final remote = jsonDecode(_code(90)) as Map<String, dynamic>;
+    remote['v'] = 4;
+    remote['allowRelay'] = true;
+    await flow.select([jsonEncode(remote)]);
+    final parsed = PairingCode.parse(jsonEncode(remote));
+    expect(
+      find.textContaining(parsed.bindsDevice ? '30 天' : '仅 Android'),
+      findsOneWidget,
+    );
+    expect(flow.connects, 0);
+  });
+
   testWidgets(
     'nearby login can switch to QR authorization for the selected node',
     (tester) async {

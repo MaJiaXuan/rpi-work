@@ -17,6 +17,10 @@ final class PairingCode {
   final String _certSha256;
   final bool _allowRelay;
 
+  /// Match the scope shown at confirmation to the actual redemption request.
+  bool get bindsDevice => _allowRelay && Platform.isAndroid;
+  bool get offersRemoteDiscovery => _allowRelay;
+
   static PairingCode parse(String raw, {DateTime? now}) {
     final text = raw.trim();
     if (text.length > 8192 || utf8.encode(text).length > 8192) {

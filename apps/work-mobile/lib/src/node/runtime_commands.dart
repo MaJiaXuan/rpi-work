@@ -41,6 +41,79 @@ class RuntimeModel {
   final String name;
 }
 
+/// Read-only projection of the node's provider catalog. A missing level list
+/// is unknown, while an empty list means thinking is explicitly unsupported.
+class RuntimeCatalog {
+  const RuntimeCatalog({
+    this.models = const [],
+    this.levels = const {},
+    this.model,
+    this.thinking,
+  });
+
+  final List<RuntimeModel> models;
+  final Map<(String, String), List<String>> levels;
+  final (String, String)? model;
+  final String? thinking;
+
+  factory RuntimeCatalog._fromJson(Json data) {
+    final defaults = data['defaults'];
+    final models = <(String, String), RuntimeModel>{};
+    final levels = <(String, String), List<String>>{};
+    final runtimeProviders = <String>{};
+    for (final entry in _array(data['providers'], _object)) {
+      final provider = _runtimeText(entry['id']);
+      if (provider == null) continue;
+      final definition = entry['definition'];
+      final saved = definition is Json
+          ? _array(definition['models'], _object)
+          : const <Json>[];
+      if (saved.isEmpty &&
+          (entry['configured'] == true ||
+              const {'apiKey', 'oAuth'}.contains(entry['storedCredential']))) {
+        runtimeProviders.add(provider);
+      }
+      for (final item in saved) {
+        final id = _runtimeText(item['id']);
+        if (id == null) continue;
+        final key = (provider, id);
+        models[key] = RuntimeModel._(
+          id,
+          provider,
+          _runtimeText(item['name']) ?? id,
+        );
+        if (data['modelCapabilities'] != true) continue;
+        if (item['reasoning'] == false) {
+          levels[key] = const [];
+        } else if (item['supportedThinkingLevels'] case final List values) {
+          levels[key] = _runtimeNames(values);
+        }
+      }
+    }
+    for (final item in _array(data['availableModels'] ?? const [], _object)) {
+      final provider = _runtimeText(item['provider']);
+      final id = _runtimeText(item['id']);
+      if (id != null &&
+          provider != null &&
+          runtimeProviders.contains(provider)) {
+        models[(provider, id)] = RuntimeModel._(id, provider, id);
+      }
+    }
+    final provider = defaults is Json
+        ? _runtimeText(defaults['provider'])
+        : null;
+    final id = defaults is Json ? _runtimeText(defaults['model']) : null;
+    return RuntimeCatalog(
+      models: List.unmodifiable(models.values),
+      levels: Map.unmodifiable(levels),
+      model: provider != null && id != null ? (provider, id) : null,
+      thinking: defaults is Json
+          ? _runtimeText(defaults['thinkingLevel'])
+          : null,
+    );
+  }
+}
+
 class RuntimeToolCatalog {
   const RuntimeToolCatalog._(this.tools, this.activeTools);
 

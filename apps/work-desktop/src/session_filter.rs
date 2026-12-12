@@ -442,8 +442,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> (Vec<SettlementReplay>, HashMap<String, ResultReplay>) {
         // Creation and fork own the index assigned to their readback, including retries.
-        let append = self.creating_session.is_none()
-            && self.creation_readback.is_none()
+        let append = !self.creation.in_flight()
+            && self.creation.readback_project().is_none()
             && !self.session_fork.in_flight();
         let removed_projects: std::collections::HashSet<_> = self
             .snapshot

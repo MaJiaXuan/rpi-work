@@ -183,6 +183,57 @@ fn to_utf16(text: &str, range: Range<usize>) -> Range<usize> {
     start..start + text[range].encode_utf16().count()
 }
 
+/// The main editor and the temporary fields that borrow its focus share
+/// one drag gesture and blinking caret. Their text lives with each draft.
+pub(super) struct Inputs {
+    pub(super) focus: FocusHandle,
+    pub(super) repaint: Entity<()>,
+    layout: Option<Layout>,
+    caret: Option<CaretBlink>,
+    dragging: bool,
+}
+
+impl Inputs {
+    fn reset_caret(&mut self, field: InputField) -> bool {
+        if self
+            .caret
+            .as_ref()
+            .is_some_and(|caret| caret.field == field)
+        {
+            self.stop_blink();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            repaint: cx.new(|_| ()),
+            layout: None,
+            caret: None,
+            dragging: false,
+        }
+    }
+
+    pub(super) fn reset_layout(&mut self) {
+        self.clear_layout();
+        self.end_drag();
+    }
+
+    pub(super) fn clear_layout(&mut self) {
+        self.layout = None;
+    }
+
+    pub(super) fn end_drag(&mut self) {
+        self.dragging = false;
+    }
+
+    pub(super) fn stop_blink(&mut self) {
+        self.caret = None;
+    }
+}
+
 pub(super) struct SearchInput {
     pub(super) buffer: Buffer,
     pub(super) focus: gpui::FocusHandle,
@@ -245,7 +296,7 @@ impl InputField {
 
     fn focus(self, shell: &Shell) -> &gpui::FocusHandle {
         match self {
-            Self::Composer => &shell.focus,
+            Self::Composer => &shell.inputs.focus,
             Self::Search => &shell.search.focus,
             Self::ResourceSearch => &shell.resource_search.focus,
             Self::NodeCredential => &shell.node_connection.credential.focus,
@@ -294,18 +345,6 @@ impl Shell {
             .is_some_and(|buffer| !buffer.is_committed())
     }
 
-    fn reset_caret(&mut self, field: InputField) -> bool {
-        if self
-            .input_caret
-            .as_ref()
-            .is_some_and(|caret| caret.field == field)
-        {
-            self.input_caret = None;
-            return true;
-        }
-        false
-    }
-
     fn blinking_caret_visible(
         &mut self,
         field: InputField,
@@ -314,13 +353,14 @@ impl Shell {
         cx: &Context<Self>,
     ) -> bool {
         if self
-            .input_caret
+            .inputs
+            .caret
             .as_ref()
             .is_some_and(|caret| caret.field != field)
         {
-            self.input_caret = None;
+            self.inputs.stop_blink();
         }
-        let caret = self.input_caret.get_or_insert(CaretBlink {
+        let caret = self.inputs.caret.get_or_insert(CaretBlink {
             field,
             visible: true,
             tick: None,
@@ -333,17 +373,18 @@ impl Shell {
                 let _ = cx.update(|window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
                         if !window.is_window_active() || !focus.is_focused(window) {
-                            shell.reset_caret(field);
+                            shell.inputs.reset_caret(field);
                             return;
                         }
                         if let Some(caret) = shell
-                            .input_caret
+                            .inputs
+                            .caret
                             .as_mut()
                             .filter(|caret| caret.field == field)
                         {
                             caret.tick = None;
                             caret.visible = !caret.visible;
-                            App::notify(cx, shell.composer_repaint.entity_id());
+                            App::notify(cx, shell.inputs.repaint.entity_id());
                         }
                     });
                 });
@@ -353,7 +394,7 @@ impl Shell {
     }
 
     fn repaint_input(&mut self, field: InputField, cx: &mut Context<Self>) {
-        self.reset_caret(field);
+        self.inputs.reset_caret(field);
         match field {
             InputField::Composer => {
                 if let Some(question) = &mut self.question {
@@ -371,7 +412,7 @@ impl Shell {
             && self.overlay.is_none()
         {
             self.persist_active_draft(cx.background_executor());
-            App::notify(cx, self.composer_repaint.entity_id());
+            App::notify(cx, self.inputs.repaint.entity_id());
         } else {
             cx.notify();
         }
@@ -509,7 +550,7 @@ impl Shell {
         if let Some(comment) = &mut self.comment {
             return &mut comment.input;
         }
-        &mut self.drafts.entry(key).or_default().input
+        &mut self.drafts.edit(key).input
     }
 
     pub(super) fn input_element(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -592,9 +633,9 @@ impl Shell {
                     || self.question.is_some()
                     || self.session_management.editing() =>
             {
-                self.focus.clone().tab_stop(true)
+                self.inputs.focus.clone().tab_stop(true)
             }
-            InputField::Composer => self.focus.clone(),
+            InputField::Composer => self.inputs.focus.clone(),
         };
         let provider = matches!(field, InputField::ProviderDefinition(_));
         let palette = self.palette;
@@ -699,11 +740,11 @@ impl Shell {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|shell, _, _, _| shell.input_dragging = false),
+                cx.listener(|shell, _, _, _| shell.inputs.end_drag()),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|shell, _, _, _| shell.input_dragging = false),
+                cx.listener(|shell, _, _, _| shell.inputs.end_drag()),
             )
             .on_scroll_wheel(
                 cx.listener(move |shell, event: &gpui::ScrollWheelEvent, _, cx| {
@@ -756,7 +797,7 @@ impl Shell {
 
     fn input_layout(&self, field: InputField) -> Option<&Layout> {
         match field {
-            InputField::Composer => self.input_layout.as_ref(),
+            InputField::Composer => self.inputs.layout.as_ref(),
             InputField::Search => self.search.layout.as_ref(),
             InputField::ResourceSearch => self.resource_search.layout.as_ref(),
             InputField::NodeCredential => self.node_connection.credential.layout.as_ref(),
@@ -784,7 +825,7 @@ impl Shell {
 
     fn input_layout_mut(&mut self, field: InputField) -> &mut Option<Layout> {
         match field {
-            InputField::Composer => &mut self.input_layout,
+            InputField::Composer => &mut self.inputs.layout,
             InputField::Search => &mut self.search.layout,
             InputField::ResourceSearch => &mut self.resource_search.layout,
             InputField::NodeCredential => &mut self.node_connection.credential.layout,
@@ -825,7 +866,7 @@ impl Shell {
             && click_count >= 2
             && field == InputField::Composer
             && self.navigation_keyboard_enabled();
-        self.input_dragging = !select_entire_draft;
+        self.inputs.dragging = !select_entire_draft;
         let Some(layout) = self.input_layout(field) else {
             return;
         };
@@ -836,7 +877,7 @@ impl Shell {
             position
         };
         let offset = layout.index_at(position);
-        let caret_reset = self.reset_caret(field);
+        let caret_reset = self.inputs.reset_caret(field);
         let buffer = self.buffer_mut(field);
         let offset = char_boundary(&buffer.text, offset);
         let previous = (buffer.anchor, buffer.head, buffer.marked.take());
@@ -1449,8 +1490,8 @@ impl Element for InputElement {
                     shell.tr("搜索设置", "Search settings")
                 } else {
                     shell.tr(
-                        "搜索会话、项目或操作",
-                        "Search conversations, projects, or actions",
+                        "已连接节点中的会话标题、项目或操作",
+                        "Session titles, projects and actions on connected nodes",
                     )
                 }
                 .into()
@@ -1670,7 +1711,7 @@ impl Element for InputElement {
         });
         let caret_visible = self.shell.update(cx, |shell, cx| {
             if !caret || composing || moved {
-                shell.reset_caret(field);
+                shell.inputs.reset_caret(field);
             }
             caret && (composing || shell.blinking_caret_visible(field, focus.clone(), window, cx))
         });
@@ -1681,7 +1722,7 @@ impl Element for InputElement {
             if phase == gpui::DispatchPhase::Capture
                 && event.dragging()
                 && drag_focus.is_focused(window)
-                && entity.read(cx).input_dragging
+                && entity.read(cx).inputs.dragging
             {
                 entity.update(cx, |shell, cx| {
                     shell.select_at(field, event.position, true, 1, cx);

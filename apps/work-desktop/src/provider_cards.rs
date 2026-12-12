@@ -13,6 +13,13 @@ use crate::shell::editor::SearchInput;
 
 pub(super) const MODEL_PAGE: usize = 5;
 
+#[derive(Clone, Debug)]
+pub(super) enum ModelList {
+    Provider(String),
+    Default,
+    Discovery,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ModelFilter {
     #[default]
@@ -26,7 +33,16 @@ fn page_index(requested: usize, total: usize) -> usize {
 }
 
 fn matches_provider(provider: &ProviderEntry, query: &str) -> bool {
-    provider.id.to_lowercase().contains(query)
+    query.is_empty()
+        || provider.id.to_lowercase().contains(query)
+        || provider
+            .definition
+            .as_ref()
+            .and_then(|d| reqwest::Url::parse(&d.base_url).ok())
+            .is_some_and(|url| {
+                url.host_str()
+                    .is_some_and(|host| host.to_lowercase().contains(query))
+            })
         || quick_setup::entry_name(&provider.id, Some(provider))
             .to_lowercase()
             .contains(query)
@@ -96,16 +112,22 @@ impl Shell {
         )
     }
 
-    pub(super) fn model_filter_bar(&self, provider: &str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn model_filter_bar(
+        &self,
+        provider: &str,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let active = self
             .provider_settings
             .model_filters
             .get(provider)
             .copied()
             .unwrap_or_default();
+        let all = format!("{} {total}", self.tr("全部", "All"));
         div().flex().flex_wrap().gap_1().items_center().children(
             [
-                (ModelFilter::All, self.tr("全部", "All")),
+                (ModelFilter::All, all.as_str()),
                 (ModelFilter::Recent, self.tr("最近使用", "Recent")),
                 (ModelFilter::Favorites, self.tr("收藏", "Favorites")),
             ]
@@ -172,54 +194,107 @@ impl Shell {
     }
 
     pub(super) fn model_pager(&self, id: &str, total: usize, cx: &mut Context<Self>) -> Div {
-        let page = self.provider_settings.model_page(id, total);
+        self.provider_page_controls(
+            ModelList::Provider(id.to_owned()),
+            total,
+            self.provider_settings.model_page(id, total),
+            cx,
+        )
+    }
+
+    pub(super) fn provider_page_controls(
+        &self,
+        list: ModelList,
+        total: usize,
+        page: usize,
+        cx: &Context<Self>,
+    ) -> Div {
         let pages = total.div_ceil(MODEL_PAGE);
-        let mut bar = div().flex().items_center().flex_wrap().gap_1();
         if pages <= 1 {
-            return bar;
+            return div();
         }
-        bar = bar.child(
-            self.text(
-                format!(
-                    "{}–{} / {} · {} / {}",
-                    page * MODEL_PAGE + 1,
-                    ((page + 1) * MODEL_PAGE).min(total),
-                    total,
-                    page + 1,
-                    pages
-                ),
-                12.,
-                self.palette.muted,
+        let page = page.min(pages - 1);
+        let discovery = matches!(list, ModelList::Discovery);
+        let button = |key: &str, label: &str, target: Option<usize>, selected: bool| {
+            let target_list = list.clone();
+            self.setting_choice(
+                SharedString::from(format!("models-page-{list:?}-{key}")),
+                label,
+                selected,
             )
-            .mr_auto(),
-        );
-        for (action, label, target) in [
-            ("prev", self.tr("上一页", "Previous"), page.checked_sub(1)),
-            (
-                "next",
-                self.tr("下一页", "Next"),
-                (page + 1 < pages).then_some(page + 1),
+            .px_2()
+            .h(px(30.))
+            .when(discovery, |b| {
+                b.min_w(px(32.))
+                    .h(px(32.))
+                    .when(key != "prev" && key != "next", |b| {
+                        b.border_color(gpui::transparent_black())
+                            .focus(|b| b.border_color(self.palette.strong_line))
+                    })
+            })
+            .when(target.is_none() && !selected, |b| {
+                b.opacity(0.45).tab_stop(false)
+            })
+            .when_some(target, |b, next| {
+                b.on_click(cx.listener(move |shell, _, _, cx| {
+                    let panel = &mut shell.provider_settings;
+                    match &target_list {
+                        ModelList::Provider(id) => {
+                            panel.model_pages.insert(id.clone(), next);
+                        }
+                        ModelList::Default => panel.default_page = next,
+                        ModelList::Discovery => panel.set_discovery_page(next),
+                    }
+                    cx.notify();
+                }))
+            })
+        };
+        let start = page.saturating_sub(1).min(pages.saturating_sub(3));
+        let range = self.text(
+            format!(
+                "{}–{} / {total}",
+                page * MODEL_PAGE + 1,
+                ((page + 1) * MODEL_PAGE).min(total)
             ),
-        ] {
-            let provider = id.to_owned();
-            bar = bar.child(
-                self.provider_button(
-                    SharedString::from(format!("model-page-{action}-{provider}")),
-                    label,
-                )
-                .when(target.is_none(), |b| b.opacity(0.5).tab_stop(false))
-                .when_some(target, |b, next| {
-                    b.on_click(cx.listener(move |shell, _, _, cx| {
-                        shell
-                            .provider_settings
-                            .model_pages
-                            .insert(provider.clone(), next);
-                        cx.notify();
-                    }))
-                }),
-            );
+            12.,
+            self.palette.muted,
+        );
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap_1()
+            .when(discovery, |bar| bar.gap_2())
+            .child(button(
+                "prev",
+                self.tr("上一页", "Previous"),
+                page.checked_sub(1),
+                false,
+            ));
+        let mut prev = None;
+        for i in (0..pages).filter(|&i| i == 0 || i == pages - 1 || (start..start + 3).contains(&i))
+        {
+            if prev.is_some_and(|old| i > old + 1) {
+                bar = bar.child(self.text("…", 12., self.palette.muted));
+            }
+            let number = (i + 1).to_string();
+            bar = bar.child(button(&number, &number, Some(i), i == page));
+            prev = Some(i);
         }
-        bar
+        let buttons = bar.child(button(
+            "next",
+            self.tr("下一页", "Next"),
+            (page + 1 < pages).then_some(page + 1),
+            false,
+        ));
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .child(range)
+            .child(buttons.max_w_full())
     }
 
     pub(super) fn model_switch_button(
@@ -266,8 +341,8 @@ impl Shell {
                 )
             } else {
                 self.tr(
-                    "请先应用更改并打开可切换模型的会话",
-                    "Apply edits and open a session with model switching available",
+                    "请先保存更改并打开可切换模型的会话",
+                    "Save changes and open a session with model switching available",
                 )
             },
         )
@@ -283,6 +358,8 @@ impl Panel {
             ProviderSearch::Models => {
                 self.model_pages.clear();
                 self.model_filters.clear();
+                self.expanded_provider = None;
+                self.search_collapsed = false;
             }
             ProviderSearch::Configured => self.model_pages.clear(),
             ProviderSearch::DefaultModel => self.default_page = 0,
@@ -334,7 +411,10 @@ fn model_labels(model: &ProviderModel) -> (&str, Option<&str>) {
     }
 }
 
-fn model_capabilities(model: &ProviderModel, locale: crate::shell::settings::Locale) -> String {
+pub(super) fn model_capabilities(
+    model: &ProviderModel,
+    locale: crate::shell::settings::Locale,
+) -> String {
     let mut details = Vec::new();
     if let Some(context) = model.context_window {
         details.push(format!(
@@ -406,7 +486,10 @@ impl ProviderSearch {
             ),
             Self::Directory => shell.tr("搜索供应商", "Search providers"),
             Self::Discovery => shell.tr("搜索模型 ID", "Search model IDs"),
-            Self::DefaultModel => shell.tr("搜索模型或服务商", "Search models or providers"),
+            Self::DefaultModel => shell.tr(
+                "在此供应商中搜索模型 ID 或名称",
+                "Search this provider by ID or name",
+            ),
         }
     }
 }
@@ -507,6 +590,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.provider_settings.default_draft.is_some()
+            && self
+                .provider_settings
+                .search_query(ProviderSearch::DefaultModel)
+                .is_empty()
+        {
+            self.provider_settings.leave();
+            self.focus_settings_title(window);
+            cx.notify();
+            return true;
+        }
         let Some(field) = self.provider_settings.focused_search(window) else {
             return false;
         };
@@ -586,6 +680,16 @@ impl Shell {
                         .any(|m| matches_model(m, &query))
             })
             .collect();
+        let panel = &self.provider_settings;
+        let expanded = panel.expanded_provider.as_deref().or_else(|| {
+            if query.is_empty() || panel.search_collapsed {
+                return None;
+            }
+            matching
+                .iter()
+                .find(|p| !matches_provider(p, &query))
+                .map(|p| p.id.as_str())
+        });
         div()
             .flex()
             .flex_col()
@@ -618,14 +722,18 @@ impl Shell {
                     self.palette.muted,
                 ))
             })
-            .children(
-                matching
-                    .into_iter()
-                    .map(|provider| self.provider_card(provider, &query, cx)),
-            )
+            .children(matching.into_iter().map(|provider| {
+                self.provider_card(provider, &query, expanded == Some(&provider.id), cx)
+            }))
     }
 
-    fn provider_card(&self, provider: &ProviderEntry, query: &str, cx: &mut Context<Self>) -> Div {
+    fn provider_card(
+        &self,
+        provider: &ProviderEntry,
+        query: &str,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let palette = self.palette;
         let name = quick_setup::entry_name(&provider.id, Some(provider));
         let current = self.session.is_some()
@@ -636,18 +744,27 @@ impl Shell {
                 .is_some_and(|observed| {
                     observed.runtime.provider.as_deref() == Some(provider.id.as_str())
                 });
-        let count = self.provider_settings.listed_models(provider).len();
+        let model_query = if matches_provider(provider, query) {
+            ""
+        } else {
+            query
+        };
+        let models = self.provider_settings.listed_models(provider);
+        let count = models
+            .iter()
+            .filter(|m| matches_model(m, model_query))
+            .count();
+        let count_label = if count == models.len() {
+            format!("{count} {}", self.tr("个模型", "models"))
+        } else {
+            format!("{count} / {} {}", models.len(), self.tr("个模型", "models"))
+        };
         let host = provider.definition.as_ref().and_then(|d| {
             reqwest::Url::parse(&d.base_url)
                 .ok()?
                 .host_str()
                 .map(str::to_owned)
         });
-        let expanded = !query.is_empty()
-            || self
-                .provider_settings
-                .expanded_providers
-                .contains(&provider.id);
         let status = match provider.stored_credential {
             StoredCredential::OAuth => Some(self.tr("已保存订阅授权", "Subscription saved")),
             StoredCredential::ApiKey => Some(self.tr("已保存 API Key", "API key saved")),
@@ -720,7 +837,7 @@ impl Shell {
                     .when(provider.diagnostic.is_some(), |bar| {
                         bar.child(crate::icons::icon("circle-alert", 14.0, palette.danger))
                     })
-                    .when(count > 0 && query.is_empty(), |bar| {
+                    .when(count > 0, |bar| {
                         let id = provider.id.clone();
                         bar.child(
                             self.button(
@@ -730,11 +847,7 @@ impl Shell {
                             .gap_1()
                             .tab_index(0)
                             .focus(|style| style.bg(palette.hover))
-                            .child(self.text(
-                                format!("{count} {}", self.tr("个模型", "models")),
-                                12.0,
-                                palette.text,
-                            ))
+                            .child(self.text(count_label, 12.0, palette.text))
                             .child(crate::icons::icon(
                                 if expanded {
                                     "chevron-up"
@@ -746,10 +859,11 @@ impl Shell {
                             ))
                             .on_click(cx.listener(
                                 move |shell, _, _, cx| {
-                                    let set = &mut shell.provider_settings.expanded_providers;
-                                    if !set.remove(&id) {
-                                        set.insert(id.clone());
-                                    }
+                                    let panel = &mut shell.provider_settings;
+                                    panel.expanded_provider = (!expanded).then(|| id.clone());
+                                    panel.search_collapsed = expanded;
+                                    panel.model_filters.remove(&id);
+                                    panel.model_pages.remove(&id);
                                     cx.notify();
                                 },
                             )),
@@ -788,19 +902,9 @@ impl Shell {
                         div()
                             .border_t_1()
                             .border_color(palette.line)
-                            .bg(palette.side)
-                            .pl(px(52.0))
-                            .pr_3()
-                            .pb_1()
-                            .child(self.provider_models(
-                                provider,
-                                if matches_provider(provider, query) {
-                                    ""
-                                } else {
-                                    query
-                                },
-                                cx,
-                            )),
+                            .px_3()
+                            .pb_2()
+                            .child(self.provider_models(provider, model_query, cx)),
                     )
                 },
             )
@@ -813,26 +917,78 @@ impl Shell {
         } else {
             title
         };
-        let details = model_capabilities(model, self.preferences.locale);
+        let mut capabilities = vec![];
+        if let Some(context) = model.context_window {
+            capabilities.push(if context >= 1000 && context % 1000 == 0 {
+                format!("{}K", context / 1000)
+            } else {
+                work_viewmodel::observability::metrics::grouped(Some(context as f64))
+            });
+        }
+        if model.reasoning == Some(true) {
+            capabilities.push(self.tr("推理", "Reasoning").to_owned());
+        }
+        if model
+            .input
+            .as_ref()
+            .is_some_and(|modes| modes.iter().any(|mode| mode == "image"))
+        {
+            capabilities.push(self.tr("图像", "Vision").to_owned());
+        }
         div()
             .flex_1()
             .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
             .child(
-                self.text(title.to_owned(), 13.0, self.palette.text)
-                    .w_full()
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        self.text(title.to_owned(), 13.0, self.palette.text)
+                            .w_full()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate(),
+                    )
+                    .when_some(id, |col, id| {
+                        col.child(
+                            self.text(id.to_owned(), 12., self.palette.muted)
+                                .w_full()
+                                .truncate(),
+                        )
+                    }),
             )
-            .when_some(id, |col, id| {
-                col.child(
-                    self.text(id.to_owned(), 12.0, self.palette.muted)
-                        .w_full()
+            .when(!capabilities.is_empty(), |row| {
+                row.child(
+                    self.text(capabilities.join(" · "), 12., self.palette.muted)
+                        .max_w(gpui::relative(0.52))
                         .truncate(),
                 )
             })
-            .when(!details.is_empty(), |col| {
-                col.child(self.text(details, 11.0, self.palette.muted))
-            })
+    }
+
+    pub(super) fn model_details(&self, model: &ProviderModel) -> String {
+        let details = model_capabilities(model, self.preferences.locale);
+        if details.is_empty() {
+            model.id.clone()
+        } else {
+            format!("{} · {details}", model.id)
+        }
+    }
+
+    pub(super) fn default_model_for(&self, provider: &str) -> Option<&str> {
+        let defaults = self
+            .provider_settings
+            .catalog
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .defaults
+            .as_ref()?;
+        (defaults.provider.as_deref() == Some(provider))
+            .then_some(defaults.model.as_deref())
+            .flatten()
     }
 
     pub(super) fn provider_credential_status(&self, provider: &ProviderEntry) -> Div {
@@ -1005,17 +1161,19 @@ impl Shell {
             })
             .and_then(|observed| observed.runtime.model_id.as_deref());
         let listed = self.provider_settings.listed_models(provider);
-        let mut models = self.filtered_models(&provider.id, &listed, query);
-        let defaults = self
-            .provider_settings
-            .catalog
-            .as_ref()
-            .and_then(|c| c.as_ref().ok())
-            .and_then(|c| c.defaults.as_ref());
-        let default_model = defaults
-            .filter(|d| d.provider.as_deref() == Some(&provider.id))
-            .and_then(|d| d.model.as_deref());
-        if self.provider_settings.model_filters.get(&provider.id) != Some(&ModelFilter::Recent) {
+        let mut models = if self.provider_settings.editing() {
+            self.filtered_models(&provider.id, &listed, query)
+        } else {
+            listed
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| matches_model(m, query))
+                .collect()
+        };
+        let default_model = self.default_model_for(&provider.id);
+        if !self.provider_settings.editing()
+            || self.provider_settings.model_filters.get(&provider.id) != Some(&ModelFilter::Recent)
+        {
             models.sort_by_key(|(_, model)| {
                 (
                     Some(model.id.as_str()) != default_model,
@@ -1030,31 +1188,71 @@ impl Shell {
             .flex_col()
             .gap_2()
             .min_w_0()
-            .child(self.model_filter_bar(&provider.id, cx))
-            .when(count > MODEL_PAGE, |list| {
-                list.child(self.text(
-                    self.tr(
-                        "每页最多 5 个，可搜索或翻页。",
-                        "Up to 5 per page. Search or page through the list.",
-                    ),
-                    12.,
-                    palette.muted,
-                ))
-            })
             .when(self.provider_settings.editing(), |list| {
-                list.border_t_1().border_color(palette.line).pt_2().child(
-                    self.text(
-                        format!("{} · {count}", self.tr("模型", "Models")),
-                        13.0,
-                        palette.text,
-                    )
-                    .font_weight(FontWeight::SEMIBOLD),
+                list.child(self.model_filter_bar(&provider.id, listed.len(), cx))
+            })
+            .when(!self.provider_settings.editing(), |list| {
+                let id = provider.id.clone();
+                list.child(self.provider_session_controls(&id, cx)).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(self.text(
+                            if count > MODEL_PAGE {
+                                self.tr(
+                                    "每页最多 5 个，可搜索或翻页。",
+                                    "Up to 5 per page. Search or change pages.",
+                                )
+                            } else {
+                                self.tr(
+                                    "可在上方搜索模型名称或 ID。",
+                                    "Search above by model name or ID.",
+                                )
+                            },
+                            12.,
+                            palette.muted,
+                        ))
+                        .child(
+                            self.button(
+                                SharedString::from(format!("open-all-models-{id}")),
+                                self.tr("管理全部模型", "Manage all models"),
+                            )
+                            .tab_index(0)
+                            .gap_1()
+                            .child(crate::icons::icon("arrow-right", 13., palette.muted))
+                            .on_click(cx.listener(
+                                move |shell, _, window, cx| {
+                                    shell.open_provider_management(&id, window, cx)
+                                },
+                            )),
+                        ),
                 )
             })
+            .when(
+                count > MODEL_PAGE && self.provider_settings.editing(),
+                |list| {
+                    list.child(self.text(
+                        self.tr(
+                            "每页最多 5 个，可搜索或翻页。",
+                            "Up to 5 per page. Search or page through the list.",
+                        ),
+                        12.,
+                        palette.muted,
+                    ))
+                },
+            )
             .when(count == 0, |list| {
                 list.child(self.text(
                     if !query.is_empty() || !listed.is_empty() {
                         self.tr("没有匹配的模型。", "No matching models.")
+                    } else if provider.definition.is_none() {
+                        self.tr(
+                            "节点暂未返回此供应商的模型，请检查授权后刷新模型列表。",
+                            "No models returned by the node. Check the credentials and refresh the list.",
+                        )
                     } else {
                         self.tr(
                             "尚未添加模型。可获取模型列表，或手动填写 Model ID。",
@@ -1072,7 +1270,7 @@ impl Shell {
                     .take(MODEL_PAGE)
                     .map(|(index, model)| {
                         let copy_id = model.id.clone();
-                        let is_default = default_model == Some(&model.id);
+                        let is_default = default_model == Some(model.id.as_str());
                         let in_session = Some(model.id.as_str()) == current_model;
                         let row = div()
                             .w_full()
@@ -1080,8 +1278,18 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .py_1()
-                            .child(self.provider_model_identity(model))
+                            .py_2()
+                            .flex_wrap()
+                            .border_t_1()
+                            .border_color(palette.line)
+                            .child(
+                                self.navigation_tooltip(
+                                    self.provider_model_identity(model)
+                                        .min_w(px(115.))
+                                        .id(("model-details", index)),
+                                    self.model_details(model),
+                                ),
+                            )
                             .when(is_default || in_session, |row| {
                                 let status = match (is_default, in_session) {
                                     (true, true) => {
@@ -1093,6 +1301,30 @@ impl Shell {
                                 row.child(self.text(status, 11.0, palette.muted).flex_none())
                             })
                             .child(self.favorite_button(&provider.id, &model.id, index, cx))
+                            .when(
+                                !self.provider_settings.editing()
+                                    && provider.definition.as_ref().is_some_and(|d| {
+                                        d.models.get(index).is_some_and(|m| m.id == model.id)
+                                    })
+                                    && self.provider_settings.writable_catalog().is_some(),
+                                |row| {
+                                    let id = provider.id.clone();
+                                    row.child(
+                                        self.provider_icon_action(
+                                            SharedString::from(format!("edit-model-{id}-{index}")),
+                                            "pencil",
+                                            self.tr("编辑模型", "Edit model").to_owned(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |shell, _, window, cx| {
+                                                shell.edit_saved_provider_model(
+                                                    &id, index, window, cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                },
+                            )
                             .when(!in_session && self.session.is_some(), |row| {
                                 row.child(self.model_switch_button(
                                     &provider.id,

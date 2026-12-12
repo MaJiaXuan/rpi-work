@@ -15,15 +15,23 @@ use crate::data::{AbortRead, Node};
 use crate::icons::{icon, remote_node_icon};
 use work_host::setup::WebExtension;
 
+#[path = "collaboration_pages.rs"]
+mod pages;
+pub(super) use pages::Page;
+
 #[derive(Default)]
 pub(super) struct Panel {
+    page: Page,
+    revoke_id: Option<String>,
+    password_confirmation: Option<Entity<InputState>>,
     connections: Option<ConnectionList>,
     remote_health: RemoteHealth,
     health_requested: Arc<tokio::sync::Notify>,
     health_poll: Option<Task<()>>,
     discovery: Option<Task<()>>,
     relay_pending: Option<Task<()>>,
-    relay_devices: Option<Result<Vec<String>, String>>,
+    relay_devices: Option<Result<Vec<crate::data::RelayDevice>, String>>,
+    stopped: bool,
     nearby: Option<Result<Vec<DiscoveredNode>, String>>,
     web_extension: Option<Result<WebExtension, String>>,
     web_check: Option<Task<()>>,
@@ -126,6 +134,13 @@ enum Modal {
     DownloadWeb,
     Web,
     SharingPassword,
+    TwoFactor,
+    TrustedHosts,
+    Certificate,
+    Revoke,
+    Pause,
+    StopLocal,
+    StopWeb,
     DeviceName,
 }
 
@@ -374,11 +389,22 @@ impl Shell {
         open_web: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.change_local_access(change, open_web, false, cx)
+    }
+
+    fn change_local_access(
+        &mut self,
+        change: Option<(&'static str, bool)>,
+        open_web: Option<String>,
+        stop: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
         if self.local_node_unavailable()
             || self.collaboration.local_pending.is_some()
+            || (stop && !self.local_collaboration_enabled())
             || (change.is_some_and(|(capability, _)| capability != "node.web.write")
                 && !self.local_collaboration_enabled())
         {
@@ -388,7 +414,11 @@ impl Shell {
         self.collaboration.web_change = change
             .filter(|(cap, _)| *cap == "node.web.write")
             .map(|(_, enabled)| enabled);
-        let result = node.local_sharing(change);
+        let result = if stop {
+            node.stop_local_collaboration()
+        } else {
+            node.local_sharing(change)
+        };
         self.collaboration.local_pending = Some(cx.spawn(async move |this, cx| {
             let result = result.await;
             let _ = this.update(cx, |shell, cx| {
@@ -411,6 +441,9 @@ impl Shell {
                         {
                             shell.search.buffer.replace(None, &port.to_string());
                         }
+                        if stop && error.is_none() {
+                            panel.stopped = true;
+                        }
                         panel.local = Some(sharing);
                         panel.local_error = error;
                         if let Some(session) = open_web.as_deref()
@@ -421,6 +454,13 @@ impl Shell {
                         }
                     }
                     Err(error) => panel.local_error = Some(error.to_string()),
+                }
+                if !shell.relay_available() {
+                    shell.collaboration.relay_devices = None;
+                } else if shell.collaboration_settings_open()
+                    && !matches!(shell.collaboration.modal, Some((Modal::Revoke, _)))
+                {
+                    shell.update_relay_devices(None, cx);
                 }
                 #[cfg(target_os = "macos")]
                 shell.background_sharing_loaded(cx);
@@ -449,7 +489,7 @@ impl Shell {
             && self.relay_available()
     }
 
-    fn relay_available(&self) -> bool {
+    pub(super) fn relay_available(&self) -> bool {
         self.local_access()
             .is_ok_and(|sharing| sharing.enabled && sharing.relay_available)
     }
@@ -511,6 +551,12 @@ impl Shell {
     }
 
     fn sharing_access(&self) -> Result<bool, &str> {
+        if self.collaboration.stopped {
+            return Err(self.tr(
+                "已关闭本机协同。重启后可重新启用。",
+                "Local collaboration is off. Restart to enable it again.",
+            ));
+        }
         let sharing = self.local_access();
         if self.node.as_ref().is_some_and(Node::is_local)
             && !self.local_node_unavailable()
@@ -572,8 +618,14 @@ impl Shell {
         let switch = self.setting_switch(capability, state == Ok(true));
         match state {
             Ok(enabled) if self.collaboration.local_pending.is_none() => {
-                switch.on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.refresh_local_sharing(Some((capability, !enabled)), cx)
+                switch.on_click(cx.listener(move |shell, _, window, cx| {
+                    if capability == "node.web.write" && enabled {
+                        shell.open_collaboration_modal(Modal::StopWeb, window, cx);
+                    } else if capability == "node.sharing.write" && enabled {
+                        shell.open_collaboration_modal(Modal::Pause, window, cx);
+                    } else {
+                        shell.refresh_local_sharing(Some((capability, !enabled)), cx)
+                    }
                 }))
             }
             state => self.unavailable_control(
@@ -704,61 +756,93 @@ impl Shell {
         } else {
             refresh.on_click(cx.listener(|shell, _, _, cx| shell.refresh_local_sharing(None, cx)))
         };
-        let password = self.collaboration_button(
-            "set-sharing-password",
-            self.tr("高级设置", "Advanced Settings"),
-        );
-        let password = match access {
-            Ok(_) if panel.local_pending.is_none() => {
-                password.on_click(cx.listener(|shell, _, window, cx| {
-                    shell.open_collaboration_modal(Modal::SharingPassword, window, cx);
-                }))
-            }
-            _ => self.unavailable_control(
-                password,
-                access
-                    .err()
-                    .unwrap_or_else(|| self.tr("正在更新本机访问状态…", "Updating local access…")),
-            ),
-        };
+        let name = self
+            .device_name()
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.navigation_node_label());
+        let home = panel.page == Page::Home;
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().items_center().justify_between().gap_2()
-                .child(self.collaboration_heading(self.tr("其他设备访问本机", "Access from Other Devices")))
-                .child(refresh))
-            .when(needs_setup, |body| body.child(self.local_collaboration_setup(cx)))
-            .child(self.divided_group()
-                .child(div().flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0()
-                        .child(self.collaboration_heading(self.tr("允许 WorkrPi 连接", "Allow WorkrPi Connections")))
-                        .child(self.text(self.tr(
-                            "允许其他 WorkrPi 客户端连接本机。",
-                            "Allow other WorkrPi clients to connect to this computer.",
-                        ), 12.0, palette.muted)))
-                    .child(self.access_switch("node.sharing.write", access, cx)))
-                .when_some(access.err().or(panel.local_error.as_deref()), |group, reason| {
-                    group.child(self.text(reason.to_owned(), 12.0, palette.muted))
-                })
-                .when_some(self.local_access().ok().filter(|sharing| !sharing.warning.is_empty()), |group, sharing| {
-                    group.child(self.text(sharing.warning.clone(), 12.0, palette.danger))
-                })
-                .child(self.node_sharing_entry(password, access, cx))
-                .when_some(panel.sharing_settings_notice, |group, notice| {
-                    group.child(self.text(notice, 12.0, palette.muted))
-                }))
-            .when(local, |body| body.child(self.remote_access_settings(cx)))
-            .when(self.roaming_available(), |body| {
-                body.child(self.relay_device_settings(cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .rounded(px(10.))
+                    .p_3()
+                    .bg(palette.subtle)
+                    .child(icon("laptop", 18., palette.text))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(110.))
+                            .child(
+                                self.text(name, 14., palette.text)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate(),
+                            )
+                            .child(self.text(
+                                self.tr("允许 WorkrPi 连接", "Allow WorkrPi Connections"),
+                                12.,
+                                palette.muted,
+                            )),
+                    )
+                    .child(self.access_switch("node.sharing.write", access, cx))
+                    .when(home, |row| {
+                        row.child(self.page_link(
+                            "local-collaboration",
+                            self.tr("本机设置", "Local Settings"),
+                            Page::Local,
+                            cx,
+                        ))
+                    })
+                    .when(!home, |row| row.child(refresh)),
+            )
+            .when(panel.stopped, |body| {
+                body.child(
+                    div().flex().child(
+                        self.collaboration_button(
+                            "restart-after-stop",
+                            self.tr("重启 WorkrPi", "Restart WorkrPi"),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| super::exit_guard::restart(cx))),
+                    ),
+                )
             })
+            .when(needs_setup, |body| {
+                body.child(self.local_collaboration_setup(cx))
+            })
+            .when_some(
+                access.err().or(panel.local_error.as_deref()),
+                |body, reason| body.child(self.text(reason.to_owned(), 12., palette.muted)),
+            )
+            .when_some(
+                self.local_access().ok().filter(|s| !s.warning.is_empty()),
+                |body, s| body.child(self.text(s.warning.clone(), 12., palette.danger)),
+            )
+            .when(!home && access == Ok(true), |body| {
+                body.when_some(self.collaboration_address(), |body, url| {
+                    body.child(self.copyable_node_address("copy-node", &url, cx))
+                })
+            })
+    }
+
+    pub(super) fn refresh_relay_devices(&mut self, cx: &mut Context<Self>) {
+        if self.relay_available() {
+            self.update_relay_devices(None, cx)
+        }
     }
 
     pub(super) fn remote_access_restart_required(&self) -> bool {
         let settings = &self.preferences.remote_access;
         work_host::active_remote_access().is_some_and(|active| {
             let allowed = settings.allows_roaming();
-            active.allows_roaming() != allowed || allowed && active.relay != settings.relay
+            active.allows_roaming() != allowed || allowed && active.routes != settings.routes
         })
     }
 
@@ -817,18 +901,18 @@ impl Shell {
         let restart_required = self.remote_access_restart_required();
         let saved = !self.device_preferences_save_failed();
         let palette = self.palette;
-        let enable = self.setting_switch("remote-access", enabled).on_click(cx.listener(
-            move |shell, _, _, cx| {
+        let enable = self
+            .setting_switch("remote-access", enabled)
+            .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.save_roaming_choices(!enabled, discoverable);
                 cx.notify();
-            },
-        ));
-        let discover = self.setting_switch("remote-discovery", discoverable).on_click(cx.listener(
-            move |shell, _, _, cx| {
+            }));
+        let discover = self
+            .setting_switch("remote-discovery", discoverable)
+            .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.save_roaming_choices(enabled, !discoverable);
                 cx.notify();
-            },
-        ));
+            }));
         self.divided_group()
             .child(self.roaming_options(enabled, enable, discover))
             .when(restart_required && saved, |group| {
@@ -868,20 +952,35 @@ impl Shell {
     }
 
     fn update_relay_devices(&mut self, revoke: Option<String>, cx: &mut Context<Self>) {
-        if !self.roaming_available() || self.collaboration.relay_pending.is_some() {
+        if self.collaboration.relay_pending.is_some() || !self.relay_available() {
             return;
         }
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
-        let request = node.relay_credentials(revoke);
+        let request = node.relay_credentials(revoke.clone());
         self.collaboration.relay_pending = Some(cx.spawn(async move |this, cx| {
             let devices = request
                 .await
                 .unwrap_or_else(|_| Err("无法读取异地设备".into()));
             let _ = this.update(cx, |shell, cx| {
                 shell.collaboration.relay_pending = None;
-                shell.collaboration.relay_devices = Some(devices);
+                if shell.relay_available() {
+                    shell.collaboration.relay_devices = Some(devices.and_then(|devices| {
+                        if revoke
+                            .as_ref()
+                            .is_some_and(|id| devices.iter().any(|device| &device.id == id))
+                        {
+                            return Err(shell
+                                .tr(
+                                    "撤销未生效，请刷新后重试。",
+                                    "The device is still listed. Refresh and try again.",
+                                )
+                                .to_owned());
+                        }
+                        Ok(devices)
+                    }));
+                }
                 cx.notify();
             });
         }));
@@ -893,16 +992,27 @@ impl Shell {
         let refresh = if busy {
             self.tr("正在更新…", "Updating…")
         } else {
-            self.tr("查看异地设备", "View Remote Devices")
+            self.tr("刷新设备", "Refresh Devices")
         };
-        let mut group = self.divided_group().child(
-            self.dialog_button("easytier-list-devices", refresh, !busy, false)
-                .when(!busy, |button| {
-                    button.on_click(
-                        cx.listener(|shell, _, _, cx| shell.update_relay_devices(None, cx)),
-                    )
-                }),
-        );
+        let mut group = self
+            .divided_group()
+            .child(self.collaboration_heading(self.tr("绑定设备", "Bound Devices")))
+            .child(self.text(
+                self.tr(
+                    "请与手机「连接诊断」中的绑定 ID 核对。",
+                    "Match the binding ID in Connection Diagnostics on your phone.",
+                ),
+                12.,
+                self.palette.muted,
+            ))
+            .child(
+                self.dialog_button("easytier-list-devices", refresh, !busy, false)
+                    .when(!busy, |button| {
+                        button.on_click(
+                            cx.listener(|shell, _, _, cx| shell.update_relay_devices(None, cx)),
+                        )
+                    }),
+            );
         if let Some(result) = self.collaboration.relay_devices.as_ref() {
             match result {
                 Ok(devices) if devices.is_empty() => {
@@ -913,18 +1023,47 @@ impl Shell {
                     ));
                 }
                 Ok(devices) => {
-                    group = group.children(devices.iter().map(|id| {
+                    group = group.children(devices.iter().map(|device| {
+                        let id = &device.id;
                         let credential_id = id.clone();
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
                             .gap_2()
-                            .child(self.text(
-                                id.get(..8).unwrap_or(id).to_owned(),
-                                12.0,
-                                self.palette.text,
-                            ))
+                            .py_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(170.))
+                                    .child(self.text(
+                                        format!(
+                                            "{} · {}",
+                                            device.name.as_deref().unwrap_or_else(|| {
+                                                self.tr("未命名设备", "Unnamed device")
+                                            }),
+                                            id.get(..8).unwrap_or(id)
+                                        ),
+                                        14.,
+                                        self.palette.text,
+                                    ))
+                                    .child(self.text(
+                                        format!(
+                                            "{}  {}    {}  {}",
+                                            self.tr("授权", "Issued"),
+                                            device.issued_at.as_deref().unwrap_or_else(|| {
+                                                self.tr("未提供", "Unknown")
+                                            }),
+                                            self.tr("到期", "Expires"),
+                                            device.expires_at.as_deref().unwrap_or_else(|| {
+                                                self.tr("未提供", "Unknown")
+                                            })
+                                        ),
+                                        12.,
+                                        self.palette.muted,
+                                    )),
+                            )
                             .child(
                                 self.dialog_button(
                                     "easytier-revoke-device",
@@ -934,8 +1073,9 @@ impl Shell {
                                 )
                                 .id(gpui::SharedString::from(format!("easytier-revoke-{id}")))
                                 .when(!busy, |button| {
-                                    button.on_click(cx.listener(move |shell, _, _, cx| {
-                                        shell.update_relay_devices(Some(credential_id.clone()), cx)
+                                    button.on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.collaboration.revoke_id = Some(credential_id.clone());
+                                        shell.open_collaboration_modal(Modal::Revoke, window, cx);
                                     }))
                                 }),
                             )
@@ -1078,7 +1218,12 @@ impl Shell {
         self.collaboration.modal = Some((modal, scope));
         self.collaboration.sharing_settings_result = None;
         match modal {
-            Modal::DownloadWeb => {}
+            Modal::DownloadWeb
+            | Modal::Certificate
+            | Modal::Revoke
+            | Modal::Pause
+            | Modal::StopLocal
+            | Modal::StopWeb => {}
             Modal::DeviceName => {
                 let current = self.device_name().unwrap_or_default().to_owned();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
@@ -1093,11 +1238,20 @@ impl Shell {
             }
             Modal::SharingPassword => {
                 self.collaboration.sharing_settings_notice = None;
+                self.collaboration.password_confirmation =
+                    Some(cx.new(|cx| InputState::new(window, cx).masked(true)));
+                self.search.focus.focus(window);
+            }
+            Modal::TwoFactor => {
+                self.collaboration.sharing_settings_notice = None;
                 self.collaboration.login_code_required = self
                     .collaboration
                     .local
                     .as_ref()
                     .and_then(|sharing| sharing.login_code_required);
+            }
+            Modal::TrustedHosts => {
+                self.collaboration.sharing_settings_notice = None;
                 self.collaboration.web_trusted_hosts_input = self
                     .collaboration
                     .local
@@ -1111,7 +1265,11 @@ impl Shell {
                                 .placeholder("work.example.com, work.example.com:8443")
                         })
                     });
-                self.search.focus.focus(window);
+                if let Some(input) = self.collaboration.web_trusted_hosts_input.as_ref() {
+                    cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify())
+                        .detach();
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
             }
             Modal::Web => {
                 if let Some(port) = self
@@ -1134,6 +1292,8 @@ impl Shell {
             self.search.clear();
         }
         self.collaboration.modal = None;
+        self.collaboration.password_confirmation = None;
+        self.collaboration.revoke_id = None;
         self.collaboration.web_trusted_hosts_input = None;
         self.collaboration.device_name_input = None;
         self.collaboration.login_code_required = None;
@@ -1555,8 +1715,10 @@ impl Shell {
         let Ok(running) = self.web_access() else {
             return;
         };
-        if self.web_extension_ready() {
-            self.refresh_local_sharing(Some(("node.web.write", !running)), cx);
+        if running {
+            self.open_collaboration_modal(Modal::StopWeb, window, cx);
+        } else if self.web_extension_ready() {
+            self.refresh_local_sharing(Some(("node.web.write", true)), cx);
         } else if matches!(self.collaboration.web_extension, Some(Ok(_))) {
             self.open_collaboration_modal(Modal::DownloadWeb, window, cx);
         } else {
@@ -1756,7 +1918,7 @@ impl Shell {
     }
 
     pub(super) fn save_sharing_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(node), Some((Modal::SharingPassword, scope))) = (
+        let (Some(node), Some((modal, scope))) = (
             self.node.as_ref().filter(|node| node.is_local()),
             self.collaboration.modal.as_ref(),
         ) else {
@@ -1765,8 +1927,36 @@ impl Shell {
         if self.collaboration.local_pending.is_some() || !self.search.buffer.is_committed() {
             return;
         }
+        let modal = *modal;
+        if !matches!(
+            modal,
+            Modal::SharingPassword | Modal::TwoFactor | Modal::TrustedHosts
+        ) {
+            return;
+        }
         let scope = scope.clone();
-        let password = &self.search.buffer.text;
+        let password = if modal == Modal::SharingPassword {
+            self.search.buffer.text.as_str()
+        } else {
+            ""
+        };
+        if modal == Modal::SharingPassword
+            && (password.is_empty()
+                || self
+                    .collaboration
+                    .password_confirmation
+                    .as_ref()
+                    .is_none_or(|input| input.read(cx).value().as_ref() != password))
+        {
+            self.collaboration.sharing_settings_result = Some(Err(self
+                .tr(
+                    "请填写两次相同的新密码。",
+                    "Enter the same new password twice.",
+                )
+                .into()));
+            cx.notify();
+            return;
+        }
         if !password.is_empty()
             && (password.trim().is_empty()
                 || password.len() > 512
@@ -1785,6 +1975,7 @@ impl Shell {
             .collaboration
             .web_trusted_hosts_input
             .as_ref()
+            .filter(|_| modal == Modal::TrustedHosts)
             .zip(
                 self.collaboration
                     .local
@@ -1795,7 +1986,9 @@ impl Shell {
                 let hosts = web_trusted_hosts(input.read(cx).value().as_ref());
                 (&hosts != saved).then_some(hosts)
             });
-        let login_code_required = self.login_code_change();
+        let login_code_required = (modal == Modal::TwoFactor)
+            .then(|| self.login_code_change())
+            .flatten();
         if password.is_empty() && trusted_hosts.is_none() && login_code_required.is_none() {
             return;
         }
@@ -1821,6 +2014,10 @@ impl Shell {
         }
         let password_changed = !password.is_empty();
         let password = password_changed.then(|| std::mem::take(&mut self.search.buffer.text));
+        if password_changed {
+            self.collaboration.password_confirmation =
+                Some(cx.new(|cx| InputState::new(window, cx).masked(true)));
+        }
         let read = node.save_sharing_settings(
             password,
             trusted_hosts.clone(),
@@ -1842,8 +2039,7 @@ impl Shell {
                             password_changed,
                         )
                     });
-                    if shell.collaboration.modal.as_ref() == Some(&(Modal::SharingPassword, scope))
-                    {
+                    if shell.collaboration.modal.as_ref() == Some(&(modal, scope)) {
                         match result {
                             Ok(notice) => {
                                 shell.collaboration.sharing_settings_notice = Some(notice);
@@ -1927,6 +2123,12 @@ impl Shell {
                                 let _ = this.update(cx, |shell, cx| {
                                     shell.collaboration.authenticator_setup = None;
                                     shell.collaboration.enrollment_code = None;
+                                    shell.collaboration.sharing_settings_result = Some(Err(shell
+                                        .tr(
+                                            "绑定码已过期，请重新生成。",
+                                            "Setup expired. Generate a new code.",
+                                        )
+                                        .into()));
                                     cx.notify();
                                 });
                             }));
@@ -1991,6 +2193,7 @@ impl Shell {
         let palette = self.palette;
         let panel = &self.collaboration;
         let busy = panel.local_pending.is_some();
+        let modal = panel.modal.as_ref().map(|(modal, _)| *modal);
         let status = panel
             .local
             .as_ref()
@@ -2004,22 +2207,43 @@ impl Shell {
             });
         let requires_enrollment = self.login_code_change() == Some(true);
         let can_save = !busy
-            && (!requires_enrollment || panel.authenticator_setup.is_some())
-            && (!self.search.buffer.text.is_empty()
-                || changed
-                || self.login_code_change().is_some());
+            && match modal {
+                Some(Modal::SharingPassword) => !self.search.buffer.text.is_empty(),
+                Some(Modal::TwoFactor) => {
+                    (!requires_enrollment || panel.authenticator_setup.is_some())
+                        && self.login_code_change().is_some()
+                }
+                Some(Modal::TrustedHosts) => changed,
+                _ => false,
+            };
         let can_issue = !busy && panel.login_code_task.is_none();
-        let app_login = panel.local.as_ref().and_then(|sharing| {
-            Some((sharing.app_url.as_str(), sharing.app_cert_sha256.as_deref()?))
-        });
+        let save_label = if busy {
+            self.tr("正在保存…", "Saving…")
+        } else if requires_enrollment {
+            self.tr("验证并启用", "Verify and Enable")
+        } else if modal == Some(Modal::TwoFactor) {
+            self.tr("确认关闭", "Turn Off")
+        } else {
+            self.tr("保存", "Save")
+        };
+        let app_login = panel
+            .local
+            .as_ref()
+            .filter(|_| modal == Some(Modal::Certificate))
+            .and_then(|sharing| {
+                Some((
+                    sharing.app_url.as_str(),
+                    sharing.app_cert_sha256.as_deref()?,
+                ))
+            });
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.text(
+            .when(modal==Some(Modal::SharingPassword),|body|body.child(self.text(
                 self.tr(
-                    "共享密码用于 WorkrPi、手机 App 和浏览器登录。留空保留原密码。更改立即生效，已连接的客户端需要重新认证。",
-                    "The shared password is used by WorkrPi, mobile apps and browsers. Leave it blank to keep the current password. Changes apply immediately and connected clients must sign in again.",
+                    "共享密码用于 WorkrPi、手机 App 和浏览器登录。保存后，已有登录会话和未使用的授权码会失效。",
+                    "Desktop, mobile and browser sign-ins use this password. Saving it invalidates existing sessions and unused codes.",
                 ),
                 13.0,
                 palette.muted,
@@ -2036,6 +2260,14 @@ impl Shell {
                             .child(self.search_input_element(cx)),
                     ),
             )
+            .when_some(panel.password_confirmation.as_ref(),|body,input|body
+                .child(self.text(self.tr("确认新密码","Confirm New Password"),13.,palette.text))
+                .child(self.collaboration_input(input,busy,window,cx))))
+            .when(modal==Some(Modal::Certificate), |body|body
+                .when_some(self.collaboration_address(),|body,url|body
+                    .child(self.collaboration_heading(self.tr("桌面节点地址","Desktop Address")))
+                    .child(self.copyable_node_address("copy-desktop-address",&url,cx)))
+                .when(app_login.is_none(),|body|body.child(self.text(self.tr("App HTTPS 地址或证书暂不可用。","App HTTPS address or certificate unavailable."),13.,palette.muted))))
             .when_some(app_login, |body, (address, fingerprint)| {
                 let grouped = fingerprint.as_bytes().chunks(8)
                     .filter_map(|group| std::str::from_utf8(group).ok())
@@ -2060,35 +2292,16 @@ impl Shell {
             })
             .when_some(panel.login_code_required, |body, required| {
                 body.child(div().flex().flex_col().gap_2()
-                    .child(div().flex().items_center().justify_between().gap_2()
-                        .child(self.text(self.tr("两步验证（2FA）", "Two-Factor Authentication"), 13.0, palette.text))
-                        .child(
-                            self.setting_switch("require-login-code", required).flex_none()
-                                .when(!can_issue, |switch| switch.opacity(0.55).tab_stop(false))
-                                .when(can_issue, |switch| switch.on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.collaboration.login_code_required = Some(!required);
-                                    shell.collaboration.rebind_authenticator = false;
-                                    if shell.login_code_change() == Some(true) && shell.collaboration.authenticator_setup.is_none() {
-                                        shell.begin_two_factor_setup(window, cx);
-                                    }
-                                    cx.notify();
-                                }))),
-                        ))
-                    .when(required, |group| group.child(self.text(self.tr(
-                        "设备密码登录需输入验证器的动态验证码。WorkrPi 扫码授权照常使用。",
-                        "Device password sign-in requires an authenticator code. WorkrPi QR authorization works as usual.",
-                    ), 12.0, palette.muted)))
-                    .when(required && !requires_enrollment, |group| group.child(div().flex().child(
-                        self.dialog_button("rebind-authenticator", self.tr("重新绑定", "Rebind Authenticator"), can_issue, false)
-                            .when(can_issue, |button| button.on_click(cx.listener(|shell, _, window, cx| {
-                                shell.collaboration.rebind_authenticator = true;
-                                shell.begin_two_factor_setup(window, cx);
-                            }))),
-                    )))
+                    .child(self.text(if required {
+                        self.tr("使用共享密码登录桌面和手机时，需要输入验证器上的 6 位动态码。","Desktop and mobile password sign-ins require a six-digit authenticator code.")
+                    }else{
+                        self.tr("确认关闭两步验证？保存后，客户端使用共享密码登录时不再需要动态码。","Turn off two-factor authentication? Clients will only need the shared password.")
+                    },13.,palette.text))
                     .when(panel.rebind_authenticator, |group| group.child(self.text(self.tr(
                         "新验证码验证成功并保存后，旧验证器失效。",
                         "Your current authenticator works until you verify and save the new one.",
                     ), 12.0, palette.muted)))
+                    .when(panel.login_code_task.is_some(),|group|group.child(self.text(self.tr("正在生成绑定二维码…","Generating setup code…"),12.,palette.muted)))
                     .when(requires_enrollment, |group| group
                         .when_some(panel.authenticator_setup.as_ref().zip(panel.enrollment_code.as_ref()), |group, (setup, input)| {
                             group.child(self.authenticator_enrollment(setup, self.collaboration_input(input, busy, window, cx), cx))
@@ -2114,15 +2327,96 @@ impl Shell {
                 };
                 body.child(self.text(text.to_owned(), 13.0, color))
             })
-            .child(div().flex().justify_end().child(
+            .when(modal!=Some(Modal::Certificate),|body|body.child(div().flex().justify_end().child(
                 self.dialog_button(
                     "save-sharing-settings",
-                    if busy { self.tr("正在保存…", "Saving…") } else { self.tr("保存", "Save") },
+                    save_label,
                     can_save,
                     true,
                 )
                 .when(can_save, |button| button.tab_index(0).on_click(cx.listener(|shell, _, window, cx| shell.save_sharing_settings(window, cx))))
-            ))
+            )))
+    }
+
+    fn access_confirmation(&self, modal: Modal, cx: &Context<Self>) -> Option<(&'static str, Div)> {
+        let (title, text, label) = match modal {
+            Modal::Revoke => {
+                let id = self.collaboration.revoke_id.as_deref()?;
+                let text = format!("{} · {}  {}",self.tr("绑定 ID","Binding ID"),id,
+                    self.tr("仅撤销这台手机的异地访问。其他设备和同网登录不受影响。恢复需要重新扫码。",
+                        "Only this phone loses private network access. Other devices and LAN sign-ins are unaffected. Pair again to restore access."));
+                (
+                    self.tr("撤销异地访问？", "Revoke Remote Access?"),
+                    text,
+                    self.tr("确认撤销", "Revoke"),
+                )
+            }
+            Modal::Pause => (
+                self.tr("暂停 WorkrPi 连接？", "Pause WorkrPi Connections?"),
+                self.tr(
+                    "其他客户端需要重新登录。本机任务和 Web 访问不受影响。",
+                    "Clients must sign in again. Local tasks and Web access are unaffected.",
+                )
+                .to_owned(),
+                self.tr("暂停连接", "Pause"),
+            ),
+            Modal::StopLocal => (
+                self.tr("关闭本机协同？", "Turn Off Local Collaboration?"),
+                self.tr("立即停止 WorkrPi 连接并关闭协同自启动。本机任务继续运行，Web 设置保持不变。已绑定设备的异地访问将全部撤销，重新启用后需要重新扫码。",
+                    "Stop incoming connections and disable startup. All remote bindings will be revoked. Pair again after re-enabling. Local tasks continue and Web settings are unchanged.").to_owned(),
+                self.tr("确认关闭", "Turn Off"),
+            ),
+            Modal::StopWeb => (
+                self.tr("停止浏览器访问？", "Stop Browser Access?"),
+                self.tr(
+                    "当前 Web 连接将结束。桌面和手机连接不受影响。",
+                    "Browser connections will close. Desktop and mobile clients stay connected.",
+                )
+                .to_owned(),
+                self.tr("停止 Web", "Stop Web"),
+            ),
+            _ => return None,
+        };
+        let cancel = self
+            .collaboration_button("access-cancel", self.tr("取消", "Cancel"))
+            .on_click(cx.listener(|shell, _, window, cx| {
+                shell.close_collaboration_modal(window, cx);
+            }));
+        let confirm = self
+            .collaboration_button("access-confirm", label)
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                let id = shell.collaboration.revoke_id.take();
+                shell.close_collaboration_modal(window, cx);
+                match modal {
+                    Modal::Revoke => {
+                        if let Some(id) = id {
+                            shell.update_relay_devices(Some(id), cx)
+                        }
+                    }
+                    Modal::Pause => {
+                        shell.refresh_local_sharing(Some(("node.sharing.write", false)), cx)
+                    }
+                    Modal::StopLocal => shell.change_local_access(None, None, true, cx),
+                    Modal::StopWeb => {
+                        shell.refresh_local_sharing(Some(("node.web.write", false)), cx)
+                    }
+                    _ => {}
+                }
+            }));
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(self.text(text, 13., self.palette.text))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(cancel)
+                    .child(confirm),
+            );
+        Some((title, body))
     }
 
     pub(super) fn collaboration_modal(
@@ -2138,11 +2432,20 @@ impl Shell {
                 self.tr("设备名称", "Device Name"),
                 self.device_name_body(window, cx),
             ),
-            Modal::SharingPassword => (
-                "collaboration-sharing-password",
-                self.tr("高级设置", "Advanced Settings"),
-                self.sharing_password_body(window, cx),
+            Modal::SharingPassword | Modal::TwoFactor | Modal::TrustedHosts | Modal::Certificate => (
+                "collaboration-security",
+                match modal {
+                    Modal::SharingPassword => self.tr("共享密码","Shared Password"),
+                    Modal::TwoFactor => self.tr("两步验证（2FA）","Two-Factor Authentication"),
+                    Modal::TrustedHosts => self.tr("Web 信任域名","Web Trusted Domains"),
+                    _ => self.tr("地址与证书","Addresses and Certificate"),
+                },
+                self.sharing_password_body(window,cx),
             ),
+            Modal::Revoke | Modal::Pause | Modal::StopLocal | Modal::StopWeb => {
+                let (title,body)=self.access_confirmation(*modal,cx)?;
+                ("collaboration-confirm",title,body)
+            }
             Modal::DownloadWeb => (
                 "collaboration-download-web", self.tr("下载 rpi-web", "Download rpi-web"),
                 div().flex().flex_col().gap_4()
@@ -2202,19 +2505,6 @@ impl Shell {
                     .filter(|status| !status.is_empty()),
                 |body, status| body.child(self.text(status.to_owned(), 13.0, palette.muted)),
             )
-            .when(ready, |body| {
-                body.child(
-                    div().flex().child(
-                        self.collaboration_button(
-                            "set-web-password",
-                            self.tr("高级设置", "Advanced Settings"),
-                        )
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.open_collaboration_modal(Modal::SharingPassword, window, cx);
-                        })),
-                    ),
-                )
-            })
             .when_some(panel.local_error.as_ref(), |body, error| {
                 body.child(self.text(error.clone(), 12.0, palette.danger))
             })
@@ -2614,12 +2904,6 @@ impl Shell {
             });
         }));
         cx.notify();
-    }
-
-    pub(super) fn show_node_host_controls(&self) -> bool {
-        self.node_client_ready()
-            || self.collaboration.client_installed
-            || self.local_collaboration_enabled()
     }
 
     pub(super) fn collaboration_install_card(&self, narrow: bool, cx: &Context<Self>) -> Div {
@@ -3059,27 +3343,32 @@ impl Shell {
             )
     }
 
-    fn node_sharing_entry(
-        &self,
-        password: Stateful<Div>,
-        access: Result<bool, &str>,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn authorization_button(&self, remote: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let access = self.sharing_access();
         let needs_sharing = self.tr(
             "请先开启「允许 WorkrPi 连接」。",
             "Turn on Allow WorkrPi Connections first.",
         );
-        let address = if access == Ok(true) {
-            self.collaboration_address()
-        } else {
-            None
-        };
-        let authorization =
-            self.collaboration_button("authorize-device", self.tr("扫码授权", "QR Authorization"));
-        let authorization = if self.app_authorization_target().is_some() && access == Ok(true) {
+        let authorization = self.collaboration_button(
+            "authorize-device",
+            if remote {
+                self.tr("绑定设备", "Bind Device")
+            } else {
+                self.tr("扫码授权", "QR Authorization")
+            },
+        );
+        if remote && !self.roaming_available() {
+            return self.unavailable_control(
+                authorization,
+                self.tr("本机未启用外网发现。", "Remote discovery is unavailable."),
+            );
+        }
+        if self.app_authorization_target().is_some() && access == Ok(true) {
             authorization
                 .track_focus(&self.node_share.trigger.clone().tab_stop(true))
-                .on_click(cx.listener(|shell, _, window, cx| shell.show_node_share(window, cx)))
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.show_node_share(remote, window, cx)
+                }))
         } else {
             let reason = match access {
                 Err(reason) => reason,
@@ -3101,22 +3390,7 @@ impl Shell {
                     }),
             };
             self.unavailable_control(authorization, reason)
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(password)
-                    .child(authorization),
-            )
-            .when_some(address, |body, address| {
-                body.child(self.copyable_node_address("copy-node", &address, cx))
-            })
+        }
     }
 
     fn collaboration_heading(&self, title: &'static str) -> Div {

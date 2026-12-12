@@ -50,6 +50,7 @@ pub struct Sharing {
     pub app_cert_sha256: Option<String>,
     pub address_hint: String,
     pub password: String,
+    pub password_configured: Option<bool>,
     /// Actual bound HTTP origin (including the OS-selected port), not a QR suggestion.
     pub address: String,
     /// Persistent identity from the owner's data directory.
@@ -69,7 +70,9 @@ pub struct Sharing {
 type QrIssuer = Arc<dyn Fn() -> Result<work_node_service::QrAuthorization, String> + Send + Sync>;
 pub use work_http_component::MobileAuthorization;
 
+type QrReceipts = Arc<dyn Fn(&str) -> Result<serde_json::Value, String> + Send + Sync>;
 struct MobileIssuer {
+    receipts: QrReceipts,
     issue: QrIssuer,
     issue_relay: Option<QrIssuer>,
     cert_sha256: String,
@@ -87,6 +90,8 @@ struct PreparedSharing {
 }
 
 struct OwnedSharing {
+    data: PathBuf,
+    closed: bool,
     info: Sharing,
     issuer: Option<QrIssuer>,
     mobile_issuer: Result<MobileIssuer, String>,
@@ -241,6 +246,7 @@ pub fn configure(request: Configure) -> Result<(), String> {
             control.revoke_access();
         }
         state.info.password.clear();
+        state.info.password_configured = Some(true);
     }
     if password_changed || web_trusted_hosts_changed {
         let enabled = state.snapshot().web.enabled;
@@ -279,6 +285,14 @@ pub(crate) fn begin_two_factor_setup(replace: bool) -> Result<String, String> {
 
 /// The owner-only action. Remote/Web clients cannot change this policy.
 pub fn set_shared(enabled: bool) -> Result<Sharing, String> {
+    change_sharing(enabled, false)
+}
+
+pub(crate) fn close_collaboration() -> Result<(), String> {
+    change_sharing(false, true).map(|_| ())
+}
+
+fn change_sharing(enabled: bool, retire: bool) -> Result<Sharing, String> {
     let mut state = SHARING
         .get()
         .ok_or("桌面 HTTP 尚未准备好")?
@@ -288,12 +302,22 @@ pub fn set_shared(enabled: bool) -> Result<Sharing, String> {
         .control
         .clone()
         .ok_or("桌面 HTTP 入口不可用，请检查监听配置")?;
+    if enabled && state.closed {
+        return Err("本机协同已关闭，重启后可重新启用。".into());
+    }
     let path = state.preference.as_ref().ok_or("共享设置不可用")?;
     preference::save(path, enabled)?;
     control.set_enabled(enabled);
     state.info.enabled = control.enabled();
     update_discovery(&mut state);
     update_mobile_tunnel(&mut state.mobile_issuer, enabled);
+    if retire {
+        // set_enabled holds the same epoch barrier as ticket redemption.
+        // No in-flight issuer can populate the replacement private network.
+        state.closed = true;
+        crate::easytier::retire_network(&state.data)
+            .map_err(|e| format!("连接已暂停，永久撤销未完成。请重试。{e}"))?;
+    }
     Ok(state.info.clone())
 }
 fn update_discovery(state: &mut OwnedSharing) {
@@ -424,16 +448,22 @@ pub fn issue_mobile_authorization_with_relay(
     })
 }
 
+pub(crate) fn qr_receipt(id: &str) -> Result<serde_json::Value, String> {
+    let receipts = SHARING
+        .get()
+        .and_then(|s| s.lock().ok())
+        .and_then(|s| Some(s.mobile_issuer.as_ref().ok()?.receipts.clone()))
+        .ok_or("App TLS 未就绪")?;
+    receipts(id)
+}
+
 pub(crate) fn relay_credentials(revoke: Option<&str>) -> Result<serde_json::Value, String> {
     let tunnel = SHARING
         .get()
         .and_then(|s| s.lock().ok())
         .and_then(|state| state.mobile_issuer.as_ref().ok()?.tunnel.clone())
         .ok_or("EasyTier 异地连接未启用")?;
-    if let Some(id) = revoke {
-        tunnel.request(&serde_json::json!({"op": "revoke", "id": id}))?;
-    }
-    tunnel.request(&serde_json::json!({"op": "list"}))
+    tunnel.devices(revoke)
 }
 
 fn update_mobile_tunnel(issuer: &mut Result<MobileIssuer, String>, enabled: bool) {
@@ -523,6 +553,8 @@ pub(crate) fn start(
                 (None, false)
             };
             let state = OwnedSharing {
+                data: data.to_owned(),
+                closed: false,
                 issuer: servers
                     .first()
                     .filter(|_| info.listening)
@@ -566,6 +598,8 @@ pub(crate) fn start(
         Err(error) => {
             let mobile_error = format!("App TLS 入口不可用：{error}");
             let _ = SHARING.set(Mutex::new(OwnedSharing {
+                data: data.to_owned(),
+                closed: false,
                 info: Sharing {
                     status: error.clone(),
                     address_hint: mobile_error.clone(),
@@ -681,7 +715,7 @@ fn prepare(
         .unwrap_or_else(|| "13031".into())
         .parse::<u16>()
         .map_err(|_| "invalid RPI_WORK_HTTP_PORT")?;
-    let password = match options
+    let (password, explicit_password) = match options
         .password
         .clone()
         .ok_or(std::env::VarError::NotPresent)
@@ -689,8 +723,8 @@ fn prepare(
         .or_else(|_| std::env::var("RPI_HTTP_PASSWORD"))
     {
         Ok(value) if value.is_empty() => return Err("HTTP password must not be empty".into()),
-        Ok(value) => value,
-        Err(_) => work_node_service::random_secret()?,
+        Ok(value) => (value, true),
+        Err(_) => (work_node_service::random_secret()?, false),
     };
     let mut allowed_hosts: Vec<String> = std::env::var("RPI_WORK_HTTP_ALLOWED_HOSTS")
         .unwrap_or_default()
@@ -912,6 +946,7 @@ fn prepare(
             app_url,
             address_hint,
             password,
+            password_configured: Some(explicit_password || password_digest.is_some()),
             address: bound_address,
             node_id,
             web_hosted: legacy_web || attached_settings.is_some(),
@@ -992,12 +1027,15 @@ fn prepare_mobile(
     )?;
     let tunnel = tunnel.map(Arc::new);
     if let Some(tunnel) = &tunnel {
-        let tunnel = tunnel.clone();
-        server.set_relay_issuer(Arc::new(move || {
-            tunnel.request(&serde_json::json!({"op": "issue"})).ok()
-        }));
+        let issuer = tunnel.clone();
+        let lookup = tunnel.clone();
+        server.set_device_callbacks(
+            Arc::new(move |model| issuer.issue(model).ok()),
+            Arc::new(move |id| lookup.status(id)),
+        );
     }
     let issuer = MobileIssuer {
+        receipts: Arc::new(server.qr_receipts()),
         issue: server.qr_authorization_issuer(),
         issue_relay: tunnel
             .as_ref()

@@ -4,8 +4,9 @@ use gpui::{AnyElement, Context, IntoElement, ScrollHandle, Task, Window, div, pr
 use serde_json::{Value, json};
 use work_core::api::{SessionSlashCommands, SlashCommandKind, is_slash_name};
 
-use super::{DraftKey, Prompt, Shell};
+use super::{DraftKey, Shell};
 use crate::data::AbortRead;
+use crate::data::Prompt;
 use crate::icons::icon;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -154,9 +155,7 @@ impl Shell {
                 && self.session_controls().send
                 && !self.session_is_compacting()
                 && !self.queue.has_deferred(index)
-                && !self
-                    .selecting_attachments
-                    .contains(&DraftKey::Session(index))
+                && !self.drafts.loading_attachments(DraftKey::Session(index))
         })
     }
 
@@ -197,7 +196,7 @@ impl Shell {
 
     fn open_skill_directory(&mut self, cx: &mut Context<Self>) {
         let key = self.draft_key();
-        let draft = self.drafts.entry(key).or_default();
+        let draft = self.drafts.edit(key);
         draft.notice = None;
         let end = draft.input.text.len();
         self.replace_command(0..end, "/skills ");
@@ -268,7 +267,7 @@ impl Shell {
             };
             let end = draft.input.text.len();
             if let Some(error) = error {
-                self.drafts.entry(key).or_default().notice = Some(error.into());
+                self.drafts.edit(key).notice = Some(error.into());
                 cx.notify();
                 return true;
             }
@@ -303,7 +302,7 @@ impl Shell {
         } else if !draft.can_send()
             || !self.session_controls().send
             || self.queue.has_deferred(index)
-            || self.selecting_attachments.contains(&key)
+            || self.drafts.loading_attachments(key)
             || !self.supports_slash_rpc(native_kind)
         {
             Some("当前会话暂时无法运行此命令，已保留草稿。")
@@ -311,7 +310,7 @@ impl Shell {
             None
         };
         if let Some(error) = error {
-            self.drafts.entry(key).or_default().notice = Some(error.into());
+            self.drafts.edit(key).notice = Some(error.into());
             cx.notify();
             return true;
         }
@@ -328,7 +327,7 @@ impl Shell {
                     .ok()
                     .filter(|args| args.values().all(Value::is_string))
                 else {
-                    self.drafts.entry(key).or_default().notice =
+                    self.drafts.edit(key).notice =
                         Some("命令参数须为 JSON 对象，且参数值须为字符串。".into());
                     cx.notify();
                     return true;
@@ -361,6 +360,7 @@ impl Shell {
 
     pub(super) fn sync_composer_commands(&mut self, window: &Window) {
         let draft = self
+            .inputs
             .focus
             .is_focused(window)
             .then(|| self.command_draft())
@@ -372,7 +372,7 @@ impl Shell {
             self.composer_commands.scroll = ScrollHandle::new();
             self.composer_commands.dismissed = false;
         }
-        if !self.focus.is_focused(window)
+        if !self.inputs.focus.is_focused(window)
             || self.composer_commands.add != Some(self.composer_revision())
         {
             self.composer_commands.add = None;
@@ -398,7 +398,7 @@ impl Shell {
             .filter(|(action, _, _)| match action {
                 Add::Attachment => {
                     self.supports_attachments()
-                        && !self.selecting_attachments.contains(&self.draft_key())
+                        && !self.drafts.loading_attachments(self.draft_key())
                 }
                 Add::FileReference => self.node.is_some() && self.project.is_some(),
             })
@@ -436,7 +436,7 @@ impl Shell {
             Add::Attachment => self.pick_attachments(cx),
             Add::FileReference => {
                 let key = self.draft_key();
-                let input = &mut self.drafts.entry(key).or_default().input;
+                let input = &mut self.drafts.edit(key).input;
                 let end = input.text.len();
                 let token = if end == 0 || input.text.ends_with(char::is_whitespace) {
                     "@"
@@ -642,7 +642,7 @@ impl Shell {
 
     fn replace_command(&mut self, range: Range<usize>, replacement: &str) {
         let key = self.draft_key();
-        let input = &mut self.drafts.entry(key).or_default().input;
+        let input = &mut self.drafts.edit(key).input;
         input.replace_completion(range, replacement);
         self.composer_commands = Menu {
             draft: Some((key, input.revision)),
@@ -756,7 +756,7 @@ impl Shell {
         let (_, _, _, query) = self.command_draft()?;
         let listing_skills = skill_query(query).is_some();
         let notice = if listing_skills {
-            if self.creating_session.is_some() || self.slash_catalog.read.is_some() {
+            if self.creation.in_flight() || self.slash_catalog.read.is_some() {
                 Some(self.tr("正在读取技能…", "Loading skills…"))
             } else if self.session.is_none() {
                 Some(self.tr(

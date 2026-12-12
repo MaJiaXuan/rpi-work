@@ -62,6 +62,69 @@ void main() {
           address.authority,
         );
         expect(relayCalls, 1);
+        // Use real pinned TLS on the winning forward. No request is sent via
+        // the two unreachable signalling paths before the final fallback.
+        for (var winner = 0; winner <= 3; winner++) {
+          final calls = <int>[];
+          final released = <int>[];
+          final verified = <String>[];
+          final staged = pinnedNodeClient(
+            address,
+            pin,
+            routes: () => [
+              for (var i = 0; i < 3; i++)
+                ForwardRoute('stage-$i', () async {
+                  calls.add(i);
+                  if (i == winner) return relay.port;
+                  throw const SocketException('unavailable');
+                }, discard: () => released.add(i)),
+            ],
+            onConnected: verified.add,
+          );
+          if (winner == 3) {
+            await expectLater(
+              request(staged, address),
+              throwsA(isA<SocketException>()),
+            );
+            expect(verified, isEmpty);
+          } else {
+            expect(await request(staged, address), address.authority);
+            expect(verified, ['stage-$winner']);
+          }
+          expect(calls, [for (var i = 0; i <= winner && i < 3; i++) i]);
+          expect(released, [for (var i = 0; i < winner; i++) i]);
+        }
+        final early = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(early.close);
+        early.listen((socket) => socket.listen((_) => socket.destroy()));
+        final opened = <String>[];
+        HttpClient staged(String fingerprint, int firstPort) =>
+            pinnedNodeClient(
+              address,
+              fingerprint,
+              relayTimeout: const Duration(seconds: 2),
+              routes: () => [
+                ForwardRoute('first', () async {
+                  opened.add('first');
+                  return firstPort;
+                }),
+                ForwardRoute('fallback', () async {
+                  opened.add('fallback');
+                  return relay.port;
+                }),
+              ],
+            );
+        expect(
+          await request(staged(pin, early.port), address),
+          address.authority,
+        );
+        expect(opened, ['first', 'fallback']);
+        opened.clear();
+        await expectLater(
+          request(staged('0' * 64, relay.port), address),
+          throwsA(isA<HandshakeException>()),
+        );
+        expect(opened, ['first']);
         final direct = address.replace(port: relay.port);
         expect(
           await request(

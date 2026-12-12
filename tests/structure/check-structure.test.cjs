@@ -1,5 +1,7 @@
-// Exercise checkout portability without rewriting any frozen design files.
+// Exercise repository guards without rewriting the checkout.
 const { test } = require('node:test');
+const fs = require('node:fs');
+const { checkProductDocs } = require('../../tools/review/check-product-docs.cjs');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
@@ -34,6 +36,7 @@ for (const mode of ['lf', 'crlf']) {
   test(`frozen design accepts ${mode.toUpperCase()} checkouts`, () => {
     const result = check(mode);
     assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /PASS product docs/);
     assert.ok(result.stdout.includes(`${Object.keys(baseline.hashes).length} unchanged design files`), result.stdout);
   });
 }
@@ -42,5 +45,44 @@ for (const [mode, error] of [['drift', /Frozen design changed/], ['missing-scrip
     const result = check(mode);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, error);
+  });
+}
+
+// Check failure cases against in-memory edits, leaving the checkout untouched.
+const bundledGuide = 'apps/work-desktop/agent-extension/src/desktop-docs.md';
+const phoneGuide = 'apps/work-mobile/README.md';
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+
+test('product docs accept CRLF and ignore commented or historical examples', () => {
+  const result = checkProductDocs(file => {
+    const text = read(file).replace(/\r?\n/g, '\r\n');
+    if (file === bundledGuide) return text + '\r\n<!-- 「应用更改」 -->';
+    if (file.endsWith('/curated-packages.md')) return text + '\r\n「资源目录 → 插件」';
+    return text;
+  });
+  assert.match(result, /PASS product docs/);
+});
+
+for (const [scenario, file, from, to, error] of [
+  ['renamed action despite a comment', 'apps/work-desktop/src/provider_definition.rs',
+    'self.tr("加入草稿", "Add to Draft")', 'self.tr("暂存", "Stage") /* self.tr("加入草稿", "Add to Draft") */',
+    /provider_definition\.rs: control 「加入草稿」/],
+  ['wrong menu order', bundledGuide, '设置 → 工作协同 → 通过浏览器访问', '设置 → 通过浏览器访问 → 工作协同',
+    /desktop-docs\.md: missing menu path .*通过浏览器访问/],
+  ['outdated queue name', bundledGuide, '「立即发送」', '「引导本轮」', /obsolete control 「引导本轮」/],
+  ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.md: missing 「确认绑定并登录」/],
+  ['stale model page size', 'apps/work-desktop/src/provider_cards.rs', 'MODEL_PAGE: usize = 5;', 'MODEL_PAGE: usize = 6;',
+    /expected MODEL_PAGE = 6/],
+  ['stale mobile queue limit', phoneGuide, '每个会话最多 8 条', '每个会话最多 9 条', /expected maxLocalFollowUps = 8/],
+  ['obsolete installation tip', 'apps/work-desktop/src/resource_portal.rs',
+    '「已安装 → 技能」', '「技能 → 已安装」', /resource_portal\.rs: obsolete control/],
+  ['Web security removed from the Web page', 'apps/work-desktop/src/settings.rs',
+    'self.browser_security(cx)', 'self.security_group(cx)', /Web 信任域名 belongs to the Web page/],
+  ['detached built-in guide', 'apps/work-desktop/src/help.rs', 'desktop-docs.md', 'old.md', /missing bundled/],
+]) {
+  test(`product docs reject ${scenario}`, () => {
+    const original = read(file);
+    assert.ok(original.includes(from), `Update drift fixture for ${file}`);
+    assert.throws(() => checkProductDocs(name => name === file ? original.replaceAll(from, to) : read(name)), error);
   });
 }

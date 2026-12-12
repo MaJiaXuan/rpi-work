@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/app_info")
             .setMethodCallHandler { call, result ->
                 if (call.method == "version") result.success(BuildConfig.VERSION_NAME)
+                else if (call.method == "model") result.success(android.os.Build.MODEL)
                 else result.notImplemented()
             }
         dropChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/external_drop").apply {

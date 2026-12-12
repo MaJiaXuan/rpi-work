@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::menu::{ContextMenu, PopupMenuItem};
 use work_core::api::SessionActivity;
 
-use super::{Shell, workbench::Workbench};
+use super::{Shell, settings::Locale, workbench::Workbench};
 use crate::icons::icon;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,16 @@ pub(super) enum Action {
     Resources,
     Archive,
     Delete,
+}
+
+impl Locale {
+    pub(super) fn archive_session_label(self) -> &'static str {
+        self.text("归档会话（所有设备）", "Archive on All Devices")
+    }
+
+    pub(super) fn delete_session_label(self) -> &'static str {
+        self.text("永久删除会话", "Delete Session Permanently")
+    }
 }
 
 impl Action {
@@ -51,7 +61,7 @@ impl Action {
         self,
         pinned: bool,
         unread: bool,
-        locale: super::settings::Locale,
+        locale: Locale,
     ) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Rename => ("pencil", locale.text("重命名", "Rename"), "R"),
@@ -102,8 +112,8 @@ impl Action {
                 locale.text("当前会话能力", "Conversation Capabilities"),
                 "",
             ),
-            Self::Archive => ("archive-box", locale.text("归档", "Archive"), "A"),
-            Self::Delete => ("trash", locale.text("永久删除", "Delete Permanently"), ""),
+            Self::Archive => ("archive-box", locale.archive_session_label(), "A"),
+            Self::Delete => ("trash", locale.delete_session_label(), ""),
         }
     }
 }
@@ -513,7 +523,11 @@ impl Shell {
             .map(|popup| super::project_management::trap_dialog_focus(popup, &menu.scope))
             .flex()
             .flex_col()
-            .w(px(216.0))
+            .w(px(if self.preferences.locale == Locale::EnUs {
+                240.
+            } else {
+                216.
+            }))
             .p_1()
             .bg(palette.bg)
             .border_1()

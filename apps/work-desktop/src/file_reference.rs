@@ -146,6 +146,7 @@ impl Shell {
 
     pub(super) fn sync_file_references(&mut self, window: &Window, cx: &mut Context<Self>) {
         let query = self
+            .inputs
             .focus
             .is_focused(window)
             .then(|| self.reference_query())
@@ -240,7 +241,7 @@ impl Shell {
             return;
         }
         let key = self.draft_key();
-        let draft = self.drafts.entry(key).or_default();
+        let draft = self.drafts.edit(key);
         if directory {
             let value = if path.contains(char::is_whitespace) {
                 format!("@\"{path}/")

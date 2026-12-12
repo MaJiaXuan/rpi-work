@@ -138,8 +138,8 @@ impl Shell {
         if self.node.is_none()
             || session.archived
             || session.project_id.is_empty()
-            || self.creating_session.is_some()
-            || self.creation_readback.is_some()
+            || self.creation.in_flight()
+            || self.creation.readback_project().is_some()
             || self.session_management.has_request()
             || !self.session_management.supports("fork")
             || self.session_fork.in_flight()

@@ -58,6 +58,7 @@ void main() {
     await stop;
     await t.pump();
     expect(statuses.last, 'stopping');
+    await submission.stopRun(node, 'target', recoverQueue: false);
     await t.tap(find.byTooltip('Stop generation'));
     expect(node.aborts, 1);
   });

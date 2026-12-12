@@ -50,7 +50,9 @@ impl Shell {
         project: String,
         cx: &mut Context<Self>,
     ) {
-        let draft = &self.drafts[&key];
+        let Some(draft) = self.drafts.get(&key) else {
+            return;
+        };
         let origins: Vec<_> = draft
             .attachments
             .iter()

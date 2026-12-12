@@ -371,15 +371,23 @@ class _ConnectScreenState extends State<ConnectScreen>
     return _openNearbyQr(node);
   }
 
-  Future<void> _openNearbyQr(NearbyNode node) async {
+  Future<void> _openNearbyQr(NearbyNode node) =>
+      _openNodeQr(node.nodeId, node.origin);
+
+  Future<void> _openNodeQr(String id, Uri origin, {bool repair = false}) async {
     _reset();
     final connected = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (nearbyContext) => ConnectScreen(
-          expectedNodeId: node.nodeId,
-          pairingLabel: node.origin.authority,
+          expectedNodeId: id,
+          pairingLabel: origin.authority,
           pickImage: widget.pickImage,
-          connect: widget.connect,
+          connect: (code, isCurrent) {
+            if (repair && code.origin != origin) {
+              throw const NodeException('节点地址已变更，请从连接首页重新扫码。');
+            }
+            return widget.connect(code, isCurrent);
+          },
           onConnected: () => Navigator.of(nearbyContext).pop(true),
         ),
       ),
@@ -462,7 +470,17 @@ class _ConnectScreenState extends State<ConnectScreen>
         setState(
           () => _recentFailure = (
             key: key,
-            error: _ConnectError('连接失败。', 'Connection failed. ', detail: error),
+            error: error.status == 401 && node.hasSavedBinding == null
+                ? const _ConnectError(
+                    '无法读取本机凭据。请解锁手机后重试。',
+                    'Cannot read credentials. Unlock the phone and retry.',
+                  )
+                : error.status == 401 && node.usesPairing
+                ? const _ConnectError(
+                    '登录已失效。请重新扫码登录，同一证书下的设备绑定会保留。',
+                    'Sign-in expired. Scan again to sign in. Binding is kept for the same certificate.',
+                  )
+                : _ConnectError('连接失败。', 'Connection failed. ', detail: error),
           ),
         );
       }
@@ -492,6 +510,13 @@ class _ConnectScreenState extends State<ConnectScreen>
         enabled: connect != null,
         value: () => connect?.call(),
       ),
+      if (entry != null && entry.usesPairing)
+        WorkMenuItem(
+          label: context.tr('重新扫码', 'Scan again'),
+          icon: LucideIcons300.qrCode,
+          enabled: !_busy,
+          value: () => _openNodeQr(id, origin, repair: true),
+        ),
       workCopyItem(
         context,
         context.tr('复制节点地址', 'Copy node address'),
@@ -590,17 +615,43 @@ class _ConnectScreenState extends State<ConnectScreen>
         if (openRecent != null) ...[
           _sectionTitle(context.tr('最近连接', 'Recent connections')),
           if (recent.isEmpty)
-            _sectionNote(context.tr('暂无最近连接', 'No recent connections')),
+            _sectionNote(context.tr('暂无最近连接', 'No recent connections'))
+          else if (defaultTargetPlatform == TargetPlatform.android)
+            _sectionNote(
+              context.tr(
+                '已绑定的设备切换网络后，从这里打开原电脑。',
+                'After changing networks, open your paired computer here.',
+              ),
+            ),
           for (final node in recent) ...[
             _nodeRow(
               id: node.nodeId,
               origin: node.origin,
               label: node.origin.authority,
               entry: node,
+              description: switch (node.bindingProblem) {
+                'revoked' => context.tr(
+                  '已撤销外网访问 · 重新扫码绑定',
+                  'Remote access revoked · Pair again',
+                ),
+                'expired' => context.tr(
+                  '绑定已过期 · 重新扫码绑定',
+                  'Binding expired · Pair again',
+                ),
+                _ => switch (node.hasSavedBinding) {
+                  true => context.tr(
+                    '外网发现 · 已保存绑定凭据',
+                    'Remote discovery · Credential saved',
+                  ),
+                  false => context.tr('仅直连', 'Direct only'),
+                  null => context.tr('凭据暂不可读', 'Credentials unavailable'),
+                },
+              },
               indicator: indicator(node),
               connect: busy ? null : () => _connectRecent(node),
             ),
-            if (_recentFailure case final failure? when failure.key == node.key)
+            if (_recentFailure case final failure?
+                when failure.key == node.key) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
@@ -616,6 +667,36 @@ class _ConnectScreenState extends State<ConnectScreen>
                   ),
                 ),
               ),
+              if (node.hasSavedBinding == true &&
+                  node.bindingProblem == null &&
+                  failure.error.detail?.status == null &&
+                  failure.error.detail != null)
+                _sectionNote(
+                  context.tr(
+                    '请检查网络和电脑是否在线。若绑定已过期或被撤销，请在可直连的网络中扫描电脑「外网发现」的绑定码。',
+                    'Check the network and computer. For an expired or revoked binding, scan a new Remote Discovery code on a direct network.',
+                  ),
+                ),
+              Wrap(
+                children: [
+                  TextButton(
+                    onPressed: busy ? null : () => _connectRecent(node),
+                    child: Text(context.tr('重试', 'Retry')),
+                  ),
+                  if (node.usesPairing)
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => _openNodeQr(
+                              node.nodeId,
+                              node.origin,
+                              repair: true,
+                            ),
+                      child: Text(context.tr('重新扫码', 'Scan again')),
+                    ),
+                ],
+              ),
+            ],
           ],
           const SizedBox(height: 12),
         ],
@@ -706,12 +787,12 @@ class _ConnectScreenState extends State<ConnectScreen>
             Text(
               widget.pairingLabel != null
                   ? context.tr(
-                      '在目标电脑上打开「工作协同 → 扫码授权」，生成并扫描授权二维码。',
-                      'On the computer you want to connect to, open Work Collaboration → QR Authorization and scan the generated code.',
+                      '在目标电脑的「工作协同」中选择「用手机连接这台电脑」或「外网发现」，签发授权码。',
+                      'In Collaboration on the target computer, choose Connect a Phone or Remote Discovery to issue a code.',
                     )
                   : context.tr(
-                      '在电脑的 WorkrPi 中打开「工作协同」，查看连接地址、授权二维码或共享密码。',
-                      'Open Work Collaboration in WorkrPi on your computer to find the connection address, authorization QR code, or shared password.',
+                      '在电脑「工作协同」中签发授权码。需要跨网重连时，请在「外网发现」中绑定手机。',
+                      'Issue a code in Collaboration on your computer. To reconnect across networks, bind the phone under Remote Discovery.',
                     ),
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,
@@ -722,7 +803,9 @@ class _ConnectScreenState extends State<ConnectScreen>
               Semantics(
                 header: true,
                 child: Text(
-                  context.tr('确认一次性授权', 'Confirm one-time authorization'),
+                  code.bindsDevice
+                      ? context.tr('绑定设备并登录', 'Bind device and sign in')
+                      : context.tr('确认一次性授权', 'Confirm one-time authorization'),
                   style: theme.textTheme.titleSmall,
                 ),
               ),
@@ -749,10 +832,20 @@ class _ConnectScreenState extends State<ConnectScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                context.tr(
-                  '仅在你确认这台电脑后授权。',
-                  'Authorize only after you verify this computer.',
-                ),
+                code.bindsDevice
+                    ? context.tr(
+                        '请核对电脑地址。确认后，本机将申请 30 天外网发现凭据。换网后从「最近连接」打开这台电脑。',
+                        'Verify the address. This phone will request a 30-day remote credential. Use Recent connections after switching networks.',
+                      )
+                    : code.offersRemoteDiscovery
+                    ? context.tr(
+                        '仅 Android 支持外网绑定。此设备只会登录，请先核对地址。',
+                        'Remote pairing requires Android. Verify the address before signing in without pairing.',
+                      )
+                    : context.tr(
+                        '请核对电脑地址。此码仅用于登录，不会绑定外网发现。',
+                        'Verify the computer address. This code only signs you in without remote pairing.',
+                      ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),
@@ -805,7 +898,9 @@ class _ConnectScreenState extends State<ConnectScreen>
                     _connecting
                         ? context.tr('正在授权…', 'Authorizing…')
                         : code != null
-                        ? context.tr('授权并打开', 'Authorize and open')
+                        ? code.bindsDevice
+                              ? context.tr('确认绑定并登录', 'Bind and sign in')
+                              : context.tr('授权并打开', 'Authorize and open')
                         : context.tr('打开相机', 'Open camera'),
                   ),
                 ),

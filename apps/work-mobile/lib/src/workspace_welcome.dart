@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/runtime_panel.dart';
+import 'node/work_node.dart';
+import 'runtime_defaults.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
 import 'work_preferences.dart';
@@ -64,6 +66,8 @@ class WorkspaceWelcome extends StatelessWidget {
     required this.busy,
     required this.onInput,
     required this.onConfigure,
+    this.options,
+    this.selection = const RuntimeDefaults(),
     required this.onSend,
   });
 
@@ -74,6 +78,8 @@ class WorkspaceWelcome extends StatelessWidget {
   final bool busy;
   final VoidCallback onInput;
   final ValueChanged<RuntimePicker> onConfigure;
+  final Future<WelcomeOptions>? options;
+  final RuntimeDefaults selection;
   final VoidCallback onSend;
 
   void _addSuggestion(String prompt) {
@@ -207,30 +213,48 @@ class WorkspaceWelcome extends StatelessWidget {
                 ),
                 if (focused)
                   TextFieldTapRegion(
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Align(
-                            alignment: AlignmentDirectional.centerStart,
-                            child: RuntimeComposerButton(
-                              picker: RuntimePicker.model,
-                              onPressed: busy
-                                  ? null
-                                  : () => onConfigure(RuntimePicker.model),
+                    child: FutureBuilder(
+                      future: options,
+                      builder: (context, snapshot) {
+                        final info = snapshot.data;
+                        final current =
+                            info?.defaults.overlay(selection) ?? selection;
+                        final level = current.thinking;
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: Align(
+                                alignment: AlignmentDirectional.centerStart,
+                                child: RuntimeComposerButton(
+                                  picker: RuntimePicker.model,
+                                  label:
+                                      info?.modelLabel(current.model) ??
+                                      current.model?.$2,
+                                  onPressed: busy
+                                      ? null
+                                      : () => onConfigure(RuntimePicker.model),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 92),
-                          child: RuntimeComposerButton(
-                            picker: RuntimePicker.thinking,
-                            onPressed: busy
-                                ? null
-                                : () => onConfigure(RuntimePicker.thinking),
-                          ),
-                        ),
-                        send,
-                      ],
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 92),
+                              child: RuntimeComposerButton(
+                                picker: RuntimePicker.thinking,
+                                label: level == null
+                                    ? null
+                                    : runtimeThinkingLabel(
+                                        level,
+                                        context: context,
+                                      ),
+                                onPressed: busy
+                                    ? null
+                                    : () => onConfigure(RuntimePicker.thinking),
+                              ),
+                            ),
+                            send,
+                          ],
+                        );
+                      },
                     ),
                   ),
               ],
@@ -314,4 +338,150 @@ class WorkspaceWelcome extends StatelessWidget {
       },
     );
   }
+}
+
+Future<RuntimeDefaults?> showWelcomePicker(
+  BuildContext context, {
+  required WorkNode node,
+  required Future<WelcomeOptions> options,
+  required RuntimeDefaults selection,
+  required RuntimePicker picker,
+}) {
+  final isModel = picker == RuntimePicker.model;
+  final pending = isModel
+      ? selection.model != null
+      : selection.thinking != null;
+  late final choices = options.then((info) async {
+    final current = info.defaults.overlay(selection);
+    final list = await RuntimeDefaults.available(
+      node,
+      picker,
+      catalog: info.catalog,
+      model: current.model,
+    );
+    return (current, list);
+  });
+  return showRuntimePickerSheet<RuntimeDefaults>(
+    context,
+    picker,
+    Builder(
+      builder: (context) {
+        void select(RuntimeDefaults value) => Navigator.pop(context, value);
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      picker.titleFor(context),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  if (pending)
+                    TextButton(
+                      onPressed: () => select(
+                        isModel
+                            ? const RuntimeDefaults()
+                            : RuntimeDefaults(model: selection.model),
+                      ),
+                      child: Text(context.tr('恢复默认', 'Reset')),
+                    ),
+                  IconButton(
+                    tooltip: context.tr('关闭', 'Close'),
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            if (MediaQuery.viewInsetsOf(context).bottom == 0)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    context.tr(
+                      '首次发送时，所选配置将成为节点默认值。',
+                      'Your selection becomes the node default on first send.',
+                    ),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            Expanded(
+              child: FutureBuilder(
+                future: choices,
+                builder: (context, snapshot) {
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Text(
+                        context.tr(
+                          '无法读取节点选项，请稍后重试。',
+                          'Could not load node options. Try again later.',
+                        ),
+                      ),
+                    );
+                  }
+                  final data = snapshot.data;
+                  if (data == null) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  final (current, list) = data;
+                  if (list.isEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          isModel
+                              ? context.tr(
+                                  '节点未提供模型列表，可直接使用默认模型发送。',
+                                  'No models reported. You can send with the default model.',
+                                )
+                              : context.tr(
+                                  '节点未提供此模型的思考等级，可在会话中查看。',
+                                  'No thinking levels reported for this model. Check in the conversation.',
+                                ),
+                        ),
+                      ),
+                    );
+                  }
+                  if (isModel) {
+                    return RuntimeChoices<RuntimeModel>(
+                      options: list
+                          .whereType<ModelChoice>()
+                          .map((c) => c.model)
+                          .toList(),
+                      label: (_, m) => m.name,
+                      detail: (m) => m.name == m.id ? null : m.id,
+                      groupBy: (m) => m.provider,
+                      searchTerms: (m) => m.id,
+                      selected: (m) => current.model == (m.provider, m.id),
+                      choose: (m) =>
+                          select(RuntimeDefaults(model: (m.provider, m.id))),
+                    );
+                  }
+                  return RuntimeChoices<String>(
+                    options: list
+                        .whereType<ThinkingChoice>()
+                        .map((c) => c.level)
+                        .toList(),
+                    label: (context, level) =>
+                        runtimeThinkingLabel(level, context: context),
+                    selected: (level) => current.thinking == level,
+                    choose: (level) => select(
+                      RuntimeDefaults(model: selection.model, thinking: level),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+  );
 }

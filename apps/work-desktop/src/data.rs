@@ -353,6 +353,55 @@ pub(super) struct ProjectResourceWrite {
     pub observed: Option<work_core::api::NativeProjectResources>,
 }
 
+pub(super) struct RelayDevice {
+    pub id: String,
+    pub name: Option<String>,
+    pub issued_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+impl RelayDevice {
+    fn parse(value: &Value) -> Result<Self, String> {
+        let id = value["id"]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .ok_or("本机节点返回了无效的 EasyTier 设备标识")?;
+        let date = |field: &str| {
+            chrono::DateTime::from_timestamp(value[field].as_i64()?, 0).map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+        };
+        Ok(Self {
+            id: id.to_owned(),
+            name: value["deviceName"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| {
+                    !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
+                })
+                .map(str::to_owned),
+            issued_at: date("issuedAt"),
+            expires_at: date("expiresAt"),
+        })
+    }
+}
+
+#[test]
+fn relay_device_details_require_explicit_metadata() {
+    let device = RelayDevice::parse(&json!({"id":"abc-123"})).unwrap();
+    assert!(device.name.is_none() && device.issued_at.is_none() && device.expires_at.is_none());
+    let device = RelayDevice::parse(&json!({"id":"abc-123","deviceName":"My phone","issuedAt":1700000000,"expiresAt":1702592000})).unwrap();
+    assert_eq!(device.name.as_deref(), Some("My phone"));
+    assert!(device.issued_at.is_some() && device.expires_at.is_some());
+    assert!(RelayDevice::parse(&json!({"id":""})).is_err());
+}
+
 pub(crate) struct NodeAuthorization {
     pub(crate) ticket: String,
     pub(crate) node_id: String,
@@ -703,6 +752,33 @@ impl Node {
         })
     }
 
+    pub(super) fn stop_local_collaboration(
+        &self,
+    ) -> JoinHandle<(work_host::http::Sharing, Option<String>)> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let mut error = work_viewmodel::config_requests::bounded(
+                "关闭并撤销本机协同授权",
+                client.component_capability(
+                    "node.sharing.write",
+                    json!({"enabled":false,"revokeAll":true}),
+                ),
+            )
+            .await
+            .err()
+            .map(|e| e.to_string());
+            let sharing = read_sharing_after_web_start().await;
+            if error.is_none() {
+                error = if sharing.enabled {
+                    Some("本机仍允许连接，请刷新后重试。".into())
+                } else {
+                    work_host::setup::disable_collaboration_startup().err()
+                };
+            }
+            (sharing, error)
+        })
+    }
+
     pub(super) fn save_sharing_settings(
         &self,
         password: Option<String>,
@@ -796,7 +872,7 @@ impl Node {
     pub(super) fn relay_credentials(
         &self,
         revoke: Option<String>,
-    ) -> JoinHandle<Result<Vec<String>, String>> {
+    ) -> JoinHandle<Result<Vec<RelayDevice>, String>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
             let result = work_viewmodel::config_requests::bounded(
@@ -814,20 +890,24 @@ impl Node {
             let devices = result
                 .as_array()
                 .ok_or("本机节点返回了无效的 EasyTier 设备列表")?;
-            devices
-                .iter()
-                .map(|device| {
-                    device["id"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "本机节点返回了无效的 EasyTier 设备标识".into())
-                })
-                .collect()
+            devices.iter().map(RelayDevice::parse).collect()
         })
     }
 
     pub(super) fn discover_nearby() -> Result<Vec<work_host::node_client::DiscoveredNode>, String> {
         Self::runtime()?.block_on(work_host::node_client::discover())
+    }
+
+    pub(super) fn qr_receipt(&self, id: String) -> JoinHandle<Result<Value, String>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "查询扫码结果",
+                client.component_capability("node.sharing.receipt", json!({"id":id})),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        })
     }
 
     pub(super) fn issue_mobile_authorization(

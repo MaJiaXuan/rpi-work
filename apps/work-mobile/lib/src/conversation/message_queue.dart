@@ -10,10 +10,23 @@ import '../node/work_node.dart';
 import '../work_controls.dart' show workNodeErrorTranslation;
 import '../work_language.dart';
 
+import 'draft_store.dart';
+
 enum PriorityMessageStage { waiting, sending, paused, recallUnconfirmed }
 
 class PriorityMessage {
-  PriorityMessage(this.text, {this.stage = PriorityMessageStage.waiting});
+  PriorityMessage(
+    this.text, {
+    this.stage = PriorityMessageStage.waiting,
+    this.local,
+  });
+
+  final LocalFollowUp? local;
+  bool prioritized = false;
+  String get preview => [
+    if (text.trim().isNotEmpty) text,
+    if (local != null) ...local!.files.map((file) => file.name),
+  ].join(' · ');
 
   final String text;
   PriorityMessageStage stage;
@@ -34,6 +47,7 @@ class MessageQueuePanel extends StatefulWidget {
     required this.authorizationLost,
     required this.updates,
     required this.maxListHeight,
+    this.restoreLocal,
     this.prioritySending = false,
     this.pendingResume = false,
     this.resume,
@@ -44,6 +58,7 @@ class MessageQueuePanel extends StatefulWidget {
   final Set<String> commands;
   final bool Function() canMutate;
   final void Function(String) restoreDraft;
+  final void Function(PriorityMessage)? restoreLocal;
   final List<PriorityMessage> priority;
   final void Function(PriorityMessage) prioritize;
   final void Function(PriorityMessage) removePriority;
@@ -296,12 +311,13 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
     // The priority stage also locks the row while delivery is being verified.
     final sending = !available && widget.prioritySending;
     return _row(
-      item.text,
+      item.preview,
       [
-        if (item.stage != PriorityMessageStage.recallUnconfirmed)
+        if (item.stage != PriorityMessageStage.recallUnconfirmed &&
+            item.local?.missingFiles != true)
           _button(
-            '立即发送',
-            'Send now',
+            item.local == null ? '立即发送' : '下一轮优先',
+            item.local == null ? 'Send now' : 'Send next',
             LucideIcons300.arrowUp,
             available ? () => widget.prioritize(item) : null,
             sending: sending,
@@ -312,8 +328,12 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
           LucideIcons300.pencil,
           available
               ? () {
-                  widget.removePriority(item);
-                  widget.restoreDraft(item.text);
+                  if (item.local != null) {
+                    widget.restoreLocal?.call(item);
+                  } else {
+                    widget.removePriority(item);
+                    widget.restoreDraft(item.text);
+                  }
                 }
               : null,
         ),
@@ -325,11 +345,21 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         ),
       ],
       status: switch (item.stage) {
+        PriorityMessageStage.waiting when item.local != null => context.tr(
+          '本机待发送',
+          'Waiting on this device',
+        ),
         PriorityMessageStage.waiting => context.tr('下一轮优先', 'Next turn'),
         PriorityMessageStage.sending =>
           sending
               ? context.tr('正在发送', 'Sending')
               : context.tr('等待节点确认', 'Waiting for node confirmation'),
+        PriorityMessageStage.paused when item.local?.missingFiles == true =>
+          context.tr('附件缺失，请放回草稿', 'Missing files · Restore to composer'),
+        PriorityMessageStage.paused when item.local != null => context.tr(
+          '本机已暂停，请核对',
+          'Paused locally · Check delivery',
+        ),
         PriorityMessageStage.paused => context.tr('已暂停', 'Paused'),
         PriorityMessageStage.recallUnconfirmed => context.tr(
           '撤回未确认，已保留副本',
@@ -370,7 +400,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
             child: _collapsed
                 ? Text(
                     _preview(
-                      widget.priority.firstOrNull?.text ?? _items.first.text,
+                      widget.priority.firstOrNull?.preview ?? _items.first.text,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

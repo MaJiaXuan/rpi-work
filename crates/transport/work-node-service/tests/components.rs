@@ -40,11 +40,15 @@ impl work_http_component::RemoteAccessOwner for SharingOwner {
             device_name: None,
             relay_available: false,
             login_code_required: None,
+            password_configured: Some(true),
             web_port: Some(work_http_component::WebPort {
                 configured: *self.port.lock().unwrap(),
                 ..Default::default()
             }),
         }
+    }
+    fn qr_receipt(&self, _: &str) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"state":"pending"}))
     }
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         self.control.set_enabled(enabled);
@@ -200,8 +204,31 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
                 .unwrap();
             assert_eq!(status["canConfigure"], false);
             assert!(status.get("password").is_none());
+            assert!(status.get("passwordConfigured").is_none());
+            assert!(
+                remote
+                    .component_call(
+                        "rpi-http",
+                        Call {
+                            action: "manage-remote-devices".into(),
+                            expected_sha256: None,
+                            arguments: serde_json::json!({}),
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
             let remote_workspace = WorkspaceClient::Remote(remote.clone());
             for (capability, args) in [
+                (
+                    "node.sharing.receipt",
+                    serde_json::json!({"id":"ab".repeat(32)}),
+                ),
+                ("node.easytier.credentials", serde_json::json!({})),
+                (
+                    "node.easytier.credentials",
+                    serde_json::json!({"revoke":"device-a"}),
+                ),
                 ("node.discovery.write", serde_json::json!({"enabled":false})),
                 ("node.web.port", serde_json::json!({"port":23841})),
             ] {
@@ -235,6 +262,7 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
                 .component_capability("node.sharing.read", serde_json::json!({}))
                 .await
                 .unwrap();
+            assert_eq!(sharing["passwordConfigured"], true);
             assert_eq!(sharing["discoveryEnabled"], false);
             assert_eq!(sharing["webPort"]["configured"], 23841);
             for args in [serde_json::json!({}), serde_json::json!({"port":65536})] {

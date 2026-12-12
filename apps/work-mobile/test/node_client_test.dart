@@ -53,7 +53,259 @@ Json? _cacheReply(Uri uri, String _) => switch (uri.pathSegments.last) {
   _ => null,
 };
 
+final _testBinding = {
+  'relay': 'tcp://relay.invalid:1234',
+  'network': "work-${'a' * 32}",
+  'credential': 'A' * 43 + '=',
+  'id': '12345678-aaaa-aaaa-aaaa-111111111111',
+  'port': 13033,
+};
+
+class _RetryStorage extends Fake implements FlutterSecureStorage {
+  final storage = const FlutterSecureStorage();
+  bool fail = false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #read) {
+      return storage.read(key: invocation.namedArguments[#key] as String);
+    }
+    if (invocation.memberName == #write) {
+      if (fail) return Future<void>.error(Exception('storage locked'));
+      return storage.write(
+        key: invocation.namedArguments[#key] as String,
+        value: invocation.namedArguments[#value] as String,
+      );
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
+class _CannotSave extends Fake implements FlutterSecureStorage {
+  bool called = false;
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName == #read) {
+      return Future<String?>.error(Exception('keychain unavailable'));
+    }
+    if (i.memberName == #write) {
+      called = true;
+      return Future<void>.error(Exception('fixture storage unavailable'));
+    }
+    return super.noSuchMethod(i);
+  }
+}
+
 void main() {
+  test(
+    'welcome lists configured providers and reads levels without a session',
+    () async {
+      final fixture = await _Fixture.start(
+        reply: (uri, body) {
+          if (uri.path.endsWith('/commands')) {
+            return {
+              'type': 'response',
+              'command': (jsonDecode(body) as Json)['type'],
+              'success': true,
+              'data': <String, Object?>{},
+            };
+          }
+          if (uri.path != '/api/v1/providers') return null;
+          return {
+            'modelCapabilities': true,
+            'defaults': {
+              'provider': 'first',
+              'model': 'shared',
+              'thinkingLevel': 'high',
+            },
+            'providers': [
+              {
+                'id': 'first',
+                'definition': {
+                  'models': [
+                    {
+                      'id': 'shared',
+                      'name': 'First',
+                      'supportedThinkingLevels': ['low', 'high'],
+                    },
+                    {'id': 'chat', 'reasoning': false},
+                  ],
+                },
+              },
+              {'id': 'second', 'storedCredential': 'apiKey'},
+            ],
+            'availableModels': [
+              {'id': 'shared', 'provider': 'second'},
+              {'id': 'hidden', 'provider': 'other'},
+            ],
+          };
+        },
+      );
+      final node = await fixture.connect();
+      final options = await node.runtimeCatalog();
+      expect(options.model, ('first', 'shared'));
+      expect(options.thinking, 'high');
+      expect(options.models.map((m) => m.name), ['First', 'chat', 'shared']);
+      expect(options.levels[('first', 'shared')], ['low', 'high']);
+      expect(options.levels[('first', 'chat')], isEmpty);
+      expect(options.levels[('second', 'shared')], isNull);
+      final request = fixture.requests.skip(3).single;
+      expect(request.method, 'GET');
+      expect(request.path, '/api/v1/providers');
+      expect(request.query, 'modelCapabilities=1');
+      await node.setRuntimeModel(
+        'new',
+        options.models.first,
+        rememberDefault: true,
+      );
+      await node.setRuntimeThinking('new', 'high', rememberDefault: true);
+      await node.setRuntimeThinking('new', 'low');
+      final changes = fixture.requests
+          .skip(4)
+          .map((r) => jsonDecode(r.body) as Json)
+          .toList();
+      expect(changes.first, {
+        'type': 'set_model',
+        'modelId': 'shared',
+        'provider': 'first',
+        'rememberDefault': true,
+      });
+      expect(changes[1], {
+        'type': 'set_thinking_level',
+        'level': 'high',
+        'rememberDefault': true,
+      });
+      expect(changes[2].containsKey('rememberDefault'), isFalse);
+    },
+  );
+
+  test("failed secure write does not report a saved binding", () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final storage = _CannotSave();
+    final store = RecentNodes(directory: () async => dir, credentials: storage);
+    final fixture = await _Fixture.start();
+    final node = await fixture.connect();
+    final other = await Directory.systemTemp.createTemp();
+    addTearDown(() => other.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    const working = FlutterSecureStorage();
+    final previous = RecentNodes(
+      directory: () async => other,
+      credentials: working,
+    );
+    await previous.remember(await fixture.connect());
+    final entry = (await previous.load()).single;
+    final key = 'work-node-${entry.key}';
+    final data = jsonDecode((await working.read(key: key))!) as Json;
+    await working.write(
+      key: key,
+      value: jsonEncode({...data, 'easyTier': _testBinding}),
+    );
+    final authorized = previous.open(entry);
+    addTearDown(authorized.close);
+    await authorized.checkConnection();
+    node.renewFrom(authorized);
+    expect(node.bindingId, '12345678');
+    await store.remember(node);
+    expect(storage.called, isTrue);
+    final locked = RecentNodes(
+      directory: () async => other,
+      credentials: storage,
+    );
+    expect((await locked.load()).single.hasSavedBinding, isNull);
+    expect(node.bindingSaved, isFalse);
+    expect(await store.load(), isEmpty);
+  });
+  test('a verified reconnect moves a saved binding to a new domain without reissuing it', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = _RetryStorage();
+    final store = RecentNodes(directory: () async => dir, credentials: storage);
+    final fixture = await _Fixture.start();
+    await store.remember(await fixture.connect());
+    final entry = (await store.load()).single;
+    final key = 'work-node-${entry.key}';
+    final initial = jsonDecode((await storage.read(key: key))!) as Json;
+    await storage.write(
+      key: key,
+      value: jsonEncode({...initial, 'easyTier': _testBinding}),
+    );
+    final restored = store.open(entry);
+    addTearDown(restored.close);
+    final routes = [
+      {'mode': 'p2p', 'url': 'wss://renamed.example/path'},
+    ];
+    fixture.bindingRoutes = {'id': _testBinding['id'], 'routes': routes};
+    storage.fail = true;
+    await restored.checkConnection();
+    expect(restored.bindingSaved, isFalse);
+    storage.fail = false;
+    await restored.checkConnection();
+    expect(restored.bindingSaved, isTrue);
+    expect(fixture.checkedBinding, _testBinding['id']);
+    final saved = jsonDecode((await storage.read(key: key))!) as Json;
+    expect(saved, {
+      ...initial,
+      'easyTier': {
+        ..._testBinding,
+        'relay': routes.first['url'],
+        'routes': routes,
+      },
+    });
+    final reopened = store.open(entry);
+    addTearDown(reopened.close);
+    fixture.bindingRoutes = {
+      'id': 'other',
+      'routes': [
+        {'mode': 'relay', 'url': 'wss://wrong.example'},
+      ],
+    };
+    await reopened.checkConnection();
+    expect(reopened.fullBindingId, _testBinding['id']);
+    expect(jsonDecode((await storage.read(key: key))!), saved);
+  });
+
+  test(
+    "ordinary QR renewal keeps a previously restored device binding",
+    () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      FlutterSecureStorage.setMockInitialValues({});
+      const storage = FlutterSecureStorage();
+      final store = RecentNodes(
+        directory: () async => dir,
+        credentials: storage,
+      );
+      final fixture = await _Fixture.start();
+      final node = await fixture.connect();
+      await store.remember(node);
+      final entry = (await store.load()).single;
+      final key = 'work-node-${entry.key}';
+      final record = jsonDecode((await storage.read(key: key))!) as Json;
+      record['easyTier'] = _testBinding;
+      await storage.write(key: key, value: jsonEncode(record));
+      final restored = store.open(entry);
+      addTearDown(restored.close);
+      await restored.checkConnection();
+      expect(restored.hasRemoteCredential, isTrue);
+      final normal = await fixture.connect();
+      restored.renewFrom(normal);
+      expect(restored.hasRemoteCredential, isTrue);
+      await store.remember(restored);
+      final saved = jsonDecode((await storage.read(key: key))!) as Json;
+      expect(saved.containsKey('easyTier'), isTrue);
+      expect((await store.load()).single.hasSavedBinding, isTrue);
+      final cold = await fixture.connect();
+      await store.remember(cold);
+      expect(cold.bindingSaved, isTrue);
+      expect(cold.bindingId, '12345678');
+      final catalog = await File('${dir.path}/node-history-v1/connections.json')
+          .readAsString();
+      expect(catalog, isNot(contains('easyTier')));
+    },
+  );
   test(
     'route reports a verified EasyTier forward only after TLS succeeds',
     () async {
@@ -157,7 +409,13 @@ void main() {
         final other = await (await _Fixture.start(reply: _cacheReply))
             .connect();
         await store.remember(other);
-        await other.cacheRecentSessions(await other.catalog());
+        final otherCatalog = await other.catalog();
+        await other.cacheRecentSessions(otherCatalog);
+        expect(
+          (await other.cachedCatalog())!.syncedAt?.millisecondsSinceEpoch,
+          otherCatalog.syncedAt!.millisecondsSinceEpoch,
+        );
+        expect((await other.cachedSnapshot(_sessionId))!.syncedAt, isNotNull);
         await store.remember(node);
         final entry = node.recentNode;
         final second = store.open(entry);
@@ -978,6 +1236,9 @@ void _sendEvents(WebSocket socket, Json request, List<Json> events) {
 }
 
 class _Fixture {
+  Json? bindingRoutes;
+  String? checkedBinding;
+
   _Fixture(
     this.tls,
     this.healthNodeId,
@@ -1121,6 +1382,9 @@ class _Fixture {
       }, onDone: () => socketClosed.complete());
       return;
     }
+    if (path == '/api/v1/auth' && request.method == 'GET') {
+      checkedBinding = request.headers.value('x-work-binding-id');
+    }
     final signingIn = path == '/api/v1/auth' && request.method == 'POST';
     if (signingIn &&
         verificationCode != null &&
@@ -1146,7 +1410,10 @@ class _Fixture {
         'subprotocol': _protocol,
         'capabilities': _capabilities,
       },
-      '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {'authenticated': true},
+      '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {
+        'authenticated': true,
+        'bindingRoutes': ?bindingRoutes,
+      },
       _ => await reply?.call(request.uri, requests.last.body),
     };
     if (payload == null) response.statusCode = HttpStatus.notFound;

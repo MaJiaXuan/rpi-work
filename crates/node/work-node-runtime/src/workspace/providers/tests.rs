@@ -32,6 +32,7 @@ fn settings_can_select_a_builtin_model_without_a_saved_definition() {
     let request = ProviderMutation {
         expected_revision: snapshot(&store).unwrap().revision,
         action: ProviderAction::SetDefaultModel {
+            thinking_level: None,
             id: provider.into(),
             model: model.into(),
         },
@@ -117,6 +118,46 @@ fn remembers_default_thinking_in_native_settings() {
 }
 
 #[test]
+fn default_model_and_thinking_are_one_revision_checked_change() {
+    let temp = tempdir();
+    let store = store(temp.path());
+    let mut definition = def();
+    definition.models[0].supported_thinking_levels = Some(vec!["low".into(), "high".into()]);
+    let set = |level: &str| ProviderAction::SetDefaultModel {
+        id: "isolated-gateway".into(),
+        model: "test/model".into(),
+        thinking_level: Some(level.into()),
+    };
+    change(&store, ProviderAction::Upsert { definition }).unwrap();
+    store.save_default_thinking("low").unwrap();
+    let previous = snapshot(&store).unwrap().revision;
+    assert!(change(&store, set("unknown")).is_err());
+    assert_eq!(
+        raw(&store, "settings.json"),
+        json!({"defaultThinkingLevel":"low"})
+    );
+    let receipt = change(&store, set("high")).unwrap();
+    assert_eq!(
+        receipt.catalog.defaults.unwrap().thinking_level.as_deref(),
+        Some("high")
+    );
+    assert_eq!(raw(&store, "settings.json")["defaultModel"], "test/model");
+    assert_ne!(previous, receipt.catalog.revision);
+    store.save_default_thinking("low").unwrap();
+    assert!(
+        mutate(
+            &store,
+            &ProviderMutation {
+                expected_revision: receipt.catalog.revision,
+                action: set("high")
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(raw(&store, "settings.json")["defaultThinkingLevel"], "low");
+}
+
+#[test]
 fn saved_model_default_preserves_native_settings_and_confirms_on_readback() {
     let temp = tempdir();
     let s = store(temp.path());
@@ -128,6 +169,7 @@ fn saved_model_default_preserves_native_settings_and_confirms_on_readback() {
     std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
     let previous = snapshot(&s).unwrap().revision;
     let set_model = |model: &str| ProviderAction::SetDefaultModel {
+        thinking_level: None,
         id: provider.clone(),
         model: model.into(),
     };

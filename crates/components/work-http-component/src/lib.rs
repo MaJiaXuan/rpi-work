@@ -34,6 +34,13 @@ pub fn bundle() -> Result<Bundle, String> {
                     },
                 ),
                 (
+                    "authorization-receipt".into(),
+                    Action {
+                        capability: "node.sharing.receipt".into(),
+                        local_only: true,
+                    },
+                ),
+                (
                     "issue-app-authorization".into(),
                     Action {
                         capability: "node.sharing.authorize-app".into(),
@@ -62,16 +69,16 @@ pub fn bundle() -> Result<Bundle, String> {
                     },
                 ),
                 (
-                    "set-discovery-enabled".into(),
+                    "manage-remote-devices".into(),
                     Action {
-                        capability: "node.discovery.write".into(),
+                        capability: "node.easytier.credentials".into(),
                         local_only: true,
                     },
                 ),
                 (
-                    "manage-roaming-devices".into(),
+                    "set-discovery-enabled".into(),
                     Action {
-                        capability: "node.easytier.credentials".into(),
+                        capability: "node.discovery.write".into(),
                         local_only: true,
                     },
                 ),
@@ -125,6 +132,8 @@ pub struct Snapshot {
     pub device_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_code_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_configured: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relay_available: bool,
     #[serde(default)]
@@ -215,6 +224,9 @@ pub struct MobileAuthorization {
 pub trait RemoteAccessOwner: Send + Sync {
     fn snapshot(&self) -> Snapshot;
     fn set_enabled(&self, enabled: bool) -> Result<(), String>;
+    fn close_collaboration(&self) -> Result<(), String> {
+        Err("节点不支持永久撤销，请升级后重试。".into())
+    }
     fn set_web_enabled(&self, _enabled: bool) -> Result<(), String> {
         Err("当前节点尚未提供独立 Web 访问控制，请升级节点。".into())
     }
@@ -232,6 +244,9 @@ pub trait RemoteAccessOwner: Send + Sync {
     }
     fn issue_authorization(&self) -> Result<Authorization, String> {
         Err("Authorization is unavailable".into())
+    }
+    fn qr_receipt(&self, _id: &str) -> Result<serde_json::Value, String> {
+        Err("节点不支持授权回执".into())
     }
     fn relay_credentials(&self, _revoke: Option<&str>) -> Result<serde_json::Value, String> {
         Err("当前节点不支持 EasyTier 设备凭据管理".into())
@@ -289,6 +304,19 @@ pub fn register(
                 serde_json::from_value(args).map_err(|_| "Expected enabled boolean")?;
             discovery.set_discovery_enabled(request.enabled)?;
             Ok(serde_json::Value::Null)
+        }),
+    )?;
+    let receipts = owner.clone();
+    host.register_capability(
+        "node.sharing.receipt",
+        true,
+        std::sync::Arc::new(move |args, _| {
+            let id = args
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or("授权编号无效")?;
+            receipts.qr_receipt(id)
         }),
     )?;
     let relay = owner.clone();
@@ -392,6 +420,9 @@ pub fn register(
             }
             let mut s = read.snapshot();
             s.can_configure = local;
+            if !local {
+                s.password_configured = None;
+            }
             serde_json::to_value(s).map_err(|e| e.to_string())
         }),
     )?;
@@ -403,10 +434,19 @@ pub fn register(
             #[serde(deny_unknown_fields)]
             struct Set {
                 enabled: bool,
+                #[serde(default, rename = "revokeAll")]
+                revoke_all: bool,
             }
             let request: Set =
                 serde_json::from_value(args).map_err(|_| "Expected enabled boolean")?;
-            owner.set_enabled(request.enabled)?;
+            if request.revoke_all {
+                if request.enabled {
+                    return Err("关闭协同时不能开启连接".into());
+                }
+                owner.close_collaboration()?;
+            } else {
+                owner.set_enabled(request.enabled)?;
+            }
             let mut s = owner.snapshot();
             s.can_configure = local;
             serde_json::to_value(s).map_err(|e| e.to_string())

@@ -71,6 +71,12 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
     final route = switch (node.lastConnectionRoute) {
       'direct' => tr('直连', 'Direct'),
       'easytier' => 'EasyTier',
+      final String name when name.startsWith('p2p-') =>
+        'P2P · ${name.substring(4)}',
+      final String name when name.startsWith('relay-') =>
+        '${tr("中继", "Relay")} · ${name.substring(6)}',
+      final String name when name.startsWith('auto-') =>
+        '${tr("自动", "Auto")} · ${name.substring(5)}',
       _ => tr('未知', 'Unknown'),
     };
     Widget field(String label, String value) =>
@@ -81,8 +87,32 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
         field(tr('地址', 'Address'), node.origin.origin),
         field(tr('节点 ID', 'Node ID'), node.nodeId),
         field(tr('最近连接路径', 'Last connection route'), route),
-        if (node.hasRemoteCredential)
-          Text(tr('已保存 EasyTier 远程凭据', 'EasyTier remote credential available')),
+        if (node.bindingId case final id?) ...[
+          field(tr('外网发现 · 绑定 ID', 'Remote discovery · Binding ID'), id),
+          if (node.fullBindingId case final full? when full != id)
+            field(tr('完整绑定 ID', 'Full binding ID'), full),
+          Text(
+            node.bindingProblem == 'revoked'
+                ? tr('外网访问已撤销。请重新扫码绑定。', 'Remote access revoked. Pair again.')
+                : node.bindingProblem == 'expired'
+                ? tr('设备凭据已过期。请重新扫码绑定。', 'Credential expired. Pair again.')
+                : !node.bindingSaved
+                ? tr(
+                    '当前凭据尚未保存。请检查手机存储，核对电脑上的绑定 ID 后重新绑定。',
+                    'Credential not saved. Check storage and verify the binding ID on the computer before pairing again.',
+                  )
+                : tr(
+                    '已保存设备凭据。切换网络后，从「最近连接」打开这台电脑。',
+                    'Credential saved. Open this computer from Recent connections after changing networks.',
+                  ),
+          ),
+        ] else
+          Text(
+            tr(
+              '本机未保存外网发现凭据。请在电脑的「工作协同 → 外网发现」中绑定设备。',
+              'No remote credential saved. Bind this device under Collaboration → Remote Discovery on the computer.',
+            ),
+          ),
         if (_latencyMs != null && node.serviceVersion != null)
           field(tr('节点服务版本', 'Node service version'), node.serviceVersion!),
         if (_latencyMs != null && node.serviceProtocol != null)

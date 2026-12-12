@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/runtime_panel.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/runtime_defaults.dart';
 import 'package:work_mobile/src/work_settings.dart';
@@ -23,6 +24,48 @@ const _session = SessionSummary(
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  test(
+    'a new preview never borrows levels from a different provider',
+    () async {
+      final node = _Node();
+      final missing = await RuntimeDefaults.available(
+        node,
+        RuntimePicker.thinking,
+        model: ('b', 'shared'),
+        catalog: const RuntimeCatalog(),
+      );
+      expect(missing, isEmpty);
+      expect(node.actions, isEmpty);
+      final confirmed = await RuntimeDefaults.available(
+        node,
+        RuntimePicker.thinking,
+        model: ('a', 'shared'),
+        catalog: const RuntimeCatalog(),
+      );
+      expect(confirmed.whereType<ThinkingChoice>().single.level, 'low');
+      expect(node.actions, isEmpty);
+    },
+  );
+
+  test(
+    'explicit changes align overrides without replacing follow-node settings',
+    () async {
+      final node = _Node('sync');
+      const saved = RuntimeDefaults(model: ('a', 'shared'));
+      await saved.save(node);
+      await saved.syncOverrides(node, _Summary('b', 'high'), _defaults);
+      final result = await RuntimeDefaults.load(node);
+      expect(result.model, _defaults.model);
+      expect(result.thinking, isNull);
+      expect(
+        _defaults
+            .overlay(const RuntimeDefaults(model: ('a', 'shared')))
+            .thinking,
+        isNull,
+      );
+    },
+  );
 
   test('remembered nodes persist defaults across connections', () async {
     final node = _Node()..keepsHistory = true;
@@ -165,6 +208,12 @@ class _Node extends Fake implements WorkNode {
   String? failure;
   Completer<void>? gate;
   @override
+  Future<RuntimeCatalog> runtimeCatalog() async => const RuntimeCatalog(
+    levels: {
+      ('b', 'shared'): ['low', 'high'],
+    },
+  );
+  @override
   Future<WorkspaceCatalog> catalog() async =>
       const WorkspaceCatalog(projects: [], sessions: [_session]);
   @override
@@ -219,14 +268,24 @@ class _Node extends Fake implements WorkNode {
     if (provider == 'b' && failure != 'missing level') 'high',
   ];
   @override
-  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isFalse);
     actions.add('model ${model.provider}');
     await gate?.future;
     if (failure != 'mismatch') provider = model.provider;
   }
 
   @override
-  Future<void> setRuntimeThinking(String id, String value) async {
+  Future<void> setRuntimeThinking(
+    String id,
+    String value, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isFalse);
     actions.add('level $value');
     level = value;
   }

@@ -1,7 +1,14 @@
 part of 'work_node.dart';
 
 class RecentNode {
-  const RecentNode._(this.origin, this.nodeId, this._pin, this._usesPairing);
+  const RecentNode._(
+    this.origin,
+    this.nodeId,
+    this._pin,
+    this._usesPairing, {
+    this.hasSavedBinding = false,
+    this.bindingProblem,
+  });
 
   factory RecentNode._fromJson(Json json) {
     final id = _string(json['nodeId']);
@@ -22,6 +29,11 @@ class RecentNode {
   final String nodeId;
   final String? _pin;
   final bool _usesPairing;
+
+  /// Null when secure storage could not be read.
+  final bool? hasSavedBinding;
+  final String? bindingProblem;
+  bool get usesPairing => _usesPairing;
 
   String get key => sha256.convert(utf8.encode('$origin\n$nodeId')).toString();
 
@@ -152,7 +164,49 @@ class RecentNodes {
 
   Future<List<RecentNode>> load() async {
     await _updates;
-    return _load();
+    final entries = await _load();
+    // Only the secure record can establish that this phone has a binding.
+    return Future.wait(
+      entries.map((entry) async {
+        if (!entry._usesPairing) return entry;
+        try {
+          final profile = await _savedProfile(entry);
+          if (profile != null) {
+            return RecentNode._(
+              entry.origin,
+              entry.nodeId,
+              entry._pin,
+              true,
+              hasSavedBinding: true,
+              bindingProblem: profile.bindingProblem,
+            );
+          }
+        } on Exception {
+          // Keep offline history accessible if the keychain is locked.
+          return RecentNode._(
+            entry.origin,
+            entry.nodeId,
+            entry._pin,
+            true,
+            hasSavedBinding: null,
+          );
+        }
+        return entry;
+      }),
+    );
+  }
+
+  Future<EasyTierProfile?> _savedProfile(RecentNode entry) async {
+    final value = await _credentials.read(key: 'work-node-${entry.key}');
+    if (value == null) return null;
+    try {
+      final data = _object(jsonDecode(value));
+      if (data['pin'] != null && data['pin'] != entry._pin) return null;
+      if (!_secretPattern.hasMatch(_string(data['token']))) return null;
+      return EasyTierProfile.parse(data['easyTier']);
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<List<RecentNode>> _load({bool strict = false}) async {
@@ -174,29 +228,51 @@ class RecentNodes {
     final selected = node.recentNode;
     final token = node._cookie?.value;
     final expiry = node._cookieExpiresAt?.millisecondsSinceEpoch;
-    final easyTier = node._relay?.profile.toJson();
+    final profile = node._relay?.profile;
     final pending = _updates.then((_) async {
       if (node._generation == null) return;
-      final previous = await _load();
+      final previous = await _load(strict: true);
+      var binding = profile;
+      if (token != null &&
+          binding == null &&
+          selected._usesPairing &&
+          previous.any(
+            (e) =>
+                e.key == selected.key &&
+                e._usesPairing &&
+                e._pin == selected._pin,
+          )) {
+        // After a cold start, an ordinary sign-in can precede opening history.
+        binding = await _savedProfile(selected);
+        if (binding != null &&
+            !node._closed &&
+            node._relay == null &&
+            node._certificatePin == selected._pin &&
+            node._cookie?.value == token) {
+          node._setRelay(binding);
+        }
+      }
       final entries = [
         selected,
         ...previous.where((item) => item.key != selected.key),
       ];
       if (token != null) {
-        await _credentials
-            .write(
-              key: 'work-node-${selected.key}',
-              value: jsonEncode({
-                'token': token,
-                'expiresAt': expiry,
-                'easyTier': ?easyTier,
-              }),
-            )
-            .catchError((Object _) {});
+        await _credentials.write(
+          key: 'work-node-${selected.key}',
+          value: jsonEncode({
+            'token': token,
+            'expiresAt': expiry,
+            'pin': ?selected._pin,
+            'easyTier': ?binding?.toJson(),
+          }),
+        );
       }
       await _write('connections.json', {
         'nodes': entries.take(_maxRecent).map((item) => item.toJson()).toList(),
-      });
+      }, strict: true);
+      if (binding != null && node._relay?.profile == binding && token != null) {
+        node._bindingSaved = true;
+      }
       for (final removed in entries.skip(_maxRecent)) {
         await _credentials
             .delete(key: 'work-node-${removed.key}')
@@ -206,6 +282,48 @@ class RecentNodes {
       }
     });
     _updates = pending.catchError((Object _) {});
+    return _updates;
+  }
+
+  // Serialize with forget and sign-in. A delayed check must not resurrect a
+  // removed record or replace a newer session with an older cookie.
+  Future<void> _saveRoutes(WorkNode node, EasyTierProfile binding) {
+    final key = 'work-node-${node.recentNode.key}';
+    final pending = _updates.then((_) async {
+      if (node._generation == null || node._closed) return;
+      final stored = await _credentials.read(key: key);
+      if (stored == null ||
+          node._generation == null ||
+          node._closed ||
+          !identical(node._relay?.profile, binding)) {
+        return;
+      }
+      final data = _object(jsonDecode(stored));
+      if (data['pin'] != node._certificatePin ||
+          data['token'] != node._cookie?.value) {
+        return;
+      }
+      final previous = EasyTierProfile.parse(data['easyTier']);
+      if (previous.id != binding.id ||
+          previous.credential != binding.credential ||
+          previous.network != binding.network ||
+          previous.bindingProblem != null) {
+        return;
+      }
+      if (previous.port != binding.port ||
+          previous.expiresAt != binding.expiresAt) {
+        return;
+      }
+      await _credentials.write(
+        key: key,
+        value: jsonEncode({...data, 'easyTier': binding.toJson()}),
+      );
+      if (identical(node._relay?.profile, binding)) node._bindingSaved = true;
+    });
+    _updates = pending.catchError((Object _) {
+      // Retry on the next authenticated check without losing the live session.
+      if (identical(node._relay?.profile, binding)) node._bindingSaved = false;
+    });
     return _updates;
   }
 
@@ -233,12 +351,14 @@ class RecentNodes {
         return;
       }
       final data = _object(jsonDecode(value));
+      if (data['pin'] != null && data['pin'] != node._certificatePin) return;
       final token = _string(data['token']);
       if (!_secretPattern.hasMatch(token)) return;
       final expiresAt = data['expiresAt'];
       if (node.usesPairing && data['easyTier'] != null) {
         try {
           node._setRelay(EasyTierProfile.parse(data['easyTier']));
+          node._bindingSaved = true;
         } on FormatException {
           // Invalid tunnel metadata does not invalidate the node login.
         }
@@ -330,6 +450,14 @@ T? _decode<T>(T Function() parse) {
 String _snapshotName(String id) =>
     '${sha256.convert(utf8.encode(id))}.snapshot.json';
 
+// Legacy cache files have no local sync time. The server's updatedAt
+// describes edits to a session, not the time this device read it.
+DateTime? _cachedSyncTime(Json data) {
+  final value = data['syncedAt'];
+  if (value is! int || value <= 0 || value > 8640000000000000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(value);
+}
+
 extension WorkNodeHistoryCache on WorkNode {
   String _snapshotPath(String id) => '${recentNode.key}/${_snapshotName(id)}';
 
@@ -356,6 +484,7 @@ extension WorkNodeHistoryCache on WorkNode {
     }
     final catalog = _decode(
       () => WorkspaceCatalog(
+        syncedAt: _cachedSyncTime(data),
         projects: _array(
           data['projects'],
           (item) => WorkProject._fromJson(_object(item)),
@@ -388,7 +517,7 @@ extension WorkNodeHistoryCache on WorkNode {
         ...data,
         'pendingDialogs': const [],
         'pendingDialog': null,
-      }),
+      }, syncedAt: _cachedSyncTime(data)),
     );
     return snapshot?.sessionId == id ? snapshot : null;
   }
@@ -474,7 +603,10 @@ extension WorkNodeHistoryCache on WorkNode {
           oldMessages.length >= count &&
           jsonEncode(oldMessages.sublist(oldMessages.length - count)) ==
               jsonEncode(snapshot.messages);
-      final record = {...data};
+      final record = {
+        ...data,
+        'syncedAt': snapshot.syncedAt?.millisecondsSinceEpoch,
+      };
       if (sameTail && oldMessages.length > count) {
         record['messages'] = oldMessages;
         record['hasMore'] =

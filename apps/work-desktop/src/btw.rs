@@ -79,7 +79,7 @@ impl Shell {
                 "请先打开一个会话，再使用 /btw。",
                 "Open a conversation before using /btw.",
             ))
-        } else if self.selecting_attachments.contains(&key)
+        } else if self.drafts.loading_attachments(key)
             || self.drafts.get(&key).is_some_and(|draft| {
                 !draft.attachments.is_empty()
                     || !draft.references.is_empty()
@@ -94,7 +94,7 @@ impl Shell {
             None
         };
         if let Some(error) = error {
-            self.drafts.entry(key).or_default().notice = Some(error.into());
+            self.drafts.edit(key).notice = Some(error.into());
             cx.notify();
             return;
         }
@@ -286,8 +286,7 @@ impl Shell {
                                     )
                                     .on_click(cx.listener(
                                         |shell, _, window, cx| {
-                                            let draft =
-                                                shell.drafts.entry(shell.draft_key()).or_default();
+                                            let draft = shell.drafts.edit(shell.draft_key());
                                             if !draft.has_content() && draft.input.is_committed() {
                                                 draft.input.replace(None, "/btw ");
                                                 shell.focus_composer(window);

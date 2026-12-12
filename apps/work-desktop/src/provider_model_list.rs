@@ -8,6 +8,18 @@ pub(super) struct Batch {
     reasoning: Option<bool>,
 }
 
+impl Panel {
+    pub(super) fn locate_model(&mut self, provider: &str, index: usize) {
+        self.model_filters.remove(provider);
+        self.model_pages
+            .insert(provider.to_owned(), index / MODEL_PAGE);
+        if let Some(input) = self.search_input_mut(ProviderSearch::Configured) {
+            input.clear();
+        }
+        self.modal_scroll.set_offset(gpui::point(px(0.), px(0.)));
+    }
+}
+
 impl Batch {
     fn apply(
         &self,
@@ -90,7 +102,7 @@ impl Shell {
             .flex_wrap()
             .gap_2()
             .justify_between()
-            .child(self.model_filter_bar(p, cx))
+            .child(self.model_filter_bar(p, draft.value.models.len(), cx))
             .when_some(draft.batch.as_ref(), |bar, batch| {
                 let matches: Vec<_> = models.iter().map(|(i, _)| *i).collect();
                 let all = matches.iter().all(|i| batch.selected.contains(i));
@@ -125,23 +137,31 @@ impl Shell {
             })
             .when(draft.batch.is_none() && draft.probe.is_none(), |bar| {
                 bar.child(
-                    self.provider_button("batch-models", self.tr("批量修改", "Batch edit"))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            if !shell.commit_provider_fields() {
-                                cx.notify();
-                                return;
-                            }
-                            let panel = &mut shell.provider_settings;
-                            if let Some(draft) = panel.definition_draft() {
-                                draft.batch = Some(Batch::default());
-                                for field in [Field::ContextWindow, Field::MaxTokens] {
-                                    panel.definition_input_mut(field).set_value("");
-                                }
-                                panel.modal_scroll.set_offset(gpui::point(px(0.), px(0.)));
-                                shell.focus_provider_modal(window, cx);
-                                cx.notify();
-                            }
-                        })),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            self.provider_button("batch-models", self.tr("批量修改", "Batch edit"))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    if !shell.commit_provider_fields() {
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let panel = &mut shell.provider_settings;
+                                    if let Some(draft) = panel.definition_draft() {
+                                        draft.batch = Some(Batch::default());
+                                        for field in [Field::ContextWindow, Field::MaxTokens] {
+                                            panel.definition_input_mut(field).set_value("");
+                                        }
+                                        panel.modal_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                                        shell.focus_provider_modal(window, cx);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .when(draft.model_count() < MAX_MODELS, |actions| {
+                            actions.child(self.add_model_button(cx))
+                        }),
                 )
             });
         div()
@@ -149,13 +169,8 @@ impl Shell {
             .flex_col()
             .gap_2()
             .min_w_0()
-            .child(self.text(
-                format!("{} · {count}", self.tr("已配置模型", "Configured models")),
-                13.,
-                self.palette.text,
-            ))
-            .child(self.provider_search(ProviderSearch::Configured, cx))
             .child(self.provider_focus_region("model-list-controls", controls, cx))
+            .child(self.provider_search(ProviderSearch::Configured, cx))
             .when(count == 0, |body| {
                 body.child(self.text(
                     self.tr("没有匹配的模型。", "No matching models."),
@@ -210,6 +225,13 @@ impl Shell {
                         } else {
                             row = row.child(self.provider_edit_model_row(index, m, cx).flex_1());
                             if index < draft.saved_models {
+                                if self.default_model_for(p) == Some(m.id.as_str()) {
+                                    row = row.child(self.text(
+                                        self.tr("全局默认", "Global default"),
+                                        11.,
+                                        self.palette.muted,
+                                    ));
+                                }
                                 row = row.child(self.favorite_button(p, &m.id, index, cx));
                                 if current == Some(m.id.as_str()) {
                                     row = row.child(self.text(
@@ -282,8 +304,8 @@ impl Shell {
         ))
         .child(self.text(
             self.tr(
-                "留空保留原值。完成后点击「应用更改」保存到节点。",
-                "Blank limits stay unchanged. Finish, then apply changes to save on the node.",
+                "留空保留原值。完成批量修改后，请在供应商表单保存更改。",
+                "Blank limits stay unchanged. Finish the batch edit, then save the provider form.",
             ),
             12.,
             self.palette.muted,

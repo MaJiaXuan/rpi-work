@@ -303,8 +303,14 @@ impl ProjectAction {
             ),
             Self::CopyPath => ("copy", locale.text("复制项目路径", "Copy Project Path")),
             Self::NodeInfo => ("info", locale.text("节点信息", "Node Info")),
-            Self::Archive => ("archive-box", locale.text("归档项目", "Archive Project")),
-            Self::Remove => ("trash", locale.text("移除项目", "Remove Project")),
+            Self::Archive => (
+                "archive-box",
+                locale.text("在本设备隐藏项目", "Hide on This Device"),
+            ),
+            Self::Remove => (
+                "trash",
+                locale.text("从节点移除项目", "Remove Project from Node"),
+            ),
         }
     }
 }
@@ -2205,7 +2211,7 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .child(self.text(
-                    self.tr("已归档项目（本设备）", "Archived Projects (This Device)"),
+                    self.tr("本设备隐藏的项目", "Projects Hidden on This Device"),
                     13.0,
                     palette.muted,
                 ))
@@ -2227,7 +2233,7 @@ impl Shell {
                         .child(
                             self.button(
                                 ("restore-project", index),
-                                self.tr("恢复项目", "Restore Project"),
+                                self.tr("在本设备重新显示", "Show on This Device"),
                             )
                             .tab_index(0)
                             .focus(|button| button.bg(palette.hover))
@@ -2386,7 +2392,7 @@ impl Shell {
                                 {
                                     return;
                                 }
-                                let input = &mut shell.drafts.entry(draft_key).or_default().input;
+                                let input = &mut shell.drafts.edit(draft_key).input;
                                 let end = input.text.len();
                                 if end == 0 {
                                     input.replace_completion(end..end, text);
@@ -2417,16 +2423,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.creating_session.is_some() {
+        if self.creation.in_flight() {
             if self.project == Some(index) && self.session.is_none() {
                 self.focus_composer(window);
             }
             return;
         }
         if self
-            .creation_readback
-            .as_ref()
-            .is_some_and(|(project, _)| *project != index)
+            .creation
+            .readback_project()
+            .is_some_and(|project| project != index)
         {
             return;
         }

@@ -328,11 +328,11 @@ impl Shell {
     pub(super) fn can_delete_session(&self, index: usize) -> bool {
         self.node.is_some()
             && !self.session_management.has_request()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight()
             && !self
-                .selecting_attachments
-                .contains(&super::DraftKey::Session(index))
+                .drafts
+                .loading_attachments(super::DraftKey::Session(index))
             && self.snapshot.sessions.get(index).is_some_and(|session| {
                 !session.deleted
                     && if self.session == Some(index) {
@@ -401,7 +401,7 @@ impl Shell {
                 .is_some_and(SessionItem::visible)
             && self.session_management.supports("session_organization")
             && !self.session_management.has_request()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight()
             && (self.session != Some(index) || self.session_controls().online)
     }
@@ -424,9 +424,7 @@ impl Shell {
         if !matches!(dialog, Dialog::Status(_) | Dialog::Delete(_)) {
             self.read_session_management_capabilities(cx);
         }
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
+        self.drafts.finish_composition(self.draft_key());
         if !self.session_management.open() {
             self.session_management.scope = Some(cx.focus_handle());
             self.session_management.opener = window.focused(cx);
@@ -466,8 +464,7 @@ impl Shell {
         if let Dialog::Actions(index) | Dialog::Status(index) = dialog {
             self.poll_session_status(index, cx);
         }
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         self.focus_composer(window);
         cx.notify();
     }
@@ -574,8 +571,7 @@ impl Shell {
         self.session_management.scope = None;
         self.session_management.opener = None;
         self.session_management.status_poll = None;
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         if self.session_management.request.is_none() {
             self.session_management.error = None;
         }
@@ -604,7 +600,7 @@ impl Shell {
             || !session.visible()
             || !panel.supports("session_metadata")
             || panel.has_request()
-            || self.creating_session.is_some()
+            || self.creation.in_flight()
             || self.session_fork.in_flight()
         {
             return false;
@@ -656,7 +652,7 @@ impl Shell {
         };
         if session.deleted
             || self.session_management.request.is_some()
-            || self.creating_session.is_some()
+            || self.creation.in_flight()
             || self.session_fork.in_flight()
         {
             return;
@@ -823,7 +819,7 @@ impl Shell {
         } else if renamed && matches!(dialog, Some(Dialog::Actions(target)) if target == index) {
             self.session_management.input = Buffer::default();
             self.session_management.input.replace(None, &session.title);
-            self.input_layout = None;
+            self.inputs.clear_layout();
         }
         super::session_filter::merge_catalog_metadata(&mut self.snapshot.sessions[index], session);
         self.session_catalog_revision += 1;
@@ -919,7 +915,7 @@ impl Shell {
         self.button(("delete-session", index), "")
             .gap_1()
             .child(self.text(
-                self.tr("永久删除", "Delete Permanently"),
+                self.preferences.locale.delete_session_label(),
                 13.0,
                 self.palette.danger,
             ))
@@ -952,7 +948,11 @@ impl Shell {
             .gap_2()
             .mb_2()
             .child(icon("folder", 15.0, self.palette.muted))
-            .child(self.text(self.tr("已归档", "Archived"), 12.0, self.palette.muted))
+            .child(self.text(
+                self.tr("隐藏与归档", "Hidden & Archived"),
+                12.0,
+                self.palette.muted,
+            ))
             .on_click(cx.listener(|shell, _, window, cx| {
                 shell.open_session_management(Dialog::Archives, window, cx);
             }))
@@ -965,16 +965,15 @@ impl Shell {
         let panel = &self.session_management;
         let dialog = panel.dialog?;
         let palette = self.palette;
-        let enabled = panel.request.is_none()
-            && self.creating_session.is_none()
-            && !self.session_fork.in_flight();
+        let enabled =
+            panel.request.is_none() && !self.creation.in_flight() && !self.session_fork.in_flight();
         let metadata = enabled && panel.supports("session_metadata");
         let rename = enabled && panel.supports("session_organization");
         let title = match dialog {
             Dialog::Actions(_) => self.tr("会话操作", "Conversation Actions"),
             Dialog::Rename(_) => self.tr("重命名会话", "Rename Conversation"),
             Dialog::Status(_) => self.tr("会话状态", "Conversation Status"),
-            Dialog::Archives => self.tr("已归档", "Archived"),
+            Dialog::Archives => self.tr("隐藏与归档", "Hidden & Archived"),
             Dialog::Delete(_) => self.tr("永久删除会话？", "Permanently delete this conversation?"),
         };
         let confirming_delete = matches!(dialog, Dialog::Delete(_));
@@ -995,7 +994,7 @@ impl Shell {
             .rounded(px(12.0))
             .shadow_lg()
             .when(!panel.editing() && !confirming_delete, |dialog| {
-                dialog.track_focus(&self.focus)
+                dialog.track_focus(&self.inputs.focus)
             })
             .child(
                 div()
@@ -1163,7 +1162,7 @@ impl Shell {
                                         }),
                                 )
                                 .child(
-                                    self.button("archive-session", "归档会话")
+                                    self.button("archive-session", self.preferences.locale.archive_session_label())
                                         .when(
                                             !(metadata && self.session_idle_for_history_change()),
                                             |button| button.opacity(0.45).cursor_default(),
@@ -1193,12 +1192,14 @@ impl Shell {
                 let session = &self.snapshot.sessions[index];
                 let enabled = self.can_delete_session(index);
                 content = content
-                    .child(
-                        self.text(self.session_title(session).to_owned(), 14.0, palette.text)
-                            .truncate(),
-                    )
+                    .child(self.confirmation_target(&session.project_id).child(self.confirmation_field(
+                        "delete-session-title", self.tr("会话", "Session"), self.session_title(session).to_owned(),
+                    )))
                     .child(self.text(
-                        "将删除节点保存的会话记录。此操作无法撤销。",
+                        self.tr(
+                            "会话记录将从节点永久删除，所有设备都将无法访问。此操作无法撤销。",
+                            "The session and its history will be permanently deleted from this node for all connected devices. This cannot be undone.",
+                        ),
                         13.0,
                         palette.muted,
                     ))
@@ -1211,9 +1212,9 @@ impl Shell {
                                 self.button(
                                     "cancel-session-deletion",
                                     if panel.has_request() {
-                                        "关闭"
+                                        self.tr("关闭", "Close")
                                     } else {
-                                        "取消"
+                                        self.tr("取消", "Cancel")
                                     },
                                 )
                                 .when_some(panel.delete_focus.as_ref(), |button, focus| {
@@ -1255,7 +1256,7 @@ impl Shell {
                 content = content
                     .children(self.archived_project_rows(cx))
                     .child(self.text(
-                        self.tr("已归档会话", "Archived Conversations"),
+                        self.tr("已归档会话（所有设备）", "Archived Sessions (All Devices)"),
                         13.0,
                         palette.muted,
                     ))
@@ -1268,7 +1269,7 @@ impl Shell {
                 .track_focus(scope)
                 .map(|dialog| {
                     let scope = if panel.editing() && self.composer_is_marked() {
-                        &self.focus
+                        &self.inputs.focus
                     } else {
                         scope
                     };
@@ -1307,6 +1308,10 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.text(self.tr(
+                "归档和恢复会话会同步到连接此节点的所有设备。",
+                "Archiving and restoring sessions syncs across all devices connected to this node.",
+            ), 13., self.palette.muted))
             .child(self.archived_sessions(Some(focus), cx))
             .child(self.session_management_feedback(Some(focus), cx))
     }
@@ -1315,7 +1320,7 @@ impl Shell {
         let panel = &self.session_management;
         let metadata = panel.supports("session_metadata")
             && panel.request.is_none()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight();
         let palette = self.palette;
         let mut archived = self

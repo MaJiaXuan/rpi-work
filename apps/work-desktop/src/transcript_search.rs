@@ -218,7 +218,7 @@ impl Shell {
             find.open = true;
         }
         self.browser.restore_composer_focus();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         find.input.buffer.select_all();
         find.input.focus.focus(window);
         cx.notify();
@@ -237,7 +237,7 @@ impl Shell {
         let return_focus = find.return_focus.take().and_then(|focus| focus.upgrade());
         find.reset();
         self.earlier_history.cancel_search();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         if focused {
             if let Some(focus) =
                 return_focus.filter(|focus| find.workbench_scope.contains(focus, window))

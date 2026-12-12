@@ -362,7 +362,8 @@ impl Shell {
                     .get(&self.draft_key())
                     .filter(|d| d.receipt().is_some())
                 {
-                    if draft.notice.as_deref() == Some(super::NO_DELIVERY_RECEIPT) {
+                    if draft.notice.as_deref() == Some(super::prompt_delivery::NO_DELIVERY_RECEIPT)
+                    {
                         self.tr(
                             "节点暂未确认结果，草稿已保留。请稍后再核对。",
                             "No confirmed result yet. Your draft is kept. Check again later.",
@@ -425,7 +426,7 @@ impl Shell {
             && match action {
                 Recovery::Compact => self.can_compact_for_recovery(),
                 Recovery::Verify => {
-                    !self.checking_receipts.contains(&session) && self.session_controls().online
+                    !self.delivery.checking(session) && self.session_controls().online
                 }
                 _ => self.node.is_some(),
             };

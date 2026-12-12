@@ -785,6 +785,20 @@ settings_fields! {
         terms: "发现附近节点 附近节点 局域网发现 nearby discovery",
         control: "node.discovery.write",
     },
+    RemoteDiscovery {
+        section: Collaboration,
+        labels: ("外网发现", "Remote Discovery"),
+        description: ("绑定 Android 设备，管理异地访问。", "Bind Android devices and manage remote access."),
+        terms: "外网发现 异地发现 绑定设备 远程连接 EasyTier bind device",
+        control: "remote-discovery",
+    },
+    SharingSecurity {
+        section: Collaboration,
+        labels: ("登录与安全", "Sign-in and Security"),
+        description: ("共享密码、两步验证和证书指纹。", "Shared password, two-factor authentication and certificate fingerprint."),
+        terms: "2fa totp 验证器 共享密码 登录 验证码 证书指纹 password authenticator certificate",
+        control: "set-sharing-password",
+    },
     WebEntry {
         section: Collaboration,
         labels: ("Web 访问", "Web Access"),
@@ -792,7 +806,7 @@ settings_fields! {
             "通过浏览器访问工作台。",
             "Access the workbench from a browser.",
         ),
-        terms: "外部访问入口 浏览器访问 external access browser",
+        terms: "外部访问入口 浏览器访问 信任域名 监听端口 external access browser trusted domains port",
         control: "web-access-settings",
     },
     Layout {
@@ -1474,7 +1488,7 @@ impl Shell {
         self.settings.json_open = false;
         self.settings.json_input.finish_composition();
         self.settings.json_layout = None;
-        self.input_dragging = false;
+        self.inputs.end_drag();
     }
 
     pub(super) fn open_git_layout_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1642,11 +1656,9 @@ impl Shell {
         self.project_menu = None;
         self.close_session_filter_menu();
         self.welcome_project_picker = false;
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
+        self.drafts.finish_composition(self.draft_key());
         self.composer_config.close_menu();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.browser.restore_composer_focus();
         self.settings.open = true;
         self.settings
@@ -1657,6 +1669,7 @@ impl Shell {
             self.read_session_management_capabilities(cx);
         }
         if self.settings.section == Section::Collaboration {
+            self.select_collaboration_page(super::collaboration::Page::Home, cx);
             self.read_connection_history();
             self.read_collaboration_status(cx);
         }
@@ -1713,7 +1726,7 @@ impl Shell {
             self.settings.save_status = SaveStatus::Idle;
         }
         self.search.clear();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.focus_composer(window);
         cx.notify();
     }
@@ -1860,6 +1873,14 @@ impl Shell {
             self.read_session_management_capabilities(cx);
         }
         if destination.section == Section::Collaboration {
+            use super::collaboration::Page;
+            let page = match destination.field {
+                Some(Field::LocalSharing | Field::DeviceName) => Page::Local,
+                Some(Field::WebEntry) => Page::Web,
+                Some(Field::RemoteDiscovery) => Page::Remote,
+                _ => Page::Home,
+            };
+            self.select_collaboration_page(page, cx);
             self.read_connection_history();
             self.read_collaboration_status(cx);
         }
@@ -1900,7 +1921,13 @@ impl Shell {
             if edit_json && panel.json_open {
                 panel.json_focus.focus(window);
             } else if panel.target == destination.field {
-                if destination.field.is_some() {
+                if destination.field == Some(Field::RemoteDiscovery) {
+                    if shell.roaming_available() && shell.app_authorization_target().is_some() {
+                        shell.node_share.trigger.focus(window);
+                    } else {
+                        panel.title_focus.focus(window);
+                    }
+                } else if destination.field.is_some() {
                     panel.target_focus.focus(window);
                 } else {
                     panel.title_focus.focus(window);
@@ -2324,6 +2351,8 @@ impl Shell {
                     self.search.clear();
                     self.search.focus.focus(window);
                     cx.notify();
+                } else if self.collaboration_back(window, cx) {
+                    // Return to the collaboration overview before leaving settings.
                 } else if self.settings.compact && self.settings.browse {
                     self.toggle_settings_browse(window, cx);
                 } else {
@@ -3558,54 +3587,79 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<SettingsRow> {
+        use super::collaboration::Page;
         let mut rows = Vec::new();
-        let show_host_controls = self.show_node_host_controls();
-        if show_host_controls {
-            let field = Field::DeviceName;
-            let locale = self.preferences.locale;
-            rows.push(SettingsRow(
-                Some(field),
-                self.device_name_settings(field.label(locale), field.description(locale), cx)
-                    .into_any_element(),
-            ));
+        let page = self.collaboration_page();
+        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
+        let locale = self.preferences.locale;
+        let mut add = |field, body: Div| rows.push(SettingsRow(field, body.into_any_element()));
+        if page != Page::Home {
+            add(None, self.collaboration_subheading(cx));
         }
-        if let Some(details) = self.collaboration_node_details(window, cx) {
-            rows.push(SettingsRow(None, details.mb_4().into_any_element()));
+        if (page == Page::Devices
+            || (page == Page::Home && (!local || self.local_node_unavailable())))
+            && let Some(details) = self.collaboration_node_details(window, cx)
+        {
+            add(None, details.mb_4());
         }
-        if self.node_client_ready() {
-            rows.push(SettingsRow(
+        match page {
+            Page::Home | Page::Local if local => {
+                if page == Page::Local {
+                    let field = Field::DeviceName;
+                    add(
+                        Some(field),
+                        self.device_name_settings(
+                            field.label(locale),
+                            field.description(locale),
+                            cx,
+                        ),
+                    );
+                }
+                add(Some(Field::LocalSharing), self.local_sharing_settings(cx));
+                add(Some(Field::NearbyDiscovery), self.discovery_group(cx));
+                add(Some(Field::SharingSecurity), self.security_group(cx));
+                if page == Page::Home {
+                    add(None, self.collaboration_purposes(narrow, cx));
+                } else if let Some(row) = self.stop_collaboration_row(cx) {
+                    add(None, row.mt_4());
+                }
+            }
+            Page::Mobile if local => add(None, self.phone_page(cx)),
+            Page::Remote if local => add(Some(Field::RemoteDiscovery), self.remote_page(cx)),
+            Page::Web if local => {
+                add(
+                    Some(Field::WebEntry),
+                    self.web_access_card(Field::WebEntry.label(locale), narrow, cx),
+                );
+                add(None, self.browser_security(cx));
+            }
+            Page::Devices => {
+                if local {
+                    add(None, self.remote_page(cx));
+                }
+            }
+            Page::Home | Page::Computers => {
+                if self.node_client_ready() {
+                    add(None, self.outgoing_connections(narrow, cx));
+                } else {
+                    add(None, self.collaboration_install_card(narrow, cx));
+                }
+                if !local {
+                    add(None, self.app_download(cx).mt_4());
+                }
+            }
+            _ => add(
                 None,
-                self.outgoing_connections(narrow, cx)
-                    .mb_5()
-                    .into_any_element(),
-            ));
-        } else {
-            // A settings search for LAN discovery should reveal its installation prerequisite.
-            rows.push(SettingsRow(
-                (!show_host_controls).then_some(Field::NearbyDiscovery),
-                self.collaboration_install_card(narrow, cx)
-                    .mb_5()
-                    .into_any_element(),
-            ));
+                self.text(
+                    self.tr(
+                        "请在本机工作台中管理访问权限。",
+                        "Manage access in the local workbench.",
+                    ),
+                    13.,
+                    self.palette.muted,
+                ),
+            ),
         }
-        if show_host_controls {
-            rows.push(SettingsRow(
-                Some(Field::LocalSharing),
-                self.local_sharing_settings(cx).into_any_element(),
-            ));
-            rows.push(
-                self.settings_row(Field::NearbyDiscovery, self.discovery_settings_control(cx)),
-            );
-        }
-        rows.push(SettingsRow(
-            Some(Field::WebEntry),
-            self.web_access_card(Field::WebEntry.label(self.preferences.locale), narrow, cx)
-                .into_any_element(),
-        ));
-        rows.push(SettingsRow(
-            None,
-            div().pt_5().child(self.app_download(cx)).into_any_element(),
-        ));
         rows
     }
 
@@ -4590,6 +4644,23 @@ mod tests {
                 Section::Collaboration,
                 Some(Field::NearbyDiscovery),
             ),
+            (
+                "外网发现",
+                Section::Collaboration,
+                Some(Field::RemoteDiscovery),
+            ),
+            (
+                "绑定设备",
+                Section::Collaboration,
+                Some(Field::RemoteDiscovery),
+            ),
+            (
+                "共享密码",
+                Section::Collaboration,
+                Some(Field::SharingSecurity),
+            ),
+            ("2FA", Section::Collaboration, Some(Field::SharingSecurity)),
+            ("信任域名", Section::Collaboration, Some(Field::WebEntry)),
             (
                 "外部访问入口",
                 Section::Collaboration,

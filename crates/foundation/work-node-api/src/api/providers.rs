@@ -86,6 +86,10 @@ pub struct ProviderModelRef {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderDefaults {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_set_thinking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
 }
@@ -109,6 +113,13 @@ pub struct ProviderMutation {
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProviderAction {
     SetDefaultModel {
+        /// Omitted for model-only changes and for older nodes.
+        #[serde(
+            default,
+            rename = "thinkingLevel",
+            skip_serializing_if = "Option::is_none"
+        )]
+        thinking_level: Option<String>,
         id: String,
         model: String,
     },

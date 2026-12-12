@@ -11,7 +11,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench.tar \
   -C examples/work-plugin plugin.json resources
 ```
 
-打开桌面「设置 → 集成 → 资源目录 → 插件」，选择「导入插件 TAR」，核对 ID、版本、资源范围和归档 SHA-256，再点「信任并安装」。成功后，插件卡片会显示「如何使用评审工作台」。在任意桌面会话的输入框键入 `/plan-review`，模板会填入当前草稿，编辑后可正常发送。在本机节点的任意项目中，可通过「资源配置」选择已安装的主 Package、独立 Skill 或扩展。现有项目默认配置及会话选择由用户显式修改。[完整示例](../../examples/work-plugin/plugin.json)
+打开桌面「设置 → 集成 → 资源目录 → 已安装 → 插件」，选择「导入插件 TAR」，核对 ID、版本、资源范围和归档 SHA-256，再点「信任并安装」。成功后，插件卡片会显示「如何使用评审工作台」。在任意桌面会话的输入框键入 `/plan-review`，模板会填入当前草稿，编辑后可正常发送。在本机节点的任意项目中，可通过「资源配置」选择已安装的主 Package、独立 Skill 或扩展。现有项目默认配置及会话选择由用户显式修改。[完整示例](../../examples/work-plugin/plugin.json)
 
 在已安装插件卡片中选择「导出 TAR」可保存与安装时字节相同的归档。另一台设备可以通过同一导入入口预览并安装，且会单独确认本机授权。插件设置、设备授权和本地会话数据保存在设备上。旧版安装记录如果缺少原始归档，请重新导入同一份 TAR 后再导出。
 
@@ -43,7 +43,7 @@ rpi-work search --source https://mirror.example/plugins/plugin-index.json
 
 默认目录为 `https://github.com/pi-rust/rpi-plugins/releases/latest/download/plugin-index.json`。`RPI_WORK_PLUGIN_INDEX_URL` 可设置安装和搜索所用的默认目录。`--source cdn` 默认选择 `https://assets.bigfisharc.cn/rpi-plugins/releases/latest/download/plugin-index.json`，可通过 `RPI_WORK_PLUGIN_CDN_INDEX_URL` 覆盖。`--source github` 始终选用官方 GitHub 目录。显式切换源并校验通过后，后续更新使用新源。
 
-桌面「插件 → 官网目录」读取官网 `/api/packages?type=plugin`，并汇总官方插件仓库的稳定独立 Release 与旧版总索引。独立 Release 按页读取，同一插件优先核对最新稳定版本。部分发行索引读取失败时，已验证的插件仍可用，页面会提示目录不完整。旧版总索引优先读取 CDN，失败后回退到 GitHub。只有通过发行索引验证的插件提供桌面安装，其他官网条目可打开详情页查看安装说明。下载 TAR 时按插件各自的 Release 锁定版本，验证归档大小、摘要和清单，CDN 归档失败时回到同一版本的 GitHub Release。
+桌面「资源目录 → 发现资源 → 插件」读取官网 `/api/packages?type=plugin`，并汇总官方插件仓库的稳定独立 Release 与旧版总索引。独立 Release 按页读取，同一插件优先核对最新稳定版本。部分发行索引读取失败时，已验证的插件仍可用，页面会提示目录不完整。旧版总索引优先读取 CDN，失败后回退到 GitHub。只有通过发行索引验证的插件提供桌面安装，其他官网条目可打开详情页查看安装说明。下载 TAR 时按插件各自的 Release 锁定版本，验证归档大小、摘要和清单，CDN 归档失败时回到同一版本的 GitHub Release。
 
 第三方 HTTPS 源提供 JSON 索引。索引含 `schemaVersion: 1` 和 `plugins` 数组，每项提供 `id`、`version`、TAR 字节数 `size` 和小写十六进制 `sha256`。自定义索引可省略 `releaseTag`，TAR 放在索引同一路径，文件名为 `<id>-<version>.tar`。官方源附带 `releaseTag`，CLI 根据该 tag 下载对应的不可变版本路径。下载后核对大小、SHA-256、归档身份、版本和 Work 兼容范围，再安装。
 
@@ -156,7 +156,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
   -C examples/work-plugin-ui plugin.json
 ```
 
-从「设置 → 集成 → 资源目录 → 插件」导入，或运行 `rpi-work install ./review-workbench-ui.tar`。安装后选择一个项目。首页和侧栏都有评审清单入口，点击后打开右侧页签。打开会话后可以在消息上复制正文用于评审，并用输入区按钮向草稿追加评审请求。设置中的开关会立即影响回合卡和页脚指标。[完整示例](../../examples/work-plugin-ui/plugin.json)
+从「设置 → 集成 → 资源目录 → 已安装 → 插件」导入，或运行 `rpi-work install ./review-workbench-ui.tar`。安装后选择一个项目。首页和侧栏都有评审清单入口，点击后打开右侧页签。打开会话后可以在消息上复制正文用于评审，并用输入区按钮向草稿追加评审请求。设置中的开关会立即影响回合卡和页脚指标。[完整示例](../../examples/work-plugin-ui/plugin.json)
 
 | `slot` | 贡献 | 作用域与要求 |
 | --- | --- | --- |

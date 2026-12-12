@@ -204,8 +204,19 @@ class _WorkHomeState extends State<WorkHome> {
     return widget.discover();
   }
 
-  void _remember(WorkNode node) {
-    unawaited(_recent.remember(node).then((_) => _loadRecent()));
+  void _remember(WorkNode node, {PairingCode? pairing, String? issuedId}) {
+    final revision = _authorizationRevision;
+    unawaited(
+      _recent.remember(node).then((_) {
+        if (mounted &&
+            identical(_node, node) &&
+            revision == _authorizationRevision &&
+            pairing?.bindsDevice == true) {
+          _showPairingResult(issuedId, node.bindingSaved);
+        }
+        return _loadRecent();
+      }),
+    );
   }
 
   bool _canOpen(RecentNode entry) =>
@@ -288,7 +299,26 @@ class _WorkHomeState extends State<WorkHome> {
 
   Future<void> _connect(PairingCode code, bool Function() isCurrent) async {
     final node = await WorkNode.connect(code, isCurrent: isCurrent);
-    _acceptNode(node, isCurrent);
+    _acceptNode(node, isCurrent, pairing: code);
+  }
+
+  void _showPairingResult(String? id, bool saved) {
+    final message = id == null
+        ? context.tr(
+            '已登录，但未收到外网发现凭据。请在电脑上重新签发绑定授权码。',
+            'Signed in without a remote credential. Issue a new pairing code on the computer.',
+          )
+        : !saved
+        ? context.tr(
+            '已登录，绑定 $id 未能保存。请在电脑撤销该 ID，检查手机存储后重新绑定。',
+            'Signed in, but binding $id could not be saved. Revoke this ID on the computer, check phone storage and pair again.',
+          )
+        : context.tr(
+            '已绑定 · $id。切换网络后，从「最近连接」打开这台电脑。',
+            'Paired · $id. Open this computer in Recent connections after switching networks.',
+          );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<void> _login(
@@ -312,7 +342,11 @@ class _WorkHomeState extends State<WorkHome> {
     _acceptNode(node, isCurrent);
   }
 
-  void _acceptNode(WorkNode node, bool Function() isCurrent) {
+  void _acceptNode(
+    WorkNode node,
+    bool Function() isCurrent, {
+    PairingCode? pairing,
+  }) {
     if (!mounted || !isCurrent()) {
       unawaited(node.logout().catchError((Object _) {}));
       return;
@@ -322,11 +356,11 @@ class _WorkHomeState extends State<WorkHome> {
         previous.recentNode.key == node.recentNode.key &&
         previous.usesPairing == node.usesPairing &&
         previous.usesAppTls == node.usesAppTls) {
-      _acceptRenewal(previous, node, isCurrent);
+      _acceptRenewal(previous, node, isCurrent, pairing: pairing);
       return;
     }
-    _remember(node);
     _switchNode(node);
+    _remember(node, pairing: pairing, issuedId: node.bindingId);
   }
 
   void _switchNode(WorkNode node) {
@@ -388,16 +422,18 @@ class _WorkHomeState extends State<WorkHome> {
   void _acceptRenewal(
     WorkNode node,
     WorkNode authorized,
-    bool Function() isCurrent,
-  ) {
+    bool Function() isCurrent, {
+    PairingCode? pairing,
+  }) {
     if (!mounted || !identical(_node, node) || !isCurrent()) {
       unawaited(authorized.logout().catchError((Object _) {}));
       return;
     }
     node.renewFrom(authorized);
+    final issuedId = authorized.bindingId;
     authorized.close();
-    _remember(node);
     setState(() => _authorizationRevision++);
+    _remember(node, pairing: pairing, issuedId: issuedId);
   }
 
   Future<void> _reauthorize(WorkNode node) {
@@ -419,7 +455,7 @@ class _WorkHomeState extends State<WorkHome> {
                 code,
                 isCurrent: isCurrent,
               );
-              _acceptRenewal(node, authorized, isCurrent);
+              _acceptRenewal(node, authorized, isCurrent, pairing: code);
               if (screenContext.mounted && isCurrent()) {
                 Navigator.of(screenContext).pop();
               }

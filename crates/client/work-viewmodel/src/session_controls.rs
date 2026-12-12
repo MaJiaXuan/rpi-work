@@ -52,6 +52,45 @@ pub struct SessionControls {
     pub reason: String,
 }
 
+/// Route a normal composer submission. The host queue takes plain text only.
+/// A local follow-up also needs prompt access when it eventually runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftAction {
+    Blocked,
+    Send,
+    Queue,
+    Defer,
+}
+
+#[derive(Default)]
+pub struct ComposerDraft {
+    pub ready: bool,
+    pub running: bool,
+    pub attachments: bool,
+    pub local_delivery: bool,
+    pub pending_model: bool,
+    pub backlog: bool,
+}
+
+impl SessionControls {
+    pub fn draft_action(&self, draft: &ComposerDraft) -> DraftAction {
+        if !draft.ready {
+            return DraftAction::Blocked;
+        }
+        if draft.running && self.queue {
+            if !draft.attachments && !draft.pending_model && !draft.backlog {
+                return DraftAction::Queue;
+            }
+            if draft.local_delivery {
+                return DraftAction::Defer;
+            }
+        } else if self.send && !draft.pending_model && !draft.running {
+            return DraftAction::Send;
+        }
+        DraftAction::Blocked
+    }
+}
+
 impl Default for SessionControls {
     fn default() -> Self {
         controls(&SessionObservation {
@@ -135,12 +174,12 @@ pub fn controls(observed: &SessionObservation<'_>) -> SessionControls {
             && capability("history")
             && command("resume_pending"))
         .then_some(idle),
-        queue: queue && command("queue_message"),
+        queue: queue && !observed.has_dialogs && command("queue_message"),
         queue_read: online && capability("queue") && command("get_queue"),
         cancel_queued: queue && command("cancel_queued"),
         clear_queue: queue && command("clear_queue"),
         abort: online
-            && busy
+            && active
             && !cancelling
             && !pending.uncertain
             && capability("abort")
@@ -208,6 +247,62 @@ pub fn block_wire(block: &work_core::MessageBlock) -> serde_json::Value {
 mod tests {
     use super::*;
     use work_core::{AgentDescriptor, CapabilitySet, SettlementOutcome, TransportIdentity};
+
+    #[test]
+    fn cross_client_composer_actions() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/session-interactions.json"
+        ))
+        .unwrap();
+        for case in fixture["actions"].as_array().unwrap() {
+            let flag = |key: &str| case[key] == true;
+            let mut run = RunProjection::new("session");
+            if case["online"] == false {
+                run.connection = ConnectionState::Reconnecting;
+            }
+            if flag("running") {
+                run.phase = RunPhase::Text;
+            }
+            let mut access = access();
+            if let Some(commands) = case["commands"].as_array() {
+                access
+                    .supported_commands
+                    .retain(|c| commands.iter().any(|v| v == c));
+            }
+            let observed = SessionObservation {
+                projection: Some(&run),
+                access: Some(&access),
+                configuration: None,
+                runtime: None,
+                has_dialogs: flag("dialogs"),
+                pending_resume: false,
+                pending: PendingRequests {
+                    submitting: flag("submitting"),
+                    awaiting_reply: flag("awaiting"),
+                    cancelling: flag("cancelling"),
+                    configuring: flag("configuring"),
+                    uncertain: flag("uncertain"),
+                },
+            };
+            let view = controls(&observed);
+            let action = view.draft_action(&ComposerDraft {
+                ready: case["ready"] != false,
+                running: flag("running"),
+                attachments: flag("files"),
+                local_delivery: case["local"] != false && access.supports_command("prompt"),
+                pending_model: flag("pendingModel"),
+                backlog: flag("backlog"),
+            });
+            let actual = match action {
+                DraftAction::Blocked => "blocked",
+                DraftAction::Send => "send",
+                DraftAction::Queue => "queue",
+                DraftAction::Defer => "defer",
+            };
+            assert_eq!(actual, case["action"], "{case}");
+            assert_eq!(view.abort, case["abort"], "{case}");
+        }
+    }
 
     #[test]
     fn default_controls_are_explicitly_locked() {

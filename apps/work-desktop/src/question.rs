@@ -334,9 +334,7 @@ impl Shell {
         {
             return;
         }
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
+        self.drafts.finish_composition(self.draft_key());
         let answer = self
             .question_drafts
             .take(session, &dialog)
@@ -364,15 +362,13 @@ impl Shell {
             question.reading.focus(window);
         }
         self.question = Some(question);
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         cx.notify();
     }
 
     fn take_question(&mut self) -> Option<Question> {
         let question = self.question.take()?;
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         Some(question)
     }
 
@@ -536,7 +532,7 @@ impl Shell {
                     .tab_group()
                     .map(|dialog| {
                         let scope = if self.composer_is_marked() {
-                            &self.focus
+                            &self.inputs.focus
                         } else {
                             &question.scope
                         };
@@ -728,7 +724,9 @@ impl Shell {
                                         .px_2()
                                         .py_1()
                                         .when(editable, |input| input.child(self.input_element(cx)))
-                                        .when(!editable, |input| input.track_focus(&self.focus))
+                                        .when(!editable, |input| {
+                                            input.track_focus(&self.inputs.focus)
+                                        })
                                         .when(
                                             !editable && !question.answer.input.text.is_empty(),
                                             |input| {
@@ -815,7 +813,7 @@ impl Shell {
     ) {
         let modifiers = event.keystroke.modifiers;
         let direct_reply = !modifiers.modified()
-            && self.focus.is_focused(window)
+            && self.inputs.focus.is_focused(window)
             && self
                 .question
                 .as_ref()

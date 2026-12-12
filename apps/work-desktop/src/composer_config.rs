@@ -16,7 +16,9 @@ use work_viewmodel::config_requests::{CatalogAccess, ConfigField, bounded};
 use work_viewmodel::session_controls::SessionControls;
 use work_viewmodel::session_receipts::interpret_receipt;
 
-use super::{SessionCreation, Shell, session_action};
+use super::{Shell, session_action};
+#[path = "welcome_config.rs"]
+mod welcome;
 use crate::icons::icon;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -214,7 +216,7 @@ pub(crate) struct Panel {
     pub observed: Option<Observed>,
     last_observed: Option<Observed>,
     cached_choices: [Option<Choices>; 2],
-    pub(super) open_after_bind: Option<ConfigField>,
+    welcome: welcome::Welcome,
     observation: Option<Task<()>>,
     menu: Option<Menu>,
     settings_levels: Option<Menu>,
@@ -297,8 +299,7 @@ impl Panel {
 
     pub fn close_menu(&mut self) -> bool {
         self.catalog = None;
-        let waiting = self.open_after_bind.take().is_some();
-        self.menu.take().is_some() || waiting
+        self.menu.take().is_some()
     }
 
     pub fn pending(
@@ -369,6 +370,7 @@ impl Shell {
         let choice = slot.as_ref().expect("pending slot");
         if !field_supported(choice.field(), observed) {
             update.pending_choices = Default::default();
+            self.creation.cancel_first_prompt(index);
             update.notice = Some("本会话不再支持所选配置，已保留草稿和排队消息。".into());
             self.queue.pause_deferred(index);
             cx.notify();
@@ -415,25 +417,13 @@ impl Shell {
                 if shell.model_settings_open() {
                     shell.load_settings_levels(cx);
                 }
-                if let Some(field) = shell.composer_config.open_after_bind.take()
-                    && shell.navigation_keyboard_enabled()
+                if shell.composer_config.observed.is_none()
+                    && let Some(index) = shell.session
+                    && shell.composer_config.has_pending_choices(Some(index))
                 {
-                    if enabled(field, &shell.session_controls()) {
-                        shell.toggle_config(field, cx);
-                    } else if let Some(index) = shell.session {
-                        shell
-                            .composer_config
-                            .updates
-                            .entry(index)
-                            .or_default()
-                            .notice = Some(
-                            match field {
-                                ConfigField::Model => "当前会话暂时无法选择模型。",
-                                ConfigField::Thinking => "当前会话暂时无法选择思考等级。",
-                            }
-                            .into(),
-                        );
-                    }
+                    shell.creation.cancel_first_prompt(index);
+                    let update = shell.composer_config.updates.entry(index).or_default();
+                    update.notice = Some("未能核对会话配置，草稿已保留。".into());
                 }
                 shell.send_deferred_prompt(cx);
                 cx.notify();
@@ -442,10 +432,6 @@ impl Shell {
     }
 
     pub(super) fn toggle_config(&mut self, field: ConfigField, cx: &mut Context<Self>) {
-        if self.can_start_welcome_session() {
-            self.create_session(SessionCreation::Configure(field), cx);
-            return;
-        }
         if self
             .composer_config
             .menu
@@ -454,6 +440,10 @@ impl Shell {
         {
             self.composer_config.close_menu();
             cx.notify();
+            return;
+        }
+        if self.can_start_welcome_session() {
+            self.welcome_menu(field, cx);
             return;
         }
         if !self.can_choose_config(field) {
@@ -496,16 +486,32 @@ impl Shell {
     }
 
     pub(super) fn change_config(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.queue_config([choice], cx);
+    }
+
+    // The session queue submits the model first. A rejected model clears the
+    // dependent thinking choice, and an uncertain result waits for recovery.
+    pub(super) fn queue_config<const N: usize>(
+        &mut self,
+        choices: [Choice; N],
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.session else { return };
-        let field = choice.field();
-        if !self.can_choose_config(field) {
+        if !choices
+            .iter()
+            .all(|choice| self.can_choose_config(choice.field()))
+        {
             return;
         }
+        self.creation.cancel_first_prompt(index);
         let panel = &mut self.composer_config;
         panel.close_menu();
         let update = panel.updates.entry(index).or_default();
         update.notice = None;
-        update.pending_choices[field_index(field)] = Some(choice);
+        for choice in choices {
+            let slot = field_index(choice.field());
+            update.pending_choices[slot] = Some(choice);
+        }
         self.send_deferred_prompt(cx);
         cx.notify();
     }
@@ -563,14 +569,18 @@ impl Shell {
                 let update = shell.composer_config.updates.entry(index).or_default();
                 update.task = None;
                 update.recovery = None;
+                let verified = matches!(result, ResultState::Verified);
+                if !verified {
+                    shell.creation.cancel_first_prompt(index);
+                }
                 match result {
                     ResultState::Verified => {
-                        if field == ConfigField::Model {
-                            if let Choice::Model { provider, id } = &choice {
-                                shell.record_recent_model(provider, id);
-                            }
-                            shell.refresh_open_provider_catalog(cx);
+                        if field == ConfigField::Model
+                            && let Choice::Model { provider, id } = &choice
+                        {
+                            shell.record_recent_model(provider, id);
                         }
+                        shell.refresh_open_provider_catalog(cx);
                     }
                     ResultState::Rejected(message) => {
                         update.pending_choices = Default::default();
@@ -586,6 +596,9 @@ impl Shell {
                     if field == ConfigField::Model {
                         shell.composer_config.cached_choices[field_index(ConfigField::Thinking)] =
                             None;
+                    }
+                    if verified && !shell.composer_config.has_pending_choices(Some(index)) {
+                        shell.complete_binding(index, true, cx);
                     }
                     shell.observe_config(cx);
                     shell.refresh_session_usage(cx);
@@ -615,21 +628,26 @@ impl Shell {
         }
     }
 
+    fn has_composer_choices(&self) -> bool {
+        match self.session {
+            Some(index) => self.composer_config.has_pending_choices(Some(index)),
+            None => self
+                .project
+                .is_some_and(|project| self.composer_config.welcome.has_choice(project)),
+        }
+    }
+
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let observed = self.composer_config.displayed_observation();
-        let loading = self.creating_session.is_some()
+        let loading = self.creation.in_flight()
             || self.composer_config.observing()
             || (self.node.is_some()
                 && self.session.is_some()
                 && self.frame.is_none()
                 && self.load_error.is_none());
-        let pending_model = self
-            .composer_config
-            .pending_choice(self.session, ConfigField::Model);
-        let pending_thinking = self
-            .composer_config
-            .pending_choice(self.session, ConfigField::Thinking);
+        let pending_model = self.composer_choice(ConfigField::Model);
+        let pending_thinking = self.composer_choice(ConfigField::Thinking);
         let model = pending_model
             .and_then(|choice| match choice {
                 Choice::Model { id, .. } => Some(id.as_str()),
@@ -671,7 +689,9 @@ impl Shell {
         let welcome = self.can_start_welcome_session();
         let can_choose_model = self.can_choose_config(ConfigField::Model);
         let can_choose_thinking = self.can_choose_config(ConfigField::Thinking);
-        let field = if can_choose_thinking {
+        let field = if can_choose_thinking
+            || (welcome && self.composer_choice(ConfigField::Model).is_some())
+        {
             ConfigField::Thinking
         } else {
             ConfigField::Model
@@ -689,10 +709,9 @@ impl Shell {
                     .max_w(px(138.0))
                     .truncate(),
             )
-            .when(
-                self.composer_config.has_pending_choices(self.session),
-                |button| button.child(icon("clock", 12.0, palette.info).flex_none()),
-            )
+            .when(self.has_composer_choices(), |button| {
+                button.child(icon("clock", 12.0, palette.info).flex_none())
+            })
             .when_some(thinking, |button, label| {
                 button.child(
                     self.text(label.to_owned(), 12.0, palette.muted)
@@ -750,6 +769,12 @@ impl Shell {
         let is_model_menu = menu.field == ConfigField::Model;
         let empty = match &menu.choices {
             None => Some(self.tr("正在读取选项…", "Loading options…")),
+            Some(Ok(items)) if items.is_empty() && self.session.is_none() && !is_model_menu => {
+                Some(self.tr(
+                    "暂无可预选的等级，可在会话中查看。",
+                    "Check levels in the conversation.",
+                ))
+            }
             Some(Ok(items)) if items.is_empty() => {
                 Some(self.tr("节点未返回可选项", "The node returned no options"))
             }
@@ -808,10 +833,11 @@ impl Shell {
             .when(is_model_menu, |menu| {
                 menu.child(
                     self.text(
-                        self.tr(
-                            "切换后也会更新新会话的默认模型。",
-                            "The selected model also becomes the default for new conversations.",
-                        ),
+                        if self.session.is_none() {
+                            self.tr("发送时应用并更新全局默认模型。", "Apply on send and update the global default.")
+                        } else {
+                            self.tr("切换后也会更新新会话的默认模型。", "The selected model also becomes the default for new conversations.")
+                        },
                         12.0,
                         palette.muted,
                     )
@@ -823,7 +849,7 @@ impl Shell {
                 menu.child(self.text(text.to_owned(), 12.0, palette.muted).p_2())
             })
             .when(
-                self.composer_config.has_pending_choices(self.session),
+                self.has_composer_choices(),
                 |menu| {
                     menu.child(
                         self.button(
@@ -838,6 +864,11 @@ impl Shell {
                                 .and_then(|index| shell.composer_config.updates.get_mut(&index))
                             {
                                 update.pending_choices = Default::default();
+                                if let Some(index) = shell.session {
+                                    shell.creation.cancel_first_prompt(index);
+                                }
+                            } else if let Some(project) = shell.project {
+                                shell.composer_config.welcome.discard(project);
                             }
                             shell.composer_config.close_menu();
                             shell.focus_composer(window);
@@ -848,7 +879,9 @@ impl Shell {
                 },
             )
             .when(
-                is_model_menu && self.can_choose_config(ConfigField::Thinking),
+                is_model_menu
+                    && (self.can_start_welcome_session()
+                        || self.can_choose_config(ConfigField::Thinking)),
                 |body| {
                     body.child(
                         self.button("config-back-to-thinking", "")
@@ -873,23 +906,21 @@ impl Shell {
                     menu,
                     options,
                     model,
-                    self.can_choose_config(ConfigField::Model),
+                    self.can_start_welcome_session() || self.can_choose_config(ConfigField::Model),
                     cx,
                 ))
             })
             .children(options.iter().enumerate().filter(|_| is_model_menu).map(
                 |(index, (choice, label))| {
                     let panel = &self.composer_config;
-                    let selected = panel
-                        .pending_choice(self.session, ConfigField::Model)
-                        .map_or_else(
-                            || {
-                                panel
-                                    .displayed_observation()
-                                    .is_some_and(|current| choice.matches(&current.runtime))
-                            },
-                            |pending| pending == choice,
-                        );
+                    let selected = self.composer_choice(ConfigField::Model).map_or_else(
+                        || {
+                            panel
+                                .displayed_observation()
+                                .is_some_and(|current| choice.matches(&current.runtime))
+                        },
+                        |pending| pending == choice,
+                    );
                     let label = label.as_str();
                     let provider = match choice {
                         Choice::Model { provider, .. } => Some(provider.as_str()),
@@ -984,97 +1015,95 @@ impl Shell {
         }
     }
 
-    pub(super) fn provider_session_controls(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings_thinking_levels(&self) -> Vec<String> {
+        self.composer_config
+            .settings_levels
+            .as_ref()
+            .and_then(|m| m.choices.as_ref()?.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|(choice, _)| match choice {
+                Choice::Thinking(level) => Some(level.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn provider_session_controls(&self, provider: &str, cx: &mut Context<Self>) -> Div {
         let panel = &self.composer_config;
-        let Some(obs) = panel
+        let Some(state) = panel
             .displayed_observation()
-            .filter(|_| self.session.is_some())
+            .map(|o| &o.runtime)
+            .filter(|s| self.session.is_some() && s.provider.as_deref() == Some(provider))
         else {
             return div();
         };
-        let state = &obs.runtime;
-        let Some((provider, id)) = state.provider.as_deref().zip(state.model_id.as_deref()) else {
+        let Some(model) = state.model_id.as_ref() else {
             return div();
         };
-        let online = self.config_observation_target().is_some();
-        let mut body = div()
+        let p = self.palette;
+        let mut row = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .min_w_0()
-            .p_2()
-            .rounded(px(8.))
-            .bg(self.palette.subtle)
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .py_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_1()
+                    .min_w(px(135.))
                     .child(
-                        self.text(
-                            format!(
-                                "{} · {provider} · {id}",
-                                self.tr("当前会话", "Current session")
-                            ),
-                            13.,
-                            self.palette.text,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
+                        self.text(model.clone(), 13., p.text)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .truncate(),
                     )
                     .child(self.text(
-                        if online {
-                            self.tr("节点已连接", "Node online")
-                        } else {
-                            self.tr("节点状态待核对", "Node status unconfirmed")
-                        },
+                        self.tr(
+                            "本会话使用中 · 更改同步至全局默认",
+                            "Current session · Changes also update defaults",
+                        ),
                         12.,
-                        if online {
-                            self.palette.success
-                        } else {
-                            self.palette.muted
-                        },
+                        p.muted,
                     )),
             );
-        if online
-            && self.can_choose_config(ConfigField::Thinking)
+        if self.can_choose_config(ConfigField::Thinking)
+            && !self.provider_settings.definition_dirty()
             && let Some(menu) = &panel.settings_levels
             && let Some(Ok(options)) = &menu.choices
         {
             let selected = menu.dragging_level.or_else(|| {
-                options.iter().position(|(c, _)| {
+                options.iter().position(|(choice, _)| {
                     panel
                         .pending_choice(self.session, ConfigField::Thinking)
-                        .map_or_else(|| c.matches(state), |pending| c == pending)
+                        .map_or_else(|| choice.matches(state), |pending| choice == pending)
                 })
             });
-            body = body.child(
+            row = row.child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
                     .items_center()
-                    .child(self.text(
-                        self.tr("思考等级", "Thinking level"),
-                        12.,
-                        self.palette.text,
-                    ))
+                    .gap_2()
+                    .max_w_full()
+                    .flex_wrap()
+                    .child(self.text(self.tr("思考等级", "Thinking"), 12., p.muted))
                     .child(
                         self.thinking_track(options, selected, cx)
-                            .w(px(320.))
+                            .w(px((options.len() as f32 * 51.).clamp(126., 380.)))
                             .max_w_full(),
                     ),
             );
+        } else if let Some(level) = state.thinking_level.as_deref() {
+            row = row.child(self.text(
+                format!(
+                    "{} · {}",
+                    self.tr("思考等级", "Thinking"),
+                    self.thinking_label(level)
+                ),
+                12.,
+                p.muted,
+            ));
         }
-        body.child(self.text(
-            self.tr(
-                "切换模型或思考等级会同步更新节点的全局默认值。",
-                "Changing the model or thinking level also updates this node’s defaults.",
-            ),
-            12.,
-            self.palette.muted,
-        ))
+        row
     }
 
     fn thinking_slider(
@@ -1088,7 +1117,7 @@ impl Shell {
         let palette = self.palette;
         let selected = menu.dragging_level.or_else(|| {
             let panel = &self.composer_config;
-            if let Some(pending) = panel.pending_choice(self.session, ConfigField::Thinking) {
+            if let Some(pending) = self.composer_choice(ConfigField::Thinking) {
                 return options.iter().position(|(choice, _)| choice == pending);
             }
             let state = &panel.displayed_observation()?.runtime;
@@ -1295,7 +1324,25 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.change_config(choice, cx);
+        if self.model_settings_open() && self.provider_settings.editing() {
+            if self.provider_settings.definition_dirty() || !self.can_choose_config(choice.field())
+            {
+                return;
+            }
+            self.provider_settings.leave();
+            self.focus_settings_title(window);
+        }
+        if self.session.is_none() && !self.model_settings_open() {
+            if self.can_start_welcome_session()
+                && let Some(project) = self.project
+            {
+                self.composer_config.welcome.select(project, choice);
+                self.composer_config.close_menu();
+                cx.notify();
+            }
+        } else {
+            self.change_config(choice, cx);
+        }
         if !self.model_settings_open() && self.composer_config.menu.is_none() {
             self.focus_composer(window);
         }

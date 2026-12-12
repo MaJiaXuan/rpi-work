@@ -1,7 +1,7 @@
 //! Device-local recovery for committed composer drafts.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -11,17 +11,43 @@ use std::{
 use gpui::{BackgroundExecutor, Context};
 use serde::{Deserialize, Serialize};
 
-use super::{DraftKey, Shell, message_queue, session_storage};
+use super::{Shell, message_queue, session_storage};
 use super::{
     attachment_storage,
     attachments::{Attachment, FileOrigin},
 };
+use crate::data::Snapshot as Workspace;
 use crate::prompt::{Draft, Feedback, FileReference};
 
 #[path = "draft_verification.rs"]
 mod verification;
 
-pub(super) struct Storage {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum DraftKey {
+    Session(usize),
+    NewConversation(Option<usize>),
+}
+
+impl DraftKey {
+    pub(super) fn composer_id(self) -> gpui::ElementId {
+        match self {
+            Self::Session(index) => ("session-composer", index).into(),
+            Self::NewConversation(Some(index)) => ("project-composer", index).into(),
+            Self::NewConversation(None) => "welcome-composer".into(),
+        }
+    }
+}
+
+/// Drafts belong to a node, not to the currently selected session. Attachment
+/// reads and disk checkpoints use the same key as the text they accompany.
+#[derive(Default)]
+pub(super) struct Drafts {
+    items: HashMap<DraftKey, Draft>,
+    selecting: HashSet<DraftKey>,
+    storage: Option<Storage>,
+}
+
+struct Storage {
     directory: PathBuf,
     entries: HashMap<DraftKey, Checkpoint>,
 }
@@ -90,33 +116,83 @@ struct Checkpoint {
     assets: Option<Arc<Assets>>,
 }
 
-impl Storage {
-    pub(super) fn new() -> Option<Self> {
-        Some(Self {
-            directory: session_storage::directory("gpui-drafts")?,
-            entries: HashMap::new(),
-        })
+impl Drafts {
+    pub(super) fn new(persistent: bool) -> Self {
+        Self {
+            storage: persistent
+                .then(|| session_storage::directory("gpui-drafts"))
+                .flatten()
+                .map(|directory| Storage {
+                    directory,
+                    entries: HashMap::new(),
+                }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn get(&self, key: &DraftKey) -> Option<&Draft> {
+        self.items.get(key)
+    }
+
+    pub(super) fn get_mut(&mut self, key: &DraftKey) -> Option<&mut Draft> {
+        self.items.get_mut(key)
+    }
+
+    pub(super) fn edit(&mut self, key: DraftKey) -> &mut Draft {
+        self.items.entry(key).or_default()
+    }
+
+    pub(super) fn finish_composition(&mut self, key: DraftKey) {
+        if let Some(draft) = self.get_mut(&key) {
+            draft.input.finish_composition();
+        }
+    }
+
+    pub(super) fn begin_attachments(&mut self, key: DraftKey) -> bool {
+        self.selecting.insert(key)
+    }
+
+    pub(super) fn finish_attachments(&mut self, key: DraftKey) -> bool {
+        self.selecting.remove(&key)
+    }
+
+    pub(super) fn loading_attachments(&self, key: DraftKey) -> bool {
+        self.selecting.contains(&key)
     }
 
     pub(super) fn save_failed(&self, key: DraftKey) -> bool {
-        self.entries
-            .get(&key)
+        self.storage
+            .as_ref()
+            .and_then(|s| s.entries.get(&key))
             .is_some_and(|entry| entry.writer.failed())
     }
 
-    pub(super) fn persist(
+    pub(super) fn persist(&mut self, key: DraftKey, queue: &message_queue::Panel) -> bool {
+        self.save(key, queue, None)
+    }
+
+    fn save(
         &mut self,
         key: DraftKey,
-        drafts: &HashMap<DraftKey, Draft>,
         queue: &message_queue::Panel,
+        executor: Option<&BackgroundExecutor>,
     ) -> bool {
-        self.entries
-            .get_mut(&key)
-            .is_none_or(|entry| entry.save(drafts.get(&key), enqueue_unconfirmed(queue, key), None))
+        self.storage
+            .as_mut()
+            .and_then(|s| s.entries.get_mut(&key))
+            .is_none_or(|entry| {
+                entry.save(
+                    self.items.get(&key),
+                    enqueue_unconfirmed(queue, key),
+                    executor,
+                )
+            })
     }
 
     pub(super) fn writers(&self) -> impl Iterator<Item = DraftWriter> + '_ {
-        self.entries.values().map(|entry| entry.writer.clone())
+        self.storage
+            .iter()
+            .flat_map(|storage| storage.entries.values().map(|entry| entry.writer.clone()))
     }
 }
 
@@ -215,32 +291,27 @@ fn write(path: &Path, snapshot: &Snapshot) -> io::Result<()> {
     Ok(())
 }
 
-impl Shell {
-    pub(super) fn restore_draft(&mut self, key: DraftKey, cx: &mut Context<Self>) {
-        let Some(storage) = self.draft_storage.as_mut() else {
-            return;
-        };
+impl Drafts {
+    /// Register the checkpoint once. Only a disk restore needs verification.
+    fn restore(&mut self, key: DraftKey, snapshot: &Workspace) -> Option<String> {
+        let storage = self.storage.as_mut()?;
         if storage.entries.contains_key(&key) {
-            return;
+            return None;
         }
-        let Some(node) = session_storage::node_scope(&self.snapshot) else {
-            return;
-        };
+        let node = session_storage::node_scope(snapshot)?;
         let (project, session) = match key {
             DraftKey::Session(index) => {
-                let session = &self.snapshot.sessions[index];
+                let session = &snapshot.sessions[index];
                 (session.project_id.as_str(), Some(session.id.as_str()))
             }
-            DraftKey::NewConversation(Some(index)) => {
-                (self.snapshot.projects[index].id.as_str(), None)
-            }
-            DraftKey::NewConversation(None) => return,
+            DraftKey::NewConversation(Some(index)) => (snapshot.projects[index].id.as_str(), None),
+            DraftKey::NewConversation(None) => return None,
         };
         let path = session_storage::file(&storage.directory, &node, project, session);
         let mut requested = Revision::default();
         let mut assets = None;
         let mut restored = false;
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.drafts.entry(key) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.items.entry(key) {
             match read(&path) {
                 Ok(Some((draft, files))) => {
                     requested = Revision::of(&draft, false);
@@ -264,22 +335,17 @@ impl Shell {
                 assets,
             },
         );
-        if restored {
-            self.verify_restored_draft(key, project.to_owned(), cx);
-        }
+        restored.then(|| project.to_owned())
     }
 
-    pub(super) fn remove_session_draft(&mut self, index: usize) {
-        self.queue.forget_session(&self.snapshot, index);
-        self.question_drafts.reconcile(index, &[]);
+    fn remove_session(&mut self, index: usize, snapshot: &Workspace) {
         let key = DraftKey::Session(index);
-        self.selecting_attachments.remove(&key);
-        self.drafts.remove(&key);
-        if let (Some(storage), Some(node)) = (
-            &mut self.draft_storage,
-            session_storage::node_scope(&self.snapshot),
-        ) {
-            let session = &self.snapshot.sessions[index];
+        self.selecting.remove(&key);
+        self.items.remove(&key);
+        if let (Some(storage), Some(node)) =
+            (&mut self.storage, session_storage::node_scope(snapshot))
+        {
+            let session = &snapshot.sessions[index];
             let path = session_storage::file(
                 &storage.directory,
                 &node,
@@ -294,47 +360,63 @@ impl Shell {
         }
     }
 
-    pub(super) fn persist_active_draft(&mut self, executor: &BackgroundExecutor) {
-        let key = self.draft_key();
-        if let Some(entry) = self
-            .draft_storage
-            .as_mut()
-            .and_then(|storage| storage.entries.get_mut(&key))
-        {
-            entry.save(
-                self.drafts.get(&key),
-                enqueue_unconfirmed(&self.queue, key),
-                Some(executor),
-            );
-        }
-    }
-
-    pub(super) fn persist_drafts(&mut self, executor: &BackgroundExecutor) {
-        if let Some(storage) = &mut self.draft_storage {
+    fn persist_all(&mut self, queue: &message_queue::Panel, executor: &BackgroundExecutor) {
+        if let Some(storage) = &mut self.storage {
             for (&key, entry) in &mut storage.entries {
                 entry.save(
-                    self.drafts.get(&key),
-                    enqueue_unconfirmed(&self.queue, key),
+                    self.items.get(&key),
+                    enqueue_unconfirmed(queue, key),
                     Some(executor),
                 );
             }
         }
     }
 
-    pub(super) fn move_draft(&mut self, from: DraftKey, to: DraftKey, cx: &mut Context<Self>) {
-        if let Some(mut draft) = self.drafts.remove(&from) {
-            draft.input.finish_composition();
-            self.drafts.insert(to, draft);
-            self.restore_draft(to, cx);
-            if let Some(storage) = &mut self.draft_storage {
-                if storage.persist(to, &self.drafts, &self.queue) {
-                    storage.persist(from, &self.drafts, &self.queue);
-                } else {
-                    // Keep the old checkpoint if its replacement could not be written.
-                    storage.entries.remove(&from);
-                }
-            }
+    pub(super) fn bind_welcome(
+        &mut self,
+        project: usize,
+        index: usize,
+        snapshot: &Workspace,
+        queue: &message_queue::Panel,
+    ) {
+        let from = DraftKey::NewConversation(Some(project));
+        let to = DraftKey::Session(index);
+        let Some(mut draft) = self.items.remove(&from) else {
+            return;
+        };
+        draft.input.finish_composition();
+        self.items.insert(to, draft);
+        // Register the destination without loading over the transferred draft.
+        self.restore(to, snapshot);
+        if self.persist(to, queue) {
+            self.persist(from, queue);
+        } else if let Some(storage) = &mut self.storage {
+            // Do not let a later autosave erase the only durable copy.
+            storage.entries.remove(&from);
         }
+    }
+}
+
+impl Shell {
+    pub(super) fn restore_draft(&mut self, key: DraftKey, cx: &mut Context<Self>) {
+        if let Some(project) = self.drafts.restore(key, &self.snapshot) {
+            self.verify_restored_draft(key, project, cx);
+        }
+    }
+
+    pub(super) fn remove_session_draft(&mut self, index: usize) {
+        self.queue.forget_session(&self.snapshot, index);
+        self.question_drafts.reconcile(index, &[]);
+        self.drafts.remove_session(index, &self.snapshot);
+    }
+
+    pub(super) fn persist_active_draft(&mut self, executor: &BackgroundExecutor) {
+        self.drafts
+            .save(self.draft_key(), &self.queue, Some(executor));
+    }
+
+    pub(super) fn persist_drafts(&mut self, executor: &BackgroundExecutor) {
+        self.drafts.persist_all(&self.queue, executor);
     }
 }
 
@@ -401,6 +483,57 @@ mod tests {
     use rpi_extcore::prompt::PromptBlock;
     use serde_json::json;
     use work_viewmodel::diff_view::DraftFeedback;
+
+    fn stored_drafts(directory: &Path) -> Drafts {
+        Drafts {
+            storage: Some(Storage {
+                directory: directory.into(),
+                entries: HashMap::new(),
+            }),
+            ..Drafts::default()
+        }
+    }
+
+    #[test]
+    fn binding_moves_only_the_originating_project_draft_in_memory_and_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut workspace = Workspace::fixture();
+        workspace.node_id = Some("alpha".into());
+        let mut drafts = stored_drafts(dir.path());
+        let queue = message_queue::Panel::default();
+        let from = DraftKey::NewConversation(Some(0));
+        let other = DraftKey::NewConversation(Some(1));
+        let to = DraftKey::Session(0);
+        for (key, value) in [(from, "message"), (other, "unrelated")] {
+            drafts.restore(key, &workspace);
+            drafts.edit(key).input.replace(None, value);
+            assert!(drafts.persist(key, &queue));
+        }
+        drafts.bind_welcome(0, 0, &workspace, &queue);
+        let mut restored = stored_drafts(dir.path());
+        for key in [from, other, to] {
+            restored.restore(key, &workspace);
+        }
+        for state in [drafts, restored] {
+            assert!(state.get(&from).is_none());
+            assert_eq!(state.get(&to).unwrap().message(), "message");
+            assert_eq!(state.get(&other).unwrap().message(), "unrelated");
+        }
+    }
+
+    #[test]
+    fn deleting_a_session_invalidates_its_attachment_picker_only() {
+        let mut drafts = Drafts::default();
+        let key = DraftKey::Session(0);
+        let other = DraftKey::Session(1);
+        assert!(drafts.begin_attachments(key));
+        assert!(!drafts.begin_attachments(key));
+        assert!(drafts.begin_attachments(other));
+        drafts.remove_session(0, &Workspace::fixture());
+        assert!(!drafts.finish_attachments(key));
+        assert!(drafts.loading_attachments(other));
+        assert!(drafts.finish_attachments(other));
+    }
 
     fn checkpoint(path: &Path) -> Checkpoint {
         Checkpoint {

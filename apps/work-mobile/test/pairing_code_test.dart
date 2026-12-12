@@ -70,6 +70,11 @@ void main() {
       final direct = jsonDecode(_plaintext()) as Map<String, dynamic>;
       final qr = {...direct, 'v': 4, 'allowRelay': true};
       final code = PairingCode.parse(jsonEncode(qr), now: _now);
+      expect(code.offersRemoteDiscovery, isTrue);
+      expect(
+        PairingCode.parse(jsonEncode(direct), now: _now).offersRemoteDiscovery,
+        isFalse,
+      );
       expect(code.nodeId, 'node-a');
       expect(
         () => PairingCode.parse(
@@ -85,6 +90,35 @@ void main() {
     },
   );
 
+  test('roaming permits only the bound desktop App TLS endpoint', () {
+    final profile = EasyTierProfile.parse({
+      'network': 'work-${'a' * 32}',
+      'credential': '${'A' * 43}=',
+      'id': '00000000-0000-0000-0000-000000000000',
+      'port': 18093,
+      'relay': 'tcp://relay.test:11010',
+    });
+    final config = profile.localForward(45201);
+    expect(config, contains('bind_addr = "127.0.0.1:45201"'));
+    expect(config, contains('dst_addr = "10.201.17.2:18093"'));
+    expect(config, isNot(contains(profile.credential)));
+    final chains = config.split('[[acl.acl_v1.chains]]').skip(1).toList();
+    expect(chains, hasLength(3));
+    for (final type in [1, 2, 3]) {
+      final chain = chains.singleWhere((c) => c.contains('chain_type = $type'));
+      expect(chain, contains('enabled = true\ndefault_action = 2'));
+      final rules = chain.split('[[acl.acl_v1.chains.rules]]').skip(1);
+      if (type != 2) {
+        expect(rules, isEmpty);
+        continue;
+      }
+      expect(rules.single, contains('protocol = 1'));
+      expect(rules.single, contains('destination_ips = ["10.201.17.2/32"]'));
+      expect(rules.single, contains('ports = ["18093"]'));
+      expect(rules.single, contains('action = 1\nenabled = true'));
+    }
+  });
+
   test(
     'EasyTier profiles accept WSS and preserve legacy TCP and UDP relays',
     () {
@@ -94,6 +128,41 @@ void main() {
         'id': '00000000-0000-0000-0000-000000000000',
         'port': 13033,
       };
+      final staged = {
+        ...profile,
+        'relay': 'wss://rpi-net.bigfisharc.cn',
+        'privatePeer': 'tcp://private.test:11010',
+        'officialRelay': 'wss://relay.test',
+        'expiresAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 120,
+      };
+      final parsed = EasyTierProfile.parse(staged);
+      expect(parsed.toJson(), staged);
+      final link = EasyTierLink(parsed);
+      expect(link.routes().map((route) => route.name), [
+        'p2p-1',
+        'p2p-2',
+        'relay-3',
+      ]);
+      parsed.report('offline');
+      expect(parsed.bindingProblem, isNull);
+      parsed.report('revoked');
+      expect(link.routes(), isEmpty);
+      expect(EasyTierProfile.parse(parsed.toJson()).bindingProblem, 'revoked');
+      final expired = EasyTierProfile.parse({...staged, 'expiresAt': 1});
+      expect(expired.bindingProblem, 'expired');
+      expect(EasyTierLink(expired).routes(), isEmpty);
+      expect(
+        () =>
+            EasyTierProfile.parse({...staged, 'privatePeer': staged['relay']}),
+        throwsFormatException,
+      );
+      expect(
+        () => EasyTierProfile.parse({
+          ...staged,
+          'officialRelay': 'https://bad.test',
+        }),
+        throwsFormatException,
+      );
       for (final relay in [
         'wss://rpi-net.bigfisharc.cn',
         'wss://relay.example:8443/easytier',
@@ -117,6 +186,70 @@ void main() {
           reason: relay,
         );
       }
+    },
+  );
+
+  test(
+    'explicit modes survive endpoint changes and invalid updates are ignored',
+    () {
+      final profile = EasyTierProfile.parse({
+        'network': 'work-${'a' * 32}',
+        'credential': '${'A' * 43}=',
+        'id': '00000000-0000-0000-0000-000000000000',
+        'port': 13033,
+        'relay': 'wss://old.example',
+      });
+      final link = EasyTierLink(profile);
+      final routes = [
+        {'mode': 'p2p', 'url': 'wss://new.example'},
+        {'mode': 'relay', 'url': 'wss://rpi-net.bigfisharc.cn'},
+        {'mode': 'auto', 'url': 'tcp://backup.example:1234'},
+        {'mode': 'p2p', 'url': 'udp://more.example:5678'},
+      ];
+      expect(
+        profile.refreshRoutes({'id': profile.id, 'routes': routes}),
+        isTrue,
+      );
+      expect(link.routes().map((r) => r.name), [
+        'p2p-1',
+        'relay-2',
+        'auto-3',
+        'p2p-4',
+      ]);
+      final stored = profile.toJson();
+      expect(stored['relay'], 'wss://new.example');
+      expect(EasyTierProfile.parse(stored).sameRoutes(profile), isTrue);
+      for (final update in [
+        {'id': 'wrong', 'routes': routes.reversed.toList()},
+        {
+          'id': profile.id,
+          'routes': [routes.first, routes.first],
+        },
+        {'id': profile.id, 'routes': []},
+        {
+          'id': profile.id,
+          'routes': [
+            {'mode': 'p2p', 'url': 'https://invalid'},
+          ],
+        },
+        {
+          'id': profile.id,
+          'routes': [
+            {'mode': 'unknown', 'url': 'wss://invalid'},
+          ],
+        },
+      ]) {
+        expect(profile.refreshRoutes(update), isFalse);
+        expect(profile.toJson(), stored);
+      }
+      profile.report('revoked');
+      expect(
+        profile.refreshRoutes({
+          'id': profile.id,
+          'routes': routes.reversed.toList(),
+        }),
+        isFalse,
+      );
     },
   );
 

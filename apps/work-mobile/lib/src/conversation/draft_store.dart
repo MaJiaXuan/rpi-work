@@ -12,26 +12,46 @@ import 'draft_attachment.dart';
 String draftKey(String? project, String? session) =>
     sha256.convert(utf8.encode(jsonEncode([project, session]))).toString();
 
+/// Follow-ups share the draft's manifest and attachment blobs. After a restart
+/// they always require an explicit action, even if the last write was in flight.
+class LocalFollowUp {
+  LocalFollowUp(
+    this.text,
+    List<DraftAttachment> files, {
+    this.missingFiles = false,
+  }) : files = List.unmodifiable(files);
+  final String text;
+  final List<DraftAttachment> files;
+  final bool missingFiles;
+}
+
+const maxLocalFollowUps = 8;
+
 class DraftSnapshot {
   DraftSnapshot(
     this.text, {
     List<DraftAttachment> files = const [],
     this.unconfirmed = false,
     this.missingFiles = false,
-  }) : files = List.unmodifiable(files);
+    List<LocalFollowUp> followUps = const [],
+  }) : files = List.unmodifiable(files),
+       followUps = List.unmodifiable(followUps);
 
   final String text;
   final List<DraftAttachment> files;
   final bool unconfirmed;
   final bool missingFiles;
 
-  bool get empty => text.isEmpty && files.isEmpty;
+  final List<LocalFollowUp> followUps;
+
+  bool get empty => text.isEmpty && files.isEmpty && followUps.isEmpty;
 
   bool matches(DraftSnapshot other) =>
       text == other.text &&
       unconfirmed == other.unconfirmed &&
       missingFiles == other.missingFiles &&
-      listEquals(files, other.files);
+      listEquals(files, other.files) &&
+      listEquals(followUps, other.followUps);
 }
 
 /// Serialize publication and recovery, including a quick disconnect/reopen.
@@ -79,41 +99,49 @@ class DraftStore {
     if (!await file.exists()) return DraftSnapshot('');
     if (await file.length() > _maxManifest) throw const FormatException();
     final doc = jsonDecode(await file.readAsString()) as Map;
-    final items = doc['files'] as List;
-    if (items.length > 8) throw const FormatException();
-    final files = <DraftAttachment>[];
-    var missing = doc['missingFiles'] == true;
-    for (final item in items) {
-      try {
-        final digest = item['digest'] as String;
-        if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
-          throw const FormatException();
+    Future<LocalFollowUp> readMessage(Map doc) async {
+      final items = doc['files'] as List;
+      if (items.length > 8) throw const FormatException();
+      final files = <DraftAttachment>[];
+      var missing = doc['missingFiles'] == true;
+      for (final item in items) {
+        try {
+          final digest = item['digest'] as String;
+          if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(digest)) {
+            throw const FormatException();
+          }
+          final payload = File('${dir.path}/$key/$digest');
+          if (await payload.length() > 1048576) throw const FormatException();
+          final bytes = await payload.readAsBytes();
+          if (sha256.convert(bytes).toString() != digest) {
+            throw const FormatException();
+          }
+          final attachment = await DraftAttachment.fromBytes(
+            item['name'] as String,
+            bytes,
+            englishName: item['englishName'] as String?,
+          );
+          _digests[attachment] = digest;
+          DraftAttachment.validateCount([...files, attachment]);
+          files.add(attachment);
+        } on Exception {
+          missing = true;
+        } on TypeError {
+          missing = true;
         }
-        final payload = File('${dir.path}/$key/$digest');
-        if (await payload.length() > 1048576) throw const FormatException();
-        final bytes = await payload.readAsBytes();
-        if (sha256.convert(bytes).toString() != digest) {
-          throw const FormatException();
-        }
-        final attachment = await DraftAttachment.fromBytes(
-          item['name'] as String,
-          bytes,
-          englishName: item['englishName'] as String?,
-        );
-        _digests[attachment] = digest;
-        DraftAttachment.validateCount([...files, attachment]);
-        files.add(attachment);
-      } on Exception {
-        missing = true;
-      } on TypeError {
-        missing = true;
       }
+      return LocalFollowUp(doc['text'] as String, files, missingFiles: missing);
     }
+
+    final draft = await readMessage(doc);
+    final queued = doc['followUps'] as List? ?? const [];
+    if (queued.length > maxLocalFollowUps) throw const FormatException();
     return DraftSnapshot(
-      doc['text'] as String,
-      files: files,
+      draft.text,
+      files: draft.files,
       unconfirmed: doc['unconfirmed'] as bool,
-      missingFiles: missing,
+      missingFiles: draft.missingFiles,
+      followUps: [for (final item in queued) await readMessage(item as Map)],
     );
   });
 
@@ -125,27 +153,45 @@ class DraftStore {
       if (await assets.exists()) await assets.delete(recursive: true);
       return;
     }
-    DraftAttachment.validateCount(draft.files);
-    final keep = <String>{};
-    final items = <Map<String, String>>[];
-    for (final file in draft.files) {
-      final digest = _digests[file] ??= sha256.convert(file.bytes).toString();
-      final payload = File('${assets.path}/$digest');
-      if (keep.add(digest) && !await payload.exists()) {
-        await _publish(payload, file.bytes);
-      }
-      items.add({
-        'name': file.name,
-        'englishName': file.englishName,
-        'digest': digest,
-      });
+    if (draft.followUps.length > maxLocalFollowUps) {
+      throw const FormatException();
     }
+    final keep = <String>{};
+    Future<List<Map<String, String>>> writeFiles(
+      List<DraftAttachment> files,
+    ) async {
+      DraftAttachment.validateCount(files);
+      final items = <Map<String, String>>[];
+      for (final file in files) {
+        final digest = _digests[file] ??= sha256.convert(file.bytes).toString();
+        final payload = File('${assets.path}/$digest');
+        if (keep.add(digest) && !await payload.exists()) {
+          await _publish(payload, file.bytes);
+        }
+        items.add({
+          'name': file.name,
+          'englishName': file.englishName,
+          'digest': digest,
+        });
+      }
+      return items;
+    }
+
     final bytes = utf8.encode(
       jsonEncode({
         'text': draft.text,
         'unconfirmed': draft.unconfirmed,
         if (draft.missingFiles) 'missingFiles': true,
-        'files': items,
+        'files': await writeFiles(draft.files),
+        if (draft.followUps.isNotEmpty)
+          'followUps': [
+            for (final item in draft.followUps)
+              {
+                'text': item.text,
+                'files': await writeFiles(item.files),
+                if (item.missingFiles) 'missingFiles': true,
+              },
+          ],
       }),
     );
     if (bytes.length > _maxManifest) throw const FormatException();

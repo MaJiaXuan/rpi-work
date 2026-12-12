@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
+const { checkProductDocs, appDocs } = require('./check-product-docs.cjs');
 const root = path.resolve(__dirname, '../..');
 const files = directory => fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
   if (['node_modules', 'target', 'local'].includes(entry.name)) return [];
@@ -35,7 +36,9 @@ for (const file of files(path.join(root, 'apps/work-desktop/src')).filter(file =
     includes++;
   }
 }
-for (const file of [path.join(root, 'README.md'), ...files(path.join(root, 'docs')).filter(file => file.endsWith('.md'))]) {
+console.log(checkProductDocs());
+const guides = files(path.join(root, 'docs')).filter(file => file.endsWith('.md'));
+for (const file of [...['README.md', ...appDocs].map(name => path.join(root, name)), ...guides]) {
   const text = fs.readFileSync(file, 'utf8');
   for (const match of text.matchAll(/\]\(([^)]+)\)/g)) {
     const value = match[1];

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -53,6 +54,8 @@ class WorkNode {
   DateTime? _cookieExpiresAt;
   final _sockets = <WebSocket>{};
   bool _closed = false;
+  String? _deviceName;
+  String? get deviceName => _deviceName;
   String? _serviceVersion;
   String? _serviceProtocol;
   String? get serviceVersion => _serviceVersion;
@@ -60,6 +63,11 @@ class WorkNode {
   String? _lastConnectionRoute;
   String? get lastConnectionRoute => _lastConnectionRoute;
   bool get hasRemoteCredential => _relay != null;
+  bool _bindingSaved = false;
+  bool get bindingSaved => hasRemoteCredential && _bindingSaved;
+  String? get bindingProblem => _relay?.profile.bindingProblem;
+  String? get fullBindingId => _relay?.profile.id;
+  String? get bindingId => _relay?.profile.id.substring(0, 8);
 
   HttpClient _createClient() {
     final pin = _certificatePin;
@@ -68,7 +76,7 @@ class WorkNode {
           : pinnedNodeClient(
               origin,
               pin,
-              relayPort: Platform.isAndroid ? _relay?.localPort : null,
+              routes: Platform.isAndroid ? _relay?.routes : null,
               onConnected: (route) => _lastConnectionRoute = route,
             ))
       ..connectionTimeout = _nodeOpenTimeout(_relay, _timeout)
@@ -94,8 +102,14 @@ class WorkNode {
     _confirmed = false;
   }
 
-  RecentNode get recentNode =>
-      RecentNode._(origin, nodeId, _certificatePin, usesPairing);
+  RecentNode get recentNode => RecentNode._(
+    origin,
+    nodeId,
+    _certificatePin,
+    usesPairing,
+    hasSavedBinding: bindingSaved,
+    bindingProblem: bindingProblem,
+  );
 
   Future<WorkNode> signInAgain(
     String username,
@@ -121,7 +135,12 @@ class WorkNode {
         usesPairing != authorized.usesPairing) {
       throw const NodeException('The address belongs to a different node.');
     }
-    final easyTier = authorized._relay?.profile;
+    // A sign-in only QR renews the login, not the device credential.
+    final easyTier =
+        authorized._relay?.profile ??
+        (usesPairing && _certificatePin == authorized._certificatePin
+            ? _relay?.profile
+            : null);
     if (_certificatePin != authorized._certificatePin ||
         !_sameRelay(_relay?.profile, easyTier)) {
       for (final socket in _sockets) {
@@ -131,6 +150,7 @@ class WorkNode {
       _certificatePin = authorized._certificatePin;
       _setRelay(easyTier);
     }
+    _deviceName = authorized.deviceName;
     _lastConnectionRoute = authorized.lastConnectionRoute;
     _cookie = authorized._cookie;
     _cookieExpiresAt = authorized._cookieExpiresAt;
@@ -139,6 +159,7 @@ class WorkNode {
   }
 
   void _setRelay(EasyTierProfile? profile) {
+    _bindingSaved = false;
     _http.close(force: true);
     _relay?.close();
     _relay = profile == null ? null : EasyTierLink(profile);
@@ -218,6 +239,12 @@ class WorkNode {
       _serviceVersion = fact(health['version']);
       _serviceProtocol = fact(health['protocol']);
     }
+    final deviceName = _readDeviceName(health);
+    if (id == nodeId) _deviceName = deviceName;
+    return (nodeId: id, deviceName: deviceName);
+  }
+
+  static String? _readDeviceName(Json health) {
     final label = health['deviceName'];
     String? deviceName;
     if (label is String &&
@@ -227,7 +254,7 @@ class WorkNode {
       final name = label.trim();
       if (name.isNotEmpty && name.runes.length <= 64) deviceName = name;
     }
-    return (nodeId: id, deviceName: deviceName);
+    return deviceName;
   }
 
   static Future<WorkNode> connect(
@@ -264,15 +291,13 @@ class WorkNode {
           'The pairing code does not match a node with sharing enabled.',
         );
       }
+      node._deviceName = _readDeviceName(health);
       checkCode();
       final relay = await node._authorize(
         ['auth', 'qr', 'redeem'],
-        {
-          'ticket': code._ticket,
-          if (code._allowRelay && Platform.isAndroid) 'easyTier': true,
-        },
+        {'ticket': code._ticket, if (code.bindsDevice) 'easyTier': true},
       );
-      if (code._allowRelay && Platform.isAndroid && relay != null) {
+      if (code.bindsDevice && relay != null) {
         node._setRelay(relay);
       }
       return node;
@@ -305,17 +330,16 @@ class WorkNode {
         'The node certificate could not be verified.',
       );
     }
-    final nodeId = (await _probe(
-      origin,
-      certificatePin: certificatePin,
-    )).nodeId;
+    final identity = await _probe(origin, certificatePin: certificatePin);
+    final nodeId = identity.nodeId;
     if (expectedNodeId != null && nodeId != expectedNodeId) {
       throw const NodeException('The address belongs to a different node.');
     }
     if (isCurrent?.call() == false) {
       throw const NodeException('登录已取消。');
     }
-    final node = WorkNode._(origin, nodeId, certificatePin: certificatePin);
+    final node = WorkNode._(origin, nodeId, certificatePin: certificatePin)
+      .._deviceName = identity.deviceName;
     try {
       await node._authorize(
         ['auth'],
@@ -345,9 +369,23 @@ class WorkNode {
     }
   }
 
+  static Future<String> _deviceModel() async {
+    try {
+      final value = await const MethodChannel('rpi_work/app_info')
+          .invokeMethod<String>('model');
+      final model = value?.replaceAll(RegExp(r'[^ -~]'), '').trim();
+      if (model != null && model.isNotEmpty && model.length <= 96) return model;
+    } on Exception {
+      // Older APKs have no model method.
+    }
+    return 'Android';
+  }
+
   Future<EasyTierProfile?> _authorize(List<String> path, Json body) async {
+    final deviceModel = body['easyTier'] == true ? await _deviceModel() : null;
     final relay = await _request(
       'POST',
+      deviceModel: deviceModel,
       path,
       authenticated: false,
       mutation: true,
@@ -366,6 +404,7 @@ class WorkNode {
       ['auth'],
       verifyConnection: false,
       decode: _requireAuth,
+      enrolling: relay,
     );
     return relay;
   }
@@ -386,12 +425,15 @@ class WorkNode {
     final deletedCount = _history?.deleted.length;
     final projectData = await _request('GET', ['projects'], decode: _object);
     final sessionData = await _request('GET', ['sessions'], decode: _object);
+    final syncedAt = DateTime.now();
     final data = {
+      'syncedAt': syncedAt.millisecondsSinceEpoch,
       'projects': projectData['projects'],
       'sessions': sessionData['sessions'],
     };
     final catalog = _decode(
       () => WorkspaceCatalog(
+        syncedAt: syncedAt,
         projects: _array(
           data['projects'],
           (item) => WorkProject._fromJson(_object(item)),
@@ -548,6 +590,14 @@ class WorkNode {
     },
   );
 
+  /// Read without opening a session, including on a new node.
+  Future<RuntimeCatalog> runtimeCatalog() => _request(
+    'GET',
+    ['providers'],
+    query: const {'modelCapabilities': '1'},
+    decode: (value) => RuntimeCatalog._fromJson(_object(value)),
+  );
+
   /// Call after session access has advertised `get_state`.
   Future<RuntimeSummary> runtimeSummary(String id) =>
       _runtimeCommand(id, 'get_state', const {}, decode: RuntimeSummary._);
@@ -578,19 +628,30 @@ class WorkNode {
     decode: (data) => _runtimeNames(data['levels']),
   );
 
-  Future<void> setRuntimeModel(String id, RuntimeModel model) =>
-      _runtimeCommand(
-        id,
-        'set_model',
-        {'modelId': model.id, 'provider': model.provider},
-        mutation: true,
-        decode: (_) {},
-      );
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) => _runtimeCommand(
+    id,
+    'set_model',
+    {
+      'modelId': model.id,
+      'provider': model.provider,
+      if (rememberDefault) 'rememberDefault': true,
+    },
+    mutation: true,
+    decode: (_) {},
+  );
 
-  Future<void> setRuntimeThinking(String id, String level) => _runtimeCommand(
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) => _runtimeCommand(
     id,
     'set_thinking_level',
-    {'level': level},
+    {'level': level, if (rememberDefault) 'rememberDefault': true},
     mutation: true,
     decode: (_) {},
   );
@@ -613,7 +674,10 @@ class WorkNode {
         query: limit == null ? null : {'limit': '$limit'},
         decode: (value) {
           final data = _object(value);
-          final snapshot = SessionSnapshot._fromJson(data);
+          final snapshot = SessionSnapshot._fromJson(
+            data,
+            syncedAt: DateTime.now(),
+          );
           if (snapshot.sessionId != id) throw const FormatException();
           if (!_closed &&
               generation != null &&
@@ -861,6 +925,8 @@ class WorkNode {
     bool authenticated = true,
     bool mutation = false,
     bool captureCookie = false,
+    String? deviceModel,
+    EasyTierProfile? enrolling,
     bool verifyConnection = true,
     bool Function()? isCurrent,
     Duration timeout = _timeout,
@@ -894,6 +960,19 @@ class WorkNode {
         ..headers.set('x-rpi-web', '1')
         ..headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (cookie != null) request.headers.set(HttpHeaders.cookieHeader, cookie);
+      if (deviceModel != null) {
+        request.headers.set('x-work-device-model', deviceModel);
+      }
+      final binding = enrolling ?? _relay?.profile;
+      if (authenticated &&
+          method == 'GET' &&
+          path.length == 1 &&
+          path.single == 'auth' &&
+          binding != null &&
+          usesPairing &&
+          usesAppTls) {
+        request.headers.set('x-work-binding-id', binding.id);
+      }
       if (encoded != null) {
         request.headers.contentType = ContentType.json;
         request.write(encoded);
@@ -908,11 +987,26 @@ class WorkNode {
         }
         throw _httpError(status, mutation: mutation);
       }
-      final result = decode(
-        jsonDecode(await utf8.decoder.bind(response).join().timeout(timeout)),
+      final data = jsonDecode(
+        await utf8.decoder.bind(response).join().timeout(timeout),
       );
+      final result = decode(data);
       if (captureCookie) _captureCookie(response);
       if (method == 'GET' && path.length == 1 && path.single == 'auth') {
+        if (data is Json &&
+            data['authenticated'] == true &&
+            binding != null &&
+            usesPairing &&
+            usesAppTls &&
+            !_closed &&
+            cookie == _sessionCookie() &&
+            (enrolling != null || identical(_relay?.profile, binding))) {
+          binding.report(data['bindingStatus']);
+          final changed = binding.refreshRoutes(data['bindingRoutes']);
+          if (enrolling == null && (changed || !_bindingSaved)) {
+            await _recent?._saveRoutes(this, binding);
+          }
+        }
         _confirmed = true;
         needsAuthorization = false;
       }
@@ -970,10 +1064,11 @@ String _nodeCookieName(String nodeId, {required bool paired}) {
 }
 
 bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
-    left?.relay == right?.relay &&
+    (left == null || right == null || left.sameRoutes(right)) &&
     left?.network == right?.network &&
     left?.id == right?.id &&
     left?.credential == right?.credential &&
+    left?.expiresAt == right?.expiresAt &&
     left?.port == right?.port;
 
 // Discovery probes stay short. A saved Android relay needs the full dial budget,

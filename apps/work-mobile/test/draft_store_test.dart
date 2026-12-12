@@ -50,6 +50,42 @@ void main() {
   );
 
   test(
+    'Follow-ups and unsent text share one durable attachment manifest',
+    () async {
+      final file = await DraftAttachment.fromBytes(
+        'notes.md',
+        utf8.encode('one'),
+      );
+      final writer = open(store, 'p', 's')
+        ..update(
+          DraftSnapshot(
+            'new',
+            files: [file],
+            followUps: [
+              LocalFollowUp('first', [file]),
+              LocalFollowUp('second', []),
+            ],
+          ),
+        );
+      expect(await writer.flush(), isTrue);
+      final restored = open(at('a'), 'p', 's');
+      final snapshot = await restored.restore();
+      expect(snapshot.text, 'new');
+      expect(snapshot.followUps.map((m) => m.text), ['first', 'second']);
+      expect(snapshot.followUps.first.files.single.text, 'one');
+      restored.update(DraftSnapshot('', followUps: snapshot.followUps));
+      expect(await restored.flush(), isTrue);
+      final assets = Directory('${root.path}/a/${draftKey("p", "s")}');
+      expect(await assets.list().length, 1);
+      await (await assets.list().single).delete();
+      final missing = await restored.restore();
+      expect(missing.missingFiles, isFalse);
+      expect(missing.followUps.first.missingFiles, isTrue);
+      expect(missing.followUps.last.missingFiles, isFalse);
+    },
+  );
+
+  test(
     'attachment-only drafts restore in order and cleanup removes local bytes',
     () async {
       final png = await DraftAttachment.fromBytes(

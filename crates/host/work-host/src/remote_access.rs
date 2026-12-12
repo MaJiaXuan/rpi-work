@@ -1,9 +1,10 @@
-//! Desktop preferences for the Android EasyTier fallback.
+//! Desktop preferences for the Android `EasyTier` fallback.
 use std::{fs::File, io::Read, path::Path, process::Command};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::Url;
+use work_node_host::roaming::validate;
+pub use work_node_host::roaming::{Mode, Route};
 
 pub const DEFAULT_RELAY: &str = "wss://rpi-net.bigfisharc.cn";
 
@@ -14,7 +15,7 @@ pub struct Settings {
     /// An absent choice prompts for consent when opening QR authorization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discoverable: Option<bool>,
-    pub relay: String,
+    pub routes: Vec<Route>,
 }
 
 impl Default for Settings {
@@ -22,12 +23,17 @@ impl Default for Settings {
         Self {
             enabled: false,
             discoverable: None,
-            relay: DEFAULT_RELAY.into(),
+            routes: vec![Route {
+                mode: Mode::P2p,
+                url: DEFAULT_RELAY.into(),
+            }],
         }
     }
 }
 
 impl Settings {
+    /// # Errors
+    /// Returns a validation error for malformed settings or duplicate endpoints.
     pub fn from_json(value: Option<&Value>) -> Result<Self, &'static str> {
         let Some(value) = value else {
             return Ok(Self::default());
@@ -35,11 +41,39 @@ impl Settings {
         if !value.is_object() {
             return Err("remoteAccess 必须是 JSON 对象。");
         }
-        let settings: Self = serde_json::from_value(value.clone())
-            .map_err(|_| "remoteAccess.enabled 和 remoteAccess.discoverable 必须是布尔值，remoteAccess.relay 必须是字符串。")?;
-        if !valid_relay(&settings.relay) {
-            return Err("remoteAccess.relay 必须是 wss:// 地址，或带端口的 tcp://、udp:// 地址。");
+        let mut settings: Self = serde_json::from_value(value.clone())
+            .map_err(|_| "请检查漫游开关及 routes 列表中的 url 和 mode（p2p、relay、auto）。")?;
+        let legacy = ["relay", "privatePeer", "officialRelay"];
+        if legacy.iter().any(|k| value.get(k).is_some()) {
+            if value.get("routes").is_some() {
+                return Err("使用 routes 时请移除旧版 relay、privatePeer、officialRelay 字段。");
+            }
+            // One-time translation for the old single-relay and staged layouts.
+            let mut urls = Vec::new();
+            for key in legacy {
+                urls.push(
+                    value
+                        .get(key)
+                        .map(|v| v.as_str().ok_or("旧版漫游地址必须是字符串。"))
+                        .transpose()?,
+                );
+            }
+            let first = urls[0].unwrap_or(DEFAULT_RELAY);
+            let auto = first != DEFAULT_RELAY && urls[1].is_none() && urls[2].is_none();
+            settings.routes = vec![Route {
+                mode: if auto { Mode::Auto } else { Mode::P2p },
+                url: first.into(),
+            }];
+            for (url, mode) in [(urls[1], Mode::P2p), (urls[2], Mode::Relay)] {
+                if let Some(url) = url {
+                    settings.routes.push(Route {
+                        mode,
+                        url: url.into(),
+                    });
+                }
+            }
         }
+        validate(&settings.routes)?;
         Ok(settings)
     }
 
@@ -61,6 +95,7 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    #[must_use]
     pub fn allows_roaming(&self) -> bool {
         self.enabled && self.discoverable == Some(true)
     }
@@ -68,39 +103,30 @@ impl Settings {
     pub(crate) fn apply(&self, command: &mut Command) {
         let roaming = self.allows_roaming();
         command.env("RPI_NODE_EASYTIER", if roaming { "1" } else { "0" });
-        if roaming {
-            command.env("RPI_NODE_EASYTIER_RELAY", &self.relay);
-        } else {
-            command.env_remove("RPI_NODE_EASYTIER_RELAY");
+        for key in [
+            "RPI_NODE_EASYTIER_RELAY",
+            "RPI_NODE_EASYTIER_PEERS",
+            "RPI_WORK_ROAMING_MODES",
+            "RPI_NODE_EASYTIER_PRIVATE_PEER",
+            "RPI_NODE_EASYTIER_OFFICIAL_RELAY",
+        ] {
+            command.env_remove(key);
         }
-    }
-}
-
-fn valid_relay(value: &str) -> bool {
-    if value.len() > 512
-        || value.chars().any(char::is_whitespace)
-        || value.chars().any(char::is_control)
-        || value.contains('\\')
-    {
-        return false;
-    }
-    let Some((scheme, authority_and_path)) = value.split_once("://") else {
-        return false;
-    };
-    let authority = authority_and_path.split('/').next().unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
-        return false;
-    }
-    let Ok(url) = Url::parse(value) else {
-        return false;
-    };
-    if !url.has_host() || url.query().is_some() || url.fragment().is_some() {
-        return false;
-    }
-    match scheme {
-        "wss" => url.port_or_known_default().is_some_and(|port| port != 0),
-        "tcp" | "udp" => url.port().is_some_and(|port| port != 0) && url.path().is_empty(),
-        _ => false,
+        if roaming {
+            let peers: Vec<_> = self.routes.iter().map(|r| &r.url).collect();
+            let modes: Vec<_> = self.routes.iter().map(|r| r.mode).collect();
+            command.env(
+                "RPI_NODE_EASYTIER_PEERS",
+                serde_json::json!(peers).to_string(),
+            );
+            command.env(
+                "RPI_WORK_ROAMING_MODES",
+                serde_json::json!(modes).to_string(),
+            );
+            if let [single] = self.routes.as_slice() {
+                command.env("RPI_NODE_EASYTIER_RELAY", &single.url);
+            }
+        }
     }
 }
 
@@ -108,6 +134,61 @@ fn valid_relay(value: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_work_assigns_modes_and_the_extension_gets_addresses_in_order() {
+        let mut s = Settings::from_json(Some(&json!({"enabled":true,"routes":[
+            {"url":"wss://renamed.example/a","mode":"p2p"},
+            {"url":"tcp://custom.example:1234","mode":"relay"},
+            {"url":"wss://fallback.example","mode":"auto"}
+        ]})))
+        .unwrap();
+        let mut cmd = Command::new("node");
+        s.apply(&mut cmd);
+        assert!(
+            !cmd.get_envs()
+                .any(|(name, val)| name == "RPI_NODE_EASYTIER_PEERS" && val.is_some())
+        );
+        s.discoverable = Some(true);
+        s.apply(&mut cmd);
+        let env: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+        for (name, expected) in [
+            (
+                "RPI_NODE_EASYTIER_PEERS",
+                json!([
+                    "wss://renamed.example/a",
+                    "tcp://custom.example:1234",
+                    "wss://fallback.example"
+                ]),
+            ),
+            ("RPI_WORK_ROAMING_MODES", json!(["p2p", "relay", "auto"])),
+        ] {
+            let raw = env[std::ffi::OsStr::new(name)].unwrap().to_str().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(raw).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn legacy_settings_migrate_and_invalid_or_ambiguous_routes_fail() {
+        let legacy = Settings::from_json(Some(
+            &json!({"privatePeer":"tcp://private.test:1234","officialRelay":"wss://relay.test"}),
+        ))
+        .unwrap();
+        assert_eq!(
+            legacy.routes.iter().map(|r| r.mode).collect::<Vec<_>>(),
+            [Mode::P2p, Mode::P2p, Mode::Relay]
+        );
+        for invalid in [
+            json!({"privatePeer":DEFAULT_RELAY}),
+            json!({"officialRelay":"http://example.com"}),
+            json!({"routes":[]}),
+            json!({"routes":[{"mode":"x","url":"wss://x"}]}),
+            json!({"relay":"wss://x","routes":[{"mode":"auto","url":"wss://y"}]}),
+            json!({"routes":[{"mode":"p2p","url":"wss://x"},{"mode":"relay","url":"wss://X/"}]}),
+        ] {
+            assert!(Settings::from_json(Some(&invalid)).is_err());
+        }
+    }
 
     #[test]
     fn desktop_remote_access_is_opt_in_and_accepts_a_relay_override() {
@@ -119,8 +200,7 @@ mod tests {
             Settings::read_desktop(&path),
             Settings {
                 enabled: true,
-                discoverable: None,
-                relay: DEFAULT_RELAY.into()
+                ..Settings::default()
             }
         );
         assert!(!Settings::read_desktop(&path).allows_roaming());
@@ -163,7 +243,10 @@ mod tests {
                 "{relay}"
             );
         }
-        assert!(valid_relay("wss://relay.example:8443/easytier"));
-        assert!(valid_relay("udp://[2001:db8::1]:11010"));
+        assert!(
+            Settings::from_json(Some(&json!({"relay":"wss://relay.example:8443/easytier"})))
+                .is_ok()
+        );
+        assert!(Settings::from_json(Some(&json!({"relay":"udp://[2001:db8::1]:11010"}))).is_ok());
     }
 }

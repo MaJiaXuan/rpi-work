@@ -178,11 +178,9 @@ impl Render for Workbench {
 impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_active = false;
-        self.input_caret = None;
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
-        self.input_dragging = false;
+        self.inputs.stop_blink();
+        self.drafts.finish_composition(self.draft_key());
+        self.inputs.end_drag();
         self.sidebar_resize = None;
         self.navigation.reopen();
         self.project_menu = None;

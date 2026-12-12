@@ -1224,7 +1224,7 @@ impl Shell {
             return false;
         }
         let key = self.draft_key();
-        let input = &mut self.drafts.entry(key).or_default().input;
+        let input = &mut self.drafts.edit(key).input;
         let end = input.text.len();
         let prefix = if end == 0 || input.text.ends_with('\n') {
             ""

@@ -210,7 +210,19 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
             StatusCode::PRECONDITION_REQUIRED
         );
     }
-    mobile.set_relay_issuer(Arc::new(|| Some(json!({"id": "test-credential"}))));
+    mobile.set_device_callbacks(
+        Arc::new(|model| {
+            Some(json!({"id":"test-credential","deviceName":model,"expiresAt":2_000_000_000}))
+        }),
+        Arc::new(|id| match id {
+            "test-credential" => Some(work_node_service::DeviceStatus::Revoked),
+            "active" => Some(work_node_service::DeviceStatus::Active {
+                routes: json!([{"mode":"p2p","url":"wss://new.example"}]),
+            }),
+            _ => None,
+        }),
+    );
+    let check = mobile.qr_receipts();
     let ticket = mobile.qr_authorization_issuer_with_relay(true)().unwrap();
     let redeem = json!({"ticket": ticket.ticket, "easyTier": true});
     assert_eq!(
@@ -219,13 +231,67 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let mobile_login = post(&client, &mobile_origin, REDEEM, redeem.clone()).await;
+    let key = format!(
+        "{:x}",
+        Sha256::digest(Sha256::digest(ticket.ticket.as_bytes()))
+    );
+    assert_eq!(check(&key).unwrap()["state"], "pending");
+    let mobile_login = client
+        .post(format!("{mobile_origin}{REDEEM}"))
+        .header("x-rpi-web", "1")
+        .header("x-work-device-model", "Test phone")
+        .json(&redeem)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        check(&key).unwrap(),
+        json!({"state":"redeemed","bindingId":"test-credential"})
+    );
     let mobile_cookie = auth_cookie(&mobile_login, true).to_owned();
     assert_eq!(mobile_login.headers()["cache-control"], "no-store");
-    assert_eq!(
-        mobile_login.json::<Value>().await.unwrap()["easyTier"]["id"],
-        "test-credential"
-    );
+    let issued = mobile_login.json::<Value>().await.unwrap();
+    assert_eq!(issued["easyTier"]["deviceName"], "Test phone");
+    assert_eq!(issued["easyTier"]["id"], "test-credential");
+    let status = client
+        .get(format!("{mobile_origin}{AUTH}"))
+        .header("x-work-binding-id", "test-credential")
+        .header("cookie", &mobile_cookie)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(status["bindingStatus"], "revoked");
+    assert!(status.get("bindingRoutes").is_none());
+    for (id, signed_in) in [("active", true), ("active", false), ("unknown", true)] {
+        let mut request = client
+            .get(format!("{mobile_origin}{AUTH}"))
+            .header("x-work-binding-id", id);
+        if signed_in {
+            request = request.header("cookie", &mobile_cookie);
+        }
+        let data = request.send().await.unwrap().json::<Value>().await.unwrap();
+        if signed_in && id == "active" {
+            assert_eq!(
+                data["bindingRoutes"],
+                json!({"id":"active","routes":[{"mode":"p2p","url":"wss://new.example"}]})
+            );
+        } else {
+            assert!(data.get("bindingRoutes").is_none());
+        }
+    }
+    let anonymous = client
+        .get(format!("{mobile_origin}{AUTH}"))
+        .header("x-work-binding-id", "test-credential")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(anonymous.get("bindingStatus").is_none());
     let mobile_cookie = mobile_cookie.as_str();
     assert_eq!(
         post(&client, &mobile_origin, REDEEM, redeem).await.status(),

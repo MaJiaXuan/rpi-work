@@ -19,6 +19,7 @@ import 'conversation/transcript.dart' show Transcript;
 import 'node/work_node.dart';
 import 'node_diagnostics.dart';
 import 'project_browser.dart';
+import 'runtime_defaults.dart';
 import 'session_status.dart';
 import 'task_alerts.dart';
 import 'work_controls.dart';
@@ -192,6 +193,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   final _uncertainBranches = <String>{};
   final _search = TextEditingController();
   final _welcomeFocus = FocusNode();
+  final _welcomeSelections = <String?, RuntimeDefaults>{};
+  Future<WelcomeOptions>? _welcomeOptions;
+  bool _configuringWelcome = false;
+  DateTime? _catalogSyncedAt;
   final _drawerSearch = TextEditingController();
   final _aggregateTools = ValueNotifier(true);
   final _openProjects = <String>{};
@@ -287,6 +292,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     widget.welcomeDraft?.addListener(_welcomeChanged);
+    _welcomeFocus.addListener(_previewWelcome);
     if (widget.draftStore case final store?) unawaited(_indexDrafts(store));
     if (widget.node?.keepsHistory == true) unawaited(_restoreCatalog());
     unawaited(_refresh());
@@ -300,9 +306,12 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (oldWidget.authorizationRevision != widget.authorizationRevision ||
         widget.node != oldWidget.node) {
       _taskAlerts.reset();
+      _welcomeOptions = null;
+      _welcomeSelections.clear();
       _foregroundRevision++;
     }
     if (widget.node != oldWidget.node) {
+      _catalogSyncedAt = null;
       _sidebar.dispose();
       _loadSidebarPreferences();
     }
@@ -357,9 +366,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   Future<void> _restoreCatalog() async {
-    final catalog = await widget.node?.cachedCatalog();
-    if (mounted && _catalog == null && catalog != null) {
-      setState(() => _catalog = catalog);
+    final node = widget.node;
+    final catalog = await node?.cachedCatalog();
+    if (mounted && widget.node == node && _catalog == null && catalog != null) {
+      setState(() {
+        _catalog = catalog;
+        _catalogSyncedAt = catalog.syncedAt;
+      });
       _bindWelcome();
     }
   }
@@ -445,6 +458,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (!mounted || revision != _catalogRevision) return;
       setState(() {
         _catalog = catalog;
+        _catalogSyncedAt = catalog.syncedAt ?? DateTime.now();
         _tabs.removeWhere(
           (id) =>
               id != _selected?.id && !catalog.sessions.any((s) => s.id == id),
@@ -554,14 +568,86 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         projects.firstOrNull;
   }
 
-  Future<void> _startWelcomeConversation({RuntimePicker? picker}) async {
-    if (_restoringWelcome) return;
+  void _previewWelcome() {
+    final node = widget.node;
+    if (_configuringWelcome || node == null) return;
+    if (!_welcomeFocus.hasFocus || !_online) {
+      _welcomeOptions = null;
+      return;
+    }
+    if (_welcomeOptions != null) return;
+    _loadWelcomeOptions(node);
+  }
+
+  void _loadWelcomeOptions(WorkNode node) {
+    final options = WelcomeOptions.load(node);
+    setState(() {
+      _welcomeOptions = options;
+    });
+    // A focus change can dispose the composer before the read finishes.
+    unawaited(
+      options.then<void>(
+        (_) {},
+        onError: (Object error) {
+          if (mounted &&
+              _welcomeOptions == options &&
+              error is NodeException &&
+              error.authorizationLost) {
+            widget.authorizationLost();
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _configureWelcome(RuntimePicker picker) async {
+    final node = widget.node;
+    if (_configuringWelcome ||
+        node == null ||
+        !_online ||
+        _busy ||
+        _checkingInput) {
+      return;
+    }
+    final project = _welcomeProject?.id;
+    if (_welcomeOptions == null) _loadWelcomeOptions(node);
+    final options = _welcomeOptions!;
+    _configuringWelcome = true;
+    try {
+      final result = await showWelcomePicker(
+        context,
+        node: node,
+        options: options,
+        picker: picker,
+        selection: _welcomeSelections[project] ?? const RuntimeDefaults(),
+      );
+      if (!mounted ||
+          _welcomeOptions != options ||
+          _selected != null ||
+          project != _welcomeProject?.id ||
+          !_online) {
+        return;
+      }
+      if (result != null) {
+        setState(() => _welcomeSelections[project] = result);
+      }
+      _welcomeFocus.requestFocus();
+    } finally {
+      _configuringWelcome = false;
+    }
+  }
+
+  Future<void> _startWelcomeConversation() async {
+    if (_restoringWelcome || _configuringWelcome) return;
     final draft = widget.welcomeDraft!;
-    if (picker == null && draft.text.trim().isEmpty) {
+    if (draft.text.trim().isEmpty) {
       await _focusWelcome();
       return;
     }
     final visibleProjectId = _welcomeProject?.id;
+    final selection =
+        _welcomeSelections[visibleProjectId] ?? const RuntimeDefaults();
+    final sourceNode = widget.node;
     final sourceWriter = _welcomeWriter;
     if (!await _ensureWelcomeConnection(refresh: true) || !mounted) return;
     final node = widget.node!;
@@ -583,46 +669,32 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     final projectId = visibleProjectId ?? _welcomeProject!.id;
-    if (sourceWriter != _welcomeWriter || _restoringWelcome) return;
-    if (_busy ||
-        _selected != null ||
-        (picker == null && draft.text.trim().isEmpty)) {
-      return;
-    }
+    bool sameDestination() =>
+        widget.node == sourceNode &&
+        sourceWriter == _welcomeWriter &&
+        !_restoringWelcome &&
+        _selected == null &&
+        projectId == _welcomeProject?.id;
     final text = draft.text;
+    if (!sameDestination() || _busy || text.trim().isEmpty) return;
     if (sourceWriter != null) {
       await sourceWriter.flush();
-      if (!mounted ||
-          _busy ||
-          _selected != null ||
-          sourceWriter != _welcomeWriter ||
-          text != draft.text) {
-        return;
-      }
+      if (!mounted || !sameDestination() || _busy || text != draft.text) return;
     }
     await _mutate(() async {
       final id = await node.createSession(projectId);
-      if (!mounted) return;
+      if (!mounted || widget.node != node) return;
       final submission = _submission(projectId, id, created: true);
-      final conversationDraft = picker != null && _selected == null
-          ? draft.text
-          : text;
-      submission.changeDraft(conversationDraft);
+      submission.changeDraft(text);
       // Publish the destination before removing the original project draft.
       final moved = await submission.flushDraft();
-      if (!mounted) return;
-      if (moved &&
-          sourceWriter == _welcomeWriter &&
-          draft.text == conversationDraft) {
+      if (!mounted || !sameDestination() || draft.text != text) return;
+      if (moved) {
+        _welcomeSelections.remove(visibleProjectId);
         draft.clear();
         await sourceWriter?.flush();
-        if (!mounted) return;
-      }
-      if (_selected != null || sourceWriter != _welcomeWriter) return;
-      if (picker != null) {
-        submission.prepareRuntimeSetup(conversationDraft, picker);
-      } else if (moved) {
-        submission.prepareFirstPrompt(conversationDraft);
+        if (!mounted || !sameDestination()) return;
+        submission.prepareFirstPrompt(text, selection: selection);
       }
       _openConversation(
         SessionSummary(
@@ -665,6 +737,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         );
         _projectId = project.id;
         _welcomeProjectId = project.id;
+        if (_welcomeSelections.remove(null) case final selection?) {
+          _welcomeSelections[project.id] = selection;
+        }
         _nodeOpen = true;
         _openProjects.add(project.id);
       });
@@ -755,7 +830,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
                 WorkPanelAction(
                   icon: LucideIcons300.archive,
-                  label: context.tr('包含归档', 'Include archived'),
+                  label: context.tr(
+                    '包含隐藏项目和归档会话',
+                    'Include hidden projects and archived sessions',
+                  ),
                   selected: _includeArchived,
                   onPressed: () =>
                       pick(_projectId, archived: !_includeArchived),
@@ -854,7 +932,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           status,
         if (_sidebar.has('unread:${session.id}'))
           (icon: LucideIcons300.mail, label: context.tr('未读', 'Unread')),
-        if (_submissions[(session.projectId, session.id)]?.hasDraft ??
+        if (_submissions[(session.projectId, session.id)]?.hasUnsentContent ??
             (_savedKeys.isNotEmpty &&
                 _savedKeys.contains(draftKey(session.projectId, session.id))))
           (icon: LucideIcons300.squarePen, label: context.tr('有草稿', 'Draft')),
@@ -1323,7 +1401,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   onChanged: (value) =>
                       setPanelState(() => query = value.trim().toLowerCase()),
                   decoration: InputDecoration(
-                    labelText: context.tr('搜索会话', 'Search sessions'),
+                    labelText: context.tr(
+                      '搜索会话标题或项目名',
+                      'Session title or project name',
+                    ),
                     prefixIcon: const Icon(LucideIcons300.search, size: 16),
                   ),
                 ),
@@ -1467,10 +1548,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'WorkrPi',
-                                    style: theme.textTheme.titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                  ListenableBuilder(
+                                    listenable: _welcomeFocus,
+                                    builder: (context, _) {
+                                      final node = widget.node;
+                                      final device =
+                                          node != null && _welcomeFocus.hasFocus
+                                          ? node.deviceName ?? node.origin.host
+                                          : null;
+                                      return Text(
+                                        device == null
+                                            ? 'WorkrPi'
+                                            : 'WorkrPi · $device',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      );
+                                    },
                                   ),
                                   Row(
                                     children: [
@@ -1522,8 +1619,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     online: _online && !_restoringWelcome,
                     busy: busy,
                     onInput: _focusWelcome,
-                    onConfigure: (picker) =>
-                        _startWelcomeConversation(picker: picker),
+                    options: _welcomeOptions,
+                    selection:
+                        _welcomeSelections[project?.id] ??
+                        const RuntimeDefaults(),
+                    onConfigure: _configureWelcome,
                     onSend: _startWelcomeConversation,
                   ),
                 ),
@@ -1860,7 +1960,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   context.tr('筛选会话', 'Filter sessions'),
                   ?projectNames[_projectId],
                   if (_onlyActive) context.tr('只看进行中', 'Active only'),
-                  if (_includeArchived) context.tr('包含归档', 'Include archived'),
+                  if (_includeArchived)
+                    context.tr(
+                      '包含隐藏项目和归档会话',
+                      'Include hidden projects and archived sessions',
+                    ),
                 ].join(' · '),
                 onPressed: catalog == null ? null : openFilters,
                 style: IconButton.styleFrom(
@@ -2040,6 +2144,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         (widget.welcomeDraft != null ||
                             widget.node!.keepsHistory))))
               WorkOfflineNotice(
+                syncedAt: _catalogSyncedAt,
                 label: authorizationExpired
                     ? context.tr('登录已失效', 'Sign-in expired')
                     : context.tr('节点离线', 'Node offline'),
@@ -2074,7 +2179,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             if (projects.any((p) => _sidebar.has('archive:${p.id}')))
               WorkPanelAction(
                 icon: LucideIcons300.archive,
-                label: context.tr('已归档项目', 'Archived projects'),
+                label: context.tr('本设备隐藏的项目', 'Projects hidden on this device'),
                 onPressed: _archivedProjects,
               ),
             if (_nodeOpen && catalog != null) ...[
@@ -2208,13 +2313,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       borderSide: BorderSide(color: colors.outlineVariant),
     );
     return Semantics(
-      label: context.tr('搜索会话', 'Search sessions'),
+      label: context.tr('搜索会话标题或项目名', 'Search session titles or project names'),
       child: TextField(
         controller: controller,
         contextMenuBuilder: workEditableMenu,
         onChanged: _setNavigationQuery,
         decoration: InputDecoration(
-          hintText: context.tr('搜索会话', 'Search sessions'),
+          hintText: context.tr('会话标题或项目名', 'Session title or project name'),
           border: border,
           enabledBorder: border,
           focusedBorder: border.copyWith(
