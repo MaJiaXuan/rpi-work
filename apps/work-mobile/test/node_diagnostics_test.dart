@@ -10,6 +10,10 @@ import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/node_diagnostics.dart';
 
 class _Entry extends Fake implements RecentNode {
+  @override
+  bool get usesPairing => true;
+  @override
+  bool get hasSavedBinding => nodeId == 'alpha';
   _Entry(this.nodeId);
   @override
   final String nodeId;
@@ -32,6 +36,8 @@ class _Node extends Fake implements WorkNode {
   String get serviceProtocol => 'rpi';
   @override
   String get bindingId => '0ac1def2';
+  @override
+  bool get bindingSaved => true;
   final check = Completer<void>();
   int checks = 0;
   @override
@@ -41,6 +47,36 @@ class _Node extends Fake implements WorkNode {
 }
 
 void main() {
+  testWidgets(
+    'recent credentials and sign-in recovery stay scoped to the selected node',
+    (tester) async {
+      var attempts = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            connect: (_, _) async {},
+            recent: [_Entry('alpha'), _Entry('beta')],
+            openRecent: (_, _) async {
+              if (++attempts == 1) {
+                throw const NodeException('expired', status: 401);
+              }
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('外网发现 · 已保存绑定凭据'), findsOneWidget);
+      expect(find.text('仅直连'), findsOneWidget);
+      await tester.tap(find.text('alpha.example'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('登录已失效'), findsOneWidget);
+      expect(find.text('重新扫码'), findsOneWidget);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('重新扫码'), findsNothing);
+    },
+  );
   testWidgets(
     'forgetting one saved node blocks stale taps and keeps other rows usable',
     (tester) async {

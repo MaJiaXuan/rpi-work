@@ -1828,7 +1828,13 @@ impl Shell {
             if edit_json && panel.json_open {
                 panel.json_focus.focus(window);
             } else if panel.target == destination.field {
-                if destination.field.is_some() {
+                if destination.field == Some(Field::RemoteDiscovery) {
+                    if shell.relay_available() && shell.app_authorization_target().is_some() {
+                        shell.node_share.trigger.focus(window);
+                    } else {
+                        panel.title_focus.focus(window);
+                    }
+                } else if destination.field.is_some() {
                     panel.target_focus.focus(window);
                 } else {
                     panel.title_focus.focus(window);
@@ -3522,6 +3528,8 @@ impl Shell {
                 add(Some(Field::SharingSecurity), self.security_group(cx));
                 if page == Page::Home {
                     add(None, self.collaboration_purposes(narrow, cx));
+                } else if let Some(row) = self.stop_collaboration_row(cx) {
+                    add(None, row.mt_4());
                 }
             }
             Page::Mobile if local => add(None, self.phone_page(cx)),

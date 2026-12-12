@@ -9,6 +9,7 @@
 - [WorkrPi 桌面使用指南](guides/desktop-user-guide.md)
 - [Flutter 移动端使用与构建](../apps/work-mobile/README.md)
 - [桌面连接与移动端扫码](guides/node-connection.md)
+- [工作协同联网与验收](guides/collaboration-network.md) · [缺口与后续开发](reviews/collaboration-gaps.md)
 - [桌面宿主 HTTP、共享与 Web 登录](guides/desktop-http.md)
 - [无头节点与统一 CLI](guides/headless-node.md)
 - [真实聊天接入](guides/live-chat.md)

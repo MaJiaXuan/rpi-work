@@ -53,7 +53,107 @@ Json? _cacheReply(Uri uri, String _) => switch (uri.pathSegments.last) {
   _ => null,
 };
 
+final _testBinding = {
+  'relay': 'tcp://relay.invalid:1234',
+  'network': "work-${'a' * 32}",
+  'credential': 'A' * 43 + '=',
+  'id': '12345678-aaaa-aaaa-aaaa-111111111111',
+  'port': 13033,
+};
+
+class _CannotSave extends Fake implements FlutterSecureStorage {
+  bool called = false;
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName == #read) {
+      return Future<String?>.error(Exception('keychain unavailable'));
+    }
+    if (i.memberName == #write) {
+      called = true;
+      return Future<void>.error(Exception('fixture storage unavailable'));
+    }
+    return super.noSuchMethod(i);
+  }
+}
+
 void main() {
+  test("failed secure write does not report a saved binding", () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    final storage = _CannotSave();
+    final store = RecentNodes(directory: () async => dir, credentials: storage);
+    final fixture = await _Fixture.start();
+    final node = await fixture.connect();
+    final other = await Directory.systemTemp.createTemp();
+    addTearDown(() => other.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    const working = FlutterSecureStorage();
+    final previous = RecentNodes(
+      directory: () async => other,
+      credentials: working,
+    );
+    await previous.remember(await fixture.connect());
+    final entry = (await previous.load()).single;
+    final key = 'work-node-${entry.key}';
+    final data = jsonDecode((await working.read(key: key))!) as Json;
+    await working.write(
+      key: key,
+      value: jsonEncode({...data, 'easyTier': _testBinding}),
+    );
+    final authorized = previous.open(entry);
+    addTearDown(authorized.close);
+    await authorized.checkConnection();
+    node.renewFrom(authorized);
+    expect(node.bindingId, '12345678');
+    await store.remember(node);
+    expect(storage.called, isTrue);
+    final locked = RecentNodes(
+      directory: () async => other,
+      credentials: storage,
+    );
+    expect((await locked.load()).single.hasSavedBinding, isNull);
+    expect(node.bindingSaved, isFalse);
+    expect(await store.load(), isEmpty);
+  });
+  test(
+    "ordinary QR renewal keeps a previously restored device binding",
+    () async {
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      FlutterSecureStorage.setMockInitialValues({});
+      const storage = FlutterSecureStorage();
+      final store = RecentNodes(
+        directory: () async => dir,
+        credentials: storage,
+      );
+      final fixture = await _Fixture.start();
+      final node = await fixture.connect();
+      await store.remember(node);
+      final entry = (await store.load()).single;
+      final key = 'work-node-${entry.key}';
+      final record = jsonDecode((await storage.read(key: key))!) as Json;
+      record['easyTier'] = _testBinding;
+      await storage.write(key: key, value: jsonEncode(record));
+      final restored = store.open(entry);
+      addTearDown(restored.close);
+      await restored.checkConnection();
+      expect(restored.hasRemoteCredential, isTrue);
+      final normal = await fixture.connect();
+      restored.renewFrom(normal);
+      expect(restored.hasRemoteCredential, isTrue);
+      await store.remember(restored);
+      final saved = jsonDecode((await storage.read(key: key))!) as Json;
+      expect(saved.containsKey('easyTier'), isTrue);
+      expect((await store.load()).single.hasSavedBinding, isTrue);
+      final cold = await fixture.connect();
+      await store.remember(cold);
+      expect(cold.bindingSaved, isTrue);
+      expect(cold.bindingId, '12345678');
+      final catalog = await File('${dir.path}/node-history-v1/connections.json')
+          .readAsString();
+      expect(catalog, isNot(contains('easyTier')));
+    },
+  );
   test(
     'route reports a verified EasyTier forward only after TLS succeeds',
     () async {

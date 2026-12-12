@@ -2884,6 +2884,10 @@ double _contrast(Color foreground, Color background) {
 }
 
 class _RecentTestEntry extends Fake implements RecentNode {
+  @override
+  bool get usesPairing => true;
+  @override
+  bool get hasSavedBinding => false;
   _RecentTestEntry(String host) : origin = Uri.https(host);
   @override
   final Uri origin;

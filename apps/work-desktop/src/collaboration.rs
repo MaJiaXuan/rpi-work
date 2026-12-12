@@ -30,7 +30,8 @@ pub(super) struct Panel {
     health_poll: Option<Task<()>>,
     discovery: Option<Task<()>>,
     relay_pending: Option<Task<()>>,
-    relay_devices: Option<Result<Vec<String>, String>>,
+    relay_devices: Option<Result<Vec<crate::data::RelayDevice>, String>>,
+    stopped: bool,
     nearby: Option<Result<Vec<DiscoveredNode>, String>>,
     web_extension: Option<Result<WebExtension, String>>,
     web_check: Option<Task<()>>,
@@ -138,6 +139,7 @@ enum Modal {
     Certificate,
     Revoke,
     Pause,
+    StopLocal,
     StopWeb,
     DeviceName,
 }
@@ -387,11 +389,22 @@ impl Shell {
         open_web: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.change_local_access(change, open_web, false, cx)
+    }
+
+    fn change_local_access(
+        &mut self,
+        change: Option<(&'static str, bool)>,
+        open_web: Option<String>,
+        stop: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
         if self.local_node_unavailable()
             || self.collaboration.local_pending.is_some()
+            || (stop && !self.local_collaboration_enabled())
             || (change.is_some_and(|(capability, _)| capability != "node.web.write")
                 && !self.local_collaboration_enabled())
         {
@@ -401,7 +414,11 @@ impl Shell {
         self.collaboration.web_change = change
             .filter(|(cap, _)| *cap == "node.web.write")
             .map(|(_, enabled)| enabled);
-        let result = node.local_sharing(change);
+        let result = if stop {
+            node.stop_local_collaboration()
+        } else {
+            node.local_sharing(change)
+        };
         self.collaboration.local_pending = Some(cx.spawn(async move |this, cx| {
             let result = result.await;
             let _ = this.update(cx, |shell, cx| {
@@ -423,6 +440,9 @@ impl Shell {
                                 .and_then(|status| status.configured)
                         {
                             shell.search.buffer.replace(None, &port.to_string());
+                        }
+                        if stop && error.is_none() {
+                            panel.stopped = true;
                         }
                         panel.local = Some(sharing);
                         panel.local_error = error;
@@ -525,6 +545,12 @@ impl Shell {
     }
 
     fn sharing_access(&self) -> Result<bool, &str> {
+        if self.collaboration.stopped {
+            return Err(self.tr(
+                "已关闭本机协同。重启后可重新启用。",
+                "Local collaboration is off. Restart to enable it again.",
+            ));
+        }
         let sharing = self.local_access();
         if self.node.as_ref().is_some_and(Node::is_local)
             && !self.local_node_unavailable()
@@ -771,6 +797,17 @@ impl Shell {
                     })
                     .when(!home, |row| row.child(refresh)),
             )
+            .when(panel.stopped, |body| {
+                body.child(
+                    div().flex().child(
+                        self.collaboration_button(
+                            "restart-after-stop",
+                            self.tr("重启 WorkrPi", "Restart WorkrPi"),
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| super::exit_guard::restart(cx))),
+                    ),
+                )
+            })
             .when(needs_setup, |body| {
                 body.child(self.local_collaboration_setup(cx))
             })
@@ -811,7 +848,10 @@ impl Shell {
                 shell.collaboration.relay_pending = None;
                 if shell.relay_available() {
                     shell.collaboration.relay_devices = Some(devices.and_then(|devices| {
-                        if revoke.as_ref().is_some_and(|id| devices.contains(id)) {
+                        if revoke
+                            .as_ref()
+                            .is_some_and(|id| devices.iter().any(|device| &device.id == id))
+                        {
                             return Err(shell
                                 .tr(
                                     "撤销未生效，请刷新后重试。",
@@ -864,18 +904,47 @@ impl Shell {
                     ));
                 }
                 Ok(devices) => {
-                    group = group.children(devices.iter().map(|id| {
+                    group = group.children(devices.iter().map(|device| {
+                        let id = &device.id;
                         let credential_id = id.clone();
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .flex_wrap()
                             .gap_2()
-                            .child(self.text(
-                                id.get(..8).unwrap_or(id).to_owned(),
-                                12.0,
-                                self.palette.text,
-                            ))
+                            .py_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(170.))
+                                    .child(self.text(
+                                        format!(
+                                            "{} · {}",
+                                            device.name.as_deref().unwrap_or_else(|| {
+                                                self.tr("未命名设备", "Unnamed device")
+                                            }),
+                                            id.get(..8).unwrap_or(id)
+                                        ),
+                                        14.,
+                                        self.palette.text,
+                                    ))
+                                    .child(self.text(
+                                        format!(
+                                            "{}  {}    {}  {}",
+                                            self.tr("授权", "Issued"),
+                                            device.issued_at.as_deref().unwrap_or_else(|| {
+                                                self.tr("未提供", "Unknown")
+                                            }),
+                                            self.tr("到期", "Expires"),
+                                            device.expires_at.as_deref().unwrap_or_else(|| {
+                                                self.tr("未提供", "Unknown")
+                                            })
+                                        ),
+                                        12.,
+                                        self.palette.muted,
+                                    )),
+                            )
                             .child(
                                 self.dialog_button(
                                     "easytier-revoke-device",
@@ -1034,6 +1103,7 @@ impl Shell {
             | Modal::Certificate
             | Modal::Revoke
             | Modal::Pause
+            | Modal::StopLocal
             | Modal::StopWeb => {}
             Modal::DeviceName => {
                 let current = self.device_name().unwrap_or_default().to_owned();
@@ -2171,6 +2241,12 @@ impl Shell {
                 .to_owned(),
                 self.tr("暂停连接", "Pause"),
             ),
+            Modal::StopLocal => (
+                self.tr("关闭本机协同？", "Turn Off Local Collaboration?"),
+                self.tr("立即停止 WorkrPi 连接并关闭协同自启动。本机任务继续运行，Web 设置保持不变。已签发的外网凭据仍会保留，重新启用协同时可能恢复访问。如需永久撤销，请先到「绑定设备」逐台撤销。",
+                    "Stop incoming WorkrPi connections and disable collaboration on startup. Local tasks continue and Web settings are unchanged. Issued credentials can work again when collaboration resumes. Revoke them under Bound Devices first for permanent removal.").to_owned(),
+                self.tr("确认关闭", "Turn Off"),
+            ),
             Modal::StopWeb => (
                 self.tr("停止浏览器访问？", "Stop Browser Access?"),
                 self.tr(
@@ -2201,6 +2277,7 @@ impl Shell {
                     Modal::Pause => {
                         shell.refresh_local_sharing(Some(("node.sharing.write", false)), cx)
                     }
+                    Modal::StopLocal => shell.change_local_access(None, None, true, cx),
                     Modal::StopWeb => {
                         shell.refresh_local_sharing(Some(("node.web.write", false)), cx)
                     }
@@ -2246,7 +2323,7 @@ impl Shell {
                 },
                 self.sharing_password_body(window,cx),
             ),
-            Modal::Revoke | Modal::Pause | Modal::StopWeb => {
+            Modal::Revoke | Modal::Pause | Modal::StopLocal | Modal::StopWeb => {
                 let (title,body)=self.access_confirmation(*modal,cx)?;
                 ("collaboration-confirm",title,body)
             }

@@ -60,6 +60,8 @@ class WorkNode {
   String? _lastConnectionRoute;
   String? get lastConnectionRoute => _lastConnectionRoute;
   bool get hasRemoteCredential => _relay != null;
+  bool _bindingSaved = false;
+  bool get bindingSaved => hasRemoteCredential && _bindingSaved;
   String? get bindingId => _relay?.profile.id.substring(0, 8);
 
   HttpClient _createClient() {
@@ -122,7 +124,12 @@ class WorkNode {
         usesPairing != authorized.usesPairing) {
       throw const NodeException('The address belongs to a different node.');
     }
-    final easyTier = authorized._relay?.profile;
+    // A sign-in only QR renews the login, not the device credential.
+    final easyTier =
+        authorized._relay?.profile ??
+        (usesPairing && _certificatePin == authorized._certificatePin
+            ? _relay?.profile
+            : null);
     if (_certificatePin != authorized._certificatePin ||
         !_sameRelay(_relay?.profile, easyTier)) {
       for (final socket in _sockets) {
@@ -140,6 +147,7 @@ class WorkNode {
   }
 
   void _setRelay(EasyTierProfile? profile) {
+    _bindingSaved = false;
     _http.close(force: true);
     _relay?.close();
     _relay = profile == null ? null : EasyTierLink(profile);

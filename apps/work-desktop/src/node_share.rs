@@ -26,6 +26,8 @@ pub(super) struct Share {
     allow_relay: bool,
     ready: Option<(String, Qr, u64)>,
     expiry: Option<Task<()>>,
+    watch_devices: Option<Task<()>>,
+    new_device: Option<String>,
     error: Option<String>,
 }
 
@@ -47,6 +49,8 @@ impl Share {
             allow_relay: false,
             ready: None,
             expiry: None,
+            watch_devices: None,
+            new_device: None,
             error: None,
         }
     }
@@ -383,6 +387,8 @@ impl Shell {
         share.allow_relay = false;
         share.ready = None;
         share.expiry = None;
+        share.watch_devices = None;
+        share.new_device = None;
         share.error = None;
     }
 
@@ -419,7 +425,11 @@ impl Shell {
     }
 
     fn request_node_qr(&mut self, cx: &mut Context<Self>) {
-        if !self.node_share.open || self.node_share.ready.is_some() || self.node_share_busy() {
+        if !self.node_share.open
+            || self.node_share.ready.is_some()
+            || self.node_share.new_device.is_some()
+            || self.node_share_busy()
+        {
             return;
         }
         let (Some(node), Some((address, expected))) = (&self.node, self.app_authorization_target())
@@ -431,10 +441,17 @@ impl Shell {
             return;
         }
         let expected = expected.to_owned();
+        let before = remote.then(|| node.relay_credentials(None));
         let issuance =
             node.issue_mobile_authorization(address.clone(), self.node_share.allow_relay);
         self.node_share.error = None;
         self.node_share.pending = Some(cx.spawn(async move |this, cx| {
+            // Take a baseline before the QR is visible. A list change alone
+            // cannot prove which ticket was redeemed, or that the phone saved it.
+            let baseline = match before {
+                Some(request) => request.await.ok().and_then(Result::ok),
+                None => None,
+            };
             let result = issuance
                 .await
                 .unwrap_or_else(|_| Err("无法签发授权。".into()))
@@ -454,6 +471,9 @@ impl Shell {
                 match result {
                     Ok((code, expiry)) => {
                         shell.node_share.ready = Some((address, code, expiry));
+                        if let Some(devices) = baseline {
+                            shell.watch_pairing_devices(devices, cx);
+                        }
                         shell.node_share.expiry = Some(cx.spawn(async move |this, cx| {
                             loop {
                                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -462,6 +482,7 @@ impl Shell {
                                     .update(cx, |shell, cx| {
                                         if expired {
                                             shell.node_share.ready = None;
+                                            shell.node_share.watch_devices = None;
                                             shell.node_share.error = Some(
                                                 shell
                                                     .tr(
@@ -489,6 +510,45 @@ impl Shell {
         cx.notify();
     }
 
+    fn watch_pairing_devices(
+        &mut self,
+        baseline: Vec<crate::data::RelayDevice>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut seen: std::collections::HashSet<_> = baseline.into_iter().map(|d| d.id).collect();
+        self.node_share.watch_devices = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                if this
+                    .update(cx, |shell, _| shell.node_share.new_device.is_some())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let Ok(Some(request)) = this.update(cx, |shell, _| {
+                    if !shell.relay_available() || shell.node_share.ready.is_none() {
+                        return None;
+                    }
+                    Some(shell.node.as_ref()?.relay_credentials(None))
+                }) else {
+                    break;
+                };
+                let Ok(Ok(current)) = request.await else {
+                    break;
+                };
+                if let Some(device) = current.iter().find(|d| !seen.contains(&d.id)) {
+                    seen.insert(device.id.clone());
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.node_share.ready.is_some() {
+                            shell.node_share.new_device = Some(device.id.clone());
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        }));
+    }
+
     pub(super) fn node_share_dialog(
         &self,
         width: f32,
@@ -502,7 +562,12 @@ impl Shell {
         let background = share.is_background();
         let target = self.app_authorization_target();
         let can_issue = target.is_some() && !busy && (!share.allow_relay || self.relay_available());
-        let summary = if background {
+        let summary = if share.new_device.is_some() {
+            self.tr(
+                "请在手机上确认保存结果。",
+                "Confirm the save result on your phone.",
+            )
+        } else if background {
             self.tr(
                 "隐藏工作窗口后，本机节点和当前任务会继续运行。可从系统菜单栏恢复桌面。",
                 "The local node and current tasks continue while the window is hidden. Restore the desktop from the menu bar.",
@@ -529,7 +594,18 @@ impl Shell {
             .min_w_0()
             .gap_3()
             .child(self.text(summary, 13.0, palette.muted))
-            .when_some(share.ready.as_ref(), |dialog, (address, code,expiry)| {
+            .when_some(share.new_device.as_ref(), |dialog, id| {
+                dialog.child(self.text(format!("{} · {}", self.tr("检测到新增设备","New device detected"), id.get(..8).unwrap_or(id)), 15.,palette.text))
+                    .child(self.text(self.tr("请与手机「连接诊断」的绑定 ID 核对。若手机提示保存失败，请撤销对应设备后重新绑定。","Compare this ID with Connection Diagnostics on the phone. If saving failed, revoke that device and pair again."),13.,palette.muted))
+                    .when(ready, |dialog|dialog.child(div().flex().child(
+                        self.dialog_button("show-pairing-qr-again",self.tr("其他设备，继续扫码","Different device? Resume scanning"), true, false)
+                            .on_click(cx.listener(|shell,_,_,cx| {
+                                shell.node_share.new_device = None;
+                                cx.notify();
+                            }))
+                    )))
+            })
+            .when_some(share.ready.as_ref().filter(|_|share.new_device.is_none()), |dialog, (address, code,expiry)| {
                 let seconds=expiry.saturating_sub(unix_seconds());
                 dialog
                     .when(background, |dialog| dialog.child(self.text(self.tr(
@@ -540,7 +616,7 @@ impl Shell {
                     .child(self.text(address.clone(), 12.0, palette.muted))
                     .child(self.text(format!("{} {:02}:{:02}",self.tr("剩余有效时间","Expires in"),seconds/60,seconds%60),12.,palette.muted))
             })
-            .when(!ready && !background, |dialog| match target {
+            .when(!ready && !background && share.new_device.is_none(), |dialog| match target {
                 Some((address, _)) => dialog
                     .child(self.text(
                         self.tr("授权 HTTPS 地址", "Authorization HTTPS Address"),
@@ -557,7 +633,7 @@ impl Shell {
                     palette.muted,
                 )),
             })
-            .when(!ready && !background && self.relay_available(), |dialog| {
+            .when(!ready && !background && share.new_device.is_none() && self.relay_available(), |dialog| {
                 dialog.child(self.setting_choice(
                     "authorize-easytier-device",
                     self.tr("允许被该设备发现", "Allow This Device to Discover This Computer"),
@@ -567,62 +643,73 @@ impl Shell {
                     cx.notify();
                 }))))
             })
-            .when(!background, |dialog|dialog.child(self.text(if share.allow_relay {
+            .when(!background && share.new_device.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
                 self.tr("首次扫码需能访问上述地址。Android 确认后获得 30 天独立凭据。切换网络后，从「最近连接」打开这台电脑。","The phone must reach this address. Confirm on Android to get a 30-day credential. Use Recent connections after switching networks.")
             }else{
                 self.tr("仅授权登录，不签发外网发现凭据。","Sign-in only. No remote discovery credential will be issued.")
             },12.,palette.muted)))
-            .when_some(share.error.as_ref(), |dialog, error| {
+            .when_some(share.error.as_ref().filter(|_| share.new_device.is_none()), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
         #[cfg(target_os = "macos")]
         let contents = contents.when(background, |contents| {
             contents.child(self.background_controls(cx))
         });
-        let actions =
-            (!background).then(|| {
-                div()
-                    .flex()
-                    .justify_end()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        self.dialog_button(
-                            "close-node-authorization",
-                            if ready {
-                                self.tr("完成", "Done")
-                            } else {
-                                self.tr("取消", "Cancel")
-                            },
-                            true,
-                            ready,
-                        )
-                        .tab_index(0)
-                        .on_click(
-                            cx.listener(|shell, _, window, cx| shell.close_node_share(window, cx)),
-                        ),
-                    )
-                    .when(!ready, |actions| {
-                        let label = if busy {
-                            self.tr("正在签发…", "Issuing…")
+        let actions = (!background).then(|| {
+            div()
+                .flex()
+                .justify_end()
+                .flex_none()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    self.dialog_button(
+                        "close-node-authorization",
+                        if share.allow_relay && (ready || share.new_device.is_some()) {
+                            self.tr("核对绑定设备", "Check Bound Devices")
+                        } else if ready {
+                            self.tr("完成", "Done")
                         } else {
-                            if share.allow_relay {
-                                self.tr("签发绑定授权码", "Issue Pairing Code")
-                            } else {
-                                self.tr("签发授权", "Issue Code")
-                            }
-                        };
-                        actions.child(
-                            self.dialog_button("issue-node-authorization", label, can_issue, true)
-                                .when(can_issue, |button| {
-                                    button.tab_index(0).on_click(cx.listener(
-                                        |shell, _, window, cx| shell.generate_node_qr(window, cx),
-                                    ))
-                                }),
-                        )
-                    })
-            });
+                            self.tr("取消", "Cancel")
+                        },
+                        true,
+                        ready,
+                    )
+                    .tab_index(0)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        let check = shell.node_share.allow_relay
+                            && (shell.node_share.ready.is_some()
+                                || shell.node_share.new_device.is_some());
+                        shell.close_node_share(window, cx);
+                        if check {
+                            shell
+                                .select_collaboration_page(super::collaboration::Page::Devices, cx);
+                            shell.focus_settings_title(window);
+                        }
+                    })),
+                )
+                .when(!ready && share.new_device.is_none(), |actions| {
+                    let label = if busy {
+                        self.tr("正在签发…", "Issuing…")
+                    } else {
+                        if share.allow_relay {
+                            self.tr("签发绑定授权码", "Issue Pairing Code")
+                        } else {
+                            self.tr("签发授权", "Issue Code")
+                        }
+                    };
+                    actions.child(
+                        self.dialog_button("issue-node-authorization", label, can_issue, true)
+                            .when(can_issue, |button| {
+                                button
+                                    .tab_index(0)
+                                    .on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.generate_node_qr(window, cx)
+                                    }))
+                            }),
+                    )
+                })
+        });
         let dialog = div()
             .id("node-share-dialog")
             .track_focus(&share.scope)

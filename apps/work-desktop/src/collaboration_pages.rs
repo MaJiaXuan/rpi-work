@@ -464,6 +464,30 @@ impl Shell {
             .child(row(Page::Web, Page::Devices))
     }
 
+    pub(crate) fn stop_collaboration_row(&self, cx: &Context<Self>) -> Option<Div> {
+        if !self.local_collaboration_enabled() || self.collaboration.stopped {
+            return None;
+        }
+        let available = self.sharing_access().is_ok()
+            && self.collaboration.local_pending.is_none()
+            && self.collaboration.relay_pending.is_none();
+        let button = self
+            .dialog_button(
+                "stop-local-collaboration",
+                self.tr("关闭本机协同", "Turn Off"),
+                available,
+                false,
+            )
+            .when(available, |button| {
+                button.on_click(cx.listener(|shell, _, window, cx| {
+                    shell.open_collaboration_modal(Modal::StopLocal, window, cx)
+                }))
+            });
+        Some(self.access_box().child(self.access_row("laptop",self.tr("关闭本机协同","Turn Off Local Collaboration"),
+            self.tr("停止连接并关闭自启动。若只需暂时断开，请使用上方连接开关。","Stop connections and disable startup. Use the switch above to pause temporarily."),button))
+            .when(self.relay_available(), |body|body.child(div().flex().pb_3().child(self.page_link("check-before-stop",self.tr("管理绑定设备","Manage Bound Devices"),Page::Devices,cx)))))
+    }
+
     pub(crate) fn phone_page(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_4()
             .child(self.access_box()

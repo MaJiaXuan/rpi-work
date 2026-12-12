@@ -1,7 +1,13 @@
 part of 'work_node.dart';
 
 class RecentNode {
-  const RecentNode._(this.origin, this.nodeId, this._pin, this._usesPairing);
+  const RecentNode._(
+    this.origin,
+    this.nodeId,
+    this._pin,
+    this._usesPairing, {
+    this.hasSavedBinding = false,
+  });
 
   factory RecentNode._fromJson(Json json) {
     final id = _string(json['nodeId']);
@@ -22,6 +28,10 @@ class RecentNode {
   final String nodeId;
   final String? _pin;
   final bool _usesPairing;
+
+  /// Null when secure storage could not be read.
+  final bool? hasSavedBinding;
+  bool get usesPairing => _usesPairing;
 
   String get key => sha256.convert(utf8.encode('$origin\n$nodeId')).toString();
 
@@ -152,7 +162,48 @@ class RecentNodes {
 
   Future<List<RecentNode>> load() async {
     await _updates;
-    return _load();
+    final entries = await _load();
+    // Only the secure record can establish that this phone has a binding.
+    return Future.wait(
+      entries.map((entry) async {
+        if (!entry._usesPairing) return entry;
+        try {
+          final profile = await _savedProfile(entry);
+          if (profile != null) {
+            return RecentNode._(
+              entry.origin,
+              entry.nodeId,
+              entry._pin,
+              true,
+              hasSavedBinding: true,
+            );
+          }
+        } on Exception {
+          // Keep offline history accessible if the keychain is locked.
+          return RecentNode._(
+            entry.origin,
+            entry.nodeId,
+            entry._pin,
+            true,
+            hasSavedBinding: null,
+          );
+        }
+        return entry;
+      }),
+    );
+  }
+
+  Future<EasyTierProfile?> _savedProfile(RecentNode entry) async {
+    final value = await _credentials.read(key: 'work-node-${entry.key}');
+    if (value == null) return null;
+    try {
+      final data = _object(jsonDecode(value));
+      if (data['pin'] != null && data['pin'] != entry._pin) return null;
+      if (!_secretPattern.hasMatch(_string(data['token']))) return null;
+      return EasyTierProfile.parse(data['easyTier']);
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<List<RecentNode>> _load({bool strict = false}) async {
@@ -174,29 +225,51 @@ class RecentNodes {
     final selected = node.recentNode;
     final token = node._cookie?.value;
     final expiry = node._cookieExpiresAt?.millisecondsSinceEpoch;
-    final easyTier = node._relay?.profile.toJson();
+    final profile = node._relay?.profile;
     final pending = _updates.then((_) async {
       if (node._generation == null) return;
-      final previous = await _load();
+      final previous = await _load(strict: true);
+      var binding = profile;
+      if (token != null &&
+          binding == null &&
+          selected._usesPairing &&
+          previous.any(
+            (e) =>
+                e.key == selected.key &&
+                e._usesPairing &&
+                e._pin == selected._pin,
+          )) {
+        // After a cold start, an ordinary sign-in can precede opening history.
+        binding = await _savedProfile(selected);
+        if (binding != null &&
+            !node._closed &&
+            node._relay == null &&
+            node._certificatePin == selected._pin &&
+            node._cookie?.value == token) {
+          node._setRelay(binding);
+        }
+      }
       final entries = [
         selected,
         ...previous.where((item) => item.key != selected.key),
       ];
       if (token != null) {
-        await _credentials
-            .write(
-              key: 'work-node-${selected.key}',
-              value: jsonEncode({
-                'token': token,
-                'expiresAt': expiry,
-                'easyTier': ?easyTier,
-              }),
-            )
-            .catchError((Object _) {});
+        await _credentials.write(
+          key: 'work-node-${selected.key}',
+          value: jsonEncode({
+            'token': token,
+            'expiresAt': expiry,
+            'pin': ?selected._pin,
+            'easyTier': ?binding?.toJson(),
+          }),
+        );
       }
       await _write('connections.json', {
         'nodes': entries.take(_maxRecent).map((item) => item.toJson()).toList(),
-      });
+      }, strict: true);
+      if (binding != null && node._relay?.profile == binding && token != null) {
+        node._bindingSaved = true;
+      }
       for (final removed in entries.skip(_maxRecent)) {
         await _credentials
             .delete(key: 'work-node-${removed.key}')
@@ -233,12 +306,14 @@ class RecentNodes {
         return;
       }
       final data = _object(jsonDecode(value));
+      if (data['pin'] != null && data['pin'] != node._certificatePin) return;
       final token = _string(data['token']);
       if (!_secretPattern.hasMatch(token)) return;
       final expiresAt = data['expiresAt'];
       if (node.usesPairing && data['easyTier'] != null) {
         try {
           node._setRelay(EasyTierProfile.parse(data['easyTier']));
+          node._bindingSaved = true;
         } on FormatException {
           // Invalid tunnel metadata does not invalidate the node login.
         }

@@ -794,6 +794,37 @@ fn collaboration_requested() -> bool {
     collaboration_preference().is_ok_and(|path| path.is_file())
 }
 
+/// Stop requesting the optional collaboration host on the next launch.
+/// The caller must stop incoming connections on the running node first.
+///
+/// # Errors
+/// The preference path cannot be resolved or removed.
+pub fn disable_collaboration_startup() -> Result<(), String> {
+    remove_collaboration_preference(&collaboration_preference()?)
+}
+
+fn remove_collaboration_preference(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("已暂停连接，但未能关闭协同自启动。请重试。{e}")),
+    }
+}
+
+#[test]
+fn disabling_collaboration_only_removes_its_own_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let pref = dir.path().join("work-collaboration");
+    let other = dir.path().join("web");
+    std::fs::write(&pref, b"enabled").unwrap();
+    std::fs::write(&other, b"enabled").unwrap();
+    remove_collaboration_preference(&pref).unwrap();
+    assert!(!pref.exists());
+    remove_collaboration_preference(&pref).unwrap();
+    assert!(remove_collaboration_preference(dir.path()).is_err());
+    assert_eq!(std::fs::read(other).unwrap(), b"enabled");
+}
+
 /// Prepare the optional node on explicit request. The active workspace keeps
 /// running until the next launch, when the desktop can start it under rpi-node.
 ///

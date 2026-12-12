@@ -8,6 +8,10 @@ import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/workspace.dart';
 
 class _Entry extends Fake implements RecentNode {
+  @override
+  bool get usesPairing => true;
+  @override
+  bool get hasSavedBinding => false;
   _Entry(this.nodeId);
   @override
   final String nodeId;

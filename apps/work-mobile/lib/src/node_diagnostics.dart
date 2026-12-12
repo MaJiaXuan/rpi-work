@@ -84,10 +84,15 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
         if (node.bindingId case final id?) ...[
           field(tr('外网发现 · 绑定 ID', 'Remote discovery · Binding ID'), id),
           Text(
-            tr(
-              '已保存设备凭据。切换网络后，从「最近连接」打开这台电脑。',
-              'Credential saved. Open this computer from Recent connections after changing networks.',
-            ),
+            !node.bindingSaved
+                ? tr(
+                    '当前凭据尚未保存。请检查手机存储，核对电脑上的绑定 ID 后重新绑定。',
+                    'Credential not saved. Check storage and verify the binding ID on the computer before pairing again.',
+                  )
+                : tr(
+                    '已保存设备凭据。切换网络后，从「最近连接」打开这台电脑。',
+                    'Credential saved. Open this computer from Recent connections after changing networks.',
+                  ),
           ),
         ] else
           Text(
