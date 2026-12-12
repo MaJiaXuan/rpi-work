@@ -46,6 +46,12 @@ fn creation_catalog_fixture() -> bool {
 
 #[allow(clippy::too_many_lines)]
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.starts_with(&["--mode".into(), "text".into(), "--print".into()]) {
+        let prompt = io::read_to_string(io::stdin().lock()).unwrap();
+        println!("{}", json!({"args": args, "prompt": prompt}));
+        return;
+    }
     if creation_catalog_fixture() {
         return;
     }

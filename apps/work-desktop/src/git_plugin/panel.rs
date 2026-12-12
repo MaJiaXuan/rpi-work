@@ -284,13 +284,22 @@ impl Shell {
                 }),
             )
             .child(
-                self.git_icon_button("git-quick-draft", "sparkles", draft_hint, can_commit)
-                    .when(can_commit, |button| {
-                        button.on_click(cx.listener(|shell, _, window, cx| {
-                            shell.edit_git_form(Form::Commit, window, cx);
-                            shell.draft_git_commit(cx);
-                        }))
-                    }),
+                self.git_icon_button(
+                    "git-quick-draft",
+                    "sparkles",
+                    if can_commit {
+                        self.git_draft_hint()
+                    } else {
+                        draft_hint.to_owned()
+                    },
+                    can_commit,
+                )
+                .when(can_commit, |button| {
+                    button.on_click(cx.listener(|shell, _, window, cx| {
+                        shell.edit_git_form(Form::Commit, window, cx);
+                        shell.draft_git_commit(cx);
+                    }))
+                }),
             )
     }
 
@@ -312,6 +321,18 @@ impl Shell {
             .when_some(plugin.error.as_ref(), |panel, error| {
                 panel.child(self.text(error.clone(), 12., self.palette.danger))
             })
+    }
+
+    fn git_draft_hint(&self) -> String {
+        let label = self.tr(
+            "AI 拟稿 · 将暂存差异发送给",
+            "Draft with AI · Send staged changes to",
+        );
+        let target = self
+            .git_draft_model()
+            .map(|(provider, model)| format!("{provider} · {model}"))
+            .unwrap_or_else(|| self.tr("默认模型", "default model").to_owned());
+        format!("{label} {target}")
     }
 
     fn commit_hint(&self) -> Option<&'static str> {
@@ -417,10 +438,7 @@ impl Shell {
             });
         let mut buttons = div().flex().items_center().justify_end().gap_1();
         if commit {
-            let draft_hint = self.tr(
-                "AI 拟稿：将暂存差异发送给当前或默认模型",
-                "Draft with AI: send staged changes to the current or default model",
-            );
+            let draft_hint = self.git_draft_hint();
             let push_hint = target.map_or_else(
                 || {
                     self.tr(

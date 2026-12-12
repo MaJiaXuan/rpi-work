@@ -18,7 +18,9 @@ pub(super) enum ReloadStatus {
     Unconfirmed,
 }
 
-fn default_options(catalog: &ProviderCatalog) -> BTreeMap<(&str, &str), &str> {
+pub(in crate::shell) fn configured_model_options(
+    catalog: &ProviderCatalog,
+) -> BTreeMap<(&str, &str), &str> {
     let mut models = BTreeMap::new();
     let mut use_runtime_models = BTreeSet::new();
     for provider in &catalog.providers {
@@ -155,7 +157,7 @@ impl Shell {
         let query = self
             .provider_settings
             .search_query(ProviderSearch::DefaultModel);
-        let choices = default_options(catalog);
+        let choices = configured_model_options(catalog);
         let matching = choices
             .into_iter()
             .filter(|((provider, model), name)| {
@@ -412,7 +414,7 @@ mod tests {
         };
 
         assert_eq!(
-            default_options(&catalog),
+            configured_model_options(&catalog),
             BTreeMap::from([
                 (("deepseek", "chat"), "chat"),
                 (("local", "saved-model"), "Saved Model"),

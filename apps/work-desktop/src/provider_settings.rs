@@ -26,6 +26,7 @@ mod switching;
 
 pub(super) use cards::ProviderSearch;
 pub(super) use definition::Field as DefinitionField;
+pub(super) use switching::configured_model_options;
 
 #[derive(Default)]
 pub(super) struct Panel {

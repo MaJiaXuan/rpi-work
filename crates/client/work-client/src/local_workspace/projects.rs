@@ -137,8 +137,18 @@ impl LocalWorkspace {
         project_id: &str,
         model: Option<(String, String)>,
     ) -> Result<GitCommitDraft, ClientError> {
+        self.project_git_draft_with_instructions(project_id, model, None)
+            .await
+    }
+
+    pub async fn project_git_draft_with_instructions(
+        &self,
+        project_id: &str,
+        model: Option<(String, String)>,
+        instructions: Option<String>,
+    ) -> Result<GitCommitDraft, ClientError> {
         self.owner
-            .project_git_draft(project_id, model)
+            .project_git_draft_with_instructions(project_id, model, instructions)
             .await
             .map_err(Into::into)
     }

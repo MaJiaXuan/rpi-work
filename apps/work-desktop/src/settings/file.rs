@@ -256,6 +256,15 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         if !panel.is_object() {
             return Err(invalid("gitPanel 必须是 JSON 对象。"));
         }
+        read_commit_model(panel.get("commitModel"))?;
+        if panel
+            .get("commitInstructions")
+            .is_some_and(|value| !value.as_str().is_some_and(valid_commit_instructions))
+        {
+            return Err(invalid(
+                "gitPanel.commitInstructions 必须为最多 8192 个 UTF-8 字节且不包含 NUL 的字符串。",
+            ));
+        }
         for key in ["treeView", "showDirectory"] {
             if panel.get(key).is_some_and(|value| !value.is_boolean()) {
                 return Err(invalid(format!("gitPanel.{key} 必须是 true 或 false。")));
@@ -305,6 +314,27 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+pub(super) fn valid_commit_instructions(text: &str) -> bool {
+    text.len() <= 8192 && !text.contains('\0')
+}
+
+pub(super) fn read_commit_model(value: Option<&Value>) -> io::Result<Option<(String, String)>> {
+    let Some(model) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let part = |key: &str| {
+        model[key]
+            .as_str()
+            .filter(|id| !id.is_empty() && *id == id.trim() && !id.chars().any(char::is_control))
+    };
+    let (Some(provider), Some(id)) = (part("provider"), part("id")) else {
+        return Err(invalid(
+            "gitPanel.commitModel 必须为 null 或包含有效 provider 和 id 的对象。",
+        ));
+    };
+    Ok(Some((provider.to_owned(), id.to_owned())))
 }
 
 pub(super) fn read_update_network(value: Option<&Value>) -> io::Result<NetworkSettings> {
@@ -396,7 +426,10 @@ fn merge_changes(document: &mut Value, baseline: &Value, edited: &Value) {
     }
     for (key, edited) in edited {
         let baseline = baseline.get(key).unwrap_or(&Value::Null);
-        if baseline != edited {
+        if key == "commitModel" && baseline != edited {
+            // A provider and its model ID are one selection across concurrent edits.
+            document.insert(key.clone(), edited.clone());
+        } else if baseline != edited {
             merge_changes(
                 document.entry(key.clone()).or_insert(Value::Null),
                 baseline,
@@ -511,6 +544,70 @@ mod tests {
         let (_, reloaded) = SettingsFile::load(Some(path));
         assert!(reloaded.git_panel.tree_view);
         assert!(!reloaded.git_panel.show_directory);
+    }
+
+    #[test]
+    fn git_draft_preferences_round_trip_merge_and_clear() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(&path, br#"{"gitPanel":{"treeView":true},"future":17}"#).unwrap();
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        assert!(prefs.git_panel.commit_instructions.is_empty());
+        assert_eq!(prefs.git_panel.commit_model, None);
+
+        prefs.git_panel.commit_instructions = "中文标题\n\nDescribe the change.".into();
+        prefs.git_panel.commit_model = Some(("gateway".into(), "vendor/model/v2".into()));
+        file.save(&mut prefs).unwrap();
+        let (mut other_file, mut other) = SettingsFile::load(Some(path.clone()));
+        assert_eq!(
+            other.git_panel.commit_instructions,
+            "中文标题\n\nDescribe the change."
+        );
+        assert_eq!(
+            other.git_panel.commit_model,
+            Some(("gateway".into(), "vendor/model/v2".into()))
+        );
+        other.git_panel.commit_model = Some(("second".into(), "external".into()));
+        other.git_panel.show_directory = false;
+        other_file.save(&mut other).unwrap();
+
+        // A stale window selecting a different ID on the original provider wins the whole pair.
+        prefs.git_panel.commit_model = Some(("gateway".into(), "org/new".into()));
+        file.save(&mut prefs).unwrap();
+        let document = parse(SettingsFile::read(&path).unwrap().as_deref()).unwrap();
+        assert_eq!(
+            document["gitPanel"]["commitModel"],
+            json!({"provider":"gateway", "id":"org/new"})
+        );
+        assert_eq!(document["future"], 17);
+        assert!(prefs.git_panel.tree_view);
+        assert!(!prefs.git_panel.show_directory);
+
+        prefs.git_panel.commit_model = None;
+        prefs.git_panel.commit_instructions.clear();
+        file.save(&mut prefs).unwrap();
+        let (_, restored) = SettingsFile::load(Some(path));
+        assert_eq!(restored.git_panel.commit_model, None);
+        assert!(restored.git_panel.commit_instructions.is_empty());
+    }
+
+    #[test]
+    fn git_draft_validation_requires_text_and_a_complete_model_pair() {
+        for model in [
+            json!("p/id"),
+            json!(["p", "id"]),
+            json!({"provider":"p"}),
+            json!({"id":"org/id"}),
+            json!({"provider":" ", "id":"m"}),
+            json!({"provider":"p", "id":"line\nbreak"}),
+        ] {
+            assert!(validate(&json!({"gitPanel":{"commitModel":model}})).is_err());
+        }
+        for invalid in [json!(false), json!("bad\0value"), json!("文".repeat(2731))] {
+            assert!(validate(&json!({"gitPanel":{"commitInstructions":invalid}})).is_err());
+        }
+        assert!(validate(&json!({"gitPanel":{"commitInstructions":"a".repeat(8192)}})).is_ok());
+        assert!(validate(&json!({"gitPanel":{"commitModel":null}})).is_ok());
     }
 
     #[test]

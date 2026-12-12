@@ -43,18 +43,34 @@ impl WorkspaceClient {
         project_id: &str,
         model: Option<(String, String)>,
     ) -> Result<GitCommitDraft, ClientError> {
+        self.project_git_draft_with_instructions(project_id, model, None)
+            .await
+    }
+
+    /// Draft a staged commit message using the optional language and style instructions.
+    /// Blank instructions select the default style. The limit is 8192 UTF-8 bytes.
+    pub async fn project_git_draft_with_instructions(
+        &self,
+        project_id: &str,
+        model: Option<(String, String)>,
+        instructions: Option<String>,
+    ) -> Result<GitCommitDraft, ClientError> {
         match self {
             Self::Remote(client) if client.is_local_control() => {
                 client
                     .post_url(
                         client.local_git_url(project_id, &["draft"])?,
-                        serde_json::json!({"model": model}),
+                        serde_json::json!({"model": model, "instructions": instructions}),
                     )
                     .await
             }
             Self::Remote(_) => Err(unsupported("project_git_draft", "http-sse")),
             #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
-            Self::Local(client) => client.project_git_draft(project_id, model).await,
+            Self::Local(client) => {
+                client
+                    .project_git_draft_with_instructions(project_id, model, instructions)
+                    .await
+            }
         }
     }
 }

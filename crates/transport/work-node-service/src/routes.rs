@@ -600,9 +600,13 @@ async fn perform(
             #[derive(serde::Deserialize)]
             struct DraftRequest {
                 model: Option<(String, String)>,
+                instructions: Option<String>,
             }
             let request: DraftRequest = typed_body(&body)?;
-            json!(w.project_git_draft(id, request.model).await?)
+            json!(
+                w.project_git_draft_with_instructions(id, request.model, request.instructions)
+                    .await?
+            )
         }
         ("GET", ["health"]) => {
             let enabled = state.sharing.enabled();

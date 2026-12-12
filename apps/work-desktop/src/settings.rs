@@ -6,6 +6,8 @@ mod agent_cli;
 mod avatars;
 #[path = "settings/file.rs"]
 mod file;
+#[path = "settings/git_draft.rs"]
+mod git_draft;
 #[path = "settings/host_path.rs"]
 mod host_path;
 #[path = "settings/theme_files.rs"]
@@ -182,6 +184,8 @@ const DEFAULT_AGENT_BACKEND: &str = "rpi";
 pub(super) struct GitPanelPreferences {
     pub(super) tree_view: bool,
     pub(super) show_directory: bool,
+    pub(super) commit_instructions: String,
+    pub(super) commit_model: Option<(String, String)>,
 }
 
 pub(super) struct Preferences {
@@ -238,6 +242,8 @@ impl Default for Preferences {
             git_panel: GitPanelPreferences {
                 tree_view: false,
                 show_directory: true,
+                commit_instructions: String::new(),
+                commit_model: None,
             },
             automatic_updates: true,
             show_update_notices: true,
@@ -308,6 +314,12 @@ impl Preferences {
                 show_directory: value["gitPanel"]["showDirectory"]
                     .as_bool()
                     .unwrap_or(default.git_panel.show_directory),
+                commit_instructions: value["gitPanel"]["commitInstructions"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                commit_model: file::read_commit_model(value["gitPanel"].get("commitModel"))
+                    .unwrap_or_default(),
             },
             show_context: value["showContext"]
                 .as_bool()
@@ -354,6 +366,8 @@ impl Preferences {
             "gitPanel": {
                 "treeView": self.git_panel.tree_view,
                 "showDirectory": self.git_panel.show_directory,
+                "commitInstructions": self.git_panel.commit_instructions,
+                "commitModel": self.git_panel.commit_model.as_ref().map(|(provider, id)| json!({"provider": provider, "id": id})),
             },
             "automaticUpdates": self.automatic_updates,
             "showUpdateNotices": self.show_update_notices,
@@ -851,6 +865,20 @@ settings_fields! {
         terms: "Git 更改 目录路径 git panel show directory path",
         control: "settings-git-show-directory",
     },
+    GitCommitInstructions {
+        section: Appearance,
+        labels: ("提交草稿指令", "Commit draft instructions"),
+        description: ("为生成的提交信息指定语言、格式或写作要求。", "Set the language, format, or style for generated commit messages."),
+        terms: "Git 面板 提示词 提交信息 自定义 git panel commit message prompt instructions",
+        control: "settings-git-instructions",
+    },
+    GitCommitModel {
+        section: Appearance,
+        labels: ("提交草稿模型", "Commit draft model"),
+        description: ("跟随会话模型，或为提交草稿指定模型。会话没有模型时使用默认模型。", "Follow the session model or choose a model for commit drafts. With no session model, Follow uses the default."),
+        terms: "Git 面板 拟稿模型 提交信息 git panel commit message draft model",
+        control: "settings-git-model",
+    },
     CodeNumbers {
         section: Appearance,
         labels: ("代码行号", "Code line numbers"),
@@ -1022,6 +1050,7 @@ pub(super) struct Panel {
     pub(super) content_scroll: ScrollHandle,
     selected_desktop_actions: std::collections::BTreeSet<&'static str>,
     save_status: SaveStatus,
+    git_draft: git_draft::Controls,
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
     choosing_agent_cli: Option<&'static str>,
@@ -1112,6 +1141,7 @@ impl Panel {
             content_scroll: ScrollHandle::new(),
             selected_desktop_actions: Default::default(),
             save_status: SaveStatus::Idle,
+            git_draft: Default::default(),
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
             choosing_agent_cli: None,
@@ -1667,6 +1697,7 @@ impl Shell {
         self.mcp_settings.leave(cx);
         self.plugin_ui.settings = None;
         self.settings.open = false;
+        self.settings.git_draft = Default::default();
         self.settings.selected_desktop_actions.clear();
         self.settings.agent_backends_request = None;
         self.settings.browse = false;
@@ -1809,6 +1840,9 @@ impl Shell {
             self.clear_resource_detail();
         }
         let panel = &mut self.settings;
+        if destination.section != Section::Appearance {
+            panel.git_draft = Default::default();
+        }
         if destination.section != Section::DownloadNetwork {
             panel.update_network_form = None;
         }
@@ -4025,6 +4059,11 @@ impl Shell {
                     cx.notify();
                 })),
             ),
+            self.settings_row(
+                Field::GitCommitInstructions,
+                self.git_instruction_controls(cx),
+            ),
+            self.settings_row(Field::GitCommitModel, self.git_model_controls(cx)),
             self.settings_heading(self.tr("字体与阅读", "Typography and Reading"), true),
         ]);
         rows.extend(
@@ -4307,15 +4346,20 @@ impl Shell {
     }
 
     fn settings_row(&self, field: Field, control: impl IntoElement) -> SettingsRow {
-        let stacked = matches!(field, Field::Theme | Field::AgentBackend)
-            || (self.settings.compact
-                && field != Field::Context
-                && field != Field::CodeNumbers
-                && field != Field::GitTreeView
-                && field != Field::GitShowDirectory
-                && field != Field::CollaborationShortcut
-                && field != Field::NearbyDiscovery
-                && field != Field::NotifyFinish);
+        let stacked = matches!(
+            field,
+            Field::Theme
+                | Field::AgentBackend
+                | Field::GitCommitInstructions
+                | Field::GitCommitModel
+        ) || (self.settings.compact
+            && field != Field::Context
+            && field != Field::CodeNumbers
+            && field != Field::GitTreeView
+            && field != Field::GitShowDirectory
+            && field != Field::CollaborationShortcut
+            && field != Field::NearbyDiscovery
+            && field != Field::NotifyFinish);
         SettingsRow(
             Some(field),
             div()

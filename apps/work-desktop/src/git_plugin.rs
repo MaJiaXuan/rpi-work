@@ -17,7 +17,10 @@ pub(super) enum Form {
 pub(crate) enum Request {
     Refresh,
     Mutate(ProjectGitAction),
-    Draft(Option<(String, String)>),
+    Draft {
+        model: Option<(String, String)>,
+        instructions: Option<String>,
+    },
 }
 
 pub(crate) enum Response {
@@ -40,8 +43,13 @@ impl Request {
                 .project_git_action(project, action)
                 .await
                 .map(Response::State),
-            Self::Draft(model) => {
-                let draft = client.project_git_draft(project, model).await?;
+            Self::Draft {
+                model,
+                instructions,
+            } => {
+                let draft = client
+                    .project_git_draft_with_instructions(project, model, instructions)
+                    .await?;
                 let state = client.project_git(project).await?;
                 Ok(Response::Draft { draft, state })
             }
@@ -199,7 +207,7 @@ impl Shell {
             Request::Mutate(ProjectGitAction::CommitAndPush { .. }) => {
                 Some(self.tr("已提交并推送到上游", "Committed and pushed to upstream"))
             }
-            Request::Refresh | Request::Draft(_) => None,
+            Request::Refresh | Request::Draft { .. } => None,
         };
         let editor_revision = self.git_plugin.input.buffer.revision;
         let read = node.project_git(project.clone(), request);
@@ -376,13 +384,20 @@ impl Shell {
         {
             return;
         }
-        let model = self.composer_config.observed.as_ref().and_then(|observed| {
-            observed
-                .runtime
-                .provider
-                .clone()
-                .zip(observed.runtime.model_id.clone())
-        });
-        self.request_git(Request::Draft(model), cx);
+        let instructions = self.preferences.git_panel.commit_instructions.trim();
+        self.request_git(
+            Request::Draft {
+                model: self.git_draft_model(),
+                instructions: (!instructions.is_empty()).then(|| instructions.to_owned()),
+            },
+            cx,
+        );
+    }
+
+    fn git_draft_model(&self) -> Option<(String, String)> {
+        self.preferences.git_panel.commit_model.clone().or_else(|| {
+            let runtime = &self.composer_config.observed.as_ref()?.runtime;
+            runtime.provider.clone().zip(runtime.model_id.clone())
+        })
     }
 }
