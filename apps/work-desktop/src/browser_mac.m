@@ -88,7 +88,6 @@ static NSString *annotationScript(NSNumber *token) {
 @property(nonatomic, strong) NSButton *forward;
 @property(nonatomic, strong) NSButton *reload;
 @property(nonatomic, strong) NSButton *annotate;
-@property(nonatomic, strong) NSFileHandle *profileLock;
 @property(nonatomic, copy) NSNumber *annotationToken;
 @property(nonatomic) uint64_t annotationScope;
 @property(nonatomic) uint64_t annotationCounter;
@@ -566,61 +565,54 @@ static void removeUnusedStore(NSUUID *identifier, void *context, WorkProfileRemo
     }];
 }
 
-void work_browser_remove_profile(const char *storeUUID, void *context, WorkProfileRemoved done) {
+static WKWebsiteDataStore *profileStore(const char *storeUUID) {
+    if (!storeUUID) return WKWebsiteDataStore.defaultDataStore;
     if (@available(macOS 14.0, *)) {
         NSUUID *identifier = profileIdentifier(storeUUID);
-        if (!NSThread.isMainThread || !identifier || [identifier.UUIDString isEqualToString:workStoreUUID]) {
+        if (!identifier) return nil;
+        WKWebsiteDataStore *store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+        if (store.persistent && [store.identifier isEqual:identifier]) return store;
+    }
+    return nil;
+}
+
+void work_browser_clean_profile(const char *storeUUID, bool deleteProfile, void *context, WorkProfileRemoved done) {
+    NSUUID *identifier = profileIdentifier(storeUUID);
+    if (!NSThread.isMainThread || (deleteProfile && (!identifier || [identifier.UUIDString isEqualToString:workStoreUUID]))) {
+        done(context, false);
+        return;
+    }
+    @autoreleasepool {
+        WKWebsiteDataStore *store = profileStore(storeUUID);
+        if (!store) {
             done(context, false);
             return;
         }
-        @autoreleasepool {
-            // Reopening a removed identifier can otherwise recover its cookies from
-            // WebKit's network process. Flush site data before deleting the store.
-            WKWebsiteDataStore *store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
-            if (!store.persistent || ![store.identifier isEqual:identifier]) {
-                done(context, false);
-                return;
-            }
-            [store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast
-                completionHandler:^{
-                    // Let WebKit release the store used for clearing before removal.
+        // Flush cookies as well as script storage before reusing or removing this store.
+        [store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast
+            completionHandler:^{
+                if (!deleteProfile) {
+                    done(context, true);
+                    return;
+                }
+                if (@available(macOS 14.0, *)) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         removeUnusedStore(identifier, context, done, 6);
                     });
-                }];
-            return;
-        }
+                } else {
+                    done(context, false);
+                }
+            }];
     }
-    done(context, false);
 }
 
-extern int work_browser_lock_profile(const char *uuid);
-
 void *work_browser_create_profile(const void *context, WorkAnnotationSelected callback, const char *consoleScript, const char *store_uuid) {
-    WKWebsiteDataStore *store;
-    NSFileHandle *profileLock = nil;
-    if (store_uuid != NULL) {
-        if (@available(macOS 14.0, *)) {
-            NSUUID *identifier = profileIdentifier(store_uuid);
-            if (!identifier) return NULL;
-            if (![identifier.UUIDString isEqualToString:workStoreUUID]) {
-                int fd = work_browser_lock_profile(store_uuid);
-                if (fd < 0) return NULL;
-                profileLock = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
-            }
-            store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
-            if (!store.persistent || ![store.identifier isEqual:identifier]) return NULL;
-        } else {
-            return NULL;
-        }
-    } else {
-        store = WKWebsiteDataStore.defaultDataStore;
-    }
+    WKWebsiteDataStore *store = profileStore(store_uuid);
+    if (!store) return NULL;
     WorkBrowser *browser = [[WorkBrowser alloc] initWithDataStore:store];
     WKUserScript *script = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:consoleScript]
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
     [browser.page.configuration.userContentController addUserScript:script];
-    browser.profileLock = profileLock;
     browser.selectionContext = context;
     browser.selectionCallback = callback;
     return (__bridge_retained void *)browser;
@@ -759,6 +751,33 @@ void work_browser_page_operation(void *raw, const char *script, void *context, W
             if (!data.length || data.length > 256 * 1024) { done(context, false, NULL, 0); return; }
             done(context, true, data.bytes, data.length);
         }];
+}
+
+// WebKit's public inspectable flag only enables inspection from Safari. Local
+// Web Inspector uses private selectors, so check each one before calling it.
+@protocol WorkWebInspector <NSObject>
+- (void)showConsole;
+- (void)show;
+@end
+@interface WKWebView (WorkInspector)
+- (id<WorkWebInspector>)_inspector;
+@end
+@interface WKPreferences (WorkInspector)
+- (void)_setDeveloperExtrasEnabled:(BOOL)enabled;
+@end
+
+bool work_browser_open_devtools(void *raw) {
+    WKWebView *page = [(__bridge WorkBrowser *)raw page];
+    if (!page.window || page.hiddenOrHasHiddenAncestor || !page.URL) return false;
+    WKPreferences *preferences = page.configuration.preferences;
+    if (![preferences respondsToSelector:@selector(_setDeveloperExtrasEnabled:)] ||
+        ![page respondsToSelector:@selector(_inspector)]) return false;
+    [preferences _setDeveloperExtrasEnabled:YES];
+    id<WorkWebInspector> inspector = [page _inspector];
+    if ([inspector respondsToSelector:@selector(showConsole)]) [inspector showConsole];
+    else if ([inspector respondsToSelector:@selector(show)]) [inspector show];
+    else return false;
+    return true;
 }
 
 void work_browser_console(void *raw, const char *script, void *context, WorkBrowserCompletion done) {

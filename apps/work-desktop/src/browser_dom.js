@@ -211,20 +211,27 @@
     }
     function fill(el) {
         const hasText = Object.prototype.hasOwnProperty.call(input, 'text');
-        const autocomplete = el.getAttribute('autocomplete') || '';
-        const passwordField = isPassword(el);
-        if (passwordField && hasText) return error('password_text');
-        if (readOnly(el) || /(?:one-time-code|cc-csc)/i.test(autocomplete)) return error('unsupported');
-        if (passwordField) {
-            // Focus handlers can synchronously redirect focus or hide/change the field.
+        const protectedCode = () => /(?:one-time-code|cc-csc)/i.test(el.getAttribute('autocomplete') || '');
+        if (hasText && typeof input.text !== 'string') return error('unsupported');
+        if (readOnly(el) || protectedCode()) return error('unsupported');
+        if (isPassword(el)) {
+            // Focus handlers can redirect focus or replace, cover or disable the field.
             if (!focus(el) || !isPassword(el) || disabled(el) || readOnly(el)) return error('rejected');
             clips.delete(el);
             const box = visibleBox(el);
             if (!box) return error('visibility');
-            return receivesPointer(el, box) ? success('awaiting_user_input') : error('covered');
+            if (!receivesPointer(el, box)) return error('covered');
+            if (!hasText) return success('awaiting_user_input');
+            if (protectedCode()) return error('unsupported');
+            if (/[\r\n]/.test(input.text) || (el.maxLength >= 0 && input.text.length > el.maxLength)) return error('rejected');
+            // Use the native setter for controlled inputs. Never serialize the field value.
+            const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+            value.set.call(el, input.text);
+            notify(el);
+            return value.get.call(el) === input.text ? success('filled') : error('rejected');
         }
         if (!hasText) return error('text_required');
-        if (/(?:current-password|new-password)/i.test(autocomplete) || (style(el).webkitTextSecurity && style(el).webkitTextSecurity !== 'none')) return error('unsupported');
+        if (/(?:current-password|new-password)/i.test(el.getAttribute('autocomplete') || '') || (style(el).webkitTextSecurity && style(el).webkitTextSecurity !== 'none')) return error('unsupported');
         let proto;
         if (el instanceof HTMLTextAreaElement) proto = HTMLTextAreaElement.prototype;
         if (el instanceof HTMLInputElement && ['text', 'search', 'email', 'tel', 'url', 'number'].includes(el.type)) proto = HTMLInputElement.prototype;

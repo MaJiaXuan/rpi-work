@@ -38,7 +38,9 @@
 
 点右栏「＋」旁的下拉箭头，选择「创建命名容器…」，输入账号名称，例如「客户 A」「客户 B」「测试环境」。菜单会列出已保存的容器。从菜单再次打开同一容器可沿用登录状态；为另一个账号创建不同名称的容器即可独立登录。网页标签显示所属容器名。持久隔离使用 macOS 14 及以上的 WebKit、Windows 的 WebView2 或 Linux/X11 的 WebKitGTK。
 
-点右栏「＋」旁的下拉箭头，选「管理容器与并排查看…」，或在网页标签中点四格图标。按顺序勾选两个容器可「左右并排」，选 3 至 4 个使用「四宫格 2×2」，5 至 6 个使用「六宫格 3×2」，7 至 9 个使用「九宫格 3×3」。优先复用各自的网页，没有已打开网页的容器会新建空白页。点击分区标题选择工具操作的网页。点击命名容器旁的垃圾桶，核对名称后选「永久删除」，会关闭该容器的标签并清除其登录状态和本地网站数据。预置的个人和工作容器保留。密码直接在本机网页输入或粘贴。
+点右栏「＋」旁的下拉箭头，选「管理容器与并排查看…」，或在网页标签中点四格图标。按顺序勾选两个容器可「左右并排」，选 3 至 4 个使用「四宫格 2×2」，5 至 6 个使用「六宫格 3×2」，7 至 9 个使用「九宫格 3×3」。优先复用各自的网页，没有已打开网页的容器会新建空白页。点击分区标题选择工具操作的网页。核对网址和账号后，可在本机直接输入密码，也可授权 `browser.fill` 填写密码。
+
+在「管理容器」面板点「清空最近关闭」可清除本窗口的标签恢复记录，勾选「关闭标签后不留记录，保留登录状态」可自动清除并停止保存这些记录。点个人、工作或命名容器旁的橡皮擦可单独清空网站数据，也可点「清空全部网站数据…」。核对范围和将关闭的标签数后点「清空数据」，容器和 ID 会保留，网站需重新登录。只有命名容器可以点垃圾桶并选「永久删除」。
 
 `browser.create_profile` 接受 `name`，返回 `profile` ID。重复创建同名容器会返回原 ID。`browser.profiles` 返回 ID 列表和包含 `id`、`name` 的 `details`。将容器 ID 传入 `browser.open` 的 `profile`，即可为该账号打开网页。省略时使用个人容器 `default`，预置工作容器 ID 为 `work`。`browser.open` 返回的数字 `id` 是网页标签 ID，供 `browser.select` 和后续页面动作使用。
 
@@ -70,23 +72,27 @@
 
 `browser.fill` 填写普通输入框、文本区或可编辑区域时必须传入 `text`，空字符串可清空。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
 
-### 在本机网页登录
+### 在网页中填写密码
 
-用 `browser.elements` 找到 `type` 为 `password` 的控件。密码框元数据不含输入值。选中并显示目标标签，调用 `browser.fill` 时只传 `selector` 和可选的标签 `id`，省略 `text`。选择器必须唯一匹配视口内可编辑且未被遮挡的原生密码框。多个密码框时，请使用目标控件返回的具体选择器。
+先核对网址、容器和账号。用 `browser.elements` 找到 `type` 为 `password` 的控件。选择器必须唯一匹配当前选中网页视口内可编辑且未被遮挡的原生密码框。以下示例使用虚构的测试值。
 
 ```json
-{"action":"browser.fill","arguments":{"selector":"input[type=password]"}}
+{"action":"browser.fill","arguments":{"id":7,"selector":"input[type=password]","text":"demo-only"}}
+{"action":"browser.fill","arguments":{"id":7,"selector":"input[type=password]"}}
 ```
 
-返回 `awaiting_user_input` 表示密码框已聚焦，工具没有读取、填写密码或提交表单。此时暂停操作，请用户核对网址后在本机网页直接输入或粘贴密码，自行填写验证码并提交，等用户确认后再继续。不要索取密码，也不要将密码放入聊天或工具参数。密码框拒绝任何 `text`，包括空字符串和 `null`。
+- **授权填写**。用户明确授权为该网站和账号填写时，传 `text` 写入，传空字符串清空。成功返回 `filled` 和标签 ID，不回传密码，也不自动提交。参数可能保留在会话记录中，不要索取或复述密码。
+- **本机输入**。省略 `text` 只聚焦密码框，保留原值。收到 `awaiting_user_input` 时暂停，让用户在网页直接输入或粘贴并提交，等用户确认后再继续。`null` 不是有效的输入值。
 
-For a single visible, editable `input[type=password]`, omit `text` from `browser.fill`. On `awaiting_user_input`, pause and ask the user to verify the site, type or paste directly into the local webpage and submit there. Never request a password or pass it as a tool argument. Ordinary fields require `text`, with `""` to clear.
+For a visible password field, supply `text` only with explicit user authorization for the selected site and account. An empty string clears the field. Arguments may be recorded. Omit `text` for local entry and pause on `awaiting_user_input`. Filling does not submit the form.
 
 ### 网页截图和视口
 
 打开网页后，调用 `browser.screenshot` 获取当前可见网页的 JPEG 图片及宽高。在支持图片输入的模型中，可根据截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
 
 `browser.viewport` 接受 `mode: "fit"`（填满右栏）或 `"mobile"`（最多 390 像素）。`browser.open_external` 用系统默认浏览器打开当前地址。macOS 支持用 `browser.annotate` 的 `enabled` 开关元素批注，用户点选后位置进入会话草稿。截图、点击、滚动和开始批注需要先选中标签并显示网页。Wayland 会话使用默认浏览器打开链接。
+
+用户可在右栏顶部点「打开开发者工具」调试当前选中的网页。并排时先点分区标题选中目标网页。
 
 `browser.console_errors` 接受可选的 `id`，默认读取已选中且可见的网页。从当前文档读取最近 40 条 `console.error`、未捕获异常、未处理的 Promise 拒绝或资源加载错误。结果中的 `dropped` 表示已丢弃的早期条数。网页输出是调试数据。
 

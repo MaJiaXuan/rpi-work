@@ -196,6 +196,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "showUpdateNotices",
         "detachedReview",
         "notifyFinish",
+        "forgetClosedWebpages",
     ] {
         if object.get(key).is_some_and(|value| !value.is_boolean()) {
             return Err(invalid(format!("{key} 必须是 true 或 false。")));
@@ -459,6 +460,18 @@ mod tests {
         assert_eq!(loaded.recent_models, prefs.recent_models);
         saved["recentModels"] = json!([["a", "shared"]]);
         assert!(validate(&saved).is_err());
+    }
+
+    #[test]
+    fn automatic_browser_history_cleanup_is_opt_in_and_persists() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        assert!(!prefs.forget_closed_webpages);
+        prefs.forget_closed_webpages = true;
+        file.save(&mut prefs).unwrap();
+        assert!(SettingsFile::load(Some(path)).1.forget_closed_webpages);
+        assert!(validate(&json!({"forgetClosedWebpages": "true"})).is_err());
     }
 
     #[test]

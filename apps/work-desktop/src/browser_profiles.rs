@@ -157,7 +157,9 @@ pub(super) const BUSY: &str = "Close this profile in all windows and retry after
 
 // A separate file lets Windows read the JSON while deletion holds an exclusive lock.
 // Keep the lock through native completion, even if the requesting window disappears.
-fn lock_store(directory: &Path, id: uuid::Uuid, exclusive: bool) -> Result<fs::File, String> {
+fn lock_store(directory: &Path, profile: Profile, exclusive: bool) -> Result<fs::File, String> {
+    fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let id = profile.id();
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -184,124 +186,141 @@ fn registered_name(directory: &Path, id: uuid::Uuid) -> Result<String, String> {
     }
 }
 
-pub(super) fn acquire_store(id: uuid::Uuid) -> Result<fs::File, String> {
+pub(super) fn acquire_store(profile: Profile) -> Result<fs::File, String> {
     let directory = registry_directory()?;
-    let lock = lock_store(&directory, id, false)?;
-    // A stale tab must never recreate a store after its record has disappeared.
-    registered_name(&directory, id)?;
+    let lock = lock_store(&directory, profile, false)?;
+    if let Profile::Named(id) = profile {
+        // A stale tab must never recreate a store after its record has disappeared.
+        registered_name(&directory, id)?;
+    }
     Ok(lock)
 }
 
-struct Removal {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
+    Clear,
+    Delete,
+}
+
+struct Cleanup {
     directory: PathBuf,
-    id: uuid::Uuid,
-    name: String,
+    profile: Profile,
+    delete_name: Option<String>,
     _lock: fs::File,
 }
 
-impl Removal {
-    fn begin(directory: PathBuf, profile: Profile, name: &str) -> Result<Self, String> {
-        let Profile::Named(id) = profile else {
+impl Cleanup {
+    fn begin(
+        directory: PathBuf,
+        profile: Profile,
+        name: &str,
+        operation: Operation,
+    ) -> Result<Self, String> {
+        if operation == Operation::Delete && !matches!(profile, Profile::Named(_)) {
             return Err("Built-in browser profiles cannot be removed".into());
-        };
-        if validate_name(name)? != name || registered_name(&directory, id)? != name {
-            return Err("Browser profile changed. Refresh and retry".into());
         }
         #[cfg(not(target_os = "macos"))]
         super::system::release_profile(profile)?;
-        let lock = lock_store(&directory, id, true)?;
-        let removal = Self {
-            directory,
-            id,
-            name: name.to_owned(),
-            _lock: lock,
-        };
-        removal.check_record()?;
-        Ok(removal)
-    }
-
-    fn check_record(&self) -> Result<PathBuf, String> {
-        let path = record_path(&self.directory, &self.name);
-        let (profile, name) = read_record(&path)?;
-        if profile != Profile::Named(self.id) || name != self.name {
+        let lock = lock_store(&directory, profile, true)?;
+        if let Profile::Named(id) = profile
+            && registered_name(&directory, id)? != name
+        {
             return Err("Browser profile changed. Refresh and retry".into());
         }
-        Ok(path)
+        Ok(Self {
+            directory,
+            profile,
+            delete_name: (operation == Operation::Delete).then(|| name.to_owned()),
+            _lock: lock,
+        })
     }
 
     fn finish(self) -> Result<(), String> {
-        // create_in never overwrites a record and other removers need our UUID lock.
-        fs::remove_file(self.check_record()?).map_err(|e| e.to_string())?;
+        let Some(name) = self.delete_name else {
+            return Ok(());
+        };
+        let path = record_path(&self.directory, &name);
+        if read_record(&path)? != (self.profile, name) {
+            return Err("Browser profile changed. Refresh and retry".into());
+        }
+        // Only permanent deletion removes the registry record. Clearing preserves the ID.
+        fs::remove_file(path).map_err(|e| e.to_string())?;
         drop(self._lock);
-        let _ = fs::remove_file(self.directory.join(format!("{}.lock", self.id)));
+        let _ = fs::remove_file(self.directory.join(format!("{}.lock", self.profile.id())));
         Ok(())
     }
 }
 
 /// Start on GPUI's main thread after closing the profile's tabs.
-pub(super) async fn remove(profile: Profile, name: &str) -> Result<(), String> {
+pub(super) async fn clean(
+    profile: Profile,
+    name: &str,
+    operation: Operation,
+) -> Result<(), String> {
     profile.check()?;
-    let removal = Removal::begin(registry_directory()?, profile, name)?;
+    #[cfg(not(target_os = "macos"))]
+    super::system::check_work_profile()?;
+    let cleanup = Cleanup::begin(registry_directory()?, profile, name, operation)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     #[cfg(target_os = "macos")]
-    mac::remove_store(removal, tx)?;
+    mac::clean_store(cleanup, tx)?;
     #[cfg(not(target_os = "macos"))]
     std::thread::Builder::new()
         .spawn(move || {
-            let result = super::system::remove_store(removal.id).and_then(|()| removal.finish());
+            let result = super::system::remove_store(profile).and_then(|()| cleanup.finish());
             let _ = tx.send(result);
         })
         .map_err(|e| e.to_string())?;
     rx.await
-        .map_err(|_| "Browser profile removal interrupted. Please retry")?
+        .map_err(|_| "Browser profile cleanup interrupted. Please retry")?
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{BUSY, Removal};
-    use std::{
-        ffi::{CStr, CString, c_char, c_void},
-        os::fd::IntoRawFd,
-    };
+    use super::{BUSY, Cleanup};
+    use std::ffi::{CString, c_char, c_void};
     use tokio::sync::oneshot::Sender;
 
     type Completion = Sender<Result<(), String>>;
     unsafe extern "C" {
-        fn work_browser_remove_profile(
+        fn work_browser_clean_profile(
             uuid: *const c_char,
+            delete: bool,
             context: *mut c_void,
             done: unsafe extern "C" fn(*mut c_void, bool),
         );
     }
 
-    // SAFETY: The native caller passes a canonical UUID and closes the returned fd
-    // when the tab is destroyed. A negative result aborts creation before WebKit.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn work_browser_lock_profile(uuid: *const c_char) -> i32 {
-        unsafe { CStr::from_ptr(uuid) }
-            .to_str()
-            .ok()
-            .and_then(|s| uuid::Uuid::parse_str(s).ok())
-            .and_then(|id| super::acquire_store(id).ok())
-            .map_or(-1, IntoRawFd::into_raw_fd)
-    }
-
     unsafe extern "C" fn completed(context: *mut c_void, success: bool) {
         // SAFETY: WebKit completes exactly once, including native validation errors.
-        let (removal, tx) = *unsafe { Box::from_raw(context.cast::<(Removal, Completion)>()) };
+        let (cleanup, tx) = *unsafe { Box::from_raw(context.cast::<(Cleanup, Completion)>()) };
         let result = if success {
-            removal.finish()
+            cleanup.finish()
         } else {
             Err(BUSY.into())
         };
         let _ = tx.send(result);
     }
 
-    pub(super) fn remove_store(removal: Removal, tx: Completion) -> Result<(), String> {
-        let uuid = CString::new(removal.id.to_string()).map_err(|e| e.to_string())?;
-        let context = Box::into_raw(Box::new((removal, tx)));
+    pub(super) fn clean_store(cleanup: Cleanup, tx: Completion) -> Result<(), String> {
+        let uuid = cleanup
+            .profile
+            .store_uuid()
+            .map(CString::new)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let delete = cleanup.delete_name.is_some();
+        let context = Box::into_raw(Box::new((cleanup, tx)));
         // SAFETY: Native code copies the UUID synchronously and owns context until completed.
-        unsafe { work_browser_remove_profile(uuid.as_ptr(), context.cast(), completed) };
+        // Only the personal profile uses a null UUID.
+        unsafe {
+            work_browser_clean_profile(
+                uuid.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                delete,
+                context.cast(),
+                completed,
+            )
+        };
         Ok(())
     }
 }
@@ -372,24 +391,43 @@ mod tests {
     }
 
     #[test]
+    fn clearing_preserves_every_profile_and_requires_exclusive_access() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let named = create_in(dir, "客户").unwrap();
+        for (profile, name) in [
+            (Profile::Personal, "个人"),
+            (Profile::Work, "工作"),
+            (named.0, "客户"),
+        ] {
+            let begin = || Cleanup::begin(dir.into(), profile, name, Operation::Clear);
+            let live = lock_store(dir, profile, false).unwrap();
+            assert!(begin().is_err());
+            drop(live);
+            let cleanup = begin().unwrap();
+            assert!(lock_store(dir, profile, false).is_err());
+            cleanup.finish().unwrap();
+            assert!(lock_store(dir, profile, false).is_ok());
+        }
+        assert_eq!(list_in(dir).unwrap(), [named]);
+    }
+
+    #[test]
     fn removal_guards_live_stores_and_recreated_names() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let (profile, name) = create_in(dir, "临时账号").unwrap();
         let sibling = create_in(dir, "保留账号").unwrap();
-        let begin = || Removal::begin(dir.to_owned(), profile, &name);
+        let begin = || Cleanup::begin(dir.to_owned(), profile, &name, Operation::Delete);
         for builtin in [Profile::Personal, Profile::Work] {
-            assert!(Removal::begin(dir.to_owned(), builtin, &name).is_err());
+            assert!(Cleanup::begin(dir.to_owned(), builtin, &name, Operation::Delete).is_err());
         }
-        assert!(Removal::begin(dir.to_owned(), profile, &sibling.1).is_err());
-        let Profile::Named(id) = profile else {
-            unreachable!()
-        };
-        let live = lock_store(dir, id, false).unwrap();
+        assert!(Cleanup::begin(dir.to_owned(), profile, &sibling.1, Operation::Delete).is_err());
+        let live = lock_store(dir, profile, false).unwrap();
         assert!(begin().is_err());
         drop(live);
         let removal = begin().unwrap();
-        assert!(lock_store(dir, id, false).is_err());
+        assert!(lock_store(dir, profile, false).is_err());
         drop(removal); // a failed native deletion leaves the registry intact
         assert_eq!(create_in(dir, &name).unwrap().0, profile);
         begin().unwrap().finish().unwrap();

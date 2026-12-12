@@ -194,6 +194,7 @@ pub(super) struct Preferences {
     agent_cli_paths: std::collections::BTreeMap<String, String>,
     pub(super) favorite_models: std::collections::BTreeSet<(String, String, String)>,
     pub(super) recent_models: Vec<(String, String, String)>,
+    pub(super) forget_closed_webpages: bool,
     pub(super) disabled_desktop_actions: std::collections::BTreeSet<String>,
     color: ColorMode,
     theme: String,
@@ -226,6 +227,7 @@ impl Default for Preferences {
             agent_cli_paths: Default::default(),
             favorite_models: Default::default(),
             recent_models: Default::default(),
+            forget_closed_webpages: false,
             disabled_desktop_actions: Default::default(),
             color: ColorMode::default(),
             theme: "codex".into(),
@@ -277,6 +279,7 @@ impl Preferences {
                 .unwrap_or_default(),
             recent_models: serde_json::from_value(value["recentModels"].clone())
                 .unwrap_or_default(),
+            forget_closed_webpages: value["forgetClosedWebpages"].as_bool().unwrap_or_default(),
             disabled_desktop_actions: serde_json::from_value(
                 value["disabledDesktopActions"].clone(),
             )
@@ -350,6 +353,7 @@ impl Preferences {
             "agentCliPaths": self.agent_cli_paths,
             "favoriteModels": self.favorite_models,
             "recentModels": self.recent_models,
+            "forgetClosedWebpages": self.forget_closed_webpages,
             "disabledDesktopActions": self.disabled_desktop_actions,
             "color": self.color.id(),
             "theme": self.theme,
@@ -1398,6 +1402,9 @@ impl Shell {
     }
 
     fn device_preferences_changed(&mut self) {
+        if self.preferences.forget_closed_webpages {
+            self.browser.forget_closed_pages();
+        }
         #[cfg(target_os = "windows")]
         if self.window_active {
             self.update_tray_menu();

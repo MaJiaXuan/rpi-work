@@ -132,6 +132,9 @@ impl AssetSource for Icons {
             "grid-2x2" => {
                 r#"<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 3v18M3 12h18"/>"#
             }
+            "eraser" => {
+                r#"<path d="m3 13 10-10a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3L11 21H8l-5-5a2 2 0 0 1 0-3ZM7 9l8 8M10 21h11"/>"#
+            }
             "trash" => r#"<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>"#,
             "archive-box" => {
                 r#"<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v12h16V8M10 12h4"/>"#

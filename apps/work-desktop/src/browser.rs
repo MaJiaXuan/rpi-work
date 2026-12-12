@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Corner, DismissEvent, Div, PromptButton, PromptLevel,
-    Subscription, Task, Window, prelude::*, px,
+    Subscription, Window, prelude::*, px,
 };
 use gpui_component::{
     Sizable,
@@ -68,18 +68,10 @@ pub(super) struct Tabs {
     named_profiles: Vec<(Profile, String)>,
     profile_form: Option<ProfileForm>,
     manager: Option<Manager>,
-    removing: Option<Profile>,
+    cleaning: HashSet<Profile>,
     tiles: Vec<u64>,
-    console: Option<ConsolePanel>,
     #[cfg(target_os = "linux")]
     gtk_events: Option<gpui::Task<()>>,
-}
-
-struct ConsolePanel {
-    id: u64,
-    url: Option<String>,
-    request: Option<Task<()>>,
-    result: Option<Result<Vec<String>, String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +89,10 @@ enum BrowserTabAction {
 }
 
 impl Tabs {
+    pub(super) fn forget_closed_pages(&mut self) {
+        self.closed.clear();
+    }
+
     pub(super) fn restore_composer_focus(&self) {
         for (_, surface) in &self.items {
             surface.restore_focus();
@@ -365,7 +361,7 @@ impl Shell {
                 BrowserTabAction::ManageProfiles,
                 self.tr("管理容器与并排查看…", "Manage and Tile Containers…")
                     .to_owned(),
-                available.is_ok(),
+                true,
             ));
             match self.refresh_browser_profiles() {
                 Ok(()) => {
@@ -474,7 +470,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn browser_console_control(
+    pub(super) fn browser_devtools_control(
         &self,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
@@ -483,242 +479,30 @@ impl Shell {
         if !system::can_embed() {
             return None;
         }
-        let open = self
-            .browser
-            .console
-            .as_ref()
-            .is_some_and(|panel| panel.id == id);
+        self.browser_link(id)?;
         Some(
             self.navigation_tooltip(
                 self.navigation_control(
-                    self.icon_button("browser-console", "terminal-square", 26.0),
+                    self.icon_button("browser-devtools", "terminal-square", 26.0),
                     self.project_keyboard_enabled(),
-                )
-                .when(open, |button| button.bg(self.palette.subtle)),
-                self.tr("控制台错误", "Console Errors"),
+                ),
+                self.tr("打开开发者工具", "Open Developer Tools"),
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
-                if open {
-                    shell.browser.console = None;
-                    cx.notify();
-                } else {
-                    shell.refresh_browser_console(id, window, cx);
+                if shell.check_visible_browser(id, window).is_err() {
+                    return;
+                }
+                if !shell.tool_surface(id).is_ok_and(Surface::open_devtools) {
+                    shell.show_workbench_notice(
+                        shell.tr(
+                            "当前网页无法打开原生开发者工具。",
+                            "Developer tools are unavailable for this page.",
+                        ),
+                        std::time::Duration::from_secs(3),
+                        cx,
+                    );
                 }
             })),
-        )
-    }
-
-    fn refresh_browser_console(&mut self, id: u64, window: &Window, cx: &mut Context<Self>) {
-        let mut panel = ConsolePanel {
-            id,
-            url: self.tool_surface(id).ok().and_then(Surface::current_url),
-            request: None,
-            result: None,
-        };
-        match self.browser_interaction(id, Interaction::ConsoleErrors, window) {
-            Err(error) => panel.result = Some(Err(error)),
-            Ok(pending) => {
-                let timeout = cx
-                    .background_executor()
-                    .timer(desktop_tools_protocol::TIMEOUT);
-                panel.request = Some(cx.spawn(async move |this, cx| {
-                    let result =
-                        match futures_util::future::select(Box::pin(pending.finish()), timeout)
-                            .await
-                        {
-                            futures_util::future::Either::Left((result, _)) => result,
-                            futures_util::future::Either::Right(_) => {
-                                Err("Browser operation timed out".into())
-                            }
-                        };
-                    let result = result.map(|value| {
-                        value["errors"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|entry| {
-                                Some(format!(
-                                    "{} · {}",
-                                    entry["kind"].as_str()?,
-                                    entry["message"].as_str()?
-                                ))
-                            })
-                            .collect()
-                    });
-                    let _ = this.update(cx, |shell, cx| {
-                        if let Some(panel) = shell
-                            .browser
-                            .console
-                            .as_mut()
-                            .filter(|panel| panel.id == id)
-                        {
-                            panel.request = None;
-                            panel.result = Some(result);
-                            cx.notify();
-                        }
-                    });
-                }));
-            }
-        }
-        self.browser.console = Some(panel);
-        cx.notify();
-    }
-
-    fn browser_console_panel(&self, id: u64, cx: &Context<Self>) -> Option<Div> {
-        let panel = self
-            .browser
-            .console
-            .as_ref()
-            .filter(|panel| panel.id == id)?;
-        let palette = self.palette;
-        let changed = self.tool_surface(id).ok().and_then(Surface::current_url) != panel.url;
-        let entries = panel
-            .result
-            .as_ref()
-            .filter(|_| !changed)
-            .and_then(|result| result.as_ref().ok());
-        let status = match &panel.result {
-            _ if changed => Some(self.tr(
-                "网页地址已变化，请刷新错误列表。",
-                "The page address changed. Refresh to read its errors.",
-            )),
-            None => Some(self.tr("正在读取控制台…", "Reading console…")),
-            Some(Err(error)) => Some(error.as_str()),
-            Some(Ok(entries)) if entries.is_empty() => Some(self.tr(
-                "当前页面没有记录到错误。",
-                "No recorded errors on this page.",
-            )),
-            _ => None,
-        };
-        let revision = self.navigation_revision;
-        Some(
-            gpui::div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .max_h(px(190.0))
-                .border_t_1()
-                .border_color(palette.line)
-                .child(
-                    gpui::div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .child(
-                            self.text(self.tr("控制台错误", "Console Errors"), 12.0, palette.text)
-                                .flex_1(),
-                        )
-                        .child(
-                            self.navigation_tooltip(
-                                self.icon_button("refresh-browser-console", "refresh-cw", 24.0),
-                                self.tr("刷新", "Refresh"),
-                            )
-                            .on_click(cx.listener(
-                                move |shell, _, window, cx| {
-                                    shell.refresh_browser_console(id, window, cx)
-                                },
-                            )),
-                        )
-                        .when_some(
-                            entries.filter(|entries| !entries.is_empty()),
-                            |bar, entries| {
-                                let text = entries.join("\n");
-                                bar.child(
-                                    self.button(
-                                        "copy-all-browser-errors",
-                                        self.tr("复制全部", "Copy All"),
-                                    )
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                text.clone(),
-                                            ))
-                                        },
-                                    ),
-                                )
-                            },
-                        )
-                        .child(
-                            self.navigation_tooltip(
-                                self.icon_button("close-browser-console", "x", 24.0),
-                                self.tr("关闭", "Close"),
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    shell.browser.console = None;
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
-                .when_some(status, |body, status| {
-                    body.child(
-                        self.text(status.to_owned(), 12.0, palette.muted)
-                            .px_2()
-                            .py_1(),
-                    )
-                })
-                .when_some(entries, |body, entries| {
-                    body.child(
-                        gpui::div()
-                            .id("browser-console-entries")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(entries.iter().enumerate().map(|(index, text)| {
-                                let copy = text.clone();
-                                let draft = text.clone();
-                                gpui::div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_start()
-                                    .px_2()
-                                    .py_1()
-                                    .border_t_1()
-                                    .border_color(palette.line)
-                                    .child(
-                                        self.text(text.clone(), 11.0, palette.text)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .whitespace_normal(),
-                                    )
-                                    .child(
-                                        self.navigation_tooltip(
-                                            self.button(("copy-browser-error", index), "")
-                                                .child(icon("copy", 13.0, palette.muted)),
-                                            self.tr("复制此错误", "Copy Error"),
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    copy.clone(),
-                                                ))
-                                            },
-                                        ),
-                                    )
-                                    .when(self.session.is_some() && self.project.is_some(), |row| {
-                                        row.child(
-                                            self.navigation_tooltip(
-                                                self.button(("draft-browser-error", index), "")
-                                                    .child(icon("plus", 13.0, palette.muted)),
-                                                self.tr("添加到会话草稿", "Add to Draft"),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |shell, _, _, cx| {
-                                                    if shell.navigation_revision == revision
-                                                        && shell.selected_browser_tab() == Some(id)
-                                                        && shell.append_plugin_draft(&draft, cx)
-                                                    {
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                            ),
-                                        )
-                                    })
-                            })),
-                    )
-                }),
         )
     }
 
@@ -764,19 +548,15 @@ impl Shell {
         self.browser.pinned.remove(&id);
         let tiled = self.browser.tiles.contains(&id);
         self.browser.tiles.retain(|key| *key != id);
-        self.browser
-            .closed
-            .push((surface.profile(), surface.current_url()));
-        if self.browser.closed.len() > 30 {
-            self.browser.closed.remove(0);
-        }
-        if self
-            .browser
-            .console
-            .as_ref()
-            .is_some_and(|panel| panel.id == id)
+        if !self.preferences.forget_closed_webpages
+            && !self.browser.cleaning.contains(&surface.profile())
         {
-            self.browser.console = None;
+            self.browser
+                .closed
+                .push((surface.profile(), surface.current_url()));
+            if self.browser.closed.len() > 30 {
+                self.browser.closed.remove(0);
+            }
         }
         window.defer(cx, move |_, _| drop(surface));
         if self.files.tab == Tab::Browser(id) {
@@ -989,8 +769,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(String, String), String> {
         Profile::Work.check()?;
-        if let Some(profile) = self.browser.removing
-            && self.browser_profile_name(profile) == name.trim()
+        if self
+            .browser
+            .cleaning
+            .iter()
+            .any(|&profile| self.browser_profile_name(profile) == name.trim())
         {
             return Err(profiles::BUSY.into());
         }
@@ -1066,7 +849,7 @@ impl Shell {
                     .ok_or("Unknown browser profile")?
             }
         };
-        if self.browser.removing == Some(profile) {
+        if self.browser.cleaning.contains(&profile) {
             return Err(profiles::BUSY.into());
         }
         profile.check()?;
@@ -1136,7 +919,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         use gpui_component::input::{InputEvent, InputState};
-        if profile != Profile::Personal {
+        if profile != Profile::Personal || system::can_embed() {
             system::prepare_profile(profile)?;
         }
         let placeholder = self.tr("输入 HTTP(S) 地址", "Enter an HTTP(S) address");
@@ -1252,14 +1035,14 @@ impl Shell {
         self.browser_page(id, cx)
     }
 
-    fn browser_page(&self, id: u64, cx: &Context<Self>) -> AnyElement {
+    fn browser_page(&self, id: u64, _cx: &Context<Self>) -> AnyElement {
         let Some((_, surface)) = self.browser.items.iter().find(|(key, _)| *key == id) else {
             return gpui::div().into_any_element();
         };
         #[cfg(not(target_os = "macos"))]
-        let page = self.system_browser_contents(id, surface, cx);
+        return self.system_browser_contents(id, surface, _cx);
         #[cfg(target_os = "macos")]
-        let page = {
+        {
             let dark = self.dark;
             let scope = self.navigation_revision;
             let annotatable = self.runtime.frame.is_some()
@@ -1279,18 +1062,7 @@ impl Shell {
             .min_h(px(0.0))
             .w_full()
             .into_any_element()
-        };
-        gpui::div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .child(page)
-            .when(self.selected_browser_tab() == Some(id), |page| {
-                page.children(self.browser_console_panel(id, cx))
-            })
-            .into_any_element()
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1489,6 +1261,7 @@ mod mac {
             context: *mut c_void,
             done: Completion,
         );
+        fn work_browser_open_devtools(view: *mut c_void) -> bool;
         fn work_browser_console(
             view: *mut c_void,
             script: *const c_char,
@@ -1580,10 +1353,12 @@ mod mac {
         native: NonNull<c_void>,
         profile: Profile,
         _sender: Box<Sender<Option<Selection>>>,
+        _store: std::fs::File,
     }
 
     impl Surface {
         pub(super) fn new(sender: Sender<Option<Selection>>, profile: Profile) -> Option<Self> {
+            let store = super::profiles::acquire_store(profile).ok()?;
             let sender = Box::new(sender);
             let script = CString::new(super::CONSOLE_SCRIPT).ok()?;
             let store_uuid = match profile {
@@ -1606,6 +1381,7 @@ mod mac {
                 native,
                 profile,
                 _sender: sender,
+                _store: store,
             })))
         }
 
@@ -1702,6 +1478,10 @@ mod mac {
                 )
             };
             Ok(())
+        }
+
+        pub(super) fn open_devtools(&self) -> bool {
+            unsafe { work_browser_open_devtools(self.0.native.as_ptr()) }
         }
 
         pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {
