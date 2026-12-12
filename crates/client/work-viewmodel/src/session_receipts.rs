@@ -58,6 +58,13 @@ pub fn command_admission(
     let accepted = reply.success
         && if requires_acceptance {
             acceptance?
+        } else if expected_command == Some("prompt") {
+            // RPI acknowledges admission. ACP responds at the end of the turn.
+            match acceptance {
+                Some(accepted) => accepted,
+                None if reply.data.as_ref()?.get("stopReason")?.is_string() => true,
+                None => return None,
+            }
         } else {
             acceptance != Some(false)
         };
@@ -156,6 +163,32 @@ mod tests {
             interpret_resume_receipt(succeeded(host(true, json!({"accepted":true})))),
             None
         );
+    }
+
+    #[test]
+    fn cross_client_direct_and_recovered_receipts() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/session-interactions.json"
+        ))
+        .unwrap();
+        for case in fixture["receipts"].as_array().unwrap() {
+            let command = case["command"].as_str().unwrap();
+            let queue = command == "queue_message";
+            let response = case["reply"].clone();
+            let direct = command_admission(
+                serde_json::from_value(response.clone()).unwrap(),
+                Some(command),
+                queue,
+            );
+            let recovered = interpret_receipt(succeeded(response), Some(command), queue);
+            assert_eq!(direct, recovered, "{case}");
+            let result = match direct {
+                None => "unknown",
+                Some(Err(_)) => "rejected",
+                Some(Ok(())) => "accepted",
+            };
+            assert_eq!(result, case["result"], "{case}");
+        }
     }
 
     #[test]

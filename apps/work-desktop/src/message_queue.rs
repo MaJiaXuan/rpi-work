@@ -22,7 +22,9 @@ use work_core::api::{
     realtime::{OperationOutcome, OperationRef, OperationStatus},
 };
 use work_core::{ConnectionState, RunPhase, SettlementOutcome};
-use work_viewmodel::session_controls::{PendingRequests, SessionControls};
+use work_viewmodel::session_controls::{
+    ComposerDraft, DraftAction, PendingRequests, SessionControls,
+};
 use work_viewmodel::session_receipts::{
     ResumeAdmission, command_admission, interpret_receipt, resume_admission,
 };
@@ -954,25 +956,44 @@ impl Shell {
                 .is_some_and(|index| !self.queue.requests.contains_key(&index))
     }
 
-    pub(super) fn queue_active(&self) -> bool {
-        self.frame.as_ref().is_some_and(|frame| {
-            !matches!(
-                frame.projection.phase,
-                RunPhase::Ready | RunPhase::Settled(_) | RunPhase::Cancelling
-            ) && frame.access.as_ref().is_some_and(|access| {
-                access.descriptor.supports("queue") && access.supports_command("queue_message")
-            })
+    pub(super) fn draft_action(&self, controls: &SessionControls) -> DraftAction {
+        let Some((index, frame)) = self.session.zip(self.frame.as_ref()) else {
+            return DraftAction::Blocked;
+        };
+        let key = DraftKey::Session(index);
+        let Some(draft) = self.drafts.get(&key) else {
+            return DraftAction::Blocked;
+        };
+        let running = !matches!(
+            frame.projection.phase,
+            RunPhase::Ready | RunPhase::Settled(_)
+        );
+        let attachments = !draft.attachments.is_empty();
+        let ready = draft.can_send()
+            && !self.drafts.loading_attachments(key)
+            && (!attachments || self.supports_attachments())
+            && if running {
+                self.queue_available(controls) && self.pending_text_question().is_none()
+            } else {
+                !self.queue.blocks_composer_send(index)
+            };
+        controls.draft_action(&ComposerDraft {
+            ready,
+            running,
+            attachments,
+            local_delivery: frame.access.as_ref().is_some_and(|access| {
+                access.descriptor.supports("prompt") && access.supports_command("prompt")
+            }),
+            backlog: self.queue.has_deferred(index),
+            pending_model: self.composer_config.has_pending_choices(Some(index)),
         })
     }
 
     pub(super) fn can_enqueue(&self, controls: &SessionControls) -> bool {
-        self.queue_available(controls)
-            && self.pending_text_question().is_none()
-            && self.queue_active()
-            && !self.drafts.loading_attachments(self.draft_key())
-            && self.drafts.get(&self.draft_key()).is_some_and(|draft| {
-                draft.can_send() && (draft.attachments.is_empty() || self.supports_attachments())
-            })
+        matches!(
+            self.draft_action(controls),
+            DraftAction::Queue | DraftAction::Defer
+        )
     }
 
     fn immediate_available(&self, controls: &SessionControls) -> bool {
@@ -1059,7 +1080,8 @@ impl Shell {
     }
 
     pub(super) fn enqueue(&mut self, cx: &mut Context<Self>) {
-        if !self.can_enqueue(&self.session_controls()) {
+        let route = self.draft_action(&self.session_controls());
+        if !matches!(route, DraftAction::Queue | DraftAction::Defer) {
             return;
         }
         let key = self.draft_key();
@@ -1068,10 +1090,7 @@ impl Shell {
         };
         let message = draft.message();
         let submitted = draft.submitted();
-        if draft.attachments.is_empty()
-            && !self.queue.has_deferred(index)
-            && !self.composer_config.has_pending_choices(Some(index))
-        {
+        if route == DraftAction::Queue {
             let action = Action::Enqueue(submitted);
             let payload = json!({"type":action.command(),"message":message,"deliverAs":"followUp"});
             self.start_queue_operation(index, action, payload, cx);

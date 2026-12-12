@@ -15,6 +15,31 @@ const _session = 'queue-fixture';
 const _message = '  queued text\nwith formatting';
 
 void main() {
+  test('Shared receipt rules through the mobile node client', () async {
+    final fixture = jsonDecode(
+      File('../../tests/fixtures/session-interactions.json').readAsStringSync(),
+    ) as Json;
+    late Json response;
+    final node = await _node((_) => response);
+    for (final item in (fixture['receipts'] as List).cast<Json>()) {
+      response = item['reply'] as Json;
+      String actual;
+      try {
+        if (item['command'] == 'prompt') {
+          await node.prompt(_session, 'test');
+          actual = 'accepted';
+        } else {
+          actual = await node.enqueueMessage(_session, 'test')
+              ? 'accepted'
+              : 'rejected';
+        }
+      } on NodeException catch (error) {
+        actual = error.outcomeUnknown ? 'unknown' : 'rejected';
+      }
+      expect(actual, item['result'], reason: item.toString());
+    }
+  });
+
   for (final scenario in [
     'send next',
     'restore draft',

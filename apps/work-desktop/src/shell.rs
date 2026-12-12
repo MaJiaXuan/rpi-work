@@ -736,6 +736,7 @@ impl Shell {
         if self.project != project {
             self.cancel_comment();
             if self.session.is_none() {
+                self.composer_config.close_menu();
                 self.drafts.finish_composition(self.draft_key());
                 self.inputs.reset_layout();
             }
@@ -5355,16 +5356,8 @@ impl Shell {
             !self.btw_command_pending() && draft.is_some_and(|draft| draft.input.is_committed())
         } else {
             self.welcome_can_send()
-                || self.can_enqueue(&controls)
-                || controls.send
-                    && self
-                        .session
-                        .is_none_or(|index| !self.queue.blocks_composer_send(index))
-                    && !loading_attachments
-                    && draft.is_some_and(|draft| {
-                        draft.can_send()
-                            && (draft.attachments.is_empty() || self.supports_attachments())
-                    })
+                || self.draft_action(&controls)
+                    != work_viewmodel::session_controls::DraftAction::Blocked
         };
         let checking = self
             .session

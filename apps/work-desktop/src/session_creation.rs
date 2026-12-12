@@ -5,7 +5,6 @@ use gpui::{Context, Task};
 use rpi_extcore::reply::ReplyKind;
 use std::time::Duration;
 use work_client::{ClientError, LocalError};
-use work_viewmodel::config_requests::ConfigField;
 
 use super::{DraftKey, Shell, rejected};
 use crate::{
@@ -41,7 +40,6 @@ impl WelcomeSend {
 
 pub(super) enum SessionCreation {
     New,
-    Configure(ConfigField),
     Send(WelcomeSend),
     Review,
 }
@@ -207,6 +205,12 @@ impl State {
         None
     }
 
+    pub(super) fn cancel_first_prompt(&mut self, index: usize) {
+        if matches!(self.pending, Some((target, Pending::Send(_))) if target == index) {
+            self.pending = None;
+        }
+    }
+
     pub(super) fn awaiting_review(&self) -> bool {
         matches!(self.pending, Some((_, Pending::Review)))
     }
@@ -291,7 +295,6 @@ impl Request {
         let fresh = existing.is_none() && !archived;
         let source = match self.source {
             SessionCreation::Send(_) if !fresh => SessionCreation::New,
-            SessionCreation::Configure(_) if archived => SessionCreation::New,
             source => source,
         };
         Ok(Some(Selection {
@@ -404,9 +407,11 @@ impl Shell {
                 .bind_welcome(project, index, &self.snapshot, &self.queue);
         }
         self.select_session(index, cx);
+        if move_draft && matches!(source, SessionCreation::Send(_)) {
+            self.composer_config.bind_welcome_choices(project, index);
+        }
         match source {
             SessionCreation::New => {}
-            SessionCreation::Configure(field) => self.composer_config.open_after_bind = Some(field),
             SessionCreation::Send(send) => {
                 self.creation.pending = Some((index, Pending::Send(send)))
             }
@@ -426,7 +431,21 @@ impl Shell {
         if !self.creation.awaiting_bind() {
             return;
         }
-        let can_send = self.session_controls().send;
+        let controls = self.session_controls();
+        if self.composer_config.preparing_first_prompt(index) {
+            if !controls.online
+                || controls.busy
+                || (final_access
+                    && self
+                        .frame
+                        .as_ref()
+                        .is_none_or(|frame| frame.access.is_none() || !frame.dialogs.is_empty()))
+            {
+                self.creation.cancel_first_prompt(index);
+            }
+            return;
+        }
+        let can_send = controls.send;
         let draft = self.drafts.get(&DraftKey::Session(index));
         match self
             .creation
@@ -564,6 +583,22 @@ mod tests {
         let mut state = pending_send(&draft);
         assert_eq!(state.on_access(2, true, false, Some(&draft)), None);
         assert_eq!(state.on_access(2, true, true, Some(&draft)), None);
+    }
+
+    #[test]
+    fn a_failed_setting_cancels_only_its_own_initial_send() {
+        let draft = draft();
+        let mut state = pending_send(&draft);
+        state.cancel_first_prompt(3);
+        assert!(state.awaiting_bind());
+        state.cancel_first_prompt(2);
+        assert_eq!(state.on_access(2, true, true, Some(&draft)), None);
+        state.pending = Some((2, Pending::Review));
+        state.cancel_first_prompt(2);
+        assert_eq!(
+            state.on_access(2, true, true, None),
+            Some(BoundAction::Review)
+        );
     }
 
     #[test]

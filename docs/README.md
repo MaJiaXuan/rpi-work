@@ -26,6 +26,7 @@
 - [架构总览与模块依赖](architecture/overview.md)
 - [架构与传输边界](architecture/transport.md)
 - [实时通道、回执与断线恢复](architecture/realtime.md)
+- [桌面与移动端的会话交互规则](architecture/session-interactions.md)
 - [原生资源与源码服务](architecture/resources.md)
 - [组件包、专用面板与能力授权](architecture/component-composition.md)
 - [节点、客户端与会话归属](design/node-session-ownership.md)

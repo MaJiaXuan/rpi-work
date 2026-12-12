@@ -19,7 +19,7 @@ pub(super) enum ReloadStatus {
     Unconfirmed,
 }
 
-fn default_options(catalog: &ProviderCatalog) -> BTreeMap<(&str, &str), &str> {
+pub(in crate::shell) fn default_options(catalog: &ProviderCatalog) -> BTreeMap<(&str, &str), &str> {
     let mut models = BTreeMap::new();
     let mut use_runtime_models = BTreeSet::new();
     for provider in &catalog.providers {

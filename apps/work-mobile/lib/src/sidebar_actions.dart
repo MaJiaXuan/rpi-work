@@ -194,7 +194,7 @@ extension _SidebarActions on _WorkspaceScreenState {
         () => _showUsage(node, session, current),
         remote: true,
       ),
-      if (stoppable(status))
+      if (stoppable(status) && _submissions[(project, id)]?.stopBlocked != true)
         _item(
           '停止运行',
           'Stop run',

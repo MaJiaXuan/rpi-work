@@ -932,7 +932,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           status,
         if (_sidebar.has('unread:${session.id}'))
           (icon: LucideIcons300.mail, label: context.tr('未读', 'Unread')),
-        if (_submissions[(session.projectId, session.id)]?.hasDraft ??
+        if (_submissions[(session.projectId, session.id)]?.hasUnsentContent ??
             (_savedKeys.isNotEmpty &&
                 _savedKeys.contains(draftKey(session.projectId, session.id))))
           (icon: LucideIcons300.squarePen, label: context.tr('有草稿', 'Draft')),
@@ -1401,7 +1401,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   onChanged: (value) =>
                       setPanelState(() => query = value.trim().toLowerCase()),
                   decoration: InputDecoration(
-                    labelText: context.tr('搜索会话', 'Search sessions'),
+                    labelText: context.tr(
+                      '搜索会话标题或项目名',
+                      'Session title or project name',
+                    ),
                     prefixIcon: const Icon(LucideIcons300.search, size: 16),
                   ),
                 ),
@@ -2310,13 +2313,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       borderSide: BorderSide(color: colors.outlineVariant),
     );
     return Semantics(
-      label: context.tr('搜索会话', 'Search sessions'),
+      label: context.tr('搜索会话标题或项目名', 'Search session titles or project names'),
       child: TextField(
         controller: controller,
         contextMenuBuilder: workEditableMenu,
         onChanged: _setNavigationQuery,
         decoration: InputDecoration(
-          hintText: context.tr('搜索会话', 'Search sessions'),
+          hintText: context.tr('会话标题或项目名', 'Session title or project name'),
           border: border,
           enabledBorder: border,
           focusedBorder: border.copyWith(

@@ -1493,8 +1493,8 @@ impl Element for InputElement {
                     shell.tr("搜索设置", "Search settings")
                 } else {
                     shell.tr(
-                        "搜索会话、项目或操作",
-                        "Search conversations, projects, or actions",
+                        "已连接节点中的会话标题、项目或操作",
+                        "Session titles, projects and actions on connected nodes",
                     )
                 }
                 .into()

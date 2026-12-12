@@ -23,6 +23,7 @@ mod definition;
 mod quick_setup;
 #[path = "provider_switch.rs"]
 mod switching;
+pub(super) use switching::default_options;
 
 pub(super) use cards::ProviderSearch;
 pub(super) use definition::Field as DefinitionField;

@@ -1,0 +1,53 @@
+{
+  "actions": [
+    {"name":"idle","action":"send","abort":false},
+    {"name":"idle with files","files":true,"action":"send","abort":false},
+    {"name":"active","running":true,"action":"queue","abort":true},
+    {"name":"active with files","running":true,"files":true,"action":"defer","abort":true},
+    {"name":"attachments cannot go as text","running":true,"files":true,"local":false,"action":"blocked","abort":true},
+    {"name":"newer message follows local queue","running":true,"backlog":true,"action":"defer","abort":true},
+    {"name":"awaiting settings","pendingModel":true,"action":"blocked","abort":false},
+    {"name":"settings before next turn","running":true,"pendingModel":true,"action":"defer","abort":true},
+    {"name":"read only","commands":[],"action":"blocked","abort":false},
+    {"name":"no queue","running":true,"commands":["prompt","abort"],"action":"blocked","abort":true},
+    {"name":"no abort","running":true,"commands":["prompt","queue_message"],"action":"queue","abort":false},
+    {"name":"no prompt for local delivery","running":true,"files":true,"commands":["queue_message"],"action":"blocked","abort":false},
+    {"name":"reconnecting","online":false,"running":true,"action":"blocked","abort":false},
+    {"name":"offline","online":false,"action":"blocked","abort":false},
+    {"name":"answer first","dialogs":true,"running":true,"action":"blocked","abort":true},
+    {"name":"dialog before idle","dialogs":true,"action":"blocked","abort":false},
+    {"name":"awaiting admission","submitting":true,"action":"blocked","abort":false},
+    {"name":"admitted before run","awaiting":true,"action":"blocked","abort":false},
+    {"name":"admitted and running","awaiting":true,"running":true,"action":"queue","abort":true},
+    {"name":"stopping","cancelling":true,"running":true,"action":"blocked","abort":false},
+    {"name":"awaiting stop settlement","cancelling":true,"action":"blocked","abort":false},
+    {"name":"unknown result","uncertain":true,"action":"blocked","abort":false},
+    {"name":"unknown while running","uncertain":true,"running":true,"action":"blocked","abort":false},
+    {"name":"runtime write","configuring":true,"action":"blocked","abort":false},
+    {"name":"draft not ready","ready":false,"running":true,"action":"blocked","abort":true},
+    {"name":"empty or composing","ready":false,"action":"blocked","abort":false}
+  ],
+  "drafts": [
+    {"outcome":"accepted","expected":""},
+    {"outcome":"accepted","edit":"后来编辑","expected":"后来编辑"},
+    {"outcome":"rejected","expected":"原文"},
+    {"outcome":"rejected","edit":"后来编辑","expected":"后来编辑"},
+    {"outcome":"unknown","expected":"原文"},
+    {"outcome":"unknown","edit":"后来编辑","expected":"后来编辑"}
+  ],
+  "receipts": [
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":true,"data":{"accepted":true}},"result":"accepted"},
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":true,"data":{"stopReason":"end_turn"}},"result":"accepted"},
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":true,"data":{"accepted":false,"stopReason":"end_turn"}},"result":"rejected"},
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":true,"data":{}},"result":"unknown"},
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":true,"data":{"accepted":"true"}},"result":"unknown"},
+    {"command":"prompt","reply":{"type":"response","command":"set_model","success":true,"data":{"accepted":true}},"result":"unknown"},
+    {"command":"queue_message","reply":{"type":"response","command":"queue_message","success":true,"data":{"accepted":true}},"result":"accepted"},
+    {"command":"queue_message","reply":{"type":"response","command":"queue_message","success":true,"data":{"accepted":false}},"result":"rejected"},
+    {"command":"queue_message","reply":{"type":"response","command":"queue_message","success":true,"data":{"stopReason":"end_turn"}},"result":"unknown"},
+    {"command":"queue_message","reply":{"type":"response","command":"queue_message","success":true,"data":{"accepted":"true"}},"result":"unknown"},
+    {"command":"queue_message","reply":{"type":"response","command":"prompt","success":true,"data":{"accepted":true}},"result":"unknown"},
+    {"command":"prompt","reply":{"type":"response","command":"prompt","success":false,"error":"declined"},"result":"rejected"},
+    {"command":"queue_message","reply":{"type":"response","command":"queue_message","success":false,"error":"declined"},"result":"rejected"}
+  ]
+}

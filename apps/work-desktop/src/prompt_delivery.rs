@@ -449,7 +449,7 @@ mod tests {
         drafts.edit(key).input.replace(None, " edited");
         delivery.finish_check(
             0,
-            recovered(kind, reply(kind, json!({}))),
+            recovered(kind, reply(kind, json!({"accepted": true}))),
             &mut drafts,
             &mut queue,
         );
@@ -458,6 +458,36 @@ mod tests {
         assert!(draft.pending().awaiting_reply);
         assert!(draft.notice.is_none());
         assert!(delivery.start_check(0, &drafts).is_none());
+    }
+
+    #[test]
+    fn shared_draft_lifecycle() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/session-interactions.json"
+        ))
+        .unwrap();
+        for case in fixture["drafts"].as_array().unwrap() {
+            let mut drafts = Drafts::default();
+            let mut queue = message_queue::Panel::default();
+            let key = DraftKey::Session(0);
+            let draft = drafts.edit(key);
+            draft.input.replace(None, "原文");
+            draft.begin(true, "prompt", None, None);
+            if let Some(edit) = case["edit"].as_str() {
+                draft.input.select_all();
+                draft.input.replace(None, edit);
+            }
+            let outcome = match case["outcome"].as_str().unwrap() {
+                "accepted" => direct("prompt", reply("prompt", json!({"accepted":true}))),
+                "rejected" => direct("prompt", reply("prompt", json!({"accepted":false}))),
+                "unknown" => Acknowledgement::response("prompt", None),
+                other => panic!("Unknown outcome {other}"),
+            };
+            outcome.apply(0, &mut drafts, &mut queue);
+            let draft = drafts.get(&key).unwrap();
+            assert_eq!(draft.message(), case["expected"], "{case}");
+            assert_eq!(draft.pending().uncertain, case["outcome"] == "unknown");
+        }
     }
 
     #[test]

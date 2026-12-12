@@ -30,6 +30,7 @@ import 'message_queue.dart';
 import 'question_history.dart';
 import 'read_aloud.dart';
 import 'runtime_panel.dart';
+import 'session_actions.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
 
@@ -55,6 +56,15 @@ class SessionSubmission extends ChangeNotifier {
       if (revision != draftRevision || hasDraft) return;
       draft = saved.text;
       _attachments.addAll(saved.files);
+      for (final item in saved.followUps) {
+        _priorityQueue.add(
+          PriorityMessage(
+            item.text,
+            local: item,
+            stage: PriorityMessageStage.paused,
+          ),
+        );
+      }
       _checkDelivery = saved.unconfirmed;
       _missingFiles = saved.missingFiles;
       draftRevision++;
@@ -67,7 +77,7 @@ class SessionSubmission extends ChangeNotifier {
   }
 
   void _checkpoint() {
-    if (_restoring) return;
+    if (_restoring || _savingFollowUp) return;
     if (!hasDraft && !_submittingDraft) {
       _checkDelivery = false;
       _missingFiles = false;
@@ -78,6 +88,7 @@ class SessionSubmission extends ChangeNotifier {
         files: _attachments,
         unconfirmed: _checkDelivery || _submittingDraft,
         missingFiles: _missingFiles,
+        followUps: _localFollowUps,
       ),
     );
   }
@@ -114,6 +125,29 @@ class SessionSubmission extends ChangeNotifier {
   _PendingPrompt? _queuedPrompt;
   Set<String>? _priorQueueIds;
   final _priorityQueue = <PriorityMessage>[];
+  bool _savingFollowUp = false;
+  List<LocalFollowUp> get _localFollowUps => [
+    for (final entry in _priorityQueue) ?entry.local,
+  ];
+
+  // Commit a single manifest before consuming any text or attachment.
+  Future<bool> _defer(LocalFollowUp item) async {
+    final writer = _writer;
+    if (writer == null || _savingFollowUp) return false;
+    final revision = draftRevision;
+    _savingFollowUp = true;
+    notifyListeners();
+    writer.update(DraftSnapshot('', followUps: [..._localFollowUps, item]));
+    final saved = await writer.flush();
+    _savingFollowUp = false;
+    if (saved) {
+      _priorityQueue.add(PriorityMessage(item.text, local: item));
+      _consume(revision, item.files);
+    }
+    refresh();
+    return saved;
+  }
+
   final _runtimeChoices = <RuntimePicker, RuntimeChoice>{};
   RuntimeChoice? _unverifiedRuntimeChoice;
   bool _writingRuntimeChoice = false;
@@ -129,6 +163,7 @@ class SessionSubmission extends ChangeNotifier {
     final firstIsSending =
         _priorityQueue.firstOrNull?.stage == PriorityMessageStage.sending;
     _priorityQueue.insert(firstIsSending ? 1 : 0, message);
+    message.prioritized = true;
     message.stage = PriorityMessageStage.waiting;
     refresh();
   }
@@ -148,8 +183,22 @@ class SessionSubmission extends ChangeNotifier {
 
   bool get _hasContent => draft.trim().isNotEmpty || _attachments.isNotEmpty;
   bool get hasDraft => _hasContent || _reclaimedImages.isNotEmpty;
+  bool get hasUnsentContent =>
+      hasDraft || _priorityQueue.any((item) => item.local != null);
+  bool get _waitingLocal {
+    final first = _priorityQueue.firstOrNull;
+    return first?.local != null && first?.stage != PriorityMessageStage.paused;
+  }
+
+  bool get stopBlocked =>
+      _stopping ||
+      _awaitingStop ||
+      unknown ||
+      queueOutcomeUnknown ||
+      _unverifiedRuntimeChoice != null;
 
   bool _stopping = false;
+  bool _awaitingStop = false;
   int _stopReceipt = 0;
   int _settlements = 0;
 
@@ -159,7 +208,7 @@ class SessionSubmission extends ChangeNotifier {
     String id, {
     required bool recoverQueue,
   }) async {
-    if (_stopping) return;
+    if (stopBlocked) return;
     _stopping = true;
     final settled = _settlements;
     refresh();
@@ -173,7 +222,10 @@ class SessionSubmission extends ChangeNotifier {
       } else {
         await node.abort(id);
       }
-      if (settled == _settlements) _stopReceipt++;
+      if (settled == _settlements) {
+        _awaitingStop = true;
+        _stopReceipt++;
+      }
     } finally {
       _stopping = false;
       refresh();
@@ -393,6 +445,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _submission._welcomeSelection = const RuntimeDefaults();
     _draft.addListener(_draftUpdated);
     _stopReceipt = _submission._stopReceipt;
+    _cancelRequested = _submission._awaitingStop;
     _submission.addListener(_submissionChanged);
     _scheduleImageRecovery();
     _scroll.addListener(_updateLatestShortcut);
@@ -422,7 +475,12 @@ class _ConversationScreenState extends State<ConversationScreen>
     widget.previewChanged?.call(projection.latestPreview);
   }
 
-  void _draftUpdated() => _submission.changeDraft(_draft.text);
+  bool _composing = false;
+  void _draftUpdated() {
+    final composing = !_draft.value.composing.isCollapsed;
+    if (composing != _composing) setState(() => _composing = composing);
+    _submission.changeDraft(_draft.text);
+  }
 
   void _submissionChanged() {
     if (!mounted) return;
@@ -570,6 +628,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         _settledThrough(snapshot);
         if (!projection.running) {
           _submission._settlements++;
+          _submission._awaitingStop = false;
           _cancelRequested = false;
         }
       });
@@ -707,6 +766,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       if (event.type == 'agent_settled') {
         _submission._settlements++;
+        _submission._awaitingStop = false;
         _canReadState = true;
         _runtimeStatus = 'idle';
         _pendingResume = event.data['pendingResume'] == true;
@@ -828,18 +888,42 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   bool get _caughtUp => _online && (_transcript?.cursor ?? -1) >= _targetSeq;
-  bool get _canSend =>
-      !_submission._restoring &&
-      !_stopping &&
-      !_submission._runtimeBlocksSend &&
-      _caughtUp &&
-      _canReadState &&
-      _transcript?.running == false &&
-      _transcript!.dialogs.isEmpty &&
-      _access?.commands.contains('prompt') == true &&
-      !_submission.sending &&
-      !_submission.queueOutcomeUnknown &&
-      _submission.cursor == null;
+  bool get _cancelling =>
+      _stopping ||
+      _submission._awaitingStop ||
+      _cancelRequested ||
+      _runtimeStatus == 'stopping' ||
+      _runtimeStatus == 'cancelling';
+
+  SessionActions get _actions => SessionActions(
+    online: _caughtUp && _canReadState,
+    commands: _access?.commands ?? const {},
+    running: _transcript?.running == true,
+    dialogs: _transcript?.dialogs.isNotEmpty == true,
+    cancelling: _cancelling,
+    submitting: _submission.sending || _submission._savingFollowUp,
+    awaiting: _submission.cursor != null,
+    uncertain:
+        _submission.unknown ||
+        _submission.queueOutcomeUnknown ||
+        _submission._unverifiedRuntimeChoice != null,
+    configuring: _submission._writingRuntimeChoice,
+    pendingModel: _submission._runtimeChoices.isNotEmpty,
+  );
+
+  bool get _canSend => !_submission._restoring && _actions.send;
+
+  DraftAction get _draftAction => _actions.draftAction(
+    ready:
+        !_submission._restoring &&
+        !_composing &&
+        !_submission._readingAttachments &&
+        (_transcript?.running == true || !_submission._waitingLocal) &&
+        _submission._hasContent,
+    files: _submission._attachments.isNotEmpty,
+    local: _submission._writer != null,
+    backlog: _submission._priorityQueue.any((item) => item.local != null),
+  );
 
   bool get _canAddAttachments =>
       !_submission._restoring &&
@@ -935,20 +1019,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     return workSelectionMenu(context, editor.contextMenuAnchors, buttons);
   }
 
-  bool get _canQueue =>
-      !_submission._restoring &&
-      !_submission._runtimeBlocksSend &&
-      _caughtUp &&
-      _transcript?.running == true &&
-      !_cancelRequested &&
-      !_stopping &&
-      _access?.commands.contains('queue_message') == true &&
-      !_submission.sending &&
-      !_submission.queueOutcomeUnknown &&
-      !_submission.unknown &&
-      _submission._attachments.isEmpty &&
-      !_submission._readingAttachments &&
-      _draft.text.trim().isNotEmpty;
+  bool get _canQueue => switch (_draftAction) {
+    DraftAction.queue || DraftAction.defer => true,
+    _ => false,
+  };
 
   bool get _canResumeQueue =>
       !_submission._runtimeBlocksSend &&
@@ -1008,6 +1082,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<bool> _confirmResend() async {
     final submission = _submission;
     final revision = submission.draftRevision;
+    final files = List.of(submission._attachments);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -1042,17 +1117,44 @@ class _ConversationScreenState extends State<ConversationScreen>
         ],
       ),
     );
-    return mounted && confirmed == true && submission.draftRevision == revision;
+    return mounted &&
+        confirmed == true &&
+        submission.draftRevision == revision &&
+        listEquals(files, submission._attachments);
   }
 
   Future<void> _enqueue() async {
     if (!_canQueue) return;
+    final route = _draftAction;
     if (_submission._needsConfirmation &&
-        (!await _confirmResend() || !_canQueue)) {
+        (!await _confirmResend() || _draftAction != route)) {
       return;
     }
     final submission = _submission;
     final revision = submission.draftRevision;
+    if (route == DraftAction.defer) {
+      if (submission._localFollowUps.length >= maxLocalFollowUps) {
+        setState(
+          () => _actionError = (
+            '本机后续消息已满，草稿已保留。',
+            'The local queue is full. Draft kept.',
+          ),
+        );
+        return;
+      }
+      final item = LocalFollowUp(_draft.text, submission._attachments);
+      if (_preparePrompt(item.text, item.files) == null) return;
+      final saved = await submission._defer(item);
+      if (mounted && !saved) {
+        setState(
+          () => _actionError = (
+            '本机保存失败，草稿已保留。',
+            'Local save failed. Draft kept.',
+          ),
+        );
+      }
+      return;
+    }
     try {
       final accepted = await _submitQueued(
         _draft.text,
@@ -1073,6 +1175,17 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (mounted) _actionFailed(error);
     }
   }
+
+  // Check again after the optional queue read and disk flush. This operation
+  // owns the submission lock, so it must not block on itself.
+  bool get _canFinishEnqueue =>
+      _caughtUp &&
+      _canReadState &&
+      !_cancelling &&
+      !_submission._runtimeBlocksSend &&
+      _transcript?.running == true &&
+      _transcript!.dialogs.isEmpty &&
+      _access?.commands.contains('queue_message') == true;
 
   Future<bool> _submitQueued(
     String text, {
@@ -1096,12 +1209,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           if (error.authorizationLost) rethrow;
         }
       }
-      if (!mounted ||
-          !_caughtUp ||
-          _submission._runtimeBlocksSend ||
-          _stopping ||
-          _cancelRequested ||
-          _transcript?.running != true) {
+      if (!mounted || !_canFinishEnqueue) {
         return false;
       }
       pending = _PendingPrompt(
@@ -1111,10 +1219,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (submission._writer != null) {
         await submission._beforeDelivery();
         if (!mounted) return false;
-        if (!_caughtUp ||
-            _stopping ||
-            _cancelRequested ||
-            _transcript?.running != true) {
+        if (!_canFinishEnqueue) {
           return false;
         }
       }
@@ -1194,11 +1299,18 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
   }
 
+  // Welcome currently submits text only. Files added while the new session
+  // binds were never part of that first send.
+  bool _sameFirstDraft(int revision) =>
+      revision == _submission.draftRevision &&
+      !_submission._readingAttachments &&
+      _submission._attachments.isEmpty;
+
   void _finishEntry() {
     if (!_caughtUp) return;
     final revision = _firstPromptRevision;
     _firstPromptRevision = null;
-    if (revision != null && revision == _submission.draftRevision && _canSend) {
+    if (revision != null && _sameFirstDraft(revision) && _canSend) {
       unawaited(_sendFirstPrompt(revision));
     }
   }
@@ -1227,9 +1339,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final submission = _submission;
     final node = widget.node;
     bool current() =>
-        _current(generation) &&
-        revision == submission.draftRevision &&
-        _canChangeRuntime;
+        _current(generation) && _sameFirstDraft(revision) && _canChangeRuntime;
     submission._writingRuntimeChoice = true;
     submission.refresh();
     try {
@@ -1269,25 +1379,12 @@ class _ConversationScreenState extends State<ConversationScreen>
       submission._writingRuntimeChoice = false;
       submission.refresh();
     }
-    if (_current(generation) &&
-        revision == submission.draftRevision &&
-        _canSend) {
+    if (_current(generation) && _sameFirstDraft(revision) && _canSend) {
       await _send();
     }
   }
 
-  Future<void> _send({bool continueRun = false}) async {
-    final submission = _submission;
-    if (!_canSend ||
-        (!submission._hasContent && !continueRun) ||
-        submission._readingAttachments) {
-      return;
-    }
-    if (submission._needsConfirmation &&
-        (!await _confirmResend() || !_canSend)) {
-      return;
-    }
-    final files = List.of(submission._attachments);
+  String? _preparePrompt(String input, List<DraftAttachment> files) {
     final images = files.where((file) => file.mime != null);
     if (images.isNotEmpty && _access?.imagePrompts != true) {
       setState(
@@ -1296,17 +1393,45 @@ class _ConversationScreenState extends State<ConversationScreen>
           'This session does not support sending images. Remove the images or switch sessions.',
         ),
       );
-      return;
+      return null;
     }
     final String text;
     try {
-      text = continueRun
-          ? '请继续。'
-          : DraftAttachment.promptText(_draft.text, files);
+      text = DraftAttachment.promptText(input, files);
     } on FormatException catch (error) {
       setState(() => _actionError = _attachmentError(error));
+      return null;
+    }
+    return text;
+  }
+
+  Future<void> _dispatch(String text, Iterable<DraftAttachment> images) async {
+    if (images.isEmpty) {
+      await widget.node.prompt(_id, text);
+    } else {
+      await widget.node.promptWithImages(
+        _id,
+        text,
+        images.map((image) => image.imageBlock()).toList(),
+      );
+    }
+  }
+
+  Future<void> _send({bool continueRun = false}) async {
+    final submission = _submission;
+    if (!_canSend ||
+        (!continueRun && _draftAction != DraftAction.send) ||
+        submission._readingAttachments) {
       return;
     }
+    if (submission._needsConfirmation &&
+        (!await _confirmResend() || _draftAction != DraftAction.send)) {
+      return;
+    }
+    final files = List.of(submission._attachments);
+    final text = continueRun ? '请继续。' : _preparePrompt(_draft.text, files);
+    if (text == null) return;
+    final images = files.where((file) => file.mime != null);
     final revision = submission.draftRevision;
     final pending = _showSentPrompt(text, hasImage: images.isNotEmpty)
       ..consumeDraft = () => submission._consume(revision, files);
@@ -1316,6 +1441,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         if (pending.accepted) return;
         if (!mounted ||
             !_caughtUp ||
+            _cancelling ||
+            !_canReadState ||
+            _submission._runtimeBlocksSend ||
+            _access?.commands.contains('prompt') != true ||
             _transcript?.running != false ||
             _transcript!.dialogs.isNotEmpty) {
           submission._localPrompts.remove(pending);
@@ -1323,15 +1452,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           return;
         }
       }
-      if (images.isEmpty) {
-        await widget.node.prompt(_id, text);
-      } else {
-        await widget.node.promptWithImages(
-          _id,
-          text,
-          images.map((image) => image.imageBlock()).toList(),
-        );
-      }
+      await _dispatch(text, images);
       pending.confirm();
     } on NodeException catch (error) {
       _promptFailed(submission, pending, error);
@@ -1343,9 +1464,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
+  bool _checkingPriorQueue = false;
   bool get _canSendPriority =>
+      _active &&
       _canSend &&
-      !_cancelRequested &&
+      !_checkingPriorQueue &&
       _submission._priorityQueue.firstOrNull?.stage ==
           PriorityMessageStage.waiting;
 
@@ -1361,10 +1484,54 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!mounted || !_canSendPriority) return;
     final submission = _submission;
     final message = submission._priorityQueue.first;
+    if (message.local != null && !message.prioritized) {
+      // Ordinary follow-ups yield to pending node work. Never retry a failed
+      // queue read as a prompt. The user can explicitly move this item first.
+      if (_pendingResume) return;
+      if (_access?.commands.contains('get_queue') == true) {
+        final generation = _generation;
+        _checkingPriorQueue = true;
+        bool pending;
+        try {
+          pending = (await widget.node.getQueue(_id)).isNotEmpty;
+        } on NodeException catch (error) {
+          if (_current(generation)) {
+            message.stage = PriorityMessageStage.paused;
+            _actionFailed(error);
+            submission.refresh();
+          }
+          return;
+        } finally {
+          _checkingPriorQueue = false;
+        }
+        if (!_current(generation) ||
+            !_canSendPriority ||
+            _pendingResume ||
+            !identical(submission._priorityQueue.firstOrNull, message)) {
+          if (mounted) _schedulePendingWork();
+          return;
+        }
+        if (pending && !message.prioritized) {
+          message.stage = PriorityMessageStage.paused;
+          submission.refresh();
+          return;
+        }
+      }
+    }
+    final files = message.local?.files ?? const <DraftAttachment>[];
+    final text = message.local == null
+        ? message.text
+        : _preparePrompt(message.text, files);
+    if (text == null || message.local?.missingFiles == true) {
+      message.stage = PriorityMessageStage.paused;
+      submission.refresh();
+      return;
+    }
+    final images = files.where((file) => file.mime != null);
     message.stage = PriorityMessageStage.sending;
-    final pending = _showSentPrompt(message.text);
+    final pending = _showSentPrompt(text, hasImage: images.isNotEmpty);
     try {
-      await widget.node.prompt(_id, message.text);
+      await _dispatch(text, images);
       pending.confirm();
     } on NodeException catch (error) {
       _promptFailed(submission, pending, error);
@@ -1377,6 +1544,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     if (await pending.receipt.future) {
       submission._removePriority(message);
+      if (message.local != null) await submission.flushDraft();
     } else {
       message.stage = PriorityMessageStage.paused;
       submission.refresh();
@@ -1407,11 +1575,11 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _submissionFinished(SessionSubmission submission) {
     submission.sending = false;
-    if (submission._submittingDraft) {
-      submission._submittingDraft = false;
-      if (submission.unknown || submission.queueOutcomeUnknown) {
-        submission._checkDelivery = true;
-      }
+    submission._submittingDraft = false;
+    if ((submission.unknown &&
+            submission._activePrompt?.consumeDraft != null) ||
+        submission._queuedPrompt?.consumeDraft != null) {
+      submission._checkDelivery = true;
     }
     submission.refresh();
     unawaited(submission.flushDraft());
@@ -1578,14 +1746,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _schedulePendingWork();
   }
 
-  bool get _canAbort =>
-      _caughtUp &&
-      _transcript?.running == true &&
-      _access?.commands.contains('abort') == true &&
-      _runtimeStatus != 'stopping' &&
-      _runtimeStatus != 'cancelling' &&
-      !_stopping &&
-      !_cancelRequested;
+  bool get _canAbort => _actions.abort;
 
   Future<void> _abort() async {
     if (!_canAbort) return;
@@ -2208,14 +2369,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     forkFromQuestion: _canForkQuestion ? widget.forkFromQuestion : null,
   );
 
-  bool get _canMutateQueue =>
-      mounted &&
-      _caughtUp &&
-      !_stopping &&
-      !_cancelRequested &&
-      !_submission.sending &&
-      !_submission.queueOutcomeUnknown &&
-      !_submission.unknown;
+  bool get _canMutateQueue => mounted && _actions.mutateQueue;
 
   Widget _queuePanel(double maxListHeight) {
     final submission = _submission;
@@ -2231,6 +2385,24 @@ class _ConversationScreenState extends State<ConversationScreen>
       priority: submission._priorityQueue,
       prioritySending: submission.sending,
       restoreDraft: submission._restoreQueuedDraft,
+      restoreLocal: (entry) {
+        final local = entry.local!;
+        try {
+          DraftAttachment.validateCount([
+            ...submission._attachments,
+            ...local.files,
+          ]);
+        } on FormatException catch (error) {
+          setState(() => _actionError = _attachmentError(error));
+          return;
+        }
+        if (!submission._priorityQueue.remove(entry)) return;
+        submission._attachments.addAll(local.files);
+        submission._missingFiles |= local.missingFiles;
+        if (local.text.isNotEmpty) submission._restoreQueuedDraft(local.text);
+        submission.refresh();
+        unawaited(submission.flushDraft());
+      },
       authorizationLost: widget.authorizationLost,
       updates: _queueUpdates,
       maxListHeight: maxListHeight,
@@ -2283,8 +2455,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool get _canChangeRuntime =>
       mounted &&
       _caughtUp &&
-      !_stopping &&
-      !_cancelRequested &&
+      !_cancelling &&
+      !_submission._savingFollowUp &&
       _idleForReadback &&
       !_submission.sending &&
       !_submission.queueOutcomeUnknown &&
@@ -2693,12 +2865,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final transcript = _transcript;
     final dialogs = transcript?.dialogs ?? const <PendingDialog>[];
     final running = transcript?.running == true;
-    final stopping =
-        running &&
-        (_stopping ||
-            _cancelRequested ||
-            _runtimeStatus == 'stopping' ||
-            _runtimeStatus == 'cancelling');
+    final stopping = running && _cancelling;
     final pending = _submission.cursor != null;
     final theme = Theme.of(context);
     final scaler = MediaQuery.textScalerOf(context);
@@ -2807,6 +2974,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       _ => null,
     };
     final notices = [
+      if (running &&
+          _submission._attachments.isNotEmpty &&
+          !_canQueue &&
+          !_submission._savingFollowUp)
+        context.tr(
+          '附件已保留在草稿，空闲后可发送。',
+          'Attachments kept in your draft. Send when idle.',
+        ),
       if (_submission._missingFiles)
         context.tr(
           '部分草稿附件未能恢复，请重新添加。',
@@ -3697,11 +3872,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final showQueue =
         !offline &&
         running &&
-        !_cancelRequested &&
-        !_stopping &&
+        !_cancelling &&
         _access?.commands.contains('queue_message') == true &&
-        _draft.text.trim().isNotEmpty &&
-        _submission._attachments.isEmpty;
+        _submission._hasContent &&
+        (_submission._attachments.isEmpty || _draftAction == DraftAction.defer);
     final showAbort =
         !offline &&
         _connectionError == null &&
@@ -3722,11 +3896,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? (_canAbort ? _abort : null)
         : showContinue
         ? (_canContinue ? _continue : null)
-        : (_canSend &&
-                  _submission._hasContent &&
-                  !_submission._readingAttachments
-              ? _send
-              : null);
+        : (_draftAction == DraftAction.send ? _send : null);
     final primary = action != null && !showAbort;
     final compact = availableHeight < 300;
     final commands = _access?.commands;
@@ -3915,7 +4085,12 @@ class _ConversationScreenState extends State<ConversationScreen>
                     ),
                   WorkComposerAction(
                     tooltip: showQueue
-                        ? context.tr('加入消息队列', 'Add to message queue')
+                        ? _draftAction == DraftAction.defer
+                              ? context.tr(
+                                  '保存在本机，空闲后发送',
+                                  'Save on this device and send when idle',
+                                )
+                              : context.tr('加入消息队列', 'Add to message queue')
                         : showAbort
                         ? context.tr('停止生成', 'Stop generation')
                         : showContinue
