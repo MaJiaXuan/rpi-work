@@ -152,6 +152,81 @@ void main() {
     },
   );
 
+  for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+    testWidgets('only a node challenge reveals the code field at $size', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final received = <String?>[];
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: ConnectScreen(
+            connect: (_, _) async => fail('Unexpected QR login.'),
+            login:
+                (
+                  address,
+                  _,
+                  _,
+                  code,
+                  _, {
+                  expectedNodeId,
+                  certificatePin,
+                }) async {
+                  received.add(code);
+                  if (address == _origin) {
+                    throw const NodeException(
+                      'Enter a fresh code from your authenticator.',
+                      status: 428,
+                    );
+                  }
+                },
+          ),
+        ),
+      );
+      await tester.tap(find.text('用户名和密码登录'));
+      await tester.pumpAndSettle();
+      final address = find.widgetWithText(TextFormField, '节点地址');
+      final code = find.widgetWithText(TextFormField, '动态验证码');
+      final submit = find.text('登录并打开');
+      Future<void> login() async {
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+      }
+
+      expect(code, findsNothing);
+      await tester.enterText(address, _origin);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '共享密码'),
+        'example',
+      );
+      await login();
+      expect(received, [null]);
+      expect(code, findsOneWidget);
+      expect(find.textContaining('此节点已开启两步验证'), findsOneWidget);
+      expect(find.text('请输入验证器上的有效验证码。'), findsNothing);
+      await tester.enterText(code, '1234');
+      await login();
+      expect(find.text('请输入 6 位验证码。'), findsOneWidget);
+      expect(received, hasLength(1));
+      await tester.enterText(code, '043218');
+      await login();
+      expect(received, [null, '043218']);
+      expect(find.text('043218'), findsNothing);
+      expect(find.text('请输入验证器上的有效验证码。'), findsOneWidget);
+      await tester.enterText(code, '005612');
+      await tester.enterText(address, 'https://other.example:13033');
+      await tester.pumpAndSettle();
+      expect(code, findsNothing);
+      await login();
+      expect(received, [null, '043218', null]);
+      expect(code, findsNothing);
+    });
+  }
+
   testWidgets('nearby login checks the certificate and prompts for 2FA', (
     tester,
   ) async {
