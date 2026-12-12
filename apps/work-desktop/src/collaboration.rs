@@ -842,11 +842,7 @@ impl Shell {
         let settings = &self.preferences.remote_access;
         work_host::active_remote_access().is_some_and(|active| {
             let allowed = settings.allows_roaming();
-            active.allows_roaming() != allowed
-                || allowed
-                    && (active.relay != settings.relay
-                        || active.private_peer != settings.private_peer
-                        || active.official_relay != settings.official_relay)
+            active.allows_roaming() != allowed || allowed && active.routes != settings.routes
         })
     }
 

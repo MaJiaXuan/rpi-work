@@ -19,6 +19,7 @@ mod easytier;
 mod headless;
 pub mod http;
 mod ready_output;
+pub mod roaming;
 mod service;
 mod shutdown;
 mod startup;

@@ -27,6 +27,7 @@ fn setup_app_tls(command: &mut Command, directory: &Path, mode: &str) {
         let control = directory.join("easytier-control");
         std::fs::create_dir(&control).unwrap();
         std::fs::write(control.join("protocol"), "workrpi-easytier-credentials-v1").unwrap();
+        std::fs::write(control.join("relay"), "wss://fixture.example").unwrap();
         if mode == "app-tls" {
             std::fs::write(control.join("isolation"), "app-tls-only-v1").unwrap();
         }
@@ -64,6 +65,8 @@ fn child(mode: &str) {
         .env_remove("RPI_WORK_HTTP_ASSETS")
         .env_remove("RPI_WORK_HTTP_ALLOWED_HOSTS")
         .env_remove("RPI_NODE_EASYTIER_CONTROL_DIR")
+        .env_remove("RPI_NODE_EASYTIER_PEERS")
+        .env_remove("RPI_WORK_ROAMING_MODES")
         .env(
             "RPI_SETUP_FIXTURE_MODE",
             match mode {

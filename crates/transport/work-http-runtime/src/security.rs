@@ -407,12 +407,19 @@ pub async fn auth(
         .await;
     let mut response = json!({"required":true,"authenticated":authorized});
     if authorized {
-        if let Some(status) = headers
+        use crate::pairing::DeviceStatus;
+        if let Some(id) = headers
             .get("x-work-binding-id")
             .and_then(|h| h.to_str().ok())
-            .and_then(|id| state.pairing.device_status(id))
         {
-            response["bindingStatus"] = json!(status);
+            match state.pairing.device_status(id) {
+                Some(DeviceStatus::Active { routes }) => {
+                    response["bindingRoutes"] = json!({"id":id,"routes":routes});
+                }
+                Some(DeviceStatus::Revoked) => response["bindingStatus"] = json!("revoked"),
+                Some(DeviceStatus::Expired) => response["bindingStatus"] = json!("expired"),
+                None => {}
+            }
         }
     }
     Json(response)

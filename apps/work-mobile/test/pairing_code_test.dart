@@ -139,9 +139,9 @@ void main() {
       expect(parsed.toJson(), staged);
       final link = EasyTierLink(parsed);
       expect(link.routes().map((route) => route.name), [
-        'rpi-net',
-        'private-p2p',
-        'official-relay',
+        'p2p-1',
+        'p2p-2',
+        'relay-3',
       ]);
       parsed.report('offline');
       expect(parsed.bindingProblem, isNull);
@@ -186,6 +186,70 @@ void main() {
           reason: relay,
         );
       }
+    },
+  );
+
+  test(
+    'explicit modes survive endpoint changes and invalid updates are ignored',
+    () {
+      final profile = EasyTierProfile.parse({
+        'network': 'work-${'a' * 32}',
+        'credential': '${'A' * 43}=',
+        'id': '00000000-0000-0000-0000-000000000000',
+        'port': 13033,
+        'relay': 'wss://old.example',
+      });
+      final link = EasyTierLink(profile);
+      final routes = [
+        {'mode': 'p2p', 'url': 'wss://new.example'},
+        {'mode': 'relay', 'url': 'wss://rpi-net.bigfisharc.cn'},
+        {'mode': 'auto', 'url': 'tcp://backup.example:1234'},
+        {'mode': 'p2p', 'url': 'udp://more.example:5678'},
+      ];
+      expect(
+        profile.refreshRoutes({'id': profile.id, 'routes': routes}),
+        isTrue,
+      );
+      expect(link.routes().map((r) => r.name), [
+        'p2p-1',
+        'relay-2',
+        'auto-3',
+        'p2p-4',
+      ]);
+      final stored = profile.toJson();
+      expect(stored['relay'], 'wss://new.example');
+      expect(EasyTierProfile.parse(stored).sameRoutes(profile), isTrue);
+      for (final update in [
+        {'id': 'wrong', 'routes': routes.reversed.toList()},
+        {
+          'id': profile.id,
+          'routes': [routes.first, routes.first],
+        },
+        {'id': profile.id, 'routes': []},
+        {
+          'id': profile.id,
+          'routes': [
+            {'mode': 'p2p', 'url': 'https://invalid'},
+          ],
+        },
+        {
+          'id': profile.id,
+          'routes': [
+            {'mode': 'unknown', 'url': 'wss://invalid'},
+          ],
+        },
+      ]) {
+        expect(profile.refreshRoutes(update), isFalse);
+        expect(profile.toJson(), stored);
+      }
+      profile.report('revoked');
+      expect(
+        profile.refreshRoutes({
+          'id': profile.id,
+          'routes': routes.reversed.toList(),
+        }),
+        isFalse,
+      );
     },
   );
 

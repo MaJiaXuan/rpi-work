@@ -61,6 +61,26 @@ final _testBinding = {
   'port': 13033,
 };
 
+class _RetryStorage extends Fake implements FlutterSecureStorage {
+  final storage = const FlutterSecureStorage();
+  bool fail = false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    if (invocation.memberName == #read) {
+      return storage.read(key: invocation.namedArguments[#key] as String);
+    }
+    if (invocation.memberName == #write) {
+      if (fail) return Future<void>.error(Exception('storage locked'));
+      return storage.write(
+        key: invocation.namedArguments[#key] as String,
+        value: invocation.namedArguments[#value] as String,
+      );
+    }
+    return super.noSuchMethod(invocation);
+  }
+}
+
 class _CannotSave extends Fake implements FlutterSecureStorage {
   bool called = false;
   @override
@@ -197,6 +217,56 @@ void main() {
     expect(node.bindingSaved, isFalse);
     expect(await store.load(), isEmpty);
   });
+  test('a verified reconnect moves a saved binding to a new domain without reissuing it', () async {
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    final storage = _RetryStorage();
+    final store = RecentNodes(directory: () async => dir, credentials: storage);
+    final fixture = await _Fixture.start();
+    await store.remember(await fixture.connect());
+    final entry = (await store.load()).single;
+    final key = 'work-node-${entry.key}';
+    final initial = jsonDecode((await storage.read(key: key))!) as Json;
+    await storage.write(
+      key: key,
+      value: jsonEncode({...initial, 'easyTier': _testBinding}),
+    );
+    final restored = store.open(entry);
+    addTearDown(restored.close);
+    final routes = [
+      {'mode': 'p2p', 'url': 'wss://renamed.example/path'},
+    ];
+    fixture.bindingRoutes = {'id': _testBinding['id'], 'routes': routes};
+    storage.fail = true;
+    await restored.checkConnection();
+    expect(restored.bindingSaved, isFalse);
+    storage.fail = false;
+    await restored.checkConnection();
+    expect(restored.bindingSaved, isTrue);
+    expect(fixture.checkedBinding, _testBinding['id']);
+    final saved = jsonDecode((await storage.read(key: key))!) as Json;
+    expect(saved, {
+      ...initial,
+      'easyTier': {
+        ..._testBinding,
+        'relay': routes.first['url'],
+        'routes': routes,
+      },
+    });
+    final reopened = store.open(entry);
+    addTearDown(reopened.close);
+    fixture.bindingRoutes = {
+      'id': 'other',
+      'routes': [
+        {'mode': 'relay', 'url': 'wss://wrong.example'},
+      ],
+    };
+    await reopened.checkConnection();
+    expect(reopened.fullBindingId, _testBinding['id']);
+    expect(jsonDecode((await storage.read(key: key))!), saved);
+  });
+
   test(
     "ordinary QR renewal keeps a previously restored device binding",
     () async {
@@ -1166,6 +1236,9 @@ void _sendEvents(WebSocket socket, Json request, List<Json> events) {
 }
 
 class _Fixture {
+  Json? bindingRoutes;
+  String? checkedBinding;
+
   _Fixture(
     this.tls,
     this.healthNodeId,
@@ -1309,6 +1382,9 @@ class _Fixture {
       }, onDone: () => socketClosed.complete());
       return;
     }
+    if (path == '/api/v1/auth' && request.method == 'GET') {
+      checkedBinding = request.headers.value('x-work-binding-id');
+    }
     final signingIn = path == '/api/v1/auth' && request.method == 'POST';
     if (signingIn &&
         verificationCode != null &&
@@ -1334,7 +1410,10 @@ class _Fixture {
         'subprotocol': _protocol,
         'capabilities': _capabilities,
       },
-      '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {'authenticated': true},
+      '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {
+        'authenticated': true,
+        'bindingRoutes': ?bindingRoutes,
+      },
       _ => await reply?.call(request.uri, requests.last.body),
     };
     if (payload == null) response.statusCode = HttpStatus.notFound;

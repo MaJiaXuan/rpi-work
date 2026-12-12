@@ -11,6 +11,7 @@ mod realtime;
 mod routes;
 pub use mobile_tls::MobileTlsIdentity;
 pub(crate) use work_http_runtime::access;
+pub use work_http_runtime::pairing::DeviceStatus;
 pub(crate) use work_http_runtime::security;
 pub use work_http_runtime::security::PasswordVerifier;
 pub use work_http_runtime::totp::Totp;

@@ -51,20 +51,27 @@ Work 节点保存项目、会话和历史。桌面端可以打开本机工作区
 
 漫游时，手机只向已绑定电脑的 App TLS 端口建立业务连接，拒绝其他设备主动连入。电脑不为手机转发到其他设备或局域网。此限制仅作用于 WorkrPi 漫游隧道。手机自己的 Wi-Fi 通信、Web 入口和同一节点的项目、会话权限保持原样。
 
-桌面内置的主入口为 `wss://rpi-net.bigfisharc.cn`。只用默认入口时无需编辑文件。若要增加打洞或中继路径，在「设置 → 常规 → 高级编辑」打开 `settings.json`，修改 `remoteAccess`。下面的 `.example` 地址仅用于说明格式。请替换为实际部署地址，未部署的可选项请直接省略。
+### 配置入口和更换域名
+
+Work 默认通过 `wss://rpi-net.bigfisharc.cn` 尝试打洞。需要自定义时，打开「设置 → 常规 → 高级编辑」中的 `settings.json`，把 `remoteAccess` 改为下面的结构。请先将示例地址替换为实际部署地址，保存后重启桌面。
 
 ```json
 {
   "remoteAccess": {
     "enabled": true,
     "discoverable": true,
-    "relay": "wss://rpi-net.bigfisharc.cn",
-    "privatePeer": "udp://private.example:11010",
-    "officialRelay": "wss://relay.example/easytier"
+    "routes": [
+      {"mode": "p2p", "url": "wss://new.example/mesh"},
+      {"mode": "p2p", "url": "udp://backup.example:11010"},
+      {"mode": "relay", "url": "tcp://relay.example:11010"}
+    ]
   }
 }
 ```
 
-`privatePeer` 用于独立打洞，`officialRelay` 用于打洞失败后的最后一次中继尝试。两者均无默认值。地址应互不相同，支持 `wss://` 或带端口的 `tcp://`、`udp://`。配置多入口时需使用支持多入口的 `rpi-node` 版本。独立启动对应的可选变量为 `RPI_NODE_EASYTIER_PRIVATE_PEER` 和 `RPI_NODE_EASYTIER_OFFICIAL_RELAY`。
+- `routes` 按首次拨号顺序排列，支持 1 至 8 个不同地址。每一项独立指定 `mode` 和 `url`。`p2p` 只打洞，`relay` 只中继，`auto` 由 EasyTier 选择路径。可以只配一个入口。
+- 支持 `wss://` 或带端口的 `tcp://`、`udp://`。入口需要支持 EasyTier 安全模式并能从手机和电脑访问。WSS 应填写完整升级路径。旧设置中的 `relay`、`privatePeer`、`officialRelay` 仍可读取，切换到 `routes` 时请移除这三个旧字段。
+- 首次使用新配置请同步更新桌面、手机和 `rpi-node`。之后更换域名只需修改 Work 配置并重启。建议先将新入口排在前面，保留旧入口，待手机连回一次后再移除旧地址。手机核对证书指纹、节点身份、登录和绑定 ID 后更新安全存储中的入口列表。设备凭据、期限和 App HTTPS 地址不变。
+- 如果所有旧入口均已下线，请让手机通过原 App HTTPS 地址直连一次，例如回到局域网后打开「最近连接」。登录过期需先续登。节点身份或证书已更换时需重新核对并绑定。
 
-桌面需要支持设备凭据和隔离的 `rpi-node` 扩展，中继服务需启用 `--secure-mode true` 并能从手机和电脑访问。使用自建 WSS 中继时，填入实际提供 EasyTier WebSocket 升级的完整地址。修改中继后，为原有设备重新签发带异地授权的二维码。独立运行的 `rpi-node` 仍可通过 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_RELAY` 启用异地连接。
+独立部署扩展时可使用 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_PEERS`。扩展只接收地址数组，Work 单独保存每个地址的用途。旧版单入口变量 `RPI_NODE_EASYTIER_RELAY` 仍可使用。

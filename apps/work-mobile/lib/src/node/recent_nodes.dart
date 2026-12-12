@@ -285,6 +285,48 @@ class RecentNodes {
     return _updates;
   }
 
+  // Serialize with forget and sign-in. A delayed check must not resurrect a
+  // removed record or replace a newer session with an older cookie.
+  Future<void> _saveRoutes(WorkNode node, EasyTierProfile binding) {
+    final key = 'work-node-${node.recentNode.key}';
+    final pending = _updates.then((_) async {
+      if (node._generation == null || node._closed) return;
+      final stored = await _credentials.read(key: key);
+      if (stored == null ||
+          node._generation == null ||
+          node._closed ||
+          !identical(node._relay?.profile, binding)) {
+        return;
+      }
+      final data = _object(jsonDecode(stored));
+      if (data['pin'] != node._certificatePin ||
+          data['token'] != node._cookie?.value) {
+        return;
+      }
+      final previous = EasyTierProfile.parse(data['easyTier']);
+      if (previous.id != binding.id ||
+          previous.credential != binding.credential ||
+          previous.network != binding.network ||
+          previous.bindingProblem != null) {
+        return;
+      }
+      if (previous.port != binding.port ||
+          previous.expiresAt != binding.expiresAt) {
+        return;
+      }
+      await _credentials.write(
+        key: key,
+        value: jsonEncode({...data, 'easyTier': binding.toJson()}),
+      );
+      if (identical(node._relay?.profile, binding)) node._bindingSaved = true;
+    });
+    _updates = pending.catchError((Object _) {
+      // Retry on the next authenticated check without losing the live session.
+      if (identical(node._relay?.profile, binding)) node._bindingSaved = false;
+    });
+    return _updates;
+  }
+
   WorkNode open(RecentNode entry) {
     final node = WorkNode._(
       entry.origin,

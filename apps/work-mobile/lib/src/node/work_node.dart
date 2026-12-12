@@ -404,6 +404,7 @@ class WorkNode {
       ['auth'],
       verifyConnection: false,
       decode: _requireAuth,
+      enrolling: relay,
     );
     return relay;
   }
@@ -925,6 +926,7 @@ class WorkNode {
     bool mutation = false,
     bool captureCookie = false,
     String? deviceModel,
+    EasyTierProfile? enrolling,
     bool verifyConnection = true,
     bool Function()? isCurrent,
     Duration timeout = _timeout,
@@ -961,12 +963,15 @@ class WorkNode {
       if (deviceModel != null) {
         request.headers.set('x-work-device-model', deviceModel);
       }
+      final binding = enrolling ?? _relay?.profile;
       if (authenticated &&
           method == 'GET' &&
           path.length == 1 &&
           path.single == 'auth' &&
-          _relay != null) {
-        request.headers.set('x-work-binding-id', _relay!.profile.id);
+          binding != null &&
+          usesPairing &&
+          usesAppTls) {
+        request.headers.set('x-work-binding-id', binding.id);
       }
       if (encoded != null) {
         request.headers.contentType = ContentType.json;
@@ -988,8 +993,19 @@ class WorkNode {
       final result = decode(data);
       if (captureCookie) _captureCookie(response);
       if (method == 'GET' && path.length == 1 && path.single == 'auth') {
-        if (data is Json && data['authenticated'] == true) {
-          _relay?.profile.report(data['bindingStatus']);
+        if (data is Json &&
+            data['authenticated'] == true &&
+            binding != null &&
+            usesPairing &&
+            usesAppTls &&
+            !_closed &&
+            cookie == _sessionCookie() &&
+            (enrolling != null || identical(_relay?.profile, binding))) {
+          binding.report(data['bindingStatus']);
+          final changed = binding.refreshRoutes(data['bindingRoutes']);
+          if (enrolling == null && (changed || !_bindingSaved)) {
+            await _recent?._saveRoutes(this, binding);
+          }
         }
         _confirmed = true;
         needsAuthorization = false;
@@ -1048,12 +1064,10 @@ String _nodeCookieName(String nodeId, {required bool paired}) {
 }
 
 bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
-    left?.relay == right?.relay &&
+    (left == null || right == null || left.sameRoutes(right)) &&
     left?.network == right?.network &&
     left?.id == right?.id &&
     left?.credential == right?.credential &&
-    left?.privatePeer == right?.privatePeer &&
-    left?.officialRelay == right?.officialRelay &&
     left?.expiresAt == right?.expiresAt &&
     left?.port == right?.port;
 

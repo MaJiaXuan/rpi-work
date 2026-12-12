@@ -1,10 +1,12 @@
 //! Control channel for the private `EasyTier` instance owned by `rpi-node`.
+use crate::roaming::{Mode, Route, validate};
 use serde_json::{Value, json};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+use work_node_service::DeviceStatus;
 
 const PROTOCOL: &str = "workrpi-easytier-credentials-v1";
 
@@ -22,6 +24,10 @@ fn device_records_survive_restart_and_distinguish_revocation() {
         directory: d.path().into(),
         storage: active_storage(d.path()).unwrap(),
         port: 13033,
+        routes: vec![Route {
+            mode: Mode::P2p,
+            url: "wss://new.example".into(),
+        }],
     };
     let a = "12345678-aaaa-bbbb-cccc-123456789abc";
     let b = "87654321-aaaa-bbbb-cccc-123456789abc";
@@ -38,13 +44,18 @@ fn device_records_survive_restart_and_distinguish_revocation() {
         )
         .unwrap();
     assert_eq!(open().metadata(a).unwrap()["deviceName"], "Phone");
-    assert_eq!(open().status(a), None);
-    assert_eq!(open().status(b), Some("expired"));
+    assert_eq!(
+        open().status(a),
+        Some(DeviceStatus::Active {
+            routes: json!([{"mode":"p2p","url":"wss://new.example"}])
+        })
+    );
+    assert_eq!(open().status(b), Some(DeviceStatus::Expired));
     assert_eq!(open().status("../invalid"), None);
     open().persist(b, &json!({"revoked":true})).unwrap();
-    assert_eq!(open().status(b), Some("revoked"));
+    assert_eq!(open().status(b), Some(DeviceStatus::Revoked));
     retire_network(d.path()).unwrap();
-    assert_eq!(open().status(a), Some("revoked"));
+    assert_eq!(open().status(a), Some(DeviceStatus::Revoked));
 }
 
 const ACTIVE: &str = "mobile-easytier-active";
@@ -128,20 +139,62 @@ fn roaming_requires_explicit_device_isolation() {
     require_isolation(control.path()).unwrap();
 }
 
-fn configured_peers() -> Vec<(&'static str, String)> {
-    [
-        ("privatePeer", "RPI_NODE_EASYTIER_PRIVATE_PEER"),
-        ("officialRelay", "RPI_NODE_EASYTIER_OFFICIAL_RELAY"),
-    ]
-    .into_iter()
-    .filter_map(|(key, var)| std::env::var(var).ok().map(|address| (key, address)))
-    .collect()
+// The extension records only the peer addresses it actually accepted. Do not
+// distribute new routes if an older supervisor silently ignored the list.
+fn read_routes(
+    directory: &Path,
+    requested: Option<&str>,
+    modes: Option<&str>,
+) -> Result<Vec<Route>, String> {
+    let invalid = "漫游入口配置不匹配，请检查设置并更新 rpi-node。";
+    let peers: Vec<String> = match std::fs::read(directory.join("peers.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            vec![std::fs::read_to_string(directory.join("relay")).map_err(|_| invalid)?]
+        }
+        Err(_) => return Err(invalid.into()),
+    };
+    if let Some(expected) = requested
+        && serde_json::from_str::<Vec<String>>(expected).map_err(|_| invalid)? != peers
+    {
+        return Err(invalid.into());
+    }
+    let modes: Vec<Mode> = match modes {
+        Some(raw) => serde_json::from_str(raw).map_err(|_| invalid)?,
+        None => vec![Mode::Auto; peers.len()],
+    };
+    if peers.len() != modes.len() {
+        return Err(invalid.into());
+    }
+    let routes: Vec<_> = peers
+        .into_iter()
+        .zip(modes)
+        .map(|(url, mode)| Route { mode, url })
+        .collect();
+    validate(&routes)?;
+    Ok(routes)
+}
+
+#[test]
+fn only_confirmed_peers_receive_work_routing_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let peers = r#"["wss://first.example","wss://second.example"]"#;
+    std::fs::write(path.join("relay"), "wss://first.example").unwrap();
+    assert_eq!(read_routes(path, None, None).unwrap()[0].mode, Mode::Auto);
+    assert!(read_routes(path, Some(peers), None).is_err());
+    std::fs::write(path.join("peers.json"), peers).unwrap();
+    assert!(read_routes(path, Some(peers), Some(r#"["p2p"]"#)).is_err());
+    let routes = read_routes(path, Some(peers), Some(r#"["relay","p2p"]"#)).unwrap();
+    assert_eq!(routes[0].mode, Mode::Relay);
+    assert_eq!(routes[1].mode, Mode::P2p);
 }
 
 pub(crate) struct Tunnel {
     directory: PathBuf,
     storage: PathBuf,
     port: u16,
+    routes: Vec<Route>,
 }
 
 impl Tunnel {
@@ -161,16 +214,11 @@ impl Tunnel {
             return Err("异地连接需要支持设备凭据的 rpi-node 版本".into());
         }
         require_isolation(&directory)?;
-        let peers = configured_peers();
-        if !peers.is_empty() {
-            let expected: Vec<_> = peers.iter().map(|(_, address)| address).collect();
-            let manifest = std::fs::read(directory.join("roaming-peers.json"))
-                .ok()
-                .and_then(|s| serde_json::from_slice::<Vec<String>>(&s).ok());
-            if manifest.as_ref() != Some(&expected.into_iter().cloned().collect::<Vec<_>>()) {
-                return Err("多入口漫游需要更新 rpi-node。".into());
-            }
-        }
+        let routes = read_routes(
+            &directory,
+            std::env::var("RPI_NODE_EASYTIER_PEERS").ok().as_deref(),
+            std::env::var("RPI_WORK_ROAMING_MODES").ok().as_deref(),
+        )?;
         let storage = active_storage(data)?;
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -189,6 +237,7 @@ impl Tunnel {
             directory,
             storage,
             port,
+            routes,
         }))
     }
 
@@ -220,17 +269,19 @@ impl Tunnel {
         serde_json::from_reader(file.take(2048)).ok()
     }
 
-    pub(crate) fn status(&self, id: &str) -> Option<&'static str> {
+    pub(crate) fn status(&self, id: &str) -> Option<DeviceStatus> {
         let meta = self.metadata(id)?;
         if meta["revoked"] == true
             || meta["generation"].as_str() != self.storage.file_name()?.to_str()
         {
-            return Some("revoked");
+            return Some(DeviceStatus::Revoked);
         }
         if meta["expiresAt"].as_u64()? <= now() {
-            return Some("expired");
+            return Some(DeviceStatus::Expired);
         }
-        None
+        Some(DeviceStatus::Active {
+            routes: json!(self.routes),
+        })
     }
 
     pub(crate) fn issue(&self, model: &str) -> Result<Value, String> {
@@ -245,8 +296,17 @@ impl Tunnel {
             return Err(e);
         }
         profile["expiresAt"] = json!(expires);
-        for (key, address) in configured_peers() {
-            profile[key] = json!(address);
+        // Old Android versions know only one extra peer and one relay. New
+        // clients fetch the full list during the authenticated login check.
+        for route in self.routes.iter().skip(1) {
+            let key = match route.mode {
+                Mode::P2p => "privatePeer",
+                Mode::Relay => "officialRelay",
+                Mode::Auto => continue,
+            };
+            if profile[key].is_null() {
+                profile[key] = json!(route.url);
+            }
         }
         Ok(profile)
     }

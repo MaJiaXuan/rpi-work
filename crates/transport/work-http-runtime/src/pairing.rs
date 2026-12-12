@@ -36,7 +36,13 @@ struct Records {
 pub type RelayIssuer = Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>;
 
 pub type DeviceIssuer = Arc<dyn Fn(&str) -> Option<serde_json::Value> + Send + Sync>;
-pub type DeviceLookup = Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>;
+#[derive(Debug, PartialEq)]
+pub enum DeviceStatus {
+    Active { routes: serde_json::Value },
+    Revoked,
+    Expired,
+}
+pub type DeviceLookup = Arc<dyn Fn(&str) -> Option<DeviceStatus> + Send + Sync>;
 
 pub struct Pairing {
     device_issuer: OnceLock<DeviceIssuer>,
@@ -60,7 +66,7 @@ impl Pairing {
         let _ = self.lookup.set(lookup);
     }
 
-    pub fn device_status(&self, id: &str) -> Option<&'static str> {
+    pub fn device_status(&self, id: &str) -> Option<DeviceStatus> {
         self.lookup.get()?(id)
     }
 

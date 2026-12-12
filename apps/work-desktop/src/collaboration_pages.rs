@@ -514,9 +514,17 @@ impl Shell {
         div().flex().flex_col().gap_3()
             .child(self.remote_access_settings(cx))
             .when(self.preferences.remote_access.allows_roaming(),|body|{
-                let settings=&self.preferences.remote_access;
-                let absent=self.tr("未配置，跳过","Not configured, skipped");
-                body.child(self.text(format!("{} → {} → {} ({}) → {} ({})",self.tr("直连","Direct"),settings.relay,self.tr("私网打洞","Private P2P"),settings.private_peer.as_deref().unwrap_or(absent),self.tr("官方中继","Official relay"),settings.official_relay.as_deref().unwrap_or(absent)),12.,self.palette.muted))
+                use work_host::remote_access::Mode;
+                let mut steps = vec![self.tr("直连", "Direct").to_owned()];
+                for route in &self.preferences.remote_access.routes {
+                    let label = match route.mode {
+                        Mode::P2p => self.tr("打洞", "P2P"),
+                        Mode::Relay => self.tr("中继", "Relay"),
+                        Mode::Auto => self.tr("自动", "Auto"),
+                    };
+                    steps.push(format!("{label} ({})", route.url));
+                }
+                body.child(self.text(steps.join(" → "), 12., self.palette.muted))
             })
             .child(self.access_box().child(self.access_row("smartphone",self.tr("绑定 Android 设备","Bind an Android Device"),
                 &self.relay_summary(), self.authorization_button(true,cx))))

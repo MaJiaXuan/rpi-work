@@ -71,9 +71,12 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
     final route = switch (node.lastConnectionRoute) {
       'direct' => tr('直连', 'Direct'),
       'easytier' => 'EasyTier',
-      'rpi-net' => 'RPI Net · P2P',
-      'private-p2p' => tr('独立私网 · P2P', 'Private network · P2P'),
-      'official-relay' => tr('官方中继', 'Official relay'),
+      final String name when name.startsWith('p2p-') =>
+        'P2P · ${name.substring(4)}',
+      final String name when name.startsWith('relay-') =>
+        '${tr("中继", "Relay")} · ${name.substring(6)}',
+      final String name when name.startsWith('auto-') =>
+        '${tr("自动", "Auto")} · ${name.substring(5)}',
       _ => tr('未知', 'Unknown'),
     };
     Widget field(String label, String value) =>

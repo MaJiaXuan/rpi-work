@@ -214,7 +214,13 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
         Arc::new(|model| {
             Some(json!({"id":"test-credential","deviceName":model,"expiresAt":2_000_000_000}))
         }),
-        Arc::new(|id| (id == "test-credential").then_some("revoked")),
+        Arc::new(|id| match id {
+            "test-credential" => Some(work_node_service::DeviceStatus::Revoked),
+            "active" => Some(work_node_service::DeviceStatus::Active {
+                routes: json!([{"mode":"p2p","url":"wss://new.example"}]),
+            }),
+            _ => None,
+        }),
     );
     let check = mobile.qr_receipts();
     let ticket = mobile.qr_authorization_issuer_with_relay(true)().unwrap();
@@ -258,6 +264,24 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
         .await
         .unwrap();
     assert_eq!(status["bindingStatus"], "revoked");
+    assert!(status.get("bindingRoutes").is_none());
+    for (id, signed_in) in [("active", true), ("active", false), ("unknown", true)] {
+        let mut request = client
+            .get(format!("{mobile_origin}{AUTH}"))
+            .header("x-work-binding-id", id);
+        if signed_in {
+            request = request.header("cookie", &mobile_cookie);
+        }
+        let data = request.send().await.unwrap().json::<Value>().await.unwrap();
+        if signed_in && id == "active" {
+            assert_eq!(
+                data["bindingRoutes"],
+                json!({"id":"active","routes":[{"mode":"p2p","url":"wss://new.example"}]})
+            );
+        } else {
+            assert!(data.get("bindingRoutes").is_none());
+        }
+    }
     let anonymous = client
         .get(format!("{mobile_origin}{AUTH}"))
         .header("x-work-binding-id", "test-credential")

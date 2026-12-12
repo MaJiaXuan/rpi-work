@@ -7,17 +7,18 @@ import 'package:ffi/ffi.dart';
 
 import 'pinned_transport.dart';
 
+typedef _Route = ({Uri url, String mode});
+
 /// A device credential returned after redeeming an owner-issued ticket.
 final class EasyTierProfile {
   EasyTierProfile._(
-    this.relay,
+    this._routes,
     this.network,
     this.credential,
     this.id,
     this.port,
     this.expiresAt,
-    this.privatePeer,
-    this.officialRelay,
+    this._legacy,
     this._problem,
   );
 
@@ -26,6 +27,7 @@ final class EasyTierProfile {
         value.keys.any(
           (key) => !const {
             'relay',
+            'routes',
             'network',
             'credential',
             'id',
@@ -38,29 +40,43 @@ final class EasyTierProfile {
         )) {
       throw const FormatException('Invalid EasyTier profile.');
     }
-    final address = value['relay'];
     final network = value['network'];
     final credential = value['credential'];
     final id = value['id'];
     final port = value['port'];
-    final relay = _parseRelay(address);
     final expiry = value['expiresAt'];
     final problem = value['bindingProblem'];
-    final privatePeer = _parseRelay(value['privatePeer']);
-    final officialRelay = _parseRelay(value['officialRelay']);
-    if ((value.containsKey('privatePeer') &&
-            (privatePeer == null || privatePeer == relay)) ||
-        (value.containsKey('officialRelay') &&
-            (officialRelay == null ||
-                officialRelay == relay ||
-                officialRelay == privatePeer)) ||
+    final legacy = !value.containsKey('routes');
+    if (!legacy && ['privatePeer', 'officialRelay'].any(value.containsKey)) {
+      throw const FormatException('Conflicting EasyTier routes.');
+    }
+    final routes = _parseRoutes(
+      legacy
+          ? [
+              {
+                'url': value['relay'],
+                'mode':
+                    value.containsKey('privatePeer') ||
+                        value.containsKey('officialRelay')
+                    ? 'p2p'
+                    : 'auto',
+              },
+              if (value.containsKey('privatePeer'))
+                {'url': value['privatePeer'], 'mode': 'p2p'},
+              if (value.containsKey('officialRelay'))
+                {'url': value['officialRelay'], 'mode': 'relay'},
+            ]
+          : value['routes'],
+    );
+    if ((!legacy &&
+            value.containsKey('relay') &&
+            _parseRelay(value['relay']) != routes.first.url) ||
         (expiry != null &&
             (expiry is! int || expiry < 1 || expiry > 253402300799)) ||
         (problem != null && problem != 'expired' && problem != 'revoked')) {
       throw const FormatException('Invalid roaming metadata.');
     }
-    if (relay == null ||
-        network is! String ||
+    if (network is! String ||
         !RegExp(r'^work-[0-9a-f]{32}$').hasMatch(network) ||
         credential is! String ||
         !RegExp(r'^[A-Za-z0-9+/]{43}=$').hasMatch(credential) ||
@@ -72,14 +88,13 @@ final class EasyTierProfile {
       throw const FormatException('Invalid EasyTier profile.');
     }
     return EasyTierProfile._(
-      relay,
+      routes,
       network,
       credential,
       id,
       port,
       expiry as int?,
-      privatePeer,
-      officialRelay,
+      legacy,
       problem as String?,
     );
   }
@@ -111,8 +126,54 @@ final class EasyTierProfile {
   }
 
   final int? expiresAt;
-  final Uri? privatePeer;
-  final Uri? officialRelay;
+  List<_Route> _routes;
+  bool _legacy;
+
+  static List<_Route> _parseRoutes(Object? value) {
+    if (value is! List || value.isEmpty || value.length > 8) {
+      throw const FormatException('Invalid EasyTier routes.');
+    }
+    final seen = <Uri>{};
+    return value
+        .map((entry) {
+          if (entry is! Map || entry.length != 2) {
+            throw const FormatException('Invalid EasyTier route.');
+          }
+          final url = _parseRelay(entry['url']);
+          final mode = entry['mode'];
+          if (url == null ||
+              !seen.add(url) ||
+              mode is! String ||
+              !const {'auto', 'p2p', 'relay'}.contains(mode)) {
+            throw const FormatException('Invalid EasyTier endpoint or mode.');
+          }
+          return (url: url, mode: mode);
+        })
+        .toList(growable: false);
+  }
+
+  bool sameRoutes(EasyTierProfile other) => _sameRoutes(other._routes);
+  bool _sameRoutes(List<_Route> next) =>
+      next.length == _routes.length &&
+      next.indexed.every((pair) => _routes[pair.$1] == pair.$2);
+
+  // Accept only routing hints for this binding. Never replace the device
+  // credential, network identity, TLS authority, port or expiry on refresh.
+  bool refreshRoutes(Object? update) {
+    if (bindingProblem != null || update is! Map || update['id'] != id) {
+      return false;
+    }
+    try {
+      final next = _parseRoutes(update['routes']);
+      if (!_legacy && _sameRoutes(next)) return false;
+      _routes = next;
+      _legacy = false;
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   String? _problem;
   String? get bindingProblem =>
       _problem ??
@@ -124,7 +185,6 @@ final class EasyTierProfile {
     if (status == 'expired' || status == 'revoked') _problem = status as String;
   }
 
-  final Uri relay;
   final String network;
   final String credential;
   final String id;
@@ -171,14 +231,20 @@ enabled = true
 ''';
 
   Map<String, Object> toJson() => {
-    'relay': relay.toString(),
+    'relay': _routes.first.url.toString(),
     'network': network,
     'credential': credential,
     'id': id,
     'port': port,
     'expiresAt': ?expiresAt,
-    'privatePeer': ?privatePeer?.toString(),
-    'officialRelay': ?officialRelay?.toString(),
+    if (_legacy)
+      for (final route in _routes.skip(1))
+        (route.mode == 'p2p' ? 'privatePeer' : 'officialRelay'): route.url
+            .toString()
+    else
+      'routes': [
+        for (final r in _routes) {'url': r.url.toString(), 'mode': r.mode},
+      ],
     'bindingProblem': ?_problem,
   };
 }
@@ -189,19 +255,23 @@ final class EasyTierLink {
   _Forward? _active;
   bool _closed = false;
 
-  ForwardRoute _route(String name, Uri peer) {
+  ForwardRoute _route(int index, _Route route) {
     return ForwardRoute(
-      name,
+      '${route.mode}-${index + 1}',
       () async {
-        if (_closed || profile.bindingProblem != null) return null;
-        if (_active?.peer != peer) {
+        if (_closed ||
+            profile.bindingProblem != null ||
+            !profile._routes.contains(route)) {
+          return null;
+        }
+        if (_active?.route != route) {
           _active?.close();
-          _active = _Forward(profile, peer, name);
+          _active = _Forward(profile, route);
         }
         return _active!.localPort();
       },
       discard: () {
-        if (_active?.peer == peer) {
+        if (_active?.route == route) {
           _active?.close();
           _active = null;
         }
@@ -211,14 +281,9 @@ final class EasyTierLink {
 
   List<ForwardRoute> routes() {
     if (profile.bindingProblem != null) return const [];
-    final staged =
-        profile.privatePeer != null ||
-        profile.officialRelay != null ||
-        profile.relay.host == 'rpi-net.bigfisharc.cn';
     return [
-      _route(staged ? 'rpi-net' : 'easytier', profile.relay),
-      if (profile.privatePeer case final uri?) _route('private-p2p', uri),
-      if (profile.officialRelay case final uri?) _route('official-relay', uri),
+      for (final (index, route) in profile._routes.indexed)
+        _route(index, route),
     ];
   }
 
@@ -230,10 +295,9 @@ final class EasyTierLink {
 
 /// Owns one userspace EasyTier forward. Only the App's loopback port is bound.
 final class _Forward {
-  _Forward(this.profile, this.peer, this.stage);
+  _Forward(this.profile, this.route);
   final EasyTierProfile profile;
-  final Uri peer;
-  final String stage;
+  final _Route route;
   Future<int>? _starting;
   String? _instance;
   bool _closed = false;
@@ -287,12 +351,12 @@ bind_device = false
 enable_ipv6 = false
 disable_kcp_input = true
 disable_quic_input = true
-p2p_only = ${stage == 'rpi-net' || stage == 'private-p2p'}
-disable_p2p = ${stage == 'official-relay'}
+p2p_only = ${route.mode == 'p2p'}
+disable_p2p = ${route.mode == 'relay'}
 disable_relay_data = true
 
 [[peer]]
-uri = ${jsonEncode(peer.toString())}
+uri = ${jsonEncode(route.url.toString())}
 
 ${profile.localForward(local)}''';
     final encoded = config.toNativeUtf8();

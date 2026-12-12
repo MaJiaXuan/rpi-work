@@ -473,7 +473,7 @@ mod tests {
         let (_, restored) = SettingsFile::load(Some(path));
         assert!(!restored.remote_access.allows_roaming());
         assert_eq!(restored.remote_access.discoverable, Some(true));
-        assert_eq!(restored.remote_access.relay, relay);
+        assert_eq!(restored.remote_access.routes[0].url, relay);
     }
 
     #[test]
