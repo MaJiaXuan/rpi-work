@@ -513,12 +513,17 @@ impl Shell {
     pub(crate) fn remote_page(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_3()
             .child(self.remote_access_settings(cx))
+            .when(self.preferences.remote_access.allows_roaming(),|body|{
+                let settings=&self.preferences.remote_access;
+                let absent=self.tr("未配置，跳过","Not configured, skipped");
+                body.child(self.text(format!("{} → {} → {} ({}) → {} ({})",self.tr("直连","Direct"),settings.relay,self.tr("私网打洞","Private P2P"),settings.private_peer.as_deref().unwrap_or(absent),self.tr("官方中继","Official relay"),settings.official_relay.as_deref().unwrap_or(absent)),12.,self.palette.muted))
+            })
             .child(self.access_box().child(self.access_row("smartphone",self.tr("绑定 Android 设备","Bind an Android Device"),
                 &self.relay_summary(), self.authorization_button(true,cx))))
             .when(self.relay_available(),|body|body.child(self.relay_device_settings(cx)))
             .when(!self.relay_available(),|body|body.child(self.page_link("relay-requirements",self.tr("本机设置","Local Settings"),Page::Local,cx)))
             .child(self.text(self.tr("首次扫码时，手机必须能访问本机 App HTTPS 地址。建议连接同一局域网。每台手机的独立凭据有效期为 30 天。","For initial pairing the phone must reach this computer’s App HTTPS address. Use the same LAN if possible. Each phone gets a separate 30-day credential."),13.,self.palette.muted))
-            .child(self.text(self.tr("切换网络后，在 Android「最近连接」中打开原电脑。直连失败后会尝试 EasyTier 私网。凭据过期或撤销后，请重新扫码绑定。","After switching networks, open this computer in Recent connections. Android tries EasyTier if direct dialing fails. Scan again after expiry or revocation."),13.,self.palette.muted))
+            .child(self.text(self.tr("切换网络后，从 Android「最近连接」打开电脑。会先尝试直连，再依次尝试已配置的漫游入口。凭据过期或撤销后，请重新扫码绑定。","After switching networks, open this computer in Recent connections. Android tries EasyTier if direct dialing fails. Scan again after expiry or revocation."),13.,self.palette.muted))
     }
 
     pub(crate) fn browser_security(&self, cx: &Context<Self>) -> Div {

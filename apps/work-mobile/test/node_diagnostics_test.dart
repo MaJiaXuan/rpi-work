@@ -13,8 +13,10 @@ class _Entry extends Fake implements RecentNode {
   @override
   bool get usesPairing => true;
   @override
+  final String? bindingProblem;
+  @override
   bool get hasSavedBinding => nodeId == 'alpha';
-  _Entry(this.nodeId);
+  _Entry(this.nodeId, {this.bindingProblem});
   @override
   final String nodeId;
   @override
@@ -37,6 +39,10 @@ class _Node extends Fake implements WorkNode {
   @override
   String get bindingId => '0ac1def2';
   @override
+  String? get fullBindingId => bindingId;
+  @override
+  String? get bindingProblem => null;
+  @override
   bool get bindingSaved => true;
   final check = Completer<void>();
   int checks = 0;
@@ -47,6 +53,27 @@ class _Node extends Fake implements WorkNode {
 }
 
 void main() {
+  testWidgets(
+    'confirmed expiry and revocation have different recovery labels',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ConnectScreen(
+            connect: (_, _) async {},
+            recent: [
+              _Entry('alpha', bindingProblem: 'revoked'),
+              _Entry('beta', bindingProblem: 'expired'),
+            ],
+            openRecent: (_, _) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('已撤销外网访问'), findsOneWidget);
+      expect(find.textContaining('绑定已过期'), findsOneWidget);
+    },
+  );
+
   testWidgets(
     'recent credentials and sign-in recovery stay scoped to the selected node',
     (tester) async {

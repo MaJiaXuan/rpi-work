@@ -47,6 +47,9 @@ impl work_http_component::RemoteAccessOwner for SharingOwner {
             }),
         }
     }
+    fn qr_receipt(&self, _: &str) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"state":"pending"}))
+    }
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         self.control.set_enabled(enabled);
         Ok(())
@@ -217,6 +220,10 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
             );
             let remote_workspace = WorkspaceClient::Remote(remote.clone());
             for (capability, args) in [
+                (
+                    "node.sharing.receipt",
+                    serde_json::json!({"id":"ab".repeat(32)}),
+                ),
                 ("node.easytier.credentials", serde_json::json!({})),
                 (
                     "node.easytier.credentials",

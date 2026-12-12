@@ -7,6 +7,7 @@ class RecentNode {
     this._pin,
     this._usesPairing, {
     this.hasSavedBinding = false,
+    this.bindingProblem,
   });
 
   factory RecentNode._fromJson(Json json) {
@@ -31,6 +32,7 @@ class RecentNode {
 
   /// Null when secure storage could not be read.
   final bool? hasSavedBinding;
+  final String? bindingProblem;
   bool get usesPairing => _usesPairing;
 
   String get key => sha256.convert(utf8.encode('$origin\n$nodeId')).toString();
@@ -176,6 +178,7 @@ class RecentNodes {
               entry._pin,
               true,
               hasSavedBinding: true,
+              bindingProblem: profile.bindingProblem,
             );
           }
         } on Exception {

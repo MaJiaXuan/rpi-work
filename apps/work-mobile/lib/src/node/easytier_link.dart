@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:ffi/ffi.dart';
 
+import 'pinned_transport.dart';
+
 /// A device credential returned after redeeming an owner-issued ticket.
 final class EasyTierProfile {
   EasyTierProfile._(
@@ -13,10 +15,27 @@ final class EasyTierProfile {
     this.credential,
     this.id,
     this.port,
+    this.expiresAt,
+    this.privatePeer,
+    this.officialRelay,
+    this._problem,
   );
 
   factory EasyTierProfile.parse(Object? value) {
-    if (value is! Map<String, dynamic> || value.length != 5) {
+    if (value is! Map<String, dynamic> ||
+        value.keys.any(
+          (key) => !const {
+            'relay',
+            'network',
+            'credential',
+            'id',
+            'port',
+            'expiresAt',
+            'privatePeer',
+            'officialRelay',
+            'bindingProblem',
+          }.contains(key),
+        )) {
       throw const FormatException('Invalid EasyTier profile.');
     }
     final address = value['relay'];
@@ -25,6 +44,21 @@ final class EasyTierProfile {
     final id = value['id'];
     final port = value['port'];
     final relay = _parseRelay(address);
+    final expiry = value['expiresAt'];
+    final problem = value['bindingProblem'];
+    final privatePeer = _parseRelay(value['privatePeer']);
+    final officialRelay = _parseRelay(value['officialRelay']);
+    if ((value.containsKey('privatePeer') &&
+            (privatePeer == null || privatePeer == relay)) ||
+        (value.containsKey('officialRelay') &&
+            (officialRelay == null ||
+                officialRelay == relay ||
+                officialRelay == privatePeer)) ||
+        (expiry != null &&
+            (expiry is! int || expiry < 1 || expiry > 253402300799)) ||
+        (problem != null && problem != 'expired' && problem != 'revoked')) {
+      throw const FormatException('Invalid roaming metadata.');
+    }
     if (relay == null ||
         network is! String ||
         !RegExp(r'^work-[0-9a-f]{32}$').hasMatch(network) ||
@@ -37,7 +71,17 @@ final class EasyTierProfile {
         port > 65535) {
       throw const FormatException('Invalid EasyTier profile.');
     }
-    return EasyTierProfile._(relay, network, credential, id, port);
+    return EasyTierProfile._(
+      relay,
+      network,
+      credential,
+      id,
+      port,
+      expiry as int?,
+      privatePeer,
+      officialRelay,
+      problem as String?,
+    );
   }
 
   static Uri? _parseRelay(Object? value) {
@@ -66,6 +110,20 @@ final class EasyTierProfile {
     return port != null && port > 0 && port <= 65535 ? relay : null;
   }
 
+  final int? expiresAt;
+  final Uri? privatePeer;
+  final Uri? officialRelay;
+  String? _problem;
+  String? get bindingProblem =>
+      _problem ??
+      (expiresAt != null &&
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 >= expiresAt!
+          ? 'expired'
+          : null);
+  void report(Object? status) {
+    if (status == 'expired' || status == 'revoked') _problem = status as String;
+  }
+
   final Uri relay;
   final String network;
   final String credential;
@@ -78,14 +136,64 @@ final class EasyTierProfile {
     'credential': credential,
     'id': id,
     'port': port,
+    'expiresAt': ?expiresAt,
+    'privatePeer': ?privatePeer?.toString(),
+    'officialRelay': ?officialRelay?.toString(),
+    'bindingProblem': ?_problem,
   };
 }
 
-/// Owns one userspace EasyTier forward. Only the App's loopback port is bound.
 final class EasyTierLink {
   EasyTierLink(this.profile);
-
   final EasyTierProfile profile;
+  _Forward? _active;
+  bool _closed = false;
+
+  ForwardRoute _route(String name, Uri peer) {
+    return ForwardRoute(
+      name,
+      () async {
+        if (_closed || profile.bindingProblem != null) return null;
+        if (_active?.peer != peer) {
+          _active?.close();
+          _active = _Forward(profile, peer, name);
+        }
+        return _active!.localPort();
+      },
+      discard: () {
+        if (_active?.peer == peer) {
+          _active?.close();
+          _active = null;
+        }
+      },
+    );
+  }
+
+  List<ForwardRoute> routes() {
+    if (profile.bindingProblem != null) return const [];
+    final staged =
+        profile.privatePeer != null ||
+        profile.officialRelay != null ||
+        profile.relay.host == 'rpi-net.bigfisharc.cn';
+    return [
+      _route(staged ? 'rpi-net' : 'easytier', profile.relay),
+      if (profile.privatePeer case final uri?) _route('private-p2p', uri),
+      if (profile.officialRelay case final uri?) _route('official-relay', uri),
+    ];
+  }
+
+  void close() {
+    _closed = true;
+    _active?.close();
+  }
+}
+
+/// Owns one userspace EasyTier forward. Only the App's loopback port is bound.
+final class _Forward {
+  _Forward(this.profile, this.peer, this.stage);
+  final EasyTierProfile profile;
+  final Uri peer;
+  final String stage;
   Future<int>? _starting;
   String? _instance;
   bool _closed = false;
@@ -139,9 +247,12 @@ bind_device = false
 enable_ipv6 = false
 disable_kcp_input = true
 disable_quic_input = true
+p2p_only = ${stage == 'rpi-net' || stage == 'private-p2p'}
+disable_p2p = ${stage == 'official-relay'}
+disable_relay_data = true
 
 [[peer]]
-uri = ${jsonEncode(profile.relay.toString())}
+uri = ${jsonEncode(peer.toString())}
 
 [[port_forward]]
 bind_addr = "127.0.0.1:$local"

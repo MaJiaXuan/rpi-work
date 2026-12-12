@@ -3508,12 +3508,11 @@ impl Shell {
         if page != Page::Home {
             add(None, self.collaboration_subheading(cx));
         }
-        if page == Page::Devices
-            || (page == Page::Home && (!local || self.local_node_unavailable()))
+        if (page == Page::Devices
+            || (page == Page::Home && (!local || self.local_node_unavailable())))
+            && let Some(details) = self.collaboration_node_details(window, cx)
         {
-            if let Some(details) = self.collaboration_node_details(window, cx) {
-                add(None, details.mb_4());
-            }
+            add(None, details.mb_4());
         }
         match page {
             Page::Home | Page::Local if local => {

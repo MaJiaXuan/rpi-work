@@ -1,4 +1,4 @@
-//! Desktop preferences for the Android EasyTier fallback.
+//! Desktop preferences for the Android `EasyTier` fallback.
 use std::{fs::File, io::Read, path::Path, process::Command};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,10 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discoverable: Option<bool>,
     pub relay: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_peer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub official_relay: Option<String>,
 }
 
 impl Default for Settings {
@@ -23,11 +27,15 @@ impl Default for Settings {
             enabled: false,
             discoverable: None,
             relay: DEFAULT_RELAY.into(),
+            private_peer: None,
+            official_relay: None,
         }
     }
 }
 
 impl Settings {
+    /// # Errors
+    /// Returns a validation error for malformed settings or duplicate endpoints.
     pub fn from_json(value: Option<&Value>) -> Result<Self, &'static str> {
         let Some(value) = value else {
             return Ok(Self::default());
@@ -39,6 +47,16 @@ impl Settings {
             .map_err(|_| "remoteAccess.enabled 和 remoteAccess.discoverable 必须是布尔值，remoteAccess.relay 必须是字符串。")?;
         if !valid_relay(&settings.relay) {
             return Err("remoteAccess.relay 必须是 wss:// 地址，或带端口的 tcp://、udp:// 地址。");
+        }
+        let mut seen = vec![&settings.relay];
+        for endpoint in [&settings.private_peer, &settings.official_relay]
+            .into_iter()
+            .flatten()
+        {
+            if !valid_relay(endpoint) || seen.contains(&endpoint) {
+                return Err("漫游入口地址无效或重复。");
+            }
+            seen.push(endpoint);
         }
         Ok(settings)
     }
@@ -61,6 +79,7 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    #[must_use]
     pub fn allows_roaming(&self) -> bool {
         self.enabled && self.discoverable == Some(true)
     }
@@ -68,6 +87,15 @@ impl Settings {
     pub(crate) fn apply(&self, command: &mut Command) {
         let roaming = self.allows_roaming();
         command.env("RPI_NODE_EASYTIER", if roaming { "1" } else { "0" });
+        for (name, value) in [
+            ("RPI_NODE_EASYTIER_PRIVATE_PEER", &self.private_peer),
+            ("RPI_NODE_EASYTIER_OFFICIAL_RELAY", &self.official_relay),
+        ] {
+            command.env_remove(name);
+            if let Some(address) = value.as_ref().filter(|_| roaming) {
+                command.env(name, address);
+            }
+        }
         if roaming {
             command.env("RPI_NODE_EASYTIER_RELAY", &self.relay);
         } else {
@@ -110,6 +138,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn separate_roaming_contacts_require_consent_and_distinct_urls() {
+        let mut s=Settings::from_json(Some(&json!({"enabled":true,"privatePeer":"tcp://private.test:1234","officialRelay":"wss://relay.test"}))).unwrap();
+        let mut cmd = Command::new("node");
+        s.apply(&mut cmd);
+        assert!(
+            !cmd.get_envs()
+                .any(|(name, val)| name == "RPI_NODE_EASYTIER_PRIVATE_PEER" && val.is_some())
+        );
+        s.discoverable = Some(true);
+        s.apply(&mut cmd);
+        assert!(
+            cmd.get_envs()
+                .any(|(name, val)| name == "RPI_NODE_EASYTIER_OFFICIAL_RELAY" && val.is_some())
+        );
+        assert!(Settings::from_json(Some(&json!({"privatePeer":DEFAULT_RELAY}))).is_err());
+        assert!(Settings::from_json(Some(&json!({"officialRelay":"http://example.com"}))).is_err());
+    }
+
+    #[test]
     fn desktop_remote_access_is_opt_in_and_accepts_a_relay_override() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("settings.json");
@@ -119,8 +166,7 @@ mod tests {
             Settings::read_desktop(&path),
             Settings {
                 enabled: true,
-                discoverable: None,
-                relay: DEFAULT_RELAY.into()
+                ..Settings::default()
             }
         );
         assert!(!Settings::read_desktop(&path).allows_roaming());

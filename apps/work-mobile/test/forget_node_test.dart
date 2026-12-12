@@ -11,6 +11,8 @@ class _Entry extends Fake implements RecentNode {
   @override
   bool get usesPairing => true;
   @override
+  String? get bindingProblem => null;
+  @override
   bool get hasSavedBinding => false;
   _Entry(this.nodeId);
   @override

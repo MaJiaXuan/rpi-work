@@ -755,12 +755,19 @@ impl Node {
     pub(super) fn stop_local_collaboration(
         &self,
     ) -> JoinHandle<(work_host::http::Sharing, Option<String>)> {
-        let pause = self.local_sharing(Some(("node.sharing.write", false)));
+        let client = self.client.clone();
         self.runtime.spawn(async move {
-            let (sharing, mut error) = match pause.await {
-                Ok(result) => result,
-                Err(e) => return (read_sharing_after_web_start().await, Some(e.to_string())),
-            };
+            let mut error = work_viewmodel::config_requests::bounded(
+                "关闭并撤销本机协同授权",
+                client.component_capability(
+                    "node.sharing.write",
+                    json!({"enabled":false,"revokeAll":true}),
+                ),
+            )
+            .await
+            .err()
+            .map(|e| e.to_string());
+            let sharing = read_sharing_after_web_start().await;
             if error.is_none() {
                 error = if sharing.enabled {
                     Some("本机仍允许连接，请刷新后重试。".into())
@@ -889,6 +896,18 @@ impl Node {
 
     pub(super) fn discover_nearby() -> Result<Vec<work_host::node_client::DiscoveredNode>, String> {
         Self::runtime()?.block_on(work_host::node_client::discover())
+    }
+
+    pub(super) fn qr_receipt(&self, id: String) -> JoinHandle<Result<Value, String>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "查询扫码结果",
+                client.component_capability("node.sharing.receipt", json!({"id":id})),
+            )
+            .await
+            .map_err(|e| e.to_string())
+        })
     }
 
     pub(super) fn issue_mobile_authorization(

@@ -31,10 +31,16 @@ struct Record {
 struct Records {
     tickets: Vec<Record>,
     attempts: Vec<Instant>,
+    receipts: Vec<(Record, Option<String>)>,
 }
 pub type RelayIssuer = Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>;
 
+pub type DeviceIssuer = Arc<dyn Fn(&str) -> Option<serde_json::Value> + Send + Sync>;
+pub type DeviceLookup = Arc<dyn Fn(&str) -> Option<&'static str> + Send + Sync>;
+
 pub struct Pairing {
+    device_issuer: OnceLock<DeviceIssuer>,
+    lookup: OnceLock<DeviceLookup>,
     node_id: String,
     records: Mutex<Records>,
     relay_issuer: OnceLock<RelayIssuer>,
@@ -45,10 +51,43 @@ impl Pairing {
             node_id,
             records: Mutex::new(Records::default()),
             relay_issuer: OnceLock::new(),
+            device_issuer: OnceLock::new(),
+            lookup: OnceLock::new(),
         }
     }
+    pub fn set_devices(&self, issue: DeviceIssuer, lookup: DeviceLookup) {
+        let _ = self.device_issuer.set(issue);
+        let _ = self.lookup.set(lookup);
+    }
+
+    pub fn device_status(&self, id: &str) -> Option<&'static str> {
+        self.lookup.get()?(id)
+    }
+
     pub fn set_relay_issuer(&self, issuer: RelayIssuer) {
         let _ = self.relay_issuer.set(issuer);
+    }
+
+    /// Only the local owner can query a digest. Never retain the bearer ticket.
+    pub fn receipt(&self, sharing: &SharingControl, id: &str) -> Result<serde_json::Value, String> {
+        let records = self.records.lock().map_err(|_| "QR state unavailable")?;
+        let access = sharing.snapshot();
+        let matches = |r: &Record| format!("{:x}", Sha256::digest(r.digest)) == id;
+        let redeemed = records.receipts.iter().find(|(r, _)| matches(r));
+        let record = redeemed
+            .map(|(r, _)| r)
+            .or_else(|| records.tickets.iter().find(|r| matches(r)));
+        let status = match record {
+            Some(r) if r.generation != access.generation => "revoked",
+            Some(_) if redeemed.is_some() => "redeemed",
+            Some(r) if r.until > Instant::now() => "pending",
+            _ => "expired",
+        };
+        let mut result = serde_json::json!({"state":status});
+        if let ("redeemed", Some((_, Some(binding)))) = (status, redeemed) {
+            result["bindingId"] = serde_json::json!(binding);
+        }
+        Ok(result)
     }
 
     pub fn issue(
@@ -116,6 +155,18 @@ impl Pairing {
         request_relay: bool,
         commit: impl FnOnce() -> Result<T, axum::http::StatusCode>,
     ) -> Result<(T, Option<serde_json::Value>), axum::http::StatusCode> {
+        self.redeem_device(sharing, access, ticket, request_relay, None, commit)
+    }
+
+    pub fn redeem_device<T>(
+        &self,
+        sharing: &SharingControl,
+        access: Access,
+        ticket: &str,
+        request_relay: bool,
+        model: Option<&str>,
+        commit: impl FnOnce() -> Result<T, axum::http::StatusCode>,
+    ) -> Result<(T, Option<serde_json::Value>), axum::http::StatusCode> {
         use axum::http::StatusCode;
         let mut records = self
             .records
@@ -154,10 +205,36 @@ impl Pairing {
                 let result = commit()?;
                 let record = records.tickets.swap_remove(index);
                 let relay = if request_relay && record.allow_relay {
-                    self.relay_issuer.get().and_then(|issue| issue())
+                    if let Some(issue) = self.device_issuer.get() {
+                        issue(model.unwrap_or("Android")).map(|mut profile| {
+                            // Old clients require exactly five profile keys.
+                            if model.is_none() {
+                                if let Some(map) = profile.as_object_mut() {
+                                    map.retain(|k, _| {
+                                        matches!(
+                                            k.as_str(),
+                                            "id" | "network" | "credential" | "port" | "relay"
+                                        )
+                                    });
+                                }
+                            }
+                            profile
+                        })
+                    } else {
+                        self.relay_issuer.get().and_then(|issue| issue())
+                    }
                 } else {
                     None
                 };
+                let binding = relay
+                    .as_ref()
+                    .and_then(|p| p.get("id")?.as_str())
+                    .map(str::to_owned);
+                records.receipts.retain(|(r, _)| r.until + TTL > now);
+                if records.receipts.len() >= CAPACITY {
+                    records.receipts.remove(0);
+                }
+                records.receipts.push((record, binding));
                 Ok((result, relay))
             })
             .unwrap_or(Err(StatusCode::FORBIDDEN))
@@ -172,6 +249,39 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc, Barrier,
     };
+
+    #[test]
+    fn receipt_is_ticket_specific_and_contains_no_secret() {
+        let pairing = Pairing::new("node".into());
+        let policy = SharingControl::new(true);
+        let access = policy.snapshot();
+        let a = pairing.issue_with_relay(&policy, access, true).unwrap();
+        let b = pairing.issue(&policy, access).unwrap();
+        let key = |ticket: &str| format!("{:x}", Sha256::digest(Sha256::digest(ticket.as_bytes())));
+        pairing.set_relay_issuer(Arc::new(|| {
+            Some(serde_json::json!({"id":"device-a","credential":"private"}))
+        }));
+        pairing
+            .redeem_with_relay(&policy, access, &a.ticket, true, || Ok(()))
+            .unwrap();
+        assert_eq!(
+            pairing.receipt(&policy, &key(&a.ticket)).unwrap(),
+            serde_json::json!({"state":"redeemed","bindingId":"device-a"})
+        );
+        assert_eq!(
+            pairing.receipt(&policy, &key(&b.ticket)).unwrap()["state"],
+            "pending"
+        );
+        policy.set_enabled(false);
+        assert_eq!(
+            pairing.receipt(&policy, &key(&a.ticket)).unwrap(),
+            serde_json::json!({"state":"revoked"})
+        );
+        assert_eq!(
+            pairing.receipt(&policy, &key(&b.ticket)).unwrap()["state"],
+            "revoked"
+        );
+    }
 
     #[test]
     fn only_a_successful_owner_relay_ticket_can_provision_a_credential() {

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -62,6 +63,8 @@ class WorkNode {
   bool get hasRemoteCredential => _relay != null;
   bool _bindingSaved = false;
   bool get bindingSaved => hasRemoteCredential && _bindingSaved;
+  String? get bindingProblem => _relay?.profile.bindingProblem;
+  String? get fullBindingId => _relay?.profile.id;
   String? get bindingId => _relay?.profile.id.substring(0, 8);
 
   HttpClient _createClient() {
@@ -71,7 +74,7 @@ class WorkNode {
           : pinnedNodeClient(
               origin,
               pin,
-              relayPort: Platform.isAndroid ? _relay?.localPort : null,
+              routes: Platform.isAndroid ? _relay?.routes : null,
               onConnected: (route) => _lastConnectionRoute = route,
             ))
       ..connectionTimeout = _nodeOpenTimeout(_relay, _timeout)
@@ -97,8 +100,14 @@ class WorkNode {
     _confirmed = false;
   }
 
-  RecentNode get recentNode =>
-      RecentNode._(origin, nodeId, _certificatePin, usesPairing);
+  RecentNode get recentNode => RecentNode._(
+    origin,
+    nodeId,
+    _certificatePin,
+    usesPairing,
+    hasSavedBinding: bindingSaved,
+    bindingProblem: bindingProblem,
+  );
 
   Future<WorkNode> signInAgain(
     String username,
@@ -351,9 +360,23 @@ class WorkNode {
     }
   }
 
+  static Future<String> _deviceModel() async {
+    try {
+      final value = await const MethodChannel('rpi_work/app_info')
+          .invokeMethod<String>('model');
+      final model = value?.replaceAll(RegExp(r'[^ -~]'), '').trim();
+      if (model != null && model.isNotEmpty && model.length <= 96) return model;
+    } on Exception {
+      // Older APKs have no model method.
+    }
+    return 'Android';
+  }
+
   Future<EasyTierProfile?> _authorize(List<String> path, Json body) async {
+    final deviceModel = body['easyTier'] == true ? await _deviceModel() : null;
     final relay = await _request(
       'POST',
+      deviceModel: deviceModel,
       path,
       authenticated: false,
       mutation: true,
@@ -867,6 +890,7 @@ class WorkNode {
     bool authenticated = true,
     bool mutation = false,
     bool captureCookie = false,
+    String? deviceModel,
     bool verifyConnection = true,
     bool Function()? isCurrent,
     Duration timeout = _timeout,
@@ -900,6 +924,16 @@ class WorkNode {
         ..headers.set('x-rpi-web', '1')
         ..headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (cookie != null) request.headers.set(HttpHeaders.cookieHeader, cookie);
+      if (deviceModel != null) {
+        request.headers.set('x-work-device-model', deviceModel);
+      }
+      if (authenticated &&
+          method == 'GET' &&
+          path.length == 1 &&
+          path.single == 'auth' &&
+          _relay != null) {
+        request.headers.set('x-work-binding-id', _relay!.profile.id);
+      }
       if (encoded != null) {
         request.headers.contentType = ContentType.json;
         request.write(encoded);
@@ -914,11 +948,15 @@ class WorkNode {
         }
         throw _httpError(status, mutation: mutation);
       }
-      final result = decode(
-        jsonDecode(await utf8.decoder.bind(response).join().timeout(timeout)),
+      final data = jsonDecode(
+        await utf8.decoder.bind(response).join().timeout(timeout),
       );
+      final result = decode(data);
       if (captureCookie) _captureCookie(response);
       if (method == 'GET' && path.length == 1 && path.single == 'auth') {
+        if (data is Json && data['authenticated'] == true) {
+          _relay?.profile.report(data['bindingStatus']);
+        }
         _confirmed = true;
         needsAuthorization = false;
       }
@@ -980,6 +1018,9 @@ bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
     left?.network == right?.network &&
     left?.id == right?.id &&
     left?.credential == right?.credential &&
+    left?.privatePeer == right?.privatePeer &&
+    left?.officialRelay == right?.officialRelay &&
+    left?.expiresAt == right?.expiresAt &&
     left?.port == right?.port;
 
 // Discovery probes stay short. A saved Android relay needs the full dial budget,

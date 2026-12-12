@@ -99,6 +99,41 @@ void main() {
         'id': '00000000-0000-0000-0000-000000000000',
         'port': 13033,
       };
+      final staged = {
+        ...profile,
+        'relay': 'wss://rpi-net.bigfisharc.cn',
+        'privatePeer': 'tcp://private.test:11010',
+        'officialRelay': 'wss://relay.test',
+        'expiresAt': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 120,
+      };
+      final parsed = EasyTierProfile.parse(staged);
+      expect(parsed.toJson(), staged);
+      final link = EasyTierLink(parsed);
+      expect(link.routes().map((route) => route.name), [
+        'rpi-net',
+        'private-p2p',
+        'official-relay',
+      ]);
+      parsed.report('offline');
+      expect(parsed.bindingProblem, isNull);
+      parsed.report('revoked');
+      expect(link.routes(), isEmpty);
+      expect(EasyTierProfile.parse(parsed.toJson()).bindingProblem, 'revoked');
+      final expired = EasyTierProfile.parse({...staged, 'expiresAt': 1});
+      expect(expired.bindingProblem, 'expired');
+      expect(EasyTierLink(expired).routes(), isEmpty);
+      expect(
+        () =>
+            EasyTierProfile.parse({...staged, 'privatePeer': staged['relay']}),
+        throwsFormatException,
+      );
+      expect(
+        () => EasyTierProfile.parse({
+          ...staged,
+          'officialRelay': 'https://bad.test',
+        }),
+        throwsFormatException,
+      );
       for (final relay in [
         'wss://rpi-net.bigfisharc.cn',
         'wss://relay.example:8443/easytier',

@@ -27,9 +27,12 @@ pub(super) struct Share {
     ready: Option<(String, Qr, u64)>,
     roaming: Option<RoamingChoice>,
     expiry: Option<Task<()>>,
-    watch_devices: Option<Task<()>>,
-    new_device: Option<String>,
+    redeemed: Option<Redeemed>,
     error: Option<String>,
+}
+
+struct Redeemed {
+    binding_id: Option<String>,
 }
 
 struct RoamingChoice {
@@ -56,8 +59,7 @@ impl Share {
             allow_relay: false,
             ready: None,
             expiry: None,
-            watch_devices: None,
-            new_device: None,
+            redeemed: None,
             error: None,
         }
     }
@@ -400,8 +402,7 @@ impl Shell {
         share.allow_relay = false;
         share.ready = None;
         share.expiry = None;
-        share.watch_devices = None;
-        share.new_device = None;
+        share.redeemed = None;
         share.error = None;
     }
 
@@ -461,7 +462,7 @@ impl Shell {
     fn request_node_qr(&mut self, cx: &mut Context<Self>) {
         if !self.node_share.open
             || self.node_share.ready.is_some()
-            || self.node_share.new_device.is_some()
+            || self.node_share.redeemed.is_some()
             || self.node_share_busy()
         {
             return;
@@ -475,17 +476,10 @@ impl Shell {
             return;
         }
         let expected = expected.to_owned();
-        let before = remote.then(|| node.relay_credentials(None));
         let issuance =
             node.issue_mobile_authorization(address.clone(), self.node_share.allow_relay);
         self.node_share.error = None;
         self.node_share.pending = Some(cx.spawn(async move |this, cx| {
-            // Take a baseline before the QR is visible. A list change alone
-            // cannot prove which ticket was redeemed, or that the phone saved it.
-            let baseline = match before {
-                Some(request) => request.await.ok().and_then(Result::ok),
-                None => None,
-            };
             let result = issuance
                 .await
                 .unwrap_or_else(|_| Err("无法签发授权。".into()))
@@ -493,48 +487,24 @@ impl Shell {
                     if grant.allow_relay != remote {
                         return Err("节点返回的授权范围与请求不符，请重新签发。".into());
                     }
+                    use sha2::{Digest, Sha256};
+                    let receipt_id = format!(
+                        "{:x}",
+                        Sha256::digest(Sha256::digest(grant.ticket.as_bytes()))
+                    );
                     let expiry = grant.expires_at;
                     let payload =
                         authorization_payload(&address, &expected, grant, unix_seconds())?;
                     Qr::encode(&payload)
-                        .map(|code| (code, expiry))
+                        .map(|code| (code, expiry, receipt_id))
                         .map_err(|_| "无法生成授权二维码。".into())
                 });
             let _ = this.update(cx, |shell, cx| {
                 shell.node_share.pending = None;
                 match result {
-                    Ok((code, expiry)) => {
+                    Ok((code, expiry, receipt_id)) => {
                         shell.node_share.ready = Some((address, code, expiry));
-                        if let Some(devices) = baseline {
-                            shell.watch_pairing_devices(devices, cx);
-                        }
-                        shell.node_share.expiry = Some(cx.spawn(async move |this, cx| {
-                            loop {
-                                cx.background_executor().timer(Duration::from_secs(1)).await;
-                                let expired = unix_seconds() >= expiry;
-                                if this
-                                    .update(cx, |shell, cx| {
-                                        if expired {
-                                            shell.node_share.ready = None;
-                                            shell.node_share.watch_devices = None;
-                                            shell.node_share.error = Some(
-                                                shell
-                                                    .tr(
-                                                        "授权已过期，请重新签发。",
-                                                        "The code expired. Generate a new one.",
-                                                    )
-                                                    .into(),
-                                            );
-                                        }
-                                        cx.notify();
-                                    })
-                                    .is_err()
-                                    || expired
-                                {
-                                    break;
-                                }
-                            }
-                        }));
+                        shell.watch_receipt(receipt_id, expiry, cx);
                     }
                     Err(error) => shell.node_share.error = Some(error),
                 }
@@ -544,40 +514,50 @@ impl Shell {
         cx.notify();
     }
 
-    fn watch_pairing_devices(
-        &mut self,
-        baseline: Vec<crate::data::RelayDevice>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut seen: std::collections::HashSet<_> = baseline.into_iter().map(|d| d.id).collect();
-        self.node_share.watch_devices = Some(cx.spawn(async move |this, cx| {
+    fn watch_receipt(&mut self, id: String, expiry: u64, cx: &mut Context<Self>) {
+        self.node_share.expiry = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(4)).await;
-                if this
-                    .update(cx, |shell, _| shell.node_share.new_device.is_some())
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                let Ok(Some(request)) = this.update(cx, |shell, _| {
-                    if !shell.relay_available() || shell.node_share.ready.is_none() {
-                        return None;
-                    }
-                    Some(shell.node.as_ref()?.relay_credentials(None))
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(Some(request)) = this.update(cx, |shell, cx| {
+                    cx.notify();
+                    Some(shell.node.as_ref()?.qr_receipt(id.clone()))
                 }) else {
                     break;
                 };
-                let Ok(Ok(current)) = request.await else {
-                    break;
-                };
-                if let Some(device) = current.iter().find(|d| !seen.contains(&d.id)) {
-                    seen.insert(device.id.clone());
+                let result = request.await.ok().and_then(Result::ok);
+                let state = result.as_ref().and_then(|r| r["state"].as_str());
+                if state == Some("redeemed") {
+                    let binding_id = result
+                        .as_ref()
+                        .and_then(|r| r["bindingId"].as_str())
+                        .map(str::to_owned);
                     let _ = this.update(cx, |shell, cx| {
-                        if shell.node_share.ready.is_some() {
-                            shell.node_share.new_device = Some(device.id.clone());
-                            cx.notify();
+                        shell.node_share.ready = None;
+                        shell.node_share.redeemed = Some(Redeemed { binding_id });
+                        if shell.node_share.allow_relay {
+                            shell.refresh_relay_devices(cx);
                         }
+                        cx.notify();
                     });
+                    break;
+                }
+                if matches!(state, Some("expired" | "revoked")) || unix_seconds() >= expiry {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.node_share.ready = None;
+                        shell.node_share.error = Some(
+                            if state == Some("revoked") {
+                                shell.tr("授权已撤销。", "Authorization revoked.")
+                            } else {
+                                shell.tr(
+                                    "授权已过期，请重新签发。",
+                                    "The code expired. Generate a new one.",
+                                )
+                            }
+                            .to_owned(),
+                        );
+                        cx.notify();
+                    });
+                    break;
                 }
             }
         }));
@@ -603,11 +583,8 @@ impl Shell {
             && self.preferences.remote_access.allows_roaming()
             && !self.roaming_available();
         let restart_required = roaming_unavailable && self.remote_access_restart_required();
-        let summary = if share.new_device.is_some() {
-            self.tr(
-                "请在手机上确认保存结果。",
-                "Confirm the save result on your phone.",
-            )
+        let summary = if share.redeemed.is_some() {
+            self.tr("本次授权码已使用。", "This code has been redeemed.")
         } else if background {
             self.tr(
                 "隐藏工作窗口后，本机节点和当前任务会继续运行。可从系统菜单栏恢复桌面。",
@@ -635,18 +612,15 @@ impl Shell {
             .min_w_0()
             .gap_3()
             .child(self.text(summary, 13.0, palette.muted))
-            .when_some(share.new_device.as_ref(), |dialog, id| {
-                dialog.child(self.text(format!("{} · {}", self.tr("检测到新增设备","New device detected"), id.get(..8).unwrap_or(id)), 15.,palette.text))
-                    .child(self.text(self.tr("请与手机「连接诊断」的绑定 ID 核对。若手机提示保存失败，请撤销对应设备后重新绑定。","Compare this ID with Connection Diagnostics on the phone. If saving failed, revoke that device and pair again."),13.,palette.muted))
-                    .when(ready, |dialog|dialog.child(div().flex().child(
-                        self.dialog_button("show-pairing-qr-again",self.tr("其他设备，继续扫码","Different device? Resume scanning"), true, false)
-                            .on_click(cx.listener(|shell,_,_,cx| {
-                                shell.node_share.new_device = None;
-                                cx.notify();
-                            }))
-                    )))
+            .when_some(share.redeemed.as_ref(), |dialog, receipt| {
+                if let Some(id) = &receipt.binding_id {
+                    dialog.child(self.text(format!("{} · {}",self.tr("已签发设备凭据","Device credential issued"), id.get(..8).unwrap_or(id)),15.,palette.text))
+                        .child(self.text(self.tr("请在手机确认保存结果。若保存失败，请撤销对应 ID 后重新绑定。","Check the phone for the save result. If saving failed, revoke this ID and pair again."),13.,palette.muted))
+                } else {
+                    dialog.child(self.text(if share.allow_relay {self.tr("已登录，未签发外网凭据。请检查手机与漫游状态。","Signed in without a roaming credential. Check the phone and roaming settings.")}else{self.tr("已登录。","Signed in.")},14.,palette.text))
+                }
             })
-            .when_some(share.ready.as_ref().filter(|_|share.new_device.is_none()), |dialog, (address, code,expiry)| {
+            .when_some(share.ready.as_ref().filter(|_|share.redeemed.is_none()), |dialog, (address, code,expiry)| {
                 let seconds=expiry.saturating_sub(unix_seconds());
                 dialog
                     .when(background, |dialog| dialog.child(self.text(self.tr(
@@ -657,7 +631,7 @@ impl Shell {
                     .child(self.text(address.clone(), 12.0, palette.muted))
                     .child(self.text(format!("{} {:02}:{:02}",self.tr("剩余有效时间","Expires in"),seconds/60,seconds%60),12.,palette.muted))
             })
-            .when(!ready && !background && share.new_device.is_none(), |dialog| match target {
+            .when(!ready && !background && share.redeemed.is_none(), |dialog| match target {
                 Some((address, _)) => dialog
                     .child(self.text(
                         self.tr("授权 HTTPS 地址", "Authorization HTTPS Address"),
@@ -707,7 +681,7 @@ impl Shell {
                 };
                 dialog.child(self.text(message, 13.0, palette.muted))
             })
-            .when(!ready && !background && share.new_device.is_none() && !choosing_roaming && self.roaming_available(), |dialog| {
+            .when(!ready && !background && share.redeemed.is_none() && !choosing_roaming && self.roaming_available(), |dialog| {
                 dialog.child(self.setting_choice(
                     "authorize-easytier-device",
                     self.tr("允许被该设备发现", "Allow This Device to Discover This Computer"),
@@ -717,12 +691,12 @@ impl Shell {
                     cx.notify();
                 }))))
             })
-            .when(!background && !choosing_roaming && share.new_device.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
+            .when(!background && !choosing_roaming && share.redeemed.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
                 self.tr("首次扫码需能访问上述地址。Android 确认后获得 30 天独立凭据。切换网络后，从「最近连接」打开这台电脑。","The phone must reach this address. Confirm on Android to get a 30-day credential. Use Recent connections after switching networks.")
             }else{
                 self.tr("仅授权登录，不签发外网发现凭据。","Sign-in only. No remote discovery credential will be issued.")
             },12.,palette.muted)))
-            .when_some(share.error.as_ref().filter(|_| share.new_device.is_none()), |dialog, error| {
+            .when_some(share.error.as_ref().filter(|_| share.redeemed.is_none()), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
         #[cfg(target_os = "macos")]
@@ -739,9 +713,9 @@ impl Shell {
                 .child(
                     self.dialog_button(
                         "close-node-authorization",
-                        if share.allow_relay && (ready || share.new_device.is_some()) {
+                        if share.allow_relay && (ready || share.redeemed.is_some()) {
                             self.tr("核对绑定设备", "Check Bound Devices")
-                        } else if ready {
+                        } else if ready || share.redeemed.is_some() {
                             self.tr("完成", "Done")
                         } else {
                             self.tr("取消", "Cancel")
@@ -753,7 +727,7 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, window, cx| {
                         let check = shell.node_share.allow_relay
                             && (shell.node_share.ready.is_some()
-                                || shell.node_share.new_device.is_some());
+                                || shell.node_share.redeemed.is_some());
                         shell.close_node_share(window, cx);
                         if check {
                             shell
@@ -762,7 +736,7 @@ impl Shell {
                         }
                     })),
                 )
-                .when(!ready && share.new_device.is_none(), |actions| {
+                .when(!ready && share.redeemed.is_none(), |actions| {
                     let label = if busy {
                         self.tr("正在签发…", "Issuing…")
                     } else {

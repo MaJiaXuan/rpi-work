@@ -842,7 +842,11 @@ impl Shell {
         let settings = &self.preferences.remote_access;
         work_host::active_remote_access().is_some_and(|active| {
             let allowed = settings.allows_roaming();
-            active.allows_roaming() != allowed || allowed && active.relay != settings.relay
+            active.allows_roaming() != allowed
+                || allowed
+                    && (active.relay != settings.relay
+                        || active.private_peer != settings.private_peer
+                        || active.official_relay != settings.official_relay)
         })
     }
 
@@ -2362,8 +2366,8 @@ impl Shell {
             ),
             Modal::StopLocal => (
                 self.tr("关闭本机协同？", "Turn Off Local Collaboration?"),
-                self.tr("立即停止 WorkrPi 连接并关闭协同自启动。本机任务继续运行，Web 设置保持不变。已签发的外网凭据仍会保留，重新启用协同时可能恢复访问。如需永久撤销，请先到「绑定设备」逐台撤销。",
-                    "Stop incoming WorkrPi connections and disable collaboration on startup. Local tasks continue and Web settings are unchanged. Issued credentials can work again when collaboration resumes. Revoke them under Bound Devices first for permanent removal.").to_owned(),
+                self.tr("立即停止 WorkrPi 连接并关闭协同自启动。本机任务继续运行，Web 设置保持不变。已绑定设备的异地访问将全部撤销，重新启用后需要重新扫码。",
+                    "Stop incoming connections and disable startup. All remote bindings will be revoked. Pair again after re-enabling. Local tasks continue and Web settings are unchanged.").to_owned(),
                 self.tr("确认关闭", "Turn Off"),
             ),
             Modal::StopWeb => (

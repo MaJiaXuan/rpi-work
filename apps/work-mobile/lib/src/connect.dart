@@ -629,13 +629,23 @@ class _ConnectScreenState extends State<ConnectScreen>
               origin: node.origin,
               label: node.origin.authority,
               entry: node,
-              description: switch (node.hasSavedBinding) {
-                true => context.tr(
-                  '外网发现 · 已保存绑定凭据',
-                  'Remote discovery · Credential saved',
+              description: switch (node.bindingProblem) {
+                'revoked' => context.tr(
+                  '已撤销外网访问 · 重新扫码绑定',
+                  'Remote access revoked · Pair again',
                 ),
-                false => context.tr('仅直连', 'Direct only'),
-                null => context.tr('凭据暂不可读', 'Credentials unavailable'),
+                'expired' => context.tr(
+                  '绑定已过期 · 重新扫码绑定',
+                  'Binding expired · Pair again',
+                ),
+                _ => switch (node.hasSavedBinding) {
+                  true => context.tr(
+                    '外网发现 · 已保存绑定凭据',
+                    'Remote discovery · Credential saved',
+                  ),
+                  false => context.tr('仅直连', 'Direct only'),
+                  null => context.tr('凭据暂不可读', 'Credentials unavailable'),
+                },
               },
               indicator: indicator(node),
               connect: busy ? null : () => _connectRecent(node),
@@ -658,6 +668,7 @@ class _ConnectScreenState extends State<ConnectScreen>
                 ),
               ),
               if (node.hasSavedBinding == true &&
+                  node.bindingProblem == null &&
                   failure.error.detail?.status == null &&
                   failure.error.detail != null)
                 _sectionNote(

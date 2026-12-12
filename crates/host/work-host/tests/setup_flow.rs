@@ -560,6 +560,18 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     verify_live_password_change(&entrances, INITIAL_PASSWORD).await;
     work_node_host::http::set_shared(false).unwrap();
     assert!(issue_mobile_authorization(APP_URL).is_err());
+    let client = work_host::client().unwrap();
+    for _ in 0..2 {
+        client
+            .component_capability(
+                "node.sharing.write",
+                serde_json::json!({"enabled":false,"revokeAll":true}),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(work_node_host::http::set_shared(true).is_err());
+    assert!(sharing().await.web.enabled);
     guard.checked_shutdown().unwrap();
     assert_eq!(sharing().await.app_url, "");
     assert!(issue_mobile_authorization(APP_URL).is_err());

@@ -10,16 +10,27 @@ const _relayAttemptTimeout = Duration(seconds: 5);
 final pairedConnectionTimeout =
     _directConnectTimeout + _relayConnectTimeout + const Duration(seconds: 1);
 
+class ForwardRoute {
+  const ForwardRoute(this.name, this.open, {this.discard});
+  final String name;
+  final Future<int?> Function() open;
+  final void Function()? discard;
+}
+
 /// Dials a paired node over LAN or an optional local TCP forward. The HTTP
 /// authority, TLS identity and cookie origin are the same on either route.
 HttpClient pinnedNodeClient(
   Uri origin,
   String pin, {
   Future<int?> Function()? relayPort,
+  List<ForwardRoute> Function()? routes,
   void Function(String route)? onConnected,
   Duration directTimeout = _directConnectTimeout,
   Duration relayTimeout = _relayConnectTimeout,
 }) {
+  // Share route selection across concurrent HTTP and WebSocket handshakes.
+  Future<void> selecting = Future.value();
+  String? lastSuccess;
   final context = SecurityContext(withTrustedRoots: false);
   bool matchesPin(X509Certificate certificate) =>
       sha256.convert(certificate.der).toString() == pin;
@@ -106,7 +117,9 @@ HttpClient pinnedNodeClient(
 
       Future<SecureSocket> connect() async {
         final getRelay = relayPort;
-        if (getRelay == null) return dial(uri.host, uri.port, null, 'direct');
+        if (getRelay == null && routes == null) {
+          return dial(uri.host, uri.port, null, 'direct');
+        }
         try {
           return await dial(uri.host, uri.port, directTimeout, 'direct');
         } on SocketException {
@@ -115,33 +128,60 @@ HttpClient pinnedNodeClient(
           checkCancelled();
         }
         final deadline = Stopwatch()..start();
-        final port = await getRelay().timeout(relayTimeout);
-        checkCancelled();
-        if (port == null || port < 1 || port > 65535) {
-          throw const SocketException('The node relay is unavailable.');
-        }
-        while (true) {
-          final remaining = relayTimeout - deadline.elapsed;
-          if (remaining <= Duration.zero) {
-            throw TimeoutException('Node relay timed out.', relayTimeout);
-          }
-          try {
-            final attempt = remaining < _relayAttemptTimeout
-                ? remaining
-                : _relayAttemptTimeout;
-            return await dial(
-              InternetAddress.loopbackIPv4,
-              port,
-              attempt,
-              'easytier',
-            );
-          } on TimeoutException {
-            // The local forward can accept TCP before it can carry TLS.
+        final previous = selecting;
+        final gate = Completer<void>();
+        selecting = gate.future;
+        try {
+          await previous;
+          checkCancelled();
+          final candidates =
+              routes?.call() ?? [ForwardRoute('easytier', getRelay!)];
+          final attempts = [
+            ...candidates.where((item) => item.name == lastSuccess),
+            ...candidates.where((item) => item.name != lastSuccess),
+          ];
+          for (var i = 0; i < attempts.length; i++) {
             checkCancelled();
-          } on SocketException {
-            checkCancelled();
-            await Future<void>.delayed(const Duration(milliseconds: 200));
+            final route = attempts[i];
+            final remaining = relayTimeout - deadline.elapsed;
+            if (remaining <= Duration.zero) break;
+            final until = deadline.elapsed + remaining ~/ (attempts.length - i);
+            try {
+              final port = await route.open().timeout(until - deadline.elapsed);
+              if (port == null || port < 1 || port > 65535) {
+                throw const SocketException('No forward.');
+              }
+              while (deadline.elapsed < until) {
+                final left = until - deadline.elapsed;
+                try {
+                  final connected = await dial(
+                    InternetAddress.loopbackIPv4,
+                    port,
+                    left < _relayAttemptTimeout ? left : _relayAttemptTimeout,
+                    route.name,
+                  );
+                  lastSuccess = route.name;
+                  return connected;
+                } on TimeoutException {
+                  checkCancelled();
+                } on SocketException {
+                  checkCancelled();
+                  await Future<void>.delayed(const Duration(milliseconds: 120));
+                }
+              }
+            } on TimeoutException {
+              checkCancelled();
+            } on SocketException {
+              checkCancelled();
+            }
+            // A certificate mismatch propagates immediately and never triggers
+            // a second connection with a different peer.
+            route.discard?.call();
+            lastSuccess = null;
           }
+          throw const SocketException('All configured routes are unavailable.');
+        } finally {
+          gate.complete();
         }
       }
 

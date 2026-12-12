@@ -35,6 +35,9 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
     fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         crate::http::set_shared(enabled).map(|_| ())
     }
+    fn close_collaboration(&self) -> Result<(), String> {
+        crate::http::close_collaboration()
+    }
     fn set_web_enabled(&self, enabled: bool) -> Result<(), String> {
         crate::http::set_web_enabled(enabled).map(|_| ())
     }
@@ -57,6 +60,9 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
             expires_at: grant.expires_at,
             node_id: grant.node_id,
         })
+    }
+    fn qr_receipt(&self, id: &str) -> Result<serde_json::Value, String> {
+        crate::http::qr_receipt(id)
     }
     fn relay_credentials(&self, revoke: Option<&str>) -> Result<serde_json::Value, String> {
         crate::http::relay_credentials(revoke)

@@ -71,6 +71,9 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
     final route = switch (node.lastConnectionRoute) {
       'direct' => tr('直连', 'Direct'),
       'easytier' => 'EasyTier',
+      'rpi-net' => 'RPI Net · P2P',
+      'private-p2p' => tr('独立私网 · P2P', 'Private network · P2P'),
+      'official-relay' => tr('官方中继', 'Official relay'),
       _ => tr('未知', 'Unknown'),
     };
     Widget field(String label, String value) =>
@@ -83,8 +86,14 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
         field(tr('最近连接路径', 'Last connection route'), route),
         if (node.bindingId case final id?) ...[
           field(tr('外网发现 · 绑定 ID', 'Remote discovery · Binding ID'), id),
+          if (node.fullBindingId case final full? when full != id)
+            field(tr('完整绑定 ID', 'Full binding ID'), full),
           Text(
-            !node.bindingSaved
+            node.bindingProblem == 'revoked'
+                ? tr('外网访问已撤销。请重新扫码绑定。', 'Remote access revoked. Pair again.')
+                : node.bindingProblem == 'expired'
+                ? tr('设备凭据已过期。请重新扫码绑定。', 'Credential expired. Pair again.')
+                : !node.bindingSaved
                 ? tr(
                     '当前凭据尚未保存。请检查手机存储，核对电脑上的绑定 ID 后重新绑定。',
                     'Credential not saved. Check storage and verify the binding ID on the computer before pairing again.',

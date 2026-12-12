@@ -401,9 +401,21 @@ pub async fn auth(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
 ) -> Json<serde_json::Value> {
-    Json(
-        json!({"required":true,"authenticated":state.security.authorized(&headers, state.sharing.snapshot().generation).await}),
-    )
+    let authorized = state
+        .security
+        .authorized(&headers, state.sharing.snapshot().generation)
+        .await;
+    let mut response = json!({"required":true,"authenticated":authorized});
+    if authorized {
+        if let Some(status) = headers
+            .get("x-work-binding-id")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|id| state.pairing.device_status(id))
+        {
+            response["bindingStatus"] = json!(status);
+        }
+    }
+    Json(response)
 }
 #[derive(Deserialize)]
 pub struct Login {
@@ -522,6 +534,7 @@ pub async fn issue_qr(
 }
 
 pub async fn redeem_qr(
+    headers: HeaderMap,
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(access): axum::extract::Extension<Access>,
     Json(body): Json<serde_json::Value>,
@@ -540,11 +553,17 @@ pub async fn redeem_qr(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut sessions = state.security.sessions.lock().await;
-    match state.pairing.redeem_with_relay(
+    let model = headers
+        .get("x-work-device-model")
+        .and_then(|h| h.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control));
+    match state.pairing.redeem_device(
         &state.sharing,
         access,
         &body.ticket,
         body.easy_tier,
+        model,
         || issue_session(&mut sessions, &token, access, Instant::now()),
     ) {
         Ok(((), relay)) => session_response_with_relay(&state.security, &token, relay),
