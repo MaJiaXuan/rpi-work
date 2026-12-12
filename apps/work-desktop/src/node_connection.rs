@@ -81,6 +81,14 @@ impl Form {
         }
     }
 
+    pub(super) fn targets_address(&self, address: &str) -> bool {
+        self.open
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|(target, _)| target == address)
+    }
+
     fn lookup_for(&mut self, address: &str) -> Arc<Lookup> {
         if let Some(lookup) = &self.lookup
             && lookup.matches(address)

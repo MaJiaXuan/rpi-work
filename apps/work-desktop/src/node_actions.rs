@@ -265,14 +265,21 @@ impl Shell {
         };
         let row_id = SharedString::from(format!("saved-node:{address}"));
         let palette = self.palette;
+        let selected = self.node_connection.targets_address(&address);
         let row = self.navigation_tooltip(
             div()
                 .id(row_id.clone())
+                .focusable()
                 .flex()
                 .items_center()
                 .gap_1()
                 .pl(inset)
                 .min_h(px(28.0))
+                .rounded(px(6.0))
+                .when(selected, |row| row.bg(palette.hover))
+                .hover(|row| row.bg(palette.hover))
+                .focus(|row| row.bg(palette.hover))
+                .in_focus(|row| row.bg(palette.hover))
                 .child(remote_node_icon(13.0, palette.muted, false))
                 .child(
                     self.text(label.clone(), 12.0, palette.text)
@@ -336,8 +343,8 @@ impl Shell {
 
     fn node_connect_button(&self) -> gpui::Stateful<Div> {
         self.navigation_tooltip(
-            self.navigation_control(self.icon_button("node-connect", "link", 24.0), true),
-            self.tr("连接", "Connect"),
+            self.navigation_control(self.icon_button("node-connect", "refresh-cw", 24.0), true),
+            self.tr("重新连接", "Reconnect"),
         )
     }
 

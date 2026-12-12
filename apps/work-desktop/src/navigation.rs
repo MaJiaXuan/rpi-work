@@ -900,6 +900,8 @@ impl Shell {
         }
         let has_matches = !shortcuts.is_empty();
         let palette = self.palette;
+        let current_node_disconnected =
+            self.node.as_ref().is_some_and(|node| !node.is_local()) && !self.remote_online();
         let current = self.session;
         let project_selection = current.filter(|&index| {
             let Some(session) = self.snapshot.sessions.get(index) else {
@@ -1010,11 +1012,11 @@ impl Shell {
                                 .when(!available, |button| button.opacity(0.5).cursor_default()),
                             )
                         });
-                let row = row.when(
-                    self.node.as_ref().is_some_and(|node| !node.is_local())
-                        && !self.remote_online(),
-                    |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
-                );
+                let row = row.when(current_node_disconnected, |row| {
+                    row.rounded(px(6.0))
+                        .bg(palette.hover)
+                        .child(self.sidebar_node_reconnect(cx.entity(), cx))
+                });
                 tree.rows.push((
                     "node-heading".into(),
                     self.sidebar_node_menu(row, cx.entity(), self, cx),
@@ -1061,11 +1063,11 @@ impl Shell {
                         .flex_1()
                         .truncate(),
                 )
-                .when(
-                    self.node.as_ref().is_some_and(|node| !node.is_local())
-                        && !self.remote_online(),
-                    |row| row.child(self.sidebar_node_reconnect(cx.entity(), cx)),
-                );
+                .when(current_node_disconnected, |row| {
+                    row.rounded(px(6.0))
+                        .bg(palette.hover)
+                        .child(self.sidebar_node_reconnect(cx.entity(), cx))
+                });
             tree.rows.insert(
                 1,
                 (
