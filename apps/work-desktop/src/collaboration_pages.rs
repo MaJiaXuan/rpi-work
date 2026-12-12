@@ -132,7 +132,15 @@ impl Shell {
                 )
                 .into();
         }
-        if !self.relay_available() {
+        if !self.preferences.remote_access.allows_roaming() {
+            return self
+                .tr(
+                    "请启用漫游并允许已绑定设备从外网发现本机。",
+                    "Enable roaming and allow remote discovery first.",
+                )
+                .into();
+        }
+        if !self.roaming_available() {
             return self
                 .tr(
                     "需要支持设备凭据的 rpi-node 和 EasyTier 安全模式。",
@@ -182,7 +190,7 @@ impl Shell {
             .relay_devices
             .as_ref()
             .is_some_and(|r| r.as_ref().is_ok_and(|d| !d.is_empty()));
-        let label = if !self.relay_available() {
+        let label = if !self.roaming_available() {
             self.tr("查看条件", "Requirements")
         } else if manage {
             self.tr("管理绑定", "Manage Devices")
@@ -216,7 +224,7 @@ impl Shell {
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.select_collaboration_page(Page::Remote, cx);
                                     if !manage
-                                        && shell.relay_available()
+                                        && shell.roaming_available()
                                         && shell.app_authorization_target().is_some()
                                     {
                                         shell.show_node_share(true, window, cx);
@@ -504,6 +512,7 @@ impl Shell {
 
     pub(crate) fn remote_page(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_3()
+            .child(self.remote_access_settings(cx))
             .child(self.access_box().child(self.access_row("smartphone",self.tr("绑定 Android 设备","Bind an Android Device"),
                 &self.relay_summary(), self.authorization_button(true,cx))))
             .when(self.relay_available(),|body|body.child(self.relay_device_settings(cx)))

@@ -13,20 +13,36 @@ use work_node_host::{
     WORK_NODE_OPERATIONS, WORK_NODE_PROTOCOL,
 };
 
+use crate::remote_access;
+
 mod process_tree;
 
-static ACTIVE: Mutex<Option<(PathBuf, WorkClient)>> = Mutex::new(None);
+struct ActiveNode {
+    runtime: PathBuf,
+    client: WorkClient,
+    remote_access: remote_access::Settings,
+}
+
+static ACTIVE: Mutex<Option<ActiveNode>> = Mutex::new(None);
 
 pub(crate) fn client() -> Option<WorkClient> {
+    ACTIVE.lock().ok()?.as_ref().map(|node| node.client.clone())
+}
+
+pub(crate) fn runtime_executable() -> Option<PathBuf> {
     ACTIVE
         .lock()
         .ok()?
         .as_ref()
-        .map(|(_, client)| client.clone())
+        .map(|node| node.runtime.clone())
 }
 
-pub(crate) fn runtime_executable() -> Option<PathBuf> {
-    ACTIVE.lock().ok()?.as_ref().map(|(path, _)| path.clone())
+pub fn active_remote_access() -> Option<remote_access::Settings> {
+    ACTIVE
+        .lock()
+        .ok()?
+        .as_ref()
+        .map(|node| node.remote_access.clone())
 }
 
 pub(crate) struct LocalNode {
@@ -45,8 +61,20 @@ impl LocalNode {
             None
         };
         let executable = runtime.clone();
-        let (process, ready, capability) = tokio::task::spawn_blocking(move || {
-            Process::start(&executable, library.as_deref(), extension)
+        let (process, ready, capability, remote_access) = tokio::task::spawn_blocking(move || {
+            let settings_path = crate::desktop_settings_path();
+            let remote_access = settings_path.as_deref().map_or_else(
+                remote_access::Settings::default,
+                remote_access::Settings::read_desktop,
+            );
+            let (process, ready, capability) = Process::start(
+                &executable,
+                library.as_deref(),
+                extension,
+                settings_path.as_deref(),
+                &remote_access,
+            )?;
+            Ok::<_, StartError>((process, ready, capability, remote_access))
         })
         .await
         .map_err(|_| "无法启动本机节点")??;
@@ -75,7 +103,11 @@ impl LocalNode {
         if active.is_some() {
             return Err("本机节点已启动".into());
         }
-        *active = Some((runtime, client));
+        *active = Some(ActiveNode {
+            runtime,
+            client,
+            remote_access,
+        });
         Ok(Self { process })
     }
 
@@ -255,6 +287,8 @@ impl Process {
         runtime: &Path,
         library: Option<&Path>,
         extension: &[u8],
+        settings_path: Option<&Path>,
+        remote_access: &remote_access::Settings,
     ) -> Result<(Self, NodeReady, String), StartError> {
         let capability = work_http_runtime::random_secret()?;
         let desktop = std::env::current_exe().map_err(|_| "无法定位 RpiWork 程序")?;
@@ -264,18 +298,15 @@ impl Process {
             let mut command = extension_command(runtime, library)?;
             command
                 .arg("--node=service")
-                .env("RPI_NODE_SERVICE_EXECUTABLE", desktop)
-                .env(
-                    "RPI_NODE_EASYTIER",
-                    std::env::var_os("RPI_NODE_EASYTIER").unwrap_or_else(|| "1".into()),
-                );
+                .env("RPI_NODE_SERVICE_EXECUTABLE", desktop);
+            remote_access.apply(&mut command);
             command
         } else {
             let mut command = Command::new(desktop);
             command.arg(work_node_host::LOCAL_SERVICE_FLAG);
             command
         };
-        if let Some(path) = crate::desktop_settings_path() {
+        if let Some(path) = settings_path {
             command.env(work_downloads::DESKTOP_SETTINGS_ENV, path);
         }
         command

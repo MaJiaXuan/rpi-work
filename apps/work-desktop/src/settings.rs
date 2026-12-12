@@ -203,6 +203,7 @@ pub(super) struct Preferences {
     update_network: NetworkSettings,
     pub(super) detached_review: bool,
     pub(super) notify_finish: bool,
+    pub(super) remote_access: work_host::remote_access::Settings,
     pub(super) navigation: super::navigation::Preferences,
     pub(super) entries: Visibility,
 }
@@ -233,6 +234,7 @@ impl Default for Preferences {
             update_network: NetworkSettings::default(),
             detached_review: false,
             notify_finish: false,
+            remote_access: work_host::remote_access::Settings::default(),
             navigation: super::navigation::Preferences::default(),
             entries: Visibility::default(),
         }
@@ -304,6 +306,8 @@ impl Preferences {
                 .as_bool()
                 .unwrap_or(default.detached_review),
             notify_finish: value["notifyFinish"].as_bool().unwrap_or_default(),
+            remote_access: work_host::remote_access::Settings::from_json(value.get("remoteAccess"))
+                .unwrap_or_default(),
             navigation: super::navigation::Preferences::load(&value["navigation"]),
             entries: Visibility::load(&value["featureEntries"]),
         }
@@ -339,6 +343,7 @@ impl Preferences {
             },
             "detachedReview": self.detached_review,
             "notifyFinish": self.notify_finish,
+            "remoteAccess": self.remote_access,
             "navigation": self.navigation.value(),
             "featureEntries": self.entries.value(),
         })
@@ -1829,7 +1834,7 @@ impl Shell {
                 panel.json_focus.focus(window);
             } else if panel.target == destination.field {
                 if destination.field == Some(Field::RemoteDiscovery) {
-                    if shell.relay_available() && shell.app_authorization_target().is_some() {
+                    if shell.roaming_available() && shell.app_authorization_target().is_some() {
                         shell.node_share.trigger.focus(window);
                     } else {
                         panel.title_focus.focus(window);

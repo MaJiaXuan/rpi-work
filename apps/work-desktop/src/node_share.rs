@@ -25,10 +25,16 @@ pub(super) struct Share {
     pending: Option<Task<()>>,
     allow_relay: bool,
     ready: Option<(String, Qr, u64)>,
+    roaming: Option<RoamingChoice>,
     expiry: Option<Task<()>>,
     watch_devices: Option<Task<()>>,
     new_device: Option<String>,
     error: Option<String>,
+}
+
+struct RoamingChoice {
+    enabled: bool,
+    discoverable: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -46,6 +52,7 @@ impl Share {
             #[cfg(target_os = "macos")]
             background: None,
             pending: None,
+            roaming: None,
             allow_relay: false,
             ready: None,
             expiry: None,
@@ -365,13 +372,18 @@ impl Shell {
 
     pub(super) fn show_node_share(
         &mut self,
-        remote: bool,
+        _remote: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.reset_node_share();
-        self.node_share.allow_relay = remote && self.relay_available();
+        self.node_share.allow_relay = self.roaming_available();
         self.node_share.open = true;
+        let settings = &self.preferences.remote_access;
+        self.node_share.roaming = settings.discoverable.is_none().then_some(RoamingChoice {
+            enabled: settings.enabled,
+            discoverable: false,
+        });
         self.node_share.scope.focus(window);
         cx.notify();
     }
@@ -384,6 +396,7 @@ impl Shell {
             share.background = None;
         }
         share.pending = None;
+        share.roaming = None;
         share.allow_relay = false;
         share.ready = None;
         share.expiry = None;
@@ -421,6 +434,27 @@ impl Shell {
     fn generate_node_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
         self.node_share.scope.focus(window);
+        if let Some(choice) = &self.node_share.roaming {
+            let enabled = choice.enabled;
+            if !self.save_roaming_choices(enabled, enabled && choice.discoverable) {
+                self.node_share.error = Some(
+                    self.tr(
+                        "无法保存漫游选择，请重试。",
+                        "Could not save the roaming settings. Try again.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.node_share.roaming = None;
+            self.node_share.allow_relay = self.roaming_available();
+            self.node_share.error = None;
+            if self.preferences.remote_access.allows_roaming() && !self.roaming_available() {
+                cx.notify();
+                return;
+            }
+        }
         self.request_node_qr(cx);
     }
 
@@ -437,7 +471,7 @@ impl Shell {
             return;
         };
         let remote = self.node_share.allow_relay;
-        if remote && !self.relay_available() {
+        if remote && !self.roaming_available() {
             return;
         }
         let expected = expected.to_owned();
@@ -561,7 +595,14 @@ impl Shell {
         let ready = share.ready.is_some();
         let background = share.is_background();
         let target = self.app_authorization_target();
-        let can_issue = target.is_some() && !busy && (!share.allow_relay || self.relay_available());
+        let can_issue = target.is_some() && !busy;
+        let choosing_roaming = share.roaming.is_some();
+        let roaming_unavailable = !background
+            && !ready
+            && !choosing_roaming
+            && self.preferences.remote_access.allows_roaming()
+            && !self.roaming_available();
+        let restart_required = roaming_unavailable && self.remote_access_restart_required();
         let summary = if share.new_device.is_some() {
             self.tr(
                 "请在手机上确认保存结果。",
@@ -633,7 +674,40 @@ impl Shell {
                     palette.muted,
                 )),
             })
-            .when(!ready && !background && share.new_device.is_none() && self.relay_available(), |dialog| {
+            .when_some(share.roaming.as_ref(), |dialog, roaming| {
+                let enable = self.setting_switch("qr-roaming", roaming.enabled).on_click(
+                    cx.listener(|shell, _, _, cx| {
+                        if let Some(choice) = &mut shell.node_share.roaming {
+                            choice.enabled = !choice.enabled;
+                            cx.notify();
+                        }
+                    }),
+                );
+                let discover = self.setting_switch("qr-remote-discovery", roaming.discoverable).on_click(
+                    cx.listener(|shell, _, _, cx| {
+                        if let Some(choice) = &mut shell.node_share.roaming {
+                            choice.discoverable = !choice.discoverable;
+                            cx.notify();
+                        }
+                    }),
+                );
+                dialog.child(self.roaming_options(roaming.enabled, enable, discover))
+            })
+            .when(roaming_unavailable, |dialog| {
+                let message = if restart_required {
+                    self.tr(
+                        "重启 WorkrPi 后漫游设置生效。也可以先签发仅局域网可用的授权。",
+                        "Restart WorkrPi to apply the roaming settings, or issue a pairing code for the local network now.",
+                    )
+                } else {
+                    self.tr(
+                        "漫游暂未就绪，本次可签发局域网授权。",
+                        "Roaming is unavailable. You can issue a pairing code for the local network.",
+                    )
+                };
+                dialog.child(self.text(message, 13.0, palette.muted))
+            })
+            .when(!ready && !background && share.new_device.is_none() && !choosing_roaming && self.roaming_available(), |dialog| {
                 dialog.child(self.setting_choice(
                     "authorize-easytier-device",
                     self.tr("允许被该设备发现", "Allow This Device to Discover This Computer"),
@@ -643,7 +717,7 @@ impl Shell {
                     cx.notify();
                 }))))
             })
-            .when(!background && share.new_device.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
+            .when(!background && !choosing_roaming && share.new_device.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
                 self.tr("首次扫码需能访问上述地址。Android 确认后获得 30 天独立凭据。切换网络后，从「最近连接」打开这台电脑。","The phone must reach this address. Confirm on Android to get a 30-day credential. Use Recent connections after switching networks.")
             }else{
                 self.tr("仅授权登录，不签发外网发现凭据。","Sign-in only. No remote discovery credential will be issued.")
@@ -707,6 +781,21 @@ impl Shell {
                                         shell.generate_node_qr(window, cx)
                                     }))
                             }),
+                    )
+                })
+                .when(restart_required, |actions| {
+                    actions.child(
+                        self.dialog_button(
+                            "restart-for-roaming",
+                            self.tr("重启以启用漫游", "Restart to Apply Roaming"),
+                            !busy,
+                            true,
+                        )
+                        .when(!busy, |button| {
+                            button
+                                .tab_index(0)
+                                .on_click(cx.listener(|_, _, _, cx| cx.restart()))
+                        }),
                     )
                 })
         });

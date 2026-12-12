@@ -243,6 +243,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
     )?;
     Avatars::parse(value.get("avatars")).map_err(invalid)?;
     read_update_network(value.get("updateNetwork"))?;
+    work_host::remote_access::Settings::from_json(value.get("remoteAccess")).map_err(invalid)?;
     let themes = CustomThemes::parse(value.get("customThemes")).map_err(invalid)?;
     if let Some(selected) = value.get("theme")
         && !selected
@@ -439,6 +440,40 @@ mod tests {
             42
         );
         assert!(validate(&json!({"disabledDesktopActions":[7]})).is_err());
+    }
+
+    #[test]
+    fn remote_access_toggle_preserves_the_relay_edited_in_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, b"{}").unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        assert!(!preferences.remote_access.enabled);
+        assert_eq!(preferences.remote_access.discoverable, None);
+
+        let relay = "wss://relay.example/easytier";
+        fs::write(
+            &path,
+            json!({"remoteAccess": {"relay": relay}, "otherSetting": 42}).to_string(),
+        )
+        .unwrap();
+        preferences.remote_access.enabled = true;
+        preferences.remote_access.discoverable = Some(true);
+        file.save(&mut preferences).unwrap();
+        let document = parse(SettingsFile::read(&path).unwrap().as_deref()).unwrap();
+        assert_eq!(
+            document["remoteAccess"],
+            json!({"enabled": true, "discoverable": true, "relay": relay})
+        );
+        assert!(preferences.remote_access.allows_roaming());
+        assert_eq!(document["otherSetting"], 42);
+
+        preferences.remote_access.enabled = false;
+        file.save(&mut preferences).unwrap();
+        let (_, restored) = SettingsFile::load(Some(path));
+        assert!(!restored.remote_access.allows_roaming());
+        assert_eq!(restored.remote_access.discoverable, Some(true));
+        assert_eq!(restored.remote_access.relay, relay);
     }
 
     #[test]

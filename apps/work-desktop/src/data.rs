@@ -876,7 +876,10 @@ impl Node {
                 ),
             )
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| match error {
+                ClientError::Unsupported { .. } => "本机节点需要更新后才能管理漫游设备。".into(),
+                error => error.to_string(),
+            })?;
             let devices = result
                 .as_array()
                 .ok_or("本机节点返回了无效的 EasyTier 设备列表")?;

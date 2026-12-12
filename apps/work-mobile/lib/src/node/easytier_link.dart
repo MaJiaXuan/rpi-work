@@ -24,19 +24,8 @@ final class EasyTierProfile {
     final credential = value['credential'];
     final id = value['id'];
     final port = value['port'];
-    final relay = address is String && address.length <= 512
-        ? Uri.tryParse(address)
-        : null;
+    final relay = _parseRelay(address);
     if (relay == null ||
-        !['tcp', 'udp'].contains(relay.scheme) ||
-        relay.host.isEmpty ||
-        relay.userInfo.isNotEmpty ||
-        relay.path.isNotEmpty ||
-        relay.hasQuery ||
-        relay.hasFragment ||
-        !relay.hasPort ||
-        relay.port < 1 ||
-        relay.port > 65535 ||
         network is! String ||
         !RegExp(r'^work-[0-9a-f]{32}$').hasMatch(network) ||
         credential is! String ||
@@ -49,6 +38,32 @@ final class EasyTierProfile {
       throw const FormatException('Invalid EasyTier profile.');
     }
     return EasyTierProfile._(relay, network, credential, id, port);
+  }
+
+  static Uri? _parseRelay(Object? value) {
+    if (value is! String || value.length > 512) return null;
+    final scheme = value.split('://').first;
+    if (!['tcp', 'udp', 'wss'].contains(scheme) ||
+        !value.startsWith('$scheme://') ||
+        value.contains(RegExp(r'[\s\\\x00-\x1f\x7f]'))) {
+      return null;
+    }
+    final authority = value.substring(scheme.length + 3).split('/').first;
+    final relay = Uri.tryParse(value);
+    if (relay == null ||
+        relay.host.isEmpty ||
+        authority.contains('@') ||
+        relay.hasQuery ||
+        relay.hasFragment ||
+        (scheme != 'wss' && relay.path.isNotEmpty)) {
+      return null;
+    }
+    // Dart treats WSS port 0 as its default. Parse the same authority as HTTPS
+    // to distinguish an explicit zero from the implicit port 443.
+    final port = scheme == 'wss'
+        ? Uri.tryParse('https://$authority')?.port
+        : relay.port;
+    return port != null && port > 0 && port <= 65535 ? relay : null;
   }
 
   final Uri relay;
