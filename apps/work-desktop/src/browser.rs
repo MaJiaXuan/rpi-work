@@ -138,7 +138,8 @@ impl Shell {
         let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
         self.sync_inspector_layout(drawer);
         if self.selected_browser_tab().is_some()
-            && (self.overlay == Some(super::Overlay::Inspector) || self.desktop_inspector_open())
+            && (self.layout.overlay == Some(super::Overlay::Inspector)
+                || self.desktop_inspector_open())
         {
             self.close_inspector_panel(window);
         } else {
@@ -770,7 +771,7 @@ impl Shell {
             self.files.tab = next.map_or(Tab::Files, |(id, _)| Tab::Browser(*id));
             self.reset_project_files(cx);
         }
-        self.inspector_focus.focus(window);
+        self.layout.inspector_focus.focus(window);
         cx.notify();
         true
     }
@@ -828,13 +829,13 @@ impl Shell {
 
     pub(super) fn check_visible_browser(&self, id: u64, window: &Window) -> Result<(), String> {
         let visible = if self.inspector_uses_drawer(f32::from(window.viewport_size().width)) {
-            self.overlay == Some(super::Overlay::Inspector)
+            self.layout.overlay == Some(super::Overlay::Inspector)
         } else {
             self.desktop_inspector_open()
         };
         if self.selected_browser_tab() != Some(id)
-            || !(visible || self.inspector_fullscreen)
-            || self.immersive
+            || !(visible || self.layout.inspector_fullscreen)
+            || self.layout.immersive
             || !self.browser_surface_available()
         {
             return Err("Select and reveal this browser tab first".into());
@@ -1066,18 +1067,18 @@ impl Shell {
                         let visible = if shell
                             .inspector_uses_drawer(f32::from(window.viewport_size().width))
                         {
-                            shell.overlay == Some(super::Overlay::Inspector)
+                            shell.layout.overlay == Some(super::Overlay::Inspector)
                         } else {
                             shell.desktop_inspector_open()
                         };
-                        if (visible || shell.inspector_fullscreen)
-                            && !shell.immersive
+                        if (visible || shell.layout.inspector_fullscreen)
+                            && !shell.layout.immersive
                             && !shell.search_input_open()
                             && !shell.session_context.open
                             && shell.browser_surface_available()
                             && shell.selected_browser_tab() == Some(id)
                             && shell.navigation_revision == selected.scope
-                            && shell.frame.is_some()
+                            && shell.runtime.frame.is_some()
                             && shell.session.is_some()
                         {
                             shell.open_page_comment(selected.location, window, cx);
@@ -1198,7 +1199,7 @@ impl Shell {
         self.project_keyboard_enabled()
             && self.browser.tab_menu.is_none()
             && self.browser.profile_form.is_none()
-            && !self.composer_config.menu_open()
+            && !self.composer.config.menu_open()
             && !self.plugin_ui.inspector_menu
             && !self.plugin_ui.view_menu
             && !self.node_share.is_background()
@@ -1217,7 +1218,7 @@ impl Shell {
         let page = {
             let dark = self.dark;
             let scope = self.navigation_revision;
-            let annotatable = self.frame.is_some() && self.session.is_some();
+            let annotatable = self.runtime.frame.is_some() && self.session.is_some();
             let surface = surface.clone();
             gpui::canvas(
                 |_, _, _| (),

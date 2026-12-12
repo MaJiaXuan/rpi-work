@@ -28,14 +28,14 @@ impl Shell {
                 .into_any_element();
         }
         let geometry = (inset, reading_width);
-        if self.transcript_view.read(cx).geometry != geometry {
-            self.transcript_view.update(cx, |view, cx| {
+        if self.transcript.view.read(cx).geometry != geometry {
+            self.transcript.view.update(cx, |view, cx| {
                 view.geometry = geometry;
                 cx.notify();
             });
         }
         let mut bounds = div().flex_1().min_h_0().min_w_0().w_full();
-        AnyView::from(self.transcript_view.clone())
+        AnyView::from(self.transcript.view.clone())
             .cached(std::mem::take(bounds.style()))
             .into_any_element()
     }
@@ -63,21 +63,21 @@ impl Shell {
             .as_ref()
             .map_or(0.0, |_| user_history::HISTORY_RAIL_WIDTH);
         let reading_width = (reading_width - (rail_width + left_inset - inset)).max(0.0);
-        let browsing = self.user_history.browsing();
-        let context = self.user_history.context.as_deref();
+        let browsing = self.transcript.user_history.browsing();
+        let context = self.transcript.user_history.context.as_deref();
         let font_size = self.preferences.font_size();
         let classic = self.preferences.classic;
         let compact = self.preferences.compact;
         let prompt_width = (reading_width * 0.88).min((reading_width * 0.68).max(320.0));
-        let show_live = self.session.is_some() && self.session == self.transcript_session;
+        let show_live = self.session.is_some() && self.session == self.transcript.session;
         let rows = if let Some(page) = context {
             page.rows.as_slice()
         } else if show_live && !browsing {
             let show_current_stop =
-                self.frame.as_ref().is_none_or(|frame| {
+                self.runtime.frame.as_ref().is_none_or(|frame| {
                     frame.projection.phase == RunPhase::Settled(SettlementOutcome::Interrupted)
                 }) && !self.session.is_some_and(|index| self.queue.resuming(index));
-            match self.rows.as_slice() {
+            match self.transcript.rows.as_slice() {
                 [rows @ .., Row::Stopped { .. }] if !show_current_stop => rows,
                 rows => rows,
             }
@@ -86,20 +86,20 @@ impl Shell {
         };
         let (reading, scroll, history, highlight) = context.map_or(
             (
-                &self.reading,
-                &self.transcript_scroll,
-                &self.transcript_history,
-                &self.user_history.live_highlight,
+                &self.transcript.reading,
+                &self.transcript.scroll,
+                &self.transcript.history,
+                &self.transcript.user_history.live_highlight,
             ),
             |page| (&page.reading, &page.scroll, &page.messages, &page.highlight),
         );
         let fork_messages = self.can_fork() && self.supports_message_fork();
         let edit_messages = self.can_edit_sent_message();
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let empty_text = if browsing {
             self.tr("本页暂无可显示的消息", "No messages to show on this page")
         } else {
-            match (self.watcher.is_some() && self.frame.is_none(), self.session) {
+            match (self.runtime.waiting_for_frame(), self.session) {
                 (true, _) => self.tr("正在读取会话…", "Loading conversation…"),
                 (false, Some(_)) => {
                     self.tr("此会话暂无消息", "This conversation has no messages yet")
@@ -109,7 +109,7 @@ impl Shell {
                 }
             }
         };
-        let run_finished = self.frame.as_ref().is_none_or(|frame| {
+        let run_finished = self.runtime.frame.as_ref().is_none_or(|frame| {
             matches!(
                 frame.projection.phase,
                 RunPhase::Ready | RunPhase::Settled(_)
@@ -127,9 +127,12 @@ impl Shell {
             .and_then(|i| self.snapshot.projects.get(i))
             .map(|project| project.path.as_str())
             .unwrap_or_default();
-        let summaries =
-            self.turn_changes
-                .summaries(rows, history, project_root, tail_finished && run_finished);
+        let summaries = self.runtime.turn_changes.summaries(
+            rows,
+            history,
+            project_root,
+            tail_finished && run_finished,
+        );
         let copies_below_summary: HashSet<_> = summaries
             .values()
             .filter_map(|summary| summary.copy_reply_index)
@@ -147,10 +150,11 @@ impl Shell {
             && show_live
             && !browsing
             && keyboard
-            && !self.transcript_search.open
-            && !self.transcript_focus.contains_focused(window, cx)
+            && !self.transcript.search.open
+            && !self.transcript.focus.contains_focused(window, cx)
             && !self.desktop_plugins.has_transcript_outlets()
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.projection.phase == RunPhase::Text))
@@ -226,7 +230,7 @@ impl Shell {
         );
         let scrollbar = reading.scrollbar(scroll, cx);
         let reading_layout = self.transcript_search_layout(reading_layout, cx);
-        let active_find_row = self.transcript_search.active_row();
+        let active_find_row = self.transcript.search.active_row();
         let has_messages = !rows.is_empty();
         let compacting = !browsing && self.session_is_compacting();
         let compaction_label = self.tr("正在压缩消息…", "Compacting messages…");
@@ -428,7 +432,7 @@ impl Shell {
                     },
                 )
                 .when_some(
-                    self.transcript_search.tool_preview(index),
+                    self.transcript.search.tool_preview(index),
                     |row, preview| {
                         row.child(
                             self.text(preview.to_owned(), 12.0, palette.text)
@@ -492,143 +496,143 @@ impl Shell {
                     },
                 )
         });
-        let mut transcript =
-            div()
-                .id("transcript")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .when((has_messages || browsing) && keyboard, |region| {
-                    region
-                        .track_focus(&self.transcript_focus)
-                        .tab_index(0)
-                        .when(self.reading_keyboard_focus, |region| {
-                            region.focus(|style| style.border_color(palette.info))
-                        })
-                        .on_key_down(cx.listener(
-                            |shell, event: &gpui::KeyDownEvent, window, cx| {
-                                if !shell.transcript_focus.is_focused(window) {
-                                    return;
-                                }
-                                let key = &event.keystroke;
-                                let modifiers = key.modifiers;
-                                if modifiers.control
-                                    || modifiers.alt
-                                    || modifiers.shift
-                                    || modifiers.platform
-                                {
-                                    return;
-                                }
-                                let (reading, scroll) =
-                                    shell.user_history.context.as_deref().map_or(
-                                        (&shell.reading, &shell.transcript_scroll),
-                                        |page| (&page.reading, &page.scroll),
-                                    );
-                                let current = scroll.offset().y;
-                                let bottom = -scroll.max_offset().height;
-                                let line = px(24.0);
-                                let page = (scroll.bounds().size.height - line).max(line);
-                                let next = match key.key.as_str() {
-                                    "up" => current + line,
-                                    "down" => current - line,
-                                    "pageup" => current + page,
-                                    "pagedown" => current - page,
-                                    "home" => px(0.0),
-                                    "end" => bottom,
-                                    _ => return,
-                                };
-                                let next = next.clamp(bottom, px(0.0));
-                                reading.scroll_to(scroll, next);
-                                if matches!(key.key.as_str(), "up" | "pageup" | "home") {
-                                    shell.load_earlier_near_top(next, cx);
-                                }
-                                shell.reading_keyboard_focus = true;
-                                window.prevent_default();
-                                cx.stop_propagation();
-                                cx.notify();
-                            },
-                        ))
-                })
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .when(!browsing && has_messages, |region| {
-                    region.on_scroll_wheel(cx.listener(
-                        move |shell, event: &gpui::ScrollWheelEvent, window, cx| {
-                            if event.delta.pixel_delta(window.line_height()).y > px(0.0) {
-                                if last_placeholder.is_some() {
-                                    cx.notify();
-                                }
-                                shell.load_earlier_near_top(shell.transcript_scroll.offset().y, cx);
+        let mut transcript = div()
+            .id("transcript")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when((has_messages || browsing) && keyboard, |region| {
+                region
+                    .track_focus(&self.transcript.focus)
+                    .tab_index(0)
+                    .when(self.transcript.reading_keyboard_focus, |region| {
+                        region.focus(|style| style.border_color(palette.info))
+                    })
+                    .on_key_down(
+                        cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
+                            if !shell.transcript.focus.is_focused(window) {
+                                return;
                             }
-                        },
-                    ))
-                })
-                .pl(px(left_inset))
-                .pr(px(inset))
-                .pt(px(if compact { 24.0 } else { 36.0 }))
-                .pb(px(if compact { 18.0 } else { 28.0 }))
-                .child(
-                    div()
-                        .on_children_prepainted(reading_layout)
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .w(px(reading_width))
-                        .mx_auto()
-                        .children(rendered_rows)
-                        .when(
-                            !browsing
-                                && self
-                                    .load_error
-                                    .as_deref()
-                                    .is_some_and(|detail| self.load_error_dismissed(detail)),
-                            |column| {
-                                column.child(
-                                    div().flex().child(
-                                        self.button(
-                                            "retry",
-                                            self.tr("重新读取会话", "Reload Conversation"),
-                                        )
-                                        .tab_stop(keyboard)
-                                        .tab_index(0)
-                                        .focus(|button| button.bg(palette.hover))
-                                        .on_click(
-                                            cx.listener(|shell, _, _, cx| {
-                                                shell.change_session(shell.session, cx);
-                                            }),
-                                        ),
-                                    ),
-                                )
-                            },
-                        )
-                        .when(compacting, |column| {
+                            let key = &event.keystroke;
+                            let modifiers = key.modifiers;
+                            if modifiers.control
+                                || modifiers.alt
+                                || modifiers.shift
+                                || modifiers.platform
+                            {
+                                return;
+                            }
+                            let (reading, scroll) =
+                                shell.transcript.user_history.context.as_deref().map_or(
+                                    (&shell.transcript.reading, &shell.transcript.scroll),
+                                    |page| (&page.reading, &page.scroll),
+                                );
+                            let current = scroll.offset().y;
+                            let bottom = -scroll.max_offset().height;
+                            let line = px(24.0);
+                            let page = (scroll.bounds().size.height - line).max(line);
+                            let next = match key.key.as_str() {
+                                "up" => current + line,
+                                "down" => current - line,
+                                "pageup" => current + page,
+                                "pagedown" => current - page,
+                                "home" => px(0.0),
+                                "end" => bottom,
+                                _ => return,
+                            };
+                            let next = next.clamp(bottom, px(0.0));
+                            reading.scroll_to(scroll, next);
+                            if matches!(key.key.as_str(), "up" | "pageup" | "home") {
+                                shell.load_earlier_near_top(next, cx);
+                            }
+                            shell.transcript.reading_keyboard_focus = true;
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+            })
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .when(!browsing && has_messages, |region| {
+                region.on_scroll_wheel(cx.listener(
+                    move |shell, event: &gpui::ScrollWheelEvent, window, cx| {
+                        if event.delta.pixel_delta(window.line_height()).y > px(0.0) {
+                            if last_placeholder.is_some() {
+                                cx.notify();
+                            }
+                            shell.load_earlier_near_top(shell.transcript.scroll.offset().y, cx);
+                        }
+                    },
+                ))
+            })
+            .pl(px(left_inset))
+            .pr(px(inset))
+            .pt(px(if compact { 24.0 } else { 36.0 }))
+            .pb(px(if compact { 18.0 } else { 28.0 }))
+            .child(
+                div()
+                    .on_children_prepainted(reading_layout)
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(reading_width))
+                    .mx_auto()
+                    .children(rendered_rows)
+                    .when(
+                        !browsing
+                            && self
+                                .runtime
+                                .load_error
+                                .as_deref()
+                                .is_some_and(|detail| self.load_error_dismissed(detail)),
+                        |column| {
                             column.child(
-                                div()
-                                    .id("conversation-loading")
-                                    .h(px(28.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px(px(4.0))
-                                    .child(self.reply_wait_indicator(compaction_label, false))
-                                    .child(self.text(
-                                        compaction_label,
-                                        self.preferences.activity_size(),
-                                        palette.muted,
+                                div().flex().child(
+                                    self.button(
+                                        "retry",
+                                        self.tr("重新读取会话", "Reload Conversation"),
+                                    )
+                                    .tab_stop(keyboard)
+                                    .tab_index(0)
+                                    .focus(|button| button.bg(palette.hover))
+                                    .on_click(cx.listener(
+                                        |shell, _, _, cx| {
+                                            shell.change_session(shell.session, cx);
+                                        },
                                     )),
+                                ),
                             )
-                        })
-                        .when(
-                            (context.is_some() || !browsing && self.load_error.is_none())
-                                && !has_messages
-                                && progress_label.is_none(),
-                            |column| column.child(self.text(empty_text, 14.0, palette.muted)),
-                        ),
-                );
+                        },
+                    )
+                    .when(compacting, |column| {
+                        column.child(
+                            div()
+                                .id("conversation-loading")
+                                .h(px(28.0))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px(px(4.0))
+                                .child(self.reply_wait_indicator(compaction_label, false))
+                                .child(self.text(
+                                    compaction_label,
+                                    self.preferences.activity_size(),
+                                    palette.muted,
+                                )),
+                        )
+                    })
+                    .when(
+                        (context.is_some() || !browsing && self.runtime.load_error.is_none())
+                            && !has_messages
+                            && progress_label.is_none(),
+                        |column| column.child(self.text(empty_text, 14.0, palette.muted)),
+                    ),
+            );
         // Horizontal gestures over Markdown code and tables belong to their own scrollers.
         transcript.style().restrict_scroll_to_axis = Some(true);
         div()
@@ -640,7 +644,7 @@ impl Shell {
             .when(browsing, |region| {
                 region.child(self.history_context_bar(cx))
             })
-            .when(self.transcript_search.open, |region| {
+            .when(self.transcript.search.open, |region| {
                 region.child(self.transcript_search_bar(cx))
             })
             .child(
@@ -663,7 +667,7 @@ impl Shell {
             )
             .children(history_preview)
             .when(
-                !browsing && has_messages && self.reading.later_content(),
+                !browsing && has_messages && self.transcript.reading.later_content(),
                 |region| {
                     region.child(
                         div()
@@ -697,9 +701,9 @@ impl Shell {
                                     .on_click(cx.listener(
                                         |shell, event: &gpui::ClickEvent, window, cx| {
                                             shell.show_latest_messages();
-                                            shell.reading_keyboard_focus =
+                                            shell.transcript.reading_keyboard_focus =
                                                 event.mouse_position().is_none();
-                                            shell.transcript_focus.focus(window);
+                                            shell.transcript.focus.focus(window);
                                             cx.notify();
                                         },
                                     )),

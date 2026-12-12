@@ -299,7 +299,7 @@ fn unsupported(error: &ClientError) -> bool {
 
 impl Shell {
     fn older_user_messages(&self) -> Option<HistoryQuery> {
-        match &self.user_history.list {
+        match &self.transcript.user_history.list {
             Some(ListPage::Native(page)) => page.next_before_id.clone().map(|before_id| {
                 HistoryQuery::Summaries(MessageSummaryQuery {
                     before_id: Some(before_id),
@@ -309,7 +309,7 @@ impl Shell {
             }),
             Some(ListPage::Legacy(pages)) => pages.first()?.before.clone(),
             None => {
-                let frame = self.frame.as_ref()?;
+                let frame = self.runtime.frame.as_ref()?;
                 let access = frame.access.as_ref()?;
                 if !frame.message_page.has_more {
                     return None;
@@ -344,20 +344,20 @@ impl Shell {
                 self.icon_button("header-user-history", "message-history", 28.0),
                 true,
             )
-            .track_focus(&self.user_history.toggle)
-            .when(self.user_history.open, |button| {
+            .track_focus(&self.transcript.user_history.toggle)
+            .when(self.transcript.user_history.open, |button| {
                 button.bg(self.palette.subtle)
             })
             .on_click(cx.listener(|shell, _, window, cx| {
-                if shell.user_history.open {
+                if shell.transcript.user_history.open {
                     shell.close_user_history(window, cx);
                 } else {
-                    shell.user_history.open = true;
-                    shell.user_history.active_tick = None;
+                    shell.transcript.user_history.open = true;
+                    shell.transcript.user_history.active_tick = None;
                     cx.notify();
                 }
             })),
-            if self.user_history.open {
+            if self.transcript.user_history.open {
                 self.tr("隐藏历史用户消息", "Hide User Message Timeline")
             } else {
                 self.tr("显示历史用户消息", "Show User Message Timeline")
@@ -370,12 +370,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.navigation_keyboard_enabled() || self.overlay.is_some() {
+        if !self.navigation_keyboard_enabled() || self.layout.overlay.is_some() {
             return false;
         }
-        let history = &self.user_history;
+        let history = &self.transcript.user_history;
         if history.browsing()
-            && (self.transcript_focus.contains_focused(window, cx)
+            && (self.transcript.focus.contains_focused(window, cx)
                 || history.context_scope.contains_focused(window, cx))
         {
             self.return_to_live_messages(window, cx);
@@ -388,28 +388,33 @@ impl Shell {
 
     pub(super) fn show_latest_messages(&mut self) {
         self.plugin_ui.close_message_menu();
-        self.user_history.clear_context();
-        self.user_history.live_highlight = None;
-        self.reading.show_latest(&self.transcript_scroll);
+        self.transcript.user_history.clear_context();
+        self.transcript.user_history.live_highlight = None;
+        self.transcript.reading.show_latest(&self.transcript.scroll);
     }
 
     fn return_to_live_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_latest_messages();
-        if self.rows.is_empty() {
+        if self.transcript.rows.is_empty() {
             self.focus_composer(window);
         } else {
-            self.transcript_focus.focus(window);
+            self.transcript.focus.focus(window);
         }
         cx.notify();
     }
 
     fn close_user_history(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.user_history.open = false;
-        self.user_history.list_read = None;
-        self.user_history.hovered = None;
-        self.user_history.motion = None;
-        if self.user_history.scope.contains_focused(window, cx) {
-            self.user_history.toggle.focus(window);
+        self.transcript.user_history.open = false;
+        self.transcript.user_history.list_read = None;
+        self.transcript.user_history.hovered = None;
+        self.transcript.user_history.motion = None;
+        if self
+            .transcript
+            .user_history
+            .scope
+            .contains_focused(window, cx)
+        {
+            self.transcript.user_history.toggle.focus(window);
         }
         cx.notify();
         true
@@ -417,10 +422,12 @@ impl Shell {
 
     fn jump_to_live_user(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         self.plugin_ui.close_message_menu();
-        self.user_history.clear_context();
-        self.user_history.live_highlight = Some(key.clone());
-        self.reading.jump_to_row(&self.transcript_scroll, key);
-        self.transcript_focus.focus(window);
+        self.transcript.user_history.clear_context();
+        self.transcript.user_history.live_highlight = Some(key.clone());
+        self.transcript
+            .reading
+            .jump_to_row(&self.transcript.scroll, key);
+        self.transcript.focus.focus(window);
         cx.notify();
     }
 
@@ -432,17 +439,20 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let physical_id = self
-            .transcript_history
+            .transcript
+            .history
             .iter()
             .find(|message| work_client::canonical_entry_id(message) == Some(entry_id.as_str()))
             .and_then(work_viewmodel::transcript::message_id)
             .unwrap_or(&entry_id);
         let key = format!("user/{physical_id}");
-        if self.session == self.transcript_session && self.rows.iter().any(|row| row.key() == key) {
+        if self.session == self.transcript.session
+            && self.transcript.rows.iter().any(|row| row.key() == key)
+        {
             self.jump_to_live_user(key, window, cx);
             return;
         }
-        self.user_history.clear_context();
+        self.transcript.user_history.clear_context();
         self.read_user_history(
             HistoryQuery::Window(MessageWindowQuery {
                 anchor_id: Some(entry_id),
@@ -452,13 +462,13 @@ impl Shell {
             true,
             cx,
         );
-        self.transcript_focus.focus(window);
+        self.transcript.focus.focus(window);
     }
 
     fn load_older_user_ticks(&mut self, cx: &mut Context<Self>) {
-        if self.user_history.open
-            && self.user_history.list_read.is_none()
-            && self.user_history.list_error.is_none()
+        if self.transcript.user_history.open
+            && self.transcript.user_history.list_read.is_none()
+            && self.transcript.user_history.list_error.is_none()
             && let Some(query) = self.older_user_messages()
         {
             self.read_user_history(query, false, cx);
@@ -466,10 +476,10 @@ impl Shell {
     }
 
     fn read_user_history(&mut self, query: HistoryQuery, context: bool, cx: &mut Context<Self>) {
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
-        if self.session != self.transcript_session {
+        if self.session != self.transcript.session {
             return;
         }
         let session = self.session;
@@ -489,11 +499,11 @@ impl Shell {
         });
         if context {
             self.plugin_ui.close_message_menu();
-            self.user_history.context_error = None;
-            self.user_history.context_read = Some((task, abort));
+            self.transcript.user_history.context_error = None;
+            self.transcript.user_history.context_read = Some((task, abort));
         } else {
-            self.user_history.list_error = None;
-            self.user_history.list_read = Some((task, abort));
+            self.transcript.user_history.list_error = None;
+            self.transcript.user_history.list_read = Some((task, abort));
         }
         cx.notify();
     }
@@ -506,13 +516,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if context {
-            self.user_history.context_read = None;
+            self.transcript.user_history.context_read = None;
         } else {
-            self.user_history.list_read = None;
+            self.transcript.user_history.list_read = None;
         }
         match result {
             Ok(HistoryPage::Summaries(mut page)) => {
-                if let Some(ListPage::Native(previous)) = self.user_history.list.take() {
+                if let Some(ListPage::Native(previous)) = self.transcript.user_history.list.take() {
                     let seen: HashSet<_> = page
                         .messages
                         .iter()
@@ -525,8 +535,9 @@ impl Shell {
                         .collect::<Vec<_>>();
                     page.messages.extend(tail);
                 }
-                self.user_history.list = Some(ListPage::Native(page));
-                self.user_history
+                self.transcript.user_history.list = Some(ListPage::Native(page));
+                self.transcript
+                    .user_history
                     .list_scroll
                     .set_offset(gpui::point(px(0.0), px(0.0)));
             }
@@ -544,13 +555,14 @@ impl Shell {
                     false,
                 ));
                 if context {
-                    self.user_history.context = Some(page);
+                    self.transcript.user_history.context = Some(page);
                 } else {
-                    match &mut self.user_history.list {
+                    match &mut self.transcript.user_history.list {
                         Some(ListPage::Legacy(pages)) => pages.insert(0, page),
                         list => *list = Some(ListPage::Legacy(vec![page])),
                     }
-                    self.user_history
+                    self.transcript
+                        .user_history
                         .list_scroll
                         .set_offset(gpui::point(px(0.0), px(0.0)));
                 }
@@ -585,7 +597,7 @@ impl Shell {
                     format!("user/{physical_id}")
                 });
                 let ends_at_latest_message = after.is_none();
-                self.user_history.context = Some(Rc::new(ContextPage::new(
+                self.transcript.user_history.context = Some(Rc::new(ContextPage::new(
                     page.messages,
                     highlight,
                     before,
@@ -598,8 +610,9 @@ impl Shell {
                 if !context
                     && matches!(query, HistoryQuery::Summaries(_))
                     && unsupported(&error)
-                    && self.user_history.list.is_none()
+                    && self.transcript.user_history.list.is_none()
                     && let Some(before_id) = self
+                        .runtime
                         .frame
                         .as_ref()
                         .and_then(|frame| frame.message_page.first_id.clone())
@@ -621,9 +634,9 @@ impl Shell {
                 };
                 let failure = Some((query, message));
                 if context {
-                    self.user_history.context_error = failure;
+                    self.transcript.user_history.context_error = failure;
                 } else {
-                    self.user_history.list_error = failure;
+                    self.transcript.user_history.list_error = failure;
                 }
             }
         }
@@ -634,15 +647,16 @@ impl Shell {
         let locale = self.preferences.locale;
         let mut ticks = Vec::new();
         let mut loaded = HashSet::new();
-        let live = self.session == self.transcript_session;
+        let live = self.session == self.transcript.session;
         if live {
             loaded.extend(
-                self.transcript_history
+                self.transcript
+                    .history
                     .iter()
                     .filter_map(work_client::canonical_entry_id),
             );
         }
-        match &self.user_history.list {
+        match &self.transcript.user_history.list {
             Some(ListPage::Native(page)) => {
                 ticks.extend(
                     page.messages
@@ -678,7 +692,7 @@ impl Shell {
             None => {}
         }
         if live {
-            ticks.extend(self.rows.iter().filter_map(|row| {
+            ticks.extend(self.transcript.rows.iter().filter_map(|row| {
                 let Row::User {
                     key,
                     text,
@@ -703,16 +717,16 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(Div, Option<AnyElement>)> {
-        if !self.user_history.open
+        if !self.transcript.user_history.open
             || self.session.is_none()
-            || self.session != self.transcript_session
+            || self.session != self.transcript.session
         {
             return None;
         }
         let ticks = self.history_ticks();
         let has_earlier = self.older_user_messages().is_some();
-        let interactive = self.navigation_keyboard_enabled() && self.overlay.is_none();
-        let history = &mut self.user_history;
+        let interactive = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
+        let history = &mut self.transcript.user_history;
         let busy = history.list_read.is_some();
         let failure = history.list_error.clone();
         if ticks.is_empty() && !has_earlier && failure.is_none() && !busy {
@@ -720,7 +734,7 @@ impl Shell {
         }
         let context = history.context.as_deref();
         let current = context
-            .map_or(&self.reading, |page| &page.reading)
+            .map_or(&self.transcript.reading, |page| &page.reading)
             .active_user();
         let active = current
             .as_deref()
@@ -741,7 +755,7 @@ impl Shell {
             None
         } else if history.hovered.is_some() {
             history.tick_at(window.mouse_position())
-        } else if self.reading_keyboard_focus {
+        } else if self.transcript.reading_keyboard_focus {
             let focused = history
                 .row_focus
                 .iter()
@@ -771,7 +785,7 @@ impl Shell {
                             interactive,
                         )
                         .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.user_history.toggle.focus(window);
+                            shell.transcript.user_history.toggle.focus(window);
                             shell.load_older_user_ticks(cx);
                         })),
                         self.tr("加载更早的用户消息", "Load earlier user messages"),
@@ -795,8 +809,8 @@ impl Shell {
                         .border_color(palette.line)
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                if shell.user_history.list_read.is_none() {
-                                    shell.user_history.toggle.focus(window);
+                                if shell.transcript.user_history.list_read.is_none() {
+                                    shell.transcript.user_history.toggle.focus(window);
                                     shell.read_user_history(query.clone(), false, cx);
                                 }
                             },
@@ -808,7 +822,7 @@ impl Shell {
         let rail = div()
             .id("user-history-ticks")
             .overflow_y_scroll()
-            .track_scroll(&self.user_history.list_scroll)
+            .track_scroll(&self.transcript.user_history.list_scroll)
             .max_h(px(TICK_HEIGHT * 10.0))
             .min_h(px(if has_earlier { TICK_HEIGHT } else { 0.0 }))
             .w(px(30.0))
@@ -818,7 +832,8 @@ impl Shell {
                         let delta = event.delta.pixel_delta(window.line_height());
                         if delta.y > px(0.0)
                             && delta.y >= delta.x.abs()
-                            && shell.user_history.list_scroll.offset().y + delta.y >= px(0.0)
+                            && shell.transcript.user_history.list_scroll.offset().y + delta.y
+                                >= px(0.0)
                         {
                             shell.load_older_user_ticks(cx);
                         }
@@ -826,12 +841,12 @@ impl Shell {
                 ))
             })
             .on_hover(cx.listener(|shell, hovered, _, cx| {
-                if !hovered && shell.user_history.hovered.take().is_some() {
+                if !hovered && shell.transcript.user_history.hovered.take().is_some() {
                     cx.notify();
                 }
             }))
             .on_mouse_move(cx.listener(|shell, event: &gpui::MouseMoveEvent, _, cx| {
-                let history = &mut shell.user_history;
+                let history = &mut shell.transcript.user_history;
                 let hovered = if event.dragging() {
                     None
                 } else {
@@ -870,7 +885,7 @@ impl Shell {
                 .child(
                     div()
                         .id("user-history-rail")
-                        .track_focus(&self.user_history.scope)
+                        .track_focus(&self.transcript.user_history.scope)
                         .flex()
                         .flex_col()
                         .max_h_full()
@@ -889,7 +904,7 @@ impl Shell {
         tick: &Tick,
         window: &Window,
     ) -> Option<AnyElement> {
-        let history = &self.user_history;
+        let history = &self.transcript.user_history;
         let rail = history.list_scroll.bounds();
         let y =
             history.list_scroll.bounds_for_item(index)?.center().y + history.list_scroll.offset().y;
@@ -897,7 +912,7 @@ impl Shell {
             return None;
         }
         let reply = match &tick.target {
-            Target::Live(key) => reply_summary(&self.rows, key),
+            Target::Live(key) => reply_summary(&self.transcript.rows, key),
             Target::Legacy(page, key) => reply_summary(&page.rows, key),
             Target::Native(id, _) => history.context.as_ref().and_then(|page| {
                 let message = page
@@ -964,9 +979,11 @@ impl Shell {
             true,
         )
         .track_focus(
-            &self.user_history.row_focus[index]
+            &self.transcript.user_history.row_focus[index]
                 .clone()
-                .tab_stop(tab_stop && self.navigation_keyboard_enabled() && self.overlay.is_none()),
+                .tab_stop(
+                    tab_stop && self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+                ),
         )
         .w_full()
         .h(px(TICK_HEIGHT))
@@ -980,7 +997,7 @@ impl Shell {
                 if event.keystroke.modifiers.modified() {
                     return;
                 }
-                let history = &shell.user_history;
+                let history = &shell.transcript.user_history;
                 let last = history.row_focus.len().saturating_sub(1);
                 let next = match event.keystroke.key.as_str() {
                     "up" => index.saturating_sub(1),
@@ -992,8 +1009,8 @@ impl Shell {
                 if let Some(focus) = history.row_focus.get(next) {
                     focus.focus(window);
                     history.list_scroll.scroll_to_item(next);
-                    shell.user_history.hovered = None;
-                    shell.reading_keyboard_focus = true;
+                    shell.transcript.user_history.hovered = None;
+                    shell.transcript.reading_keyboard_focus = true;
                 }
                 if index == 0 && event.keystroke.key == "up" {
                     shell.load_older_user_ticks(cx);
@@ -1005,8 +1022,8 @@ impl Shell {
         )
         .on_click(
             cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                shell.reading_keyboard_focus = event.mouse_position().is_none();
-                shell.user_history.hovered = None;
+                shell.transcript.reading_keyboard_focus = event.mouse_position().is_none();
+                shell.transcript.user_history.hovered = None;
                 match &tick.target {
                     Target::Live(key) => shell.jump_to_live_user(key.clone(), window, cx),
                     Target::Native(id, leaf) => {
@@ -1014,10 +1031,10 @@ impl Shell {
                     }
                     Target::Legacy(page, key) => {
                         shell.plugin_ui.close_message_menu();
-                        shell.user_history.clear_context();
-                        shell.user_history.context =
+                        shell.transcript.user_history.clear_context();
+                        shell.transcript.user_history.context =
                             Some(Rc::new(ContextPage::select_legacy(page, key.clone())));
-                        shell.transcript_focus.focus(window);
+                        shell.transcript.focus.focus(window);
                         cx.notify();
                     }
                 }
@@ -1026,11 +1043,11 @@ impl Shell {
     }
 
     fn history_action(&self, id: &'static str, label: &str) -> gpui::Stateful<Div> {
-        self.navigation_control(self.button(id, label), self.overlay.is_none())
+        self.navigation_control(self.button(id, label), self.layout.overlay.is_none())
     }
 
     pub(super) fn history_context_bar(&self, cx: &mut Context<Self>) -> Div {
-        let history = &self.user_history;
+        let history = &self.transcript.user_history;
         let busy = history.context_read.is_some();
         let palette = self.palette;
         div()
@@ -1074,7 +1091,7 @@ impl Shell {
                                 let query = query.clone()?;
                                 Some(self.history_action(id, label).on_click(cx.listener(
                                     move |shell, _, window, cx| {
-                                        shell.transcript_focus.focus(window);
+                                        shell.transcript.focus.focus(window);
                                         shell.read_user_history(query.clone(), true, cx);
                                     },
                                 )))
@@ -1086,7 +1103,7 @@ impl Shell {
                         bar.child(
                             self.history_action("history-context-retry", self.tr("重试", "Retry"))
                                 .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.transcript_focus.focus(window);
+                                    shell.transcript.focus.focus(window);
                                     shell.read_user_history(query.clone(), true, cx);
                                 })),
                         )

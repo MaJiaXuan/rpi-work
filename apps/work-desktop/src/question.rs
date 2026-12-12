@@ -280,7 +280,8 @@ impl Question {
 
 impl Shell {
     pub(super) fn pending_text_question(&self) -> Option<&PendingDialog> {
-        self.frame
+        self.runtime
+            .frame
             .as_ref()?
             .dialogs
             .iter()
@@ -293,15 +294,16 @@ impl Shell {
         if let Some((session, scope)) = self.settled_question_focus.take()
             && self.session == Some(session)
             && self.navigation_keyboard_enabled()
-            && self.overlay.is_none()
+            && self.layout.overlay.is_none()
             && scope.contains_focused(window, cx)
         {
             self.focus_composer(window);
         }
         if !self.navigation_keyboard_enabled()
-            || self.overlay.is_some()
+            || self.layout.overlay.is_some()
             || self.composer_is_marked()
             || self
+                .runtime
                 .frame
                 .as_ref()
                 .is_none_or(|frame| frame.dialogs.len() != 1)
@@ -328,6 +330,7 @@ impl Shell {
         if !(self.session_controls().reply
             && self.action_available()
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.dialogs.contains(&dialog)))
@@ -362,13 +365,13 @@ impl Shell {
             question.reading.focus(window);
         }
         self.question = Some(question);
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         cx.notify();
     }
 
     fn take_question(&mut self) -> Option<Question> {
         let question = self.question.take()?;
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         Some(question)
     }
 
@@ -409,6 +412,7 @@ impl Shell {
             return;
         };
         if !self
+            .runtime
             .frame
             .as_ref()
             .zip(self.session)
@@ -473,7 +477,9 @@ impl Shell {
                     .when(reply, |button| {
                         button
                             .tab_index(0)
-                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                            .tab_stop(
+                                self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+                            )
                             .focus(|button| button.border_color(palette.info))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.open_question(dialog.clone(), window, cx)
@@ -503,7 +509,7 @@ impl Shell {
         }
         let palette = self.palette;
         let editable = self.session_controls().reply && self.action_available();
-        let request = self.actions.get(&question.session);
+        let request = self.runtime.actions.get(&question.session);
         let can_submit = editable && spec.answer(&question.answer).is_some();
         let copy = match &spec.context {
             Some(context) => format!("{}\n\n{context}", spec.title),
@@ -532,7 +538,7 @@ impl Shell {
                     .tab_group()
                     .map(|dialog| {
                         let scope = if self.composer_is_marked() {
-                            &self.inputs.focus
+                            &self.composer.inputs.focus
                         } else {
                             &question.scope
                         };
@@ -725,7 +731,7 @@ impl Shell {
                                         .py_1()
                                         .when(editable, |input| input.child(self.input_element(cx)))
                                         .when(!editable, |input| {
-                                            input.track_focus(&self.inputs.focus)
+                                            input.track_focus(&self.composer.inputs.focus)
                                         })
                                         .when(
                                             !editable && !question.answer.input.text.is_empty(),
@@ -813,7 +819,7 @@ impl Shell {
     ) {
         let modifiers = event.keystroke.modifiers;
         let direct_reply = !modifiers.modified()
-            && self.inputs.focus.is_focused(window)
+            && self.composer.inputs.focus.is_focused(window)
             && self
                 .question
                 .as_ref()

@@ -1,16 +1,93 @@
 //! Project selection, session switching and subscription lifetime.
 
 use super::{
-    Overlay, Shell, btw, composer_commands, project_files, session_context, tool_timing,
-    transcript_history, turn_timing,
+    Overlay, Shell, composer_commands, project_files, session_context, tool_timing, turn_timing,
 };
-use gpui::{Context, ScrollHandle};
-use std::sync::Arc;
+use gpui::Context;
 use std::time::{Duration, Instant};
+
+use super::{composer_error, session_action, turn_changes};
+use crate::data::SessionFrame;
+use std::collections::HashMap;
+
+/// Observations belong to the selected subscription. In-flight actions, by
+/// contrast, must survive selection changes until their receipts are observed.
+#[derive(Default)]
+pub(super) struct State {
+    watcher: Option<(gpui::Task<()>, tokio::task::AbortHandle)>,
+    pub(super) frame: Option<SessionFrame>,
+    pub(super) actions: HashMap<usize, session_action::Request>,
+    pub(super) next_action: u64,
+    pub(super) load_error: Option<String>,
+    pub(super) error_view: Option<composer_error::ErrorView>,
+    pub(super) run_timing: session_context::RunTiming,
+    pub(super) turn_timings: turn_timing::TurnTimings,
+    pub(super) tool_timings: tool_timing::ToolTimings,
+    pub(super) turn_changes: turn_changes::Cache,
+}
+
+impl State {
+    pub(super) fn waiting_for_frame(&self) -> bool {
+        self.watcher.is_some() && self.frame.is_none()
+    }
+
+    fn rebind(&mut self, selected: Option<usize>, displayed: Option<usize>) {
+        self.frame = None;
+        if selected.is_none() || selected != displayed {
+            self.run_timing = Default::default();
+        }
+        self.turn_timings = Default::default();
+        self.tool_timings = Default::default();
+        self.load_error = None;
+        self.error_view = None;
+        if let Some((_, request)) = self.watcher.take() {
+            request.abort();
+        }
+    }
+}
+
+type Selection = (Option<usize>, Option<usize>);
+
+pub(super) struct History {
+    entries: Vec<Selection>,
+    position: usize,
+}
+
+impl History {
+    pub(super) fn new(project: Option<usize>, session: Option<usize>) -> Self {
+        Self {
+            entries: vec![(project, session)],
+            position: 0,
+        }
+    }
+
+    fn visit(&mut self, project: Option<usize>, session: Option<usize>) {
+        let entry = (project, session);
+        if self.entries[self.position] != entry {
+            self.entries.truncate(self.position + 1);
+            self.entries.push(entry);
+            self.position += 1;
+        }
+    }
+
+    fn target(&self, forward: bool, available: impl Fn(Selection) -> bool) -> Option<usize> {
+        let visible = |&i: &usize| available(self.entries[i]);
+        if forward {
+            (self.position + 1..self.entries.len()).find(visible)
+        } else {
+            (0..self.position).rev().find(visible)
+        }
+    }
+
+    fn select(&mut self, position: usize) -> Selection {
+        self.position = position;
+        self.entries[position]
+    }
+}
 
 impl Shell {
     pub(super) fn select_project(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.welcome_project_picker = false;
+        self.composer.welcome_project_picker = false;
         self.set_project(Some(index), cx);
         self.navigate_session(None, cx);
     }
@@ -19,14 +96,14 @@ impl Shell {
         if self.project != project {
             self.cancel_comment();
             if self.session.is_none() {
-                self.composer_config.close_menu();
+                self.composer.config.close_menu();
                 self.drafts.finish_composition(self.draft_key());
-                self.inputs.reset_layout();
+                self.composer.inputs.reset_layout();
             }
             self.close_session_filter_menu();
             self.clear_attachment_preview();
             self.project = project;
-            self.auto_hide_empty_changes = true;
+            self.layout.auto_hide_empty_changes = true;
             self.reset_resource_catalog();
             self.plugin_ui.suspend_scoped_inspector(true);
             self.navigation_revision += 1;
@@ -39,10 +116,10 @@ impl Shell {
             return;
         }
         self.navigation.selected_in_project = false;
-        self.session_menu = None;
-        self.project_menu = None;
+        self.navigation.session_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
-        self.welcome_project_picker = false;
+        self.composer.welcome_project_picker = false;
         let project = self
             .snapshot
             .projects
@@ -50,41 +127,29 @@ impl Shell {
             .position(|project| project.id == self.snapshot.sessions[index].project_id);
         self.set_project(project, cx);
         self.navigate_session(Some(index), cx);
-        if self.overlay == Some(Overlay::Navigation) {
-            self.overlay = None;
+        if self.layout.overlay == Some(Overlay::Navigation) {
+            self.layout.overlay = None;
         }
     }
 
     pub(super) fn navigate_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
         self.close_resource_catalog();
-        let target = (self.project, session);
-        if self.session_history[self.history_position] != target {
-            self.session_history.truncate(self.history_position + 1);
-            self.session_history.push(target);
-            self.history_position += 1;
-        }
+        self.history.visit(self.project, session);
         self.change_session(session, cx);
     }
 
     pub(super) fn history_target(&self, forward: bool) -> Option<usize> {
-        let available = |&index: &usize| {
-            let (project, session) = self.session_history[index];
+        self.history.target(forward, |(project, session)| {
             project.is_none_or(|project| !self.snapshot.projects[project].removed)
                 && session.is_none_or(|session| self.snapshot.sessions[session].visible())
-        };
-        if forward {
-            (self.history_position + 1..self.session_history.len()).find(available)
-        } else {
-            (0..self.history_position).rev().find(available)
-        }
+        })
     }
 
     pub(super) fn step_history(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(position) = self.history_target(forward) else {
             return;
         };
-        self.history_position = position;
-        let (project, session) = self.session_history[self.history_position];
+        let (project, session) = self.history.select(position);
         self.set_project(project, cx);
         self.change_session(session, cx);
     }
@@ -95,7 +160,7 @@ impl Shell {
             self.visit_session_result(index);
         }
         let changed = self.session != session;
-        if !changed && self.load_error.is_none() {
+        if !changed && self.runtime.load_error.is_none() {
             self.restore_draft(self.draft_key(), cx);
             cx.notify();
             return;
@@ -106,47 +171,33 @@ impl Shell {
             }
             self.clear_attachment_preview();
             self.navigation.selected_in_project = false;
-            self.transcript_search.reset();
-            self.earlier_history = transcript_history::History::default();
+            self.transcript.reset_search();
             self.plugin_ui.close_message_menu();
-            self.user_history.reset();
-            self.immersive = false;
-            self.immersive_overlay = None;
-            self.inspector_fullscreen = false;
+            self.layout.leave_session();
             self.session_context.reset();
             self.session_fork.invalidate_follow();
             self.suspend_question();
             self.cancel_comment();
             self.close_session_management();
             self.creation.cancel_binding();
-            self.composer_config.close_menu();
-            self.welcome_project_picker = false;
+            self.composer.config.close_menu();
+            self.composer.welcome_project_picker = false;
             self.files.cancel_review_check();
             self.plugin_ui.suspend_scoped_inspector(false);
             self.navigation_revision += 1;
             self.drafts.finish_composition(self.draft_key());
-            self.inputs.reset_layout();
+            self.composer.inputs.reset_layout();
             if let Some(index) = session {
                 self.load_reading_state(index);
             }
             self.save_reading_state(cx.background_executor());
-            self.reading.switch(
-                self.session,
-                session,
-                &self.transcript_scroll,
-                self.node.is_some(),
-            );
-            self.transcript_scroll = ScrollHandle::new();
-            if self.node.is_some() {
-                self.transcript_session = None;
-                self.rows.clear();
-                self.transcript_history = Arc::default();
-            }
+            self.transcript
+                .switch(self.session, session, self.node.is_some());
         }
         self.session = session;
         self.restore_draft(self.draft_key(), cx);
         if changed && session.is_none() {
-            self.auto_hide_empty_changes = true;
+            self.layout.auto_hide_empty_changes = true;
             if self.files.tab == project_files::Tab::Changes && self.files.changes_empty().is_some()
             {
                 self.reset_project_files(cx);
@@ -162,24 +213,17 @@ impl Shell {
         if self.session.is_none() {
             self.request_remote_health();
         }
-        self.session_shortcut = None;
-        self.earlier_history.cancel_read();
-        self.slash_catalog = composer_commands::SessionCatalog::default();
-        self.btw = btw::Panel::default();
+        self.navigation.session_shortcut = None;
+        self.transcript.earlier.cancel_read();
+        self.composer.reset_session();
         self.queue.select();
-        self.composer_config.reset_session();
-        self.frame = None;
-        if self.session.is_none() || self.session != self.transcript_session {
-            self.run_timing = session_context::RunTiming::default();
-        }
-        self.turn_timings = turn_timing::TurnTimings::default();
-        self.tool_timings = tool_timing::ToolTimings::default();
-        self.load_error = None;
-        self.conversation_error_view = None;
+        self.runtime.rebind(self.session, self.transcript.session);
         self.session_context.clear_observation();
-        if let Some((_, request)) = self.watcher.take() {
-            request.abort();
-        }
+        self.watch_selected_session(cx);
+        cx.notify();
+    }
+
+    fn watch_selected_session(&mut self, cx: &mut Context<Self>) {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
             let (mut updates, cancel) = node.watch(session_id);
@@ -224,18 +268,19 @@ impl Shell {
                                 Ok(frame) => shell.apply_frame(index, frame, cx),
                                 Err(error) => {
                                     shell.request_remote_health();
-                                    shell.frame = None;
-                                    shell.slash_catalog =
+                                    shell.runtime.frame = None;
+                                    shell.composer.slash_catalog =
                                         composer_commands::SessionCatalog::default();
-                                    shell.tool_timings = tool_timing::ToolTimings::default();
-                                    shell.tool_timings.refresh_elapsed(
-                                        shell.run_timing.running_duration().is_some(),
+                                    shell.runtime.tool_timings =
+                                        tool_timing::ToolTimings::default();
+                                    shell.runtime.tool_timings.refresh_elapsed(
+                                        shell.runtime.run_timing.running_duration().is_some(),
                                         cx,
                                     );
-                                    shell.composer_config.close_menu();
-                                    shell.composer_config.reset_observation();
+                                    shell.composer.config.close_menu();
+                                    shell.composer.config.reset_observation();
                                     shell.session_context.clear_observation();
-                                    shell.load_error = Some(error.to_string());
+                                    shell.runtime.load_error = Some(error.to_string());
                                     shell.session_fork.invalidate_follow();
                                     if shell.creation.cancel_binding() {
                                         shell.files.set_review_notice(
@@ -245,7 +290,7 @@ impl Shell {
                                 }
                             }
                             cx.notify();
-                            shell.load_error.is_some()
+                            shell.runtime.load_error.is_some()
                         })
                         .unwrap_or(true);
                     if stop {
@@ -254,8 +299,51 @@ impl Shell {
                     next_stream_frame = Instant::now() + stream_interval;
                 }
             });
-            self.watcher = Some((display, cancel));
+            self.runtime.watcher = Some((display, cancel));
         }
-        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{History, State};
+
+    #[test]
+    fn history_skips_hidden_sessions_and_keeps_forward_entries_on_reselection() {
+        let mut history = History::new(Some(1), None);
+        for session in [1, 2, 3] {
+            history.visit(Some(1), Some(session));
+        }
+        let visible = |(_, session)| session != Some(2);
+        let previous = history.target(false, visible).unwrap();
+        assert_eq!(history.select(previous), (Some(1), Some(1)));
+        history.visit(Some(1), Some(1));
+        let next = history.target(true, visible).unwrap();
+        assert_eq!(history.select(next), (Some(1), Some(3)));
+    }
+
+    #[test]
+    fn changing_project_after_back_discards_the_abandoned_path() {
+        let mut history = History::new(Some(1), None);
+        history.visit(Some(1), Some(2));
+        history.select(0);
+        history.visit(Some(2), None);
+        assert_eq!(history.target(true, |_| true), None);
+        assert_eq!(history.target(false, |_| true), Some(0));
+        assert_eq!(history.select(0), (Some(1), None));
+        assert_eq!(history.target(false, |_| true), None);
+    }
+
+    #[test]
+    fn rebind_clears_stream_errors_without_reusing_action_numbers() {
+        let mut state = State {
+            load_error: Some("offline".into()),
+            next_action: 41,
+            ..State::default()
+        };
+        state.rebind(Some(2), Some(1));
+        assert!(state.load_error.is_none());
+        assert!(!state.waiting_for_frame());
+        assert_eq!(state.next_action, 41);
     }
 }

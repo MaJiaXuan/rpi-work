@@ -186,12 +186,12 @@ impl Shell {
     pub(in crate::shell) fn plugin_panel_visible(&self, window: &Window) -> bool {
         let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
         let visible = if drawer {
-            self.overlay == Some(Overlay::Inspector)
+            self.layout.overlay == Some(Overlay::Inspector)
         } else {
             self.desktop_inspector_open()
         };
         visible
-            && !self.immersive
+            && !self.layout.immersive
             && self.browser_surface_available()
             && self.plugin_panel_window_active(window)
     }

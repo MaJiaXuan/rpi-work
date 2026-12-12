@@ -205,20 +205,20 @@ impl Find {
 impl Shell {
     pub(super) fn transcript_search_visible(&self) -> bool {
         self.session.is_some()
-            && self.overlay.is_none()
-            && !self.inspector_fullscreen
+            && self.layout.overlay.is_none()
+            && !self.layout.inspector_fullscreen
             && self.navigation_keyboard_enabled()
     }
 
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_menus_for_search(window);
-        let find = &mut self.transcript_search;
+        let find = &mut self.transcript.search;
         if !find.open {
             find.return_focus = window.focused(cx).map(|focus| focus.downgrade());
             find.open = true;
         }
         self.browser.restore_composer_focus();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         find.input.buffer.select_all();
         find.input.focus.focus(window);
         cx.notify();
@@ -229,15 +229,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let find = &mut self.transcript_search;
+        let find = &mut self.transcript.search;
         if !find.open {
             return false;
         }
         let focused = find.scope.contains_focused(window, cx);
         let return_focus = find.return_focus.take().and_then(|focus| focus.upgrade());
         find.reset();
-        self.earlier_history.cancel_search();
-        self.inputs.end_drag();
+        self.transcript.earlier.cancel_search();
+        self.composer.inputs.end_drag();
         if focused {
             if let Some(focus) =
                 return_focus.filter(|focus| find.workbench_scope.contains(focus, window))
@@ -260,8 +260,8 @@ impl Shell {
         if !visible {
             self.close_transcript_search(window, cx);
         }
-        if !self.transcript_search.open
-            && self.transcript_search.scope.contains_focused(window, cx)
+        if !self.transcript.search.open
+            && self.transcript.search.scope.contains_focused(window, cx)
             && self.navigation_keyboard_enabled()
         {
             self.focus_composer(window);
@@ -270,22 +270,23 @@ impl Shell {
     }
 
     pub(super) fn refresh_transcript_search(&mut self, rows_changed: bool) {
-        let rows = if self.session.is_some() && self.session == self.transcript_session {
-            self.rows.as_slice()
+        let rows = if self.session.is_some() && self.session == self.transcript.session {
+            self.transcript.rows.as_slice()
         } else {
             &[]
         };
         if self
-            .transcript_search
-            .refresh(rows, &self.transcript_history, rows_changed)
+            .transcript
+            .search
+            .refresh(rows, &self.transcript.history, rows_changed)
         {
-            self.earlier_history.cancel_search();
+            self.transcript.earlier.cancel_search();
         }
     }
 
     pub(super) fn step_transcript_search(&mut self, previous: bool, cx: &mut Context<Self>) {
         self.refresh_transcript_search(false);
-        let find = &mut self.transcript_search;
+        let find = &mut self.transcript.search;
         if let Some(current) = find.current {
             let len = find.matches.len();
             find.current = Some(if previous {
@@ -299,7 +300,7 @@ impl Shell {
     }
 
     pub(super) fn transcript_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let find = &self.transcript_search;
+        let find = &self.transcript.search;
         let palette = self.palette;
         let scope = self.history_search_scope();
         let searching = matches!(scope, SearchScope::Scanning(_));
@@ -326,14 +327,14 @@ impl Shell {
                 let enabled = ready || searching;
                 row.child(
                     self.navigation_control(self.button("find-history", label), enabled)
-                        .when_some(self.earlier_history.search_error(), |button, detail| {
+                        .when_some(self.transcript.earlier.search_error(), |button, detail| {
                             self.navigation_tooltip(button, detail.to_owned())
                         })
                         .when(!enabled, |button| button.opacity(0.5).cursor_default())
                         .when(enabled, |button| {
                             button.on_click(cx.listener(|shell, _, window, cx| {
                                 shell.toggle_history_search(cx);
-                                shell.transcript_search.input.focus.focus(window);
+                                shell.transcript.search.input.focus.focus(window);
                             }))
                         }),
                 )
@@ -365,10 +366,10 @@ impl Shell {
                         palette.text,
                     ))
                     .on_click(cx.listener(|shell, event: &gpui::ClickEvent, window, cx| {
-                        shell.transcript_search.tools = !shell.transcript_search.tools;
+                        shell.transcript.search.tools = !shell.transcript.search.tools;
                         shell.refresh_transcript_search(true);
                         if event.mouse_position().is_some() {
-                            shell.transcript_search.input.focus.focus(window);
+                            shell.transcript.search.input.focus.focus(window);
                         }
                         cx.notify();
                     })),
@@ -468,12 +469,12 @@ impl Shell {
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let view = cx.weak_entity();
         let session = self.session;
-        let find = &self.transcript_search;
+        let find = &self.transcript.search;
         let active = find
             .current
             .filter(|_| find.jump)
             .map(|index| (find.matches[index].row, find.matches[index].key.clone()));
-        let scroll = self.transcript_scroll.clone();
+        let scroll = self.transcript.scroll.clone();
         move |bounds, window, cx| {
             let jump = active.as_ref().and_then(|(index, key)| {
                 let row = bounds.get(*index)?;
@@ -487,7 +488,7 @@ impl Shell {
             let key = key.clone();
             window.defer(cx, move |_, cx| {
                 let _ = view.update(cx, |shell, cx| {
-                    let find = &mut shell.transcript_search;
+                    let find = &mut shell.transcript.search;
                     if shell.session == session
                         && find.jump
                         && find
@@ -495,7 +496,10 @@ impl Shell {
                             .is_some_and(|current| find.matches[current].key == key)
                     {
                         find.jump = false;
-                        shell.reading.scroll_to(&shell.transcript_scroll, target);
+                        shell
+                            .transcript
+                            .reading
+                            .scroll_to(&shell.transcript.scroll, target);
                         cx.notify();
                     }
                 });
@@ -507,8 +511,9 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{TranscriptOrder, present_rows};
+    use crate::shell::present_rows;
     use serde_json::json;
+    use work_viewmodel::transcript::TranscriptOrder;
 
     #[test]
     fn partial_results_never_claim_the_entire_conversation_was_searched() {

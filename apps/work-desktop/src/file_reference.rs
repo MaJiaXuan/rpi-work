@@ -120,14 +120,14 @@ impl Shell {
     fn reference_query(&self) -> Option<(Scope, Range<usize>, &str)> {
         if self.node.is_none()
             || !self.navigation_keyboard_enabled()
-            || self.overlay.is_some()
-            || self.composer_commands.add.is_some()
+            || self.layout.overlay.is_some()
+            || self.composer.commands.add.is_some()
         {
             return None;
         }
         let draft = self.draft_key();
         let buffer = &self.drafts.get(&draft)?.input;
-        if self.file_references.dismissed == Some((draft, buffer.revision)) {
+        if self.composer.file_references.dismissed == Some((draft, buffer.revision)) {
             return None;
         }
         let (text, head) = buffer.completion_text()?;
@@ -146,6 +146,7 @@ impl Shell {
 
     pub(super) fn sync_file_references(&mut self, window: &Window, cx: &mut Context<Self>) {
         let query = self
+            .composer
             .inputs
             .focus
             .is_focused(window)
@@ -154,24 +155,25 @@ impl Shell {
             .map(|(scope, _, name)| (scope, name.to_owned()));
         let (scope, filter) = query.unzip();
         let filter = filter.unwrap_or_default();
-        if self.file_references.scope == scope {
-            if self.file_references.filter != filter {
-                self.file_references.filter = filter;
-                self.file_references.selected = 0;
-                self.file_references
+        if self.composer.file_references.scope == scope {
+            if self.composer.file_references.filter != filter {
+                self.composer.file_references.filter = filter;
+                self.composer.file_references.selected = 0;
+                self.composer
+                    .file_references
                     .scroll
                     .scroll_to_item(0, ScrollStrategy::Top);
             }
             return;
         }
-        self.file_references.reset();
-        self.file_references.scope = scope;
-        self.file_references.filter = filter;
+        self.composer.file_references.reset();
+        self.composer.file_references.scope = scope;
+        self.composer.file_references.filter = filter;
         self.read_reference_page(cx);
     }
 
     fn read_reference_page(&mut self, cx: &mut Context<Self>) {
-        let panel = &mut self.file_references;
+        let panel = &mut self.composer.file_references;
         if panel.request.is_some() {
             return;
         }
@@ -191,7 +193,7 @@ impl Shell {
         let display = cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |shell, cx| {
-                let panel = &mut shell.file_references;
+                let panel = &mut shell.composer.file_references;
                 if panel.scope.as_ref() != Some(&scope) {
                     return;
                 }
@@ -217,16 +219,16 @@ impl Shell {
                 cx.notify();
             });
         });
-        self.file_references.request = Some((display, request));
+        self.composer.file_references.request = Some((display, request));
         cx.notify();
     }
 
     fn file_reference_matches(&self) -> Option<(Range<usize>, Vec<usize>)> {
         let (scope, range, name) = self.reference_query()?;
-        if self.file_references.scope.as_ref() != Some(&scope) {
+        if self.composer.file_references.scope.as_ref() != Some(&scope) {
             return None;
         }
-        Some((range, self.file_references.matching_entries(name)))
+        Some((range, self.composer.file_references.matching_entries(name)))
     }
 
     fn insert_file_reference(&mut self, path: &str, directory: bool, cx: &mut Context<Self>) {
@@ -235,7 +237,7 @@ impl Shell {
         };
         if !entries
             .into_iter()
-            .filter_map(|index| self.file_references.entry(index))
+            .filter_map(|index| self.composer.file_references.entry(index))
             .any(|entry| entry.path == path && (entry.kind == "directory") == directory)
         {
             return;
@@ -253,7 +255,7 @@ impl Shell {
             draft.input.replace_completion(range, "");
             self.track_reference(path, cx);
         }
-        self.file_references.selected = 0;
+        self.composer.file_references.selected = 0;
         cx.notify();
     }
 
@@ -261,14 +263,18 @@ impl Shell {
         let Some((_, entries)) = self.file_reference_matches() else {
             return false;
         };
-        let len = entries.len() + usize::from(self.file_references.has_page_row());
-        let index = self.file_references.selected.min(len.saturating_sub(1));
+        let len = entries.len() + usize::from(self.composer.file_references.has_page_row());
+        let index = self
+            .composer
+            .file_references
+            .selected
+            .min(len.saturating_sub(1));
         match key {
             "up" | "down" if len > 0 => {
                 let step = if key == "up" { len - 1 } else { 1 };
                 let selected = (index + step) % len;
-                self.file_references.selected = selected;
-                self.file_references.scroll.scroll_to_item(
+                self.composer.file_references.selected = selected;
+                self.composer.file_references.scroll.scroll_to_item(
                     selected,
                     if key == "up" {
                         ScrollStrategy::Top
@@ -280,7 +286,7 @@ impl Shell {
             "tab" | "enter" if len > 0 => {
                 if let Some(entry) = entries
                     .get(index)
-                    .and_then(|&index| self.file_references.entry(index))
+                    .and_then(|&index| self.composer.file_references.entry(index))
                 {
                     let (path, directory) = (entry.path.clone(), entry.kind == "directory");
                     self.insert_file_reference(&path, directory, cx);
@@ -290,11 +296,11 @@ impl Shell {
             }
             "escape" => {
                 let draft = self.draft_key();
-                self.file_references.dismissed = self
+                self.composer.file_references.dismissed = self
                     .drafts
                     .get(&draft)
                     .map(|draft_state| (draft, draft_state.input.revision));
-                self.file_references.reset();
+                self.composer.file_references.reset();
             }
             _ => return false,
         }
@@ -344,7 +350,7 @@ impl Shell {
                                         .w(px(22.0))
                                         .px_0()
                                         .child(icon("x", 14.0, palette.muted)),
-                                    self.overlay.is_none(),
+                                    self.layout.overlay.is_none(),
                                 )
                                 .h(px(24.0))
                                 .on_click(cx.listener(
@@ -398,14 +404,14 @@ impl Shell {
                     shell.insert_file_reference(&path, directory, cx);
                     shell.focus_composer(window);
                 }))
-        } else if self.file_references.request.is_some() {
+        } else if self.composer.file_references.request.is_some() {
             button.cursor_default().child(self.text(
                 self.tr("正在读取项目文件…", "Loading project files…"),
                 12.0,
                 palette.muted,
             ))
         } else {
-            let label = if self.file_references.error {
+            let label = if self.composer.file_references.error {
                 self.tr(
                     "无法读取项目目录 · 重试",
                     "Could not load directory · Retry",
@@ -425,7 +431,7 @@ impl Shell {
     pub(super) fn file_reference_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let (_, entries) = self.file_reference_matches()?;
         let palette = self.palette;
-        let panel = &self.file_references;
+        let panel = &self.composer.file_references;
         let row_count = entries.len() + usize::from(panel.has_page_row());
         let selected = panel.selected.min(row_count.saturating_sub(1));
         Some(
@@ -461,7 +467,7 @@ impl Shell {
                                     .map(|index| {
                                         let entry = entries
                                             .get(index)
-                                            .and_then(|&i| shell.file_references.entry(i));
+                                            .and_then(|&i| shell.composer.file_references.entry(i));
                                         shell.file_reference_row(index, entry, selected, cx)
                                     })
                                     .collect()

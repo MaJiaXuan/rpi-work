@@ -1488,7 +1488,7 @@ impl Shell {
         self.settings.json_open = false;
         self.settings.json_input.finish_composition();
         self.settings.json_layout = None;
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
     }
 
     pub(super) fn open_git_layout_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1653,12 +1653,12 @@ impl Shell {
         }
         self.close_sidebar_display();
         self.close_resource_catalog();
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
-        self.welcome_project_picker = false;
+        self.composer.welcome_project_picker = false;
         self.drafts.finish_composition(self.draft_key());
-        self.composer_config.close_menu();
-        self.inputs.end_drag();
+        self.composer.config.close_menu();
+        self.composer.inputs.end_drag();
         self.browser.restore_composer_focus();
         self.settings.open = true;
         self.settings
@@ -1726,7 +1726,7 @@ impl Shell {
             self.settings.save_status = SaveStatus::Idle;
         }
         self.search.clear();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.focus_composer(window);
         cx.notify();
     }
@@ -3992,7 +3992,7 @@ impl Shell {
         Button::new("header-message-width")
             .icon(IconName::Frame)
             .tooltip(label)
-            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+            .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .ghost()
             .small()
             .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {

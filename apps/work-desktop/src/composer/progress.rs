@@ -8,7 +8,7 @@ use work_core::{ConnectionState, MessageBlock, RunPhase, ToolStatus};
 
 impl Shell {
     pub(super) fn reply_progress(&self) -> Option<&'static str> {
-        let frame = self.frame.as_ref()?;
+        let frame = self.runtime.frame.as_ref()?;
         let run = &frame.projection;
         if run.connection != ConnectionState::Online || !frame.dialogs.is_empty() {
             return None;
@@ -64,9 +64,9 @@ impl Shell {
     }
 
     pub(super) fn composer_wait_indicator(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let frame = self.frame.as_ref()?;
+        let frame = self.runtime.frame.as_ref()?;
         if self.session.is_none()
-            || self.session != self.transcript_session
+            || self.session != self.transcript.session
             || frame.projection.connection != ConnectionState::Online
         {
             return None;
@@ -97,7 +97,9 @@ impl Shell {
                         .bg(palette.warning.opacity(0.13))
                         .cursor_pointer()
                         .tab_index(0)
-                        .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                        .tab_stop(
+                            self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+                        )
                         .focus(|badge| badge.bg(palette.warning.opacity(0.22)))
                         .hover(|badge| badge.bg(palette.warning.opacity(0.22)))
                         .child(icon("bell", 15.0, palette.warning))

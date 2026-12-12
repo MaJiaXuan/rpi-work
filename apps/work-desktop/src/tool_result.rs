@@ -65,7 +65,7 @@ impl DelegationReport {
 
 fn render_delegation(shell: &Shell, raw: &str) -> Option<Div> {
     let report = DelegationReport::parse(raw)?;
-    let keyboard = shell.navigation_keyboard_enabled() && shell.overlay.is_none();
+    let keyboard = shell.navigation_keyboard_enabled() && shell.layout.overlay.is_none();
     let palette = shell.palette;
     Some(
         div()

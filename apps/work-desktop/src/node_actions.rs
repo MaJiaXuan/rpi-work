@@ -36,7 +36,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay == Some(super::Overlay::Navigation) {
+        if self.layout.overlay == Some(super::Overlay::Navigation) {
             self.dismiss_drawer(window);
         }
         Workbench::switch_to(target, window, cx, |_, _, _| {});

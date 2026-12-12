@@ -137,7 +137,7 @@ impl Shell {
         } else {
             12.0
         };
-        let focused = self.immersive || self.inspector_fullscreen;
+        let focused = self.layout.immersive || self.layout.inspector_fullscreen;
         let title_left = if focused {
             112.0
         } else {
@@ -271,7 +271,7 @@ impl Shell {
                     .children(self.plugin_view_menu(cx)),
             )
             .child({
-                let immersive = self.immersive;
+                let immersive = self.layout.immersive;
                 let show_history = self.transcript_search_visible();
                 div()
                     .occlude()
@@ -298,7 +298,7 @@ impl Shell {
                         )
                     })
                     .when(
-                        self.session.is_some() && !self.inspector_fullscreen,
+                        self.session.is_some() && !self.layout.inspector_fullscreen,
                         |actions| {
                             actions.child(
                                 self.navigation_tooltip(
@@ -312,6 +312,7 @@ impl Shell {
                                     )
                                     .track_focus(
                                         &self
+                                            .layout
                                             .immersive_toggle
                                             .clone()
                                             .tab_stop(self.navigation_keyboard_enabled()),
@@ -373,21 +374,21 @@ impl Shell {
 
     pub(super) fn conversation_is_empty(&self) -> bool {
         if self.startup.is_some()
-            || self.load_error.is_some()
+            || self.runtime.load_error.is_some()
             || self.local_node_unavailable()
-            || self.transcript_search.open
-            || self.user_history.browsing()
+            || self.transcript.search.open
+            || self.transcript.user_history.browsing()
         {
             return false;
         }
         if self.session.is_none() {
             return self.project.is_some() && !self.empty_workbench();
         }
-        self.session == self.transcript_session
-            && self.rows.is_empty()
-            && self.transcript_history.is_empty()
+        self.session == self.transcript.session
+            && self.transcript.rows.is_empty()
+            && self.transcript.history.is_empty()
             && !self.creation.awaiting_bind()
-            && self.frame.as_ref().is_some_and(|frame| {
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
                 frame.projection.connection == ConnectionState::Online
                     && frame.projection.phase == RunPhase::Ready
                     && !frame.pending_resume
@@ -443,7 +444,7 @@ impl Shell {
                 }),
             )
             .children(self.local_node_recovery_status(
-                self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
                 cx,
             ))
     }

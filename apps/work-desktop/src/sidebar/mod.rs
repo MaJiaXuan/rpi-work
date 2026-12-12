@@ -185,81 +185,84 @@ impl Shell {
                 sidebar.child(self.archives_button(cx))
             })
             .children(self.plugin_group("plugin-sidebar-footer", UiSlot::SidebarFooterActions, cx))
-            .when(self.overlay == Some(Overlay::Navigation), |sidebar| {
-                sidebar
-                    .child(
-                        self.navigation_control(self.button("mobile-resources", ""), true)
-                            .h(px(36.0))
-                            .gap_2()
-                            .justify_start()
-                            .child(icon("blocks", 16.0, palette.muted))
-                            .child(self.text(self.resource_entry_label(), 13.0, palette.text))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.open_resource_downloads(window, cx);
-                            })),
-                    )
-                    .when(
-                        self.preferences.entries.shows(feature_entries::Entry::Goal),
-                        |sidebar| {
-                            sidebar.child(
-                                self.navigation_control(self.button("mobile-goal", ""), true)
-                                    .h(px(36.0))
-                                    .gap_2()
-                                    .justify_start()
-                                    .child(icon("goal", 16.0, palette.muted))
-                                    .child(self.text(
-                                        self.tr("目标模式", "Goal Mode"),
-                                        13.0,
-                                        palette.text,
-                                    ))
-                                    .on_click(cx.listener(|shell, _, window, cx| {
-                                        shell.open_feature_settings(window, cx);
-                                    })),
-                            )
-                        },
-                    )
-                    .when(
-                        self.preferences
-                            .entries
-                            .shows(feature_entries::Entry::Collaboration),
-                        |sidebar| {
-                            sidebar.child(
-                                self.navigation_control(
-                                    self.button("mobile-collaboration", ""),
-                                    true,
-                                )
+            .when(
+                self.layout.overlay == Some(Overlay::Navigation),
+                |sidebar| {
+                    sidebar
+                        .child(
+                            self.navigation_control(self.button("mobile-resources", ""), true)
                                 .h(px(36.0))
                                 .gap_2()
                                 .justify_start()
-                                .child(icon("laptop-phone", 16.0, palette.muted))
-                                .child(self.text(
-                                    self.tr("工作协同", "Collaboration"),
-                                    13.0,
-                                    palette.text,
-                                ))
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| {
-                                        shell.dismiss_drawer(window);
-                                        shell.open_collaboration_settings(window, cx);
-                                    },
-                                )),
-                            )
-                        },
-                    )
-                    .child(
-                        self.navigation_control(self.button("mobile-settings", ""), true)
-                            .track_focus(&self.navigation.last)
-                            .h(px(36.0))
-                            .gap_2()
-                            .justify_start()
-                            .child(icon("settings", 16.0, palette.muted))
-                            .child(self.text(self.tr("设置", "Settings"), 13.0, palette.text))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.overlay = None;
-                                shell.open_settings(window, cx);
-                            })),
-                    )
-            })
+                                .child(icon("blocks", 16.0, palette.muted))
+                                .child(self.text(self.resource_entry_label(), 13.0, palette.text))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.open_resource_downloads(window, cx);
+                                })),
+                        )
+                        .when(
+                            self.preferences.entries.shows(feature_entries::Entry::Goal),
+                            |sidebar| {
+                                sidebar.child(
+                                    self.navigation_control(self.button("mobile-goal", ""), true)
+                                        .h(px(36.0))
+                                        .gap_2()
+                                        .justify_start()
+                                        .child(icon("goal", 16.0, palette.muted))
+                                        .child(self.text(
+                                            self.tr("目标模式", "Goal Mode"),
+                                            13.0,
+                                            palette.text,
+                                        ))
+                                        .on_click(cx.listener(|shell, _, window, cx| {
+                                            shell.open_feature_settings(window, cx);
+                                        })),
+                                )
+                            },
+                        )
+                        .when(
+                            self.preferences
+                                .entries
+                                .shows(feature_entries::Entry::Collaboration),
+                            |sidebar| {
+                                sidebar.child(
+                                    self.navigation_control(
+                                        self.button("mobile-collaboration", ""),
+                                        true,
+                                    )
+                                    .h(px(36.0))
+                                    .gap_2()
+                                    .justify_start()
+                                    .child(icon("laptop-phone", 16.0, palette.muted))
+                                    .child(self.text(
+                                        self.tr("工作协同", "Collaboration"),
+                                        13.0,
+                                        palette.text,
+                                    ))
+                                    .on_click(cx.listener(
+                                        |shell, _, window, cx| {
+                                            shell.dismiss_drawer(window);
+                                            shell.open_collaboration_settings(window, cx);
+                                        },
+                                    )),
+                                )
+                            },
+                        )
+                        .child(
+                            self.navigation_control(self.button("mobile-settings", ""), true)
+                                .track_focus(&self.navigation.last)
+                                .h(px(36.0))
+                                .gap_2()
+                                .justify_start()
+                                .child(icon("settings", 16.0, palette.muted))
+                                .child(self.text(self.tr("设置", "Settings"), 13.0, palette.text))
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.layout.overlay = None;
+                                    shell.open_settings(window, cx);
+                                })),
+                        )
+                },
+            )
             .when(self.node.is_none() && self.startup.is_none(), |sidebar| {
                 sidebar.child(
                     self.text(self.snapshot.mode.clone(), 11.0, palette.muted)
@@ -315,11 +318,12 @@ impl Shell {
         let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
         let menu_open = inactive.is_none()
             && self
+                .navigation
                 .session_menu
                 .as_ref()
                 .is_some_and(|menu| menu.matches_row(index, nested));
         let show_actions = hovered
-            && self.session_menu.is_none()
+            && self.navigation.session_menu.is_none()
             && self.node.is_some()
             && self.navigation_keyboard_enabled();
         let project_name = target
@@ -429,7 +433,7 @@ impl Shell {
                             },
                         );
                     } else {
-                        let drawer = shell.overlay == Some(Overlay::Navigation);
+                        let drawer = shell.layout.overlay == Some(Overlay::Navigation);
                         shell.select_session(index, cx);
                         shell.navigation.selected_in_project = nested;
                         if drawer || event.mouse_position().is_some() {
@@ -493,7 +497,7 @@ impl Shell {
                     }),
                 )
             })
-            .child(if self.session_menu.is_none() {
+            .child(if self.navigation.session_menu.is_none() {
                 navigation::session_tooltip(
                     button,
                     tooltip,

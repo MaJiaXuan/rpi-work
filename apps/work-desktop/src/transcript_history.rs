@@ -186,11 +186,12 @@ impl History {
 
 impl Shell {
     pub(super) fn history_search_scope(&self) -> SearchScope {
-        let history = &self.earlier_history;
+        let history = &self.transcript.earlier;
         let Some(frame) = self
+            .runtime
             .frame
             .as_ref()
-            .filter(|_| self.session == self.transcript_session)
+            .filter(|_| self.session == self.transcript.session)
         else {
             return SearchScope::Loaded;
         };
@@ -198,7 +199,7 @@ impl Shell {
             return SearchScope::All;
         }
         if self.node.is_none()
-            || self.user_history.browsing()
+            || self.transcript.user_history.browsing()
             || frame.projection.connection != ConnectionState::Online
             || history.cursor(frame).is_none()
         {
@@ -216,9 +217,9 @@ impl Shell {
 
     pub(super) fn toggle_history_search(&mut self, cx: &mut Context<Self>) {
         match self.history_search_scope() {
-            SearchScope::Scanning(_) => self.earlier_history.cancel_search(),
+            SearchScope::Scanning(_) => self.transcript.earlier.cancel_search(),
             SearchScope::Available | SearchScope::Retry => {
-                self.earlier_history.scan = Some(Scan::default());
+                self.transcript.earlier.scan = Some(Scan::default());
                 // An in-flight scrollback page already has the correct cursor.
                 self.load_earlier_messages(cx);
             }
@@ -229,27 +230,32 @@ impl Shell {
 
     pub(super) fn load_earlier_near_top(&mut self, offset: Pixels, cx: &mut Context<Self>) {
         if offset >= px(-96.0)
-            && self.earlier_history.error.is_none()
-            && self.earlier_history.scan.is_none()
+            && self.transcript.earlier.error.is_none()
+            && self.transcript.earlier.scan.is_none()
         {
             self.load_earlier_messages(cx);
         }
     }
 
     fn load_earlier_messages(&mut self, cx: &mut Context<Self>) {
-        if self.user_history.browsing()
-            || self.earlier_history.request.is_some()
-            || self.session != self.transcript_session
+        if self.transcript.user_history.browsing()
+            || self.transcript.earlier.request.is_some()
+            || self.session != self.transcript.session
         {
             return;
         }
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
         if frame.projection.connection != ConnectionState::Online {
             return;
         }
-        let Some(cursor) = self.earlier_history.next_cursor(frame).map(str::to_owned) else {
+        let Some(cursor) = self
+            .transcript
+            .earlier
+            .next_cursor(frame)
+            .map(str::to_owned)
+        else {
             return;
         };
         let read = node.read_message_history(
@@ -265,8 +271,8 @@ impl Shell {
                 shell.finish_earlier_messages(&cursor, result, cx)
             });
         });
-        self.earlier_history.request = Some((task, abort));
-        self.earlier_history.error = None;
+        self.transcript.earlier.request = Some((task, abort));
+        self.transcript.earlier.error = None;
         cx.notify();
     }
 
@@ -276,19 +282,19 @@ impl Shell {
         result: Result<HistoryPage, ClientError>,
         cx: &mut Context<Self>,
     ) {
-        self.earlier_history.request = None;
-        let Some(frame) = self.frame.as_ref().filter(|frame| {
-            self.earlier_history.next_cursor(frame) == Some(cursor)
+        self.transcript.earlier.request = None;
+        let Some(frame) = self.runtime.frame.as_ref().filter(|frame| {
+            self.transcript.earlier.next_cursor(frame) == Some(cursor)
                 && frame.projection.connection == ConnectionState::Online
         }) else {
-            self.earlier_history.cancel_search();
+            self.transcript.earlier.cancel_search();
             cx.notify();
             return;
         };
         let mut changed = false;
         let error = match result {
             Ok(HistoryPage::Earlier(mut page)) if page.validate_before(cursor).is_ok() => {
-                if let Some(scan) = &mut self.earlier_history.scan {
+                if let Some(scan) = &mut self.transcript.earlier.scan {
                     match scan.stage(&mut page) {
                         Ok(true) => {}
                         Ok(false) => {
@@ -296,8 +302,8 @@ impl Shell {
                             return;
                         }
                         Err(()) => {
-                            self.earlier_history.scan = None;
-                            self.earlier_history.error = Some(
+                            self.transcript.earlier.scan = None;
+                            self.transcript.earlier.error = Some(
                                 self.tr("历史消息分页不连续。", "Inconsistent history pages.")
                                     .into(),
                             );
@@ -307,23 +313,15 @@ impl Shell {
                     }
                 }
                 if self
-                    .earlier_history
-                    .prepend(frame, &self.transcript_history, page)
+                    .transcript
+                    .earlier
+                    .prepend(frame, &self.transcript.history, page)
                 {
-                    self.reading
-                        .preserve_top_on_prepend(&self.transcript_scroll);
-                    self.transcript_history =
-                        self.earlier_history.merge(frame, &self.transcript_history);
+                    self.transcript
+                        .reading
+                        .preserve_top_on_prepend(&self.transcript.scroll);
                     let pending = self.pending_session_requests();
-                    self.rows = super::present_rows(
-                        &mut self.order,
-                        &frame.session_id,
-                        &self.transcript_history,
-                        &frame.projection.blocks,
-                        Some(&frame.projection),
-                        pending,
-                        &self.rows,
-                    );
+                    self.transcript.refresh(frame, pending);
                     changed = true;
                     None
                 } else {
@@ -345,29 +343,29 @@ impl Shell {
             ),
             Err(error) => Some(error.to_string()),
         };
-        let more = self.earlier_history.has_more(frame);
-        self.earlier_history.error = error;
+        let more = self.transcript.earlier.has_more(frame);
+        self.transcript.earlier.error = error;
         if changed {
             self.refresh_transcript_search(true);
         }
-        if self.earlier_history.scan.is_some() {
-            if self.earlier_history.error.is_none() && more {
+        if self.transcript.earlier.scan.is_some() {
+            if self.transcript.earlier.error.is_none() && more {
                 self.load_earlier_messages(cx);
             } else {
-                self.earlier_history.scan = None;
+                self.transcript.earlier.scan = None;
             }
         }
         cx.notify();
     }
 
     pub(super) fn earlier_history_status(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let loading = self.earlier_history.request.is_some();
-        let error = self.earlier_history.error.as_ref();
-        if self.earlier_history.scan.is_some()
-            || (self.transcript_search.open
+        let loading = self.transcript.earlier.request.is_some();
+        let error = self.transcript.earlier.error.as_ref();
+        if self.transcript.earlier.scan.is_some()
+            || (self.transcript.search.open
                 && error.is_some()
-                && !self.transcript_search.input.buffer.text.trim().is_empty())
-            || self.user_history.browsing()
+                && !self.transcript.search.input.buffer.text.trim().is_empty())
+            || self.transcript.user_history.browsing()
             || (!loading && error.is_none())
         {
             return None;
@@ -397,7 +395,7 @@ impl Shell {
                             ))
                         })
                         .when_some(error, |row, error| {
-                            if !self.frame.as_ref().is_some_and(|frame| {
+                            if !self.runtime.frame.as_ref().is_some_and(|frame| {
                                 frame.projection.connection == ConnectionState::Online
                             }) {
                                 return row.child(self.text(
@@ -419,13 +417,13 @@ impl Shell {
                                                 "Retry Loading Earlier Messages",
                                             ),
                                         ),
-                                        self.overlay.is_none(),
+                                        self.layout.overlay.is_none(),
                                     )
                                     .on_click(cx.listener(
                                         |shell, event: &gpui::ClickEvent, window, cx| {
-                                            shell.reading_keyboard_focus =
+                                            shell.transcript.reading_keyboard_focus =
                                                 event.mouse_position().is_none();
-                                            shell.transcript_focus.focus(window);
+                                            shell.transcript.focus.focus(window);
                                             shell.load_earlier_messages(cx);
                                         },
                                     )),

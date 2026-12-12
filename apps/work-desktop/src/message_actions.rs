@@ -11,9 +11,10 @@ use crate::icons::icon;
 impl Shell {
     pub(super) fn can_edit_sent_message(&self) -> bool {
         self.session.is_some()
-            && self.session == self.transcript_session
+            && self.session == self.transcript.session
             && self.session_controls().send
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| !frame.pending_resume)
@@ -101,8 +102,11 @@ impl Shell {
         if !self.can_edit_sent_message() {
             return;
         }
-        let (rows, history) = self.user_history.context.as_deref().map_or(
-            (self.rows.as_slice(), self.transcript_history.as_slice()),
+        let (rows, history) = self.transcript.user_history.context.as_deref().map_or(
+            (
+                self.transcript.rows.as_slice(),
+                self.transcript.history.as_slice(),
+            ),
             |page| (page.rows.as_slice(), page.messages.as_slice()),
         );
         let Some(Row::User {
@@ -137,7 +141,7 @@ impl Shell {
         let key = self.draft_key();
         let apply = move |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             shell.drafts.edit(key).load_sent_message(&text, files);
-            shell.user_history.clear_context();
+            shell.transcript.user_history.clear_context();
             shell.focus_composer(window);
             shell.persist_drafts(cx.background_executor());
             cx.notify();

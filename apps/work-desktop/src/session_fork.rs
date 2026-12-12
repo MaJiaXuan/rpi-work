@@ -155,7 +155,7 @@ impl Shell {
         {
             return false;
         }
-        let Some(frame) = &self.frame else {
+        let Some(frame) = &self.runtime.frame else {
             return false;
         };
         frame.session_id == session.id
@@ -166,7 +166,8 @@ impl Shell {
     }
 
     pub(super) fn supports_message_fork(&self) -> bool {
-        self.frame
+        self.runtime
+            .frame
             .as_ref()
             .and_then(|frame| frame.access.as_ref())
             .is_some_and(|access| access.supports_command("navigate"))
@@ -179,10 +180,11 @@ impl Shell {
         if let Some(id) = anchor.as_deref()
             && !(self.supports_message_fork()
                 && self
+                    .transcript
                     .user_history
                     .context
                     .as_deref()
-                    .map_or(self.transcript_history.as_slice(), |page| {
+                    .map_or(self.transcript.history.as_slice(), |page| {
                         page.messages.as_slice()
                     })
                     .iter()
@@ -260,7 +262,7 @@ impl Shell {
                             && shell.snapshot.sessions[destination].visible()
                             && shell.session_controls().online
                             && shell.navigation_keyboard_enabled()
-                            && shell.overlay.is_none()
+                            && shell.layout.overlay.is_none()
                         {
                             shell.select_session(destination, cx);
                             cx.notify();
@@ -349,7 +351,9 @@ impl Shell {
                     row.child(
                         self.button("verify-fork", "核对新会话")
                             .tab_index(0)
-                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                            .tab_stop(
+                                self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+                            )
                             .focus(|button| button.bg(self.palette.hover))
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 if shell.session != Some(index)
@@ -383,7 +387,7 @@ impl Shell {
                         row.child(
                             self.navigation_control(
                                 self.button("end-fork-verification", label),
-                                self.overlay.is_none(),
+                                self.layout.overlay.is_none(),
                             )
                             .on_click(cx.listener(
                                 move |shell, _, window, cx| {

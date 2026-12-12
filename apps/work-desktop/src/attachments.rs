@@ -492,7 +492,7 @@ impl Shell {
     ) {
         if !paths.paths().is_empty()
             && self.navigation_keyboard_enabled()
-            && self.overlay.is_none()
+            && self.layout.overlay.is_none()
             && self.startup.is_none()
         {
             self.queue_attachments(AttachmentSource::Paths(paths.paths().to_vec()), cx);
@@ -559,7 +559,8 @@ impl Shell {
                 && self.project.is_some()
                 && !self.creation.in_flight();
         }
-        self.frame
+        self.runtime
+            .frame
             .as_ref()
             .and_then(|frame| frame.access.as_ref())
             .is_some_and(|access| {
@@ -664,7 +665,7 @@ impl Shell {
                     .child(self.text(item.name.clone(), 12.0, palette.text).truncate());
                 let label = if image {
                     self.navigation_tooltip(
-                        self.navigation_control(label, self.overlay.is_none())
+                        self.navigation_control(label, self.layout.overlay.is_none())
                             .cursor_pointer()
                             .hover(|label| label.bg(palette.hover))
                             .on_click(cx.listener(move |shell, _, window, cx| {
@@ -689,7 +690,7 @@ impl Shell {
                                     .w(px(22.0))
                                     .px_0()
                                     .child(icon("x", 14.0, palette.muted)),
-                                self.overlay.is_none(),
+                                self.layout.overlay.is_none(),
                             )
                             .h(px(24.0)),
                             format!("移除附件 {}", item.name),

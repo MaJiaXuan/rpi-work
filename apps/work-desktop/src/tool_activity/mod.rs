@@ -95,10 +95,13 @@ impl Shell {
             .justify_start()
             .gap(px(7.0))
             .tab_index(0)
-            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+            .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .focus(|button| button.bg(palette.hover))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.reading.set_open(shell.session, key.clone(), !open);
+                shell
+                    .transcript
+                    .reading
+                    .set_open(shell.session, key.clone(), !open);
                 shell.schedule_reading_save(cx);
                 cx.notify();
             }))
@@ -122,7 +125,7 @@ impl Shell {
             .flex_col()
             .gap_2();
         let now = Instant::now();
-        let live = self.user_history.context.is_none();
+        let live = self.transcript.user_history.context.is_none();
         let mut sections = activity_sections(items).peekable();
         while let Some(section) = sections.next() {
             let last = sections.peek().is_none() && !expanded;
@@ -132,7 +135,8 @@ impl Shell {
             let progress = progress.filter(|_| running || (tail && last));
             let elapsed = (!expanded)
                 .then(|| {
-                    self.tool_timings
+                    self.runtime
+                        .tool_timings
                         .group_duration(section, history, live, now)
                 })
                 .flatten();
@@ -145,7 +149,7 @@ impl Shell {
                     };
                     let progress = progress.filter(|_| {
                         matches!(section.last(), Some(ActivityItem::Note { key, .. })
-                            if self.tool_timings.is_thinking(key))
+                            if self.runtime.tool_timings.is_thinking(key))
                     });
                     group.child(self.reasoning_section(&key, section, progress, elapsed, cx))
                 }
@@ -179,9 +183,11 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let size = self.preferences.activity_size();
-        let open = self
-            .reading
-            .is_open(self.session, key, self.preferences.expand_tool_activity);
+        let open = self.transcript.reading.is_open(
+            self.session,
+            key,
+            self.preferences.expand_tool_activity,
+        );
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -274,11 +280,12 @@ impl Shell {
             })
             .collect();
         let history = self
+            .transcript
             .user_history
             .context
             .as_deref()
-            .map_or(&self.transcript_history, |page| &page.messages);
-        let open = self.reading.is_open(
+            .map_or(&self.transcript.history, |page| &page.messages);
+        let open = self.transcript.reading.is_open(
             self.session,
             key,
             tools.iter().any(|tool| {

@@ -73,24 +73,72 @@ pub(super) fn navigation_width_limit(window_width: f32, keep_inspector: bool) ->
         available.max(NAVIGATION_WIDTH)
     }
 }
+pub(super) struct State {
+    pub(super) navigation: NavigationLayout,
+    pub(super) navigation_open: Option<bool>,
+    pub(super) navigation_width: Option<f32>,
+    pub(super) overview_open: bool,
+    pub(super) auto_hide_empty_changes: bool,
+    pub(super) immersive: bool,
+    pub(super) immersive_overlay: Option<Overlay>,
+    pub(super) immersive_toggle: gpui::FocusHandle,
+    pub(super) inspector_focus: gpui::FocusHandle,
+    pub(super) inspector_fullscreen: bool,
+    pub(super) inspector_width: Option<f32>,
+    pub(super) file_tree_width: Option<f32>,
+    pub(super) resize: Option<SidebarResize>,
+    pub(super) overlay: Option<Overlay>,
+}
+
+impl State {
+    pub(super) fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            navigation: NavigationLayout::Expanded,
+            navigation_open: None,
+            navigation_width: None,
+            overview_open: false,
+            auto_hide_empty_changes: true,
+            immersive: false,
+            immersive_overlay: None,
+            immersive_toggle: cx.focus_handle().tab_stop(true),
+            inspector_focus: cx.focus_handle(),
+            inspector_fullscreen: false,
+            inspector_width: None,
+            file_tree_width: None,
+            resize: None,
+            overlay: None,
+        }
+    }
+
+    // A new selection leaves focus mode, but keeps the user's pane sizes.
+    pub(super) fn leave_session(&mut self) {
+        self.immersive = false;
+        self.immersive_overlay = None;
+        self.inspector_fullscreen = false;
+    }
+}
+
 impl Shell {
     pub(super) fn desktop_navigation_open(&self) -> bool {
-        self.navigation_open
-            .unwrap_or(self.navigation_layout == NavigationLayout::Expanded)
+        self.layout
+            .navigation_open
+            .unwrap_or(self.layout.navigation == NavigationLayout::Expanded)
     }
 
     fn docked_navigation_visible(&self, width: f32) -> bool {
         let layout = NavigationLayout::for_width(width);
         layout != NavigationLayout::Drawer
-            && !self.immersive
+            && !self.layout.immersive
             && self
+                .layout
                 .navigation_open
                 .unwrap_or(layout == NavigationLayout::Expanded)
     }
 
     pub(super) fn docked_navigation_width(&self, width: f32) -> f32 {
         if self.docked_navigation_visible(width) {
-            self.navigation_width
+            self.layout
+                .navigation_width
                 .unwrap_or(NAVIGATION_WIDTH)
                 .clamp(MIN_NAVIGATION_WIDTH, navigation_width_limit(width, false))
         } else {
@@ -99,7 +147,7 @@ impl Shell {
     }
 
     pub(super) fn inspector_uses_drawer(&self, width: f32) -> bool {
-        let rail = if width <= COMPACT_NAVIGATION_WIDTH || self.immersive {
+        let rail = if width <= COMPACT_NAVIGATION_WIDTH || self.layout.immersive {
             0.0
         } else {
             WORKBENCH_RAIL_WIDTH
@@ -109,16 +157,16 @@ impl Shell {
     }
 
     pub(super) fn sync_inspector_layout(&mut self, drawer: bool) {
-        if self.immersive {
+        if self.layout.immersive {
             return;
         }
-        if drawer && self.overlay.is_none() && self.desktop_inspector_open() {
-            self.overview_open = false;
-            self.overlay = Some(Overlay::Inspector);
-        } else if !drawer && self.overlay == Some(Overlay::Inspector) {
-            self.overview_open = true;
-            self.auto_hide_empty_changes = false;
-            self.overlay = None;
+        if drawer && self.layout.overlay.is_none() && self.desktop_inspector_open() {
+            self.layout.overview_open = false;
+            self.layout.overlay = Some(Overlay::Inspector);
+        } else if !drawer && self.layout.overlay == Some(Overlay::Inspector) {
+            self.layout.overview_open = true;
+            self.layout.auto_hide_empty_changes = false;
+            self.layout.overlay = None;
         }
     }
 
@@ -126,12 +174,12 @@ impl Shell {
         self.close_sidebar_display();
         self.dismiss_session_menu(window);
         self.navigation.clear_project_preview();
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
-        if self.overlay == Some(Overlay::Navigation) {
-            self.overlay = None;
+        if self.layout.overlay == Some(Overlay::Navigation) {
+            self.layout.overlay = None;
         } else {
-            self.navigation_open = Some(false);
+            self.layout.navigation_open = Some(false);
         }
         self.navigation.toggle.focus(window);
         cx.notify();
@@ -144,26 +192,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.exit_inspector_fullscreen(window);
-        if narrow && self.overlay == Some(Overlay::Navigation)
+        if narrow && self.layout.overlay == Some(Overlay::Navigation)
             || !narrow && self.desktop_navigation_open()
         {
             self.close_navigation(window, cx);
             return;
         }
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
         self.navigation.reopen();
         if narrow {
-            self.overlay = Some(Overlay::Navigation);
+            self.layout.overlay = Some(Overlay::Navigation);
             self.navigation.first.focus(window);
         } else {
-            self.navigation_open = Some(true);
+            self.layout.navigation_open = Some(true);
         }
         cx.notify();
     }
 
     pub(super) fn transcript_find_available(&self, _window: &Window) -> bool {
-        self.transcript_search_visible() && !self.user_history.browsing()
+        self.transcript_search_visible() && !self.transcript.user_history.browsing()
     }
 
     pub(super) fn handle_workbench_shortcut(
@@ -213,15 +261,15 @@ impl Shell {
 
     pub(super) fn dismiss_drawer(&mut self, window: &mut Window) -> bool {
         let width = window.viewport_size().width;
-        let visible = match self.overlay {
+        let visible = match self.layout.overlay {
             Some(Overlay::Navigation) => width <= px(COMPACT_NAVIGATION_WIDTH),
             Some(Overlay::Inspector) => true,
             None => false,
         };
         if visible {
-            let navigation = self.overlay == Some(Overlay::Navigation);
-            self.overlay = None;
-            self.project_menu = None;
+            let navigation = self.layout.overlay == Some(Overlay::Navigation);
+            self.layout.overlay = None;
+            self.navigation.project_menu = None;
             self.close_session_filter_menu();
             if navigation {
                 self.close_sidebar_display();
@@ -230,8 +278,8 @@ impl Shell {
                 self.navigation.toggle.focus(window);
                 return true;
             }
-            self.inspector_fullscreen = false;
-            self.overview_open = false;
+            self.layout.inspector_fullscreen = false;
+            self.layout.overview_open = false;
             self.plugin_ui.inspector_menu = false;
             self.plugin_ui.suspend_inspector();
             self.focus_composer(window);
@@ -240,50 +288,51 @@ impl Shell {
     }
 
     pub(super) fn toggle_immersive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inspector_fullscreen = false;
+        self.layout.inspector_fullscreen = false;
         if !self.exit_immersive(window) {
-            self.immersive_overlay = self.overlay;
+            self.layout.immersive_overlay = self.layout.overlay;
             self.dismiss_drawer(window);
             self.dismiss_session_menu(window);
             self.dismiss_project_menu(window);
             self.dismiss_navigation_icon_menu(window);
             self.dismiss_session_filter_menu(window);
             self.close_sidebar_display();
-            self.composer_config.close_menu();
+            self.composer.config.close_menu();
             self.browser.restore_composer_focus();
-            self.immersive = true;
-            self.immersive_toggle.focus(window);
+            self.layout.immersive = true;
+            self.layout.immersive_toggle.focus(window);
         }
         cx.notify();
     }
 
     pub(super) fn exit_immersive(&mut self, window: &mut Window) -> bool {
-        if !std::mem::take(&mut self.immersive) {
+        if !std::mem::take(&mut self.layout.immersive) {
             return false;
         }
         let width = window.viewport_size().width;
-        self.overlay = self
-            .immersive_overlay
-            .take()
-            .filter(|overlay| match overlay {
-                Overlay::Navigation => width <= px(COMPACT_NAVIGATION_WIDTH),
-                Overlay::Inspector => true,
-            });
+        self.layout.overlay =
+            self.layout
+                .immersive_overlay
+                .take()
+                .filter(|overlay| match overlay {
+                    Overlay::Navigation => width <= px(COMPACT_NAVIGATION_WIDTH),
+                    Overlay::Inspector => true,
+                });
         let drawer = self.inspector_uses_drawer(f32::from(width));
         self.sync_inspector_layout(drawer);
-        match self.overlay {
+        match self.layout.overlay {
             Some(Overlay::Navigation) => self.navigation.first.focus(window),
-            Some(Overlay::Inspector) => self.inspector_focus.focus(window),
-            None if self.immersive_toggle.is_focused(window) => self.focus_composer(window),
+            Some(Overlay::Inspector) => self.layout.inspector_focus.focus(window),
+            None if self.layout.immersive_toggle.is_focused(window) => self.focus_composer(window),
             None => {}
         }
         true
     }
 
     pub(super) fn desktop_inspector_open(&self) -> bool {
-        self.overview_open
+        self.layout.overview_open
             && (self.plugin_ui.inspector.is_some()
-                || !(self.auto_hide_empty_changes
+                || !(self.layout.auto_hide_empty_changes
                     && self.session.is_none()
                     && self.files.tab == project_files::Tab::Changes
                     && (self.project.is_none() || self.files.changes_empty() == Some(true))))
@@ -292,40 +341,40 @@ impl Shell {
     pub(super) fn reveal_inspector(&mut self, window: &mut Window) {
         self.exit_immersive(window);
         let drawer = self.inspector_uses_drawer(f32::from(window.viewport_size().width));
-        self.overview_open = !drawer;
-        self.overlay = drawer.then_some(Overlay::Inspector);
-        self.auto_hide_empty_changes = false;
-        self.inspector_focus.focus(window);
+        self.layout.overview_open = !drawer;
+        self.layout.overlay = drawer.then_some(Overlay::Inspector);
+        self.layout.auto_hide_empty_changes = false;
+        self.layout.inspector_focus.focus(window);
     }
 
     fn toggle_inspector_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.exit_inspector_fullscreen(window) {
             self.close_transcript_search(window, cx);
-            self.auto_hide_empty_changes = false;
-            self.sidebar_resize = None;
-            self.inspector_fullscreen = true;
-            self.inspector_focus.focus(window);
+            self.layout.auto_hide_empty_changes = false;
+            self.layout.resize = None;
+            self.layout.inspector_fullscreen = true;
+            self.layout.inspector_focus.focus(window);
         }
         cx.notify();
     }
 
     pub(super) fn exit_inspector_fullscreen(&mut self, window: &mut Window) -> bool {
-        let was_fullscreen = std::mem::take(&mut self.inspector_fullscreen);
+        let was_fullscreen = std::mem::take(&mut self.layout.inspector_fullscreen);
         if was_fullscreen {
-            self.inspector_focus.focus(window);
+            self.layout.inspector_focus.focus(window);
         }
         was_fullscreen
     }
 
     pub(super) fn close_inspector_panel(&mut self, window: &mut Window) {
-        self.inspector_fullscreen = false;
+        self.layout.inspector_fullscreen = false;
         self.plugin_ui.inspector_menu = false;
-        if self.overlay == Some(Overlay::Inspector) {
+        if self.layout.overlay == Some(Overlay::Inspector) {
             self.dismiss_drawer(window);
         } else {
-            self.overview_open = false;
+            self.layout.overview_open = false;
             self.plugin_ui.suspend_inspector();
-            self.auto_hide_empty_changes = false;
+            self.layout.auto_hide_empty_changes = false;
             self.focus_composer(window);
         }
     }
@@ -346,7 +395,7 @@ impl Shell {
         };
         let line = self.palette.line.opacity(0.5);
         let (min_width, max_width) = (*limits.start(), *limits.end());
-        let dragging = self.sidebar_resize.is_some_and(|drag| drag.side == side);
+        let dragging = self.layout.resize.is_some_and(|drag| drag.side == side);
         let shell = cx.weak_entity();
         div()
             .id(id)
@@ -363,9 +412,9 @@ impl Shell {
                 cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
                     if event.click_count == 2 {
                         *shell.sidebar_width_override(side) = None;
-                        shell.sidebar_resize = None;
+                        shell.layout.resize = None;
                     } else {
-                        shell.sidebar_resize = Some(SidebarResize {
+                        shell.layout.resize = Some(SidebarResize {
                             side,
                             width,
                             pointer_x: f32::from(event.position.x),
@@ -392,14 +441,15 @@ impl Shell {
                         };
                         let Some(drag) = entity
                             .read(cx)
-                            .sidebar_resize
+                            .layout
+                            .resize
                             .filter(|drag| drag.side == side)
                         else {
                             return;
                         };
                         entity.update(cx, |shell, cx| {
                             if !event.dragging() {
-                                shell.sidebar_resize = None;
+                                shell.layout.resize = None;
                                 cx.notify();
                                 return;
                             }
@@ -420,11 +470,12 @@ impl Shell {
                             && let Some(entity) = shell.upgrade()
                             && entity
                                 .read(cx)
-                                .sidebar_resize
+                                .layout
+                                .resize
                                 .is_some_and(|drag| drag.side == side)
                         {
                             entity.update(cx, |shell, cx| {
-                                shell.sidebar_resize = None;
+                                shell.layout.resize = None;
                                 cx.stop_propagation();
                                 cx.notify();
                             });
@@ -436,9 +487,9 @@ impl Shell {
 
     fn sidebar_width_override(&mut self, side: Sidebar) -> &mut Option<f32> {
         match side {
-            Sidebar::Navigation => &mut self.navigation_width,
-            Sidebar::Inspector => &mut self.inspector_width,
-            Sidebar::FileTree => &mut self.file_tree_width,
+            Sidebar::Navigation => &mut self.layout.navigation_width,
+            Sidebar::Inspector => &mut self.layout.inspector_width,
+            Sidebar::FileTree => &mut self.layout.file_tree_width,
         }
     }
 
@@ -454,14 +505,14 @@ impl Shell {
             .id("project-inspector")
             .tab_index(0)
             .tab_stop(false)
-            .track_focus(&self.inspector_focus)
+            .track_focus(&self.layout.inspector_focus)
             .flex()
             .flex_col()
             .flex_none()
             .w(px(width))
             .h_full()
             .bg(palette.bg)
-            .when(!self.inspector_fullscreen, |panel| {
+            .when(!self.layout.inspector_fullscreen, |panel| {
                 panel.border_l_1().border_color(palette.line)
             })
             .child(
@@ -502,7 +553,7 @@ impl Shell {
                                 self.navigation_tooltip(
                                     self.icon_button(
                                         "inspector-fullscreen",
-                                        if self.inspector_fullscreen {
+                                        if self.layout.inspector_fullscreen {
                                             "minimize"
                                         } else {
                                             "maximize"
@@ -511,7 +562,7 @@ impl Shell {
                                     ),
                                     match (
                                         self.selected_browser_tab().is_some(),
-                                        self.inspector_fullscreen,
+                                        self.layout.inspector_fullscreen,
                                     ) {
                                         (true, true) => {
                                             self.tr("退出网页全屏", "Exit Webpage Full Screen")

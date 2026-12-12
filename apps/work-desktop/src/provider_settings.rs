@@ -293,7 +293,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let provider = self
-            .composer_config
+            .composer
+            .config
             .observed
             .as_ref()
             .and_then(|observed| observed.runtime.provider.clone());
@@ -337,7 +338,8 @@ impl Shell {
             || self.provider_settings.editing()
             || self.session != Some(session)
             || self
-                .composer_config
+                .composer
+                .config
                 .observed
                 .as_ref()
                 .and_then(|o| o.runtime.provider.as_ref())
@@ -1078,7 +1080,8 @@ impl Shell {
         let name = quick_setup::entry_name(id, entry);
         let current = self.session.is_some()
             && self
-                .composer_config
+                .composer
+                .config
                 .observed
                 .as_ref()
                 .is_some_and(|observed| observed.runtime.provider.as_deref() == Some(id));

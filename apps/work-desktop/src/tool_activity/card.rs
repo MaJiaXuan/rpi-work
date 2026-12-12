@@ -34,8 +34,8 @@ impl Shell {
         let read_tool = tool_display::is_read(name);
         let edit_tool = tool_display::is_edit(name);
         let compact_file = read_tool || edit_tool;
-        let context = self.user_history.context.as_deref();
-        let history = context.map_or(&self.transcript_history, |page| &page.messages);
+        let context = self.transcript.user_history.context.as_deref();
+        let history = context.map_or(&self.transcript.history, |page| &page.messages);
         let arguments = block.display_arguments(history);
         let arguments = arguments.as_ref();
         let target = tool_display::target(name, arguments);
@@ -69,14 +69,14 @@ impl Shell {
         let has_preview_button = preview_button.is_some();
         let has_file_button = has_preview_button || project_file_button.is_some();
         let read_excerpt = file.as_ref().filter(|_| captured_text.is_some());
-        let open = self.reading.is_open(
+        let open = self.transcript.reading.is_open(
             self.session,
             key,
             tool_result::show_read_preview(block) || group.is_none() || result.prefers_open(),
         );
         let timing = context
             .is_none()
-            .then(|| self.tool_timings.get(&block.id))
+            .then(|| self.runtime.tool_timings.get(&block.id))
             .flatten();
         let running = *status == "running";
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
@@ -123,7 +123,11 @@ impl Shell {
             let active = available
                 .clone()
                 .rev()
-                .find(|tab| self.reading.is_open(self.session, &tab.key(key), false))
+                .find(|tab| {
+                    self.transcript
+                        .reading
+                        .is_open(self.session, &tab.key(key), false)
+                })
                 .unwrap_or(Tab::Result);
             let (copy, copy_label) = match active {
                 Tab::Arguments => (arguments, self.tr("复制参数", "Copy arguments")),
@@ -259,7 +263,7 @@ impl Shell {
                                     label: self.tr("复制命令", "Copy command"),
                                     icon_only: true,
                                     keyboard: self.navigation_keyboard_enabled()
-                                        && self.overlay.is_none(),
+                                        && self.layout.overlay.is_none(),
                                     palette: *palette,
                                 })
                         }))
@@ -454,7 +458,9 @@ impl Shell {
                     .gap(px(7.0))
                     .tab_index(0)
                     .tab_stop(
-                        expandable && self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                        expandable
+                            && self.navigation_keyboard_enabled()
+                            && self.layout.overlay.is_none(),
                     )
                     .when(!expandable, |button| button.cursor_default())
                     .when(open && expandable, |button| {
@@ -554,9 +560,17 @@ impl Shell {
                             let group = group.map(str::to_owned);
                             let key = key.to_owned();
                             move |shell, _, _, cx| {
-                                shell.reading.set_open(shell.session, key.clone(), !open);
+                                shell.transcript.reading.set_open(
+                                    shell.session,
+                                    key.clone(),
+                                    !open,
+                                );
                                 if !open && let Some(group) = &group {
-                                    shell.reading.set_open(shell.session, group.clone(), true);
+                                    shell.transcript.reading.set_open(
+                                        shell.session,
+                                        group.clone(),
+                                        true,
+                                    );
                                 }
                                 shell.schedule_reading_save(cx);
                                 cx.notify();
@@ -593,7 +607,7 @@ impl Shell {
         use tool_result::Tab;
 
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         div()
             .flex()
             .flex_wrap()
@@ -633,14 +647,16 @@ impl Shell {
                     let raw = Tab::Raw.key(key);
                     move |shell, _, _, cx| {
                         if !selected {
-                            shell.reading.set_open(
+                            shell.transcript.reading.set_open(
                                 shell.session,
                                 arguments.clone(),
                                 tab == Tab::Arguments,
                             );
-                            shell
-                                .reading
-                                .set_open(shell.session, raw.clone(), tab == Tab::Raw);
+                            shell.transcript.reading.set_open(
+                                shell.session,
+                                raw.clone(),
+                                tab == Tab::Raw,
+                            );
                             shell.schedule_reading_save(cx);
                             cx.notify();
                         }

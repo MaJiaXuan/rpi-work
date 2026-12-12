@@ -1,9 +1,6 @@
 //! Run observations, frame updates and session controls.
 
-use super::{
-    Shell, composer_commands, composer_config, draft_storage::DraftKey, present_rows,
-    session_filter,
-};
+use super::{Shell, composer_commands, composer_config, draft_storage::DraftKey, session_filter};
 use crate::data::SessionFrame;
 use crate::prompt::Draft;
 use gpui::{Context, SharedString, Window};
@@ -17,7 +14,7 @@ impl Shell {
     pub(crate) fn update_window_activity(&mut self, window: &Window) {
         self.window_active = window.is_window_active();
         if !self.window_active {
-            self.inputs.stop_blink();
+            self.composer.inputs.stop_blink();
         }
         #[cfg(target_os = "windows")]
         if self.window_active {
@@ -75,11 +72,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self
+            .runtime
             .actions
             .get_mut(&index)
             .is_some_and(|request| request.observe(frame))
         {
-            self.actions.remove(&index);
+            self.runtime.actions.remove(&index);
         }
 
         let draft = self.drafts.edit(DraftKey::Session(index));
@@ -105,10 +103,10 @@ impl Shell {
         }
     }
 
-    pub(super) fn apply_frame(
+    fn observe_session_frame(
         &mut self,
         index: usize,
-        frame: SessionFrame,
+        frame: &SessionFrame,
         cx: &mut Context<Self>,
     ) {
         match frame.event.as_str() {
@@ -116,7 +114,7 @@ impl Shell {
                 self.observe_remote_health(true, self.remote_health_revision(), cx);
             }
             "connection_offline" | "connection_reconnecting" | "resync_required"
-                if self.frame.as_ref().is_none_or(|previous| {
+                if self.runtime.frame.as_ref().is_none_or(|previous| {
                     previous.projection.connection == ConnectionState::Online
                 }) =>
             {
@@ -126,19 +124,21 @@ impl Shell {
             _ => {}
         }
         if frame.event == "agent_start" {
-            self.conversation_error_view = None;
+            self.runtime.error_view = None;
             if let Some(draft) = self.drafts.get_mut(&DraftKey::Session(index)) {
                 draft.rejection = None;
             }
         } else if frame.event == "connection_online" {
             self.clear_offline_error();
         }
-        self.run_timing.observe(&frame);
-        self.tool_timings.observe(&frame);
-        self.tool_timings
-            .refresh_elapsed(self.run_timing.running_duration().is_some(), cx);
+        self.runtime.run_timing.observe(frame);
+        self.runtime.tool_timings.observe(frame);
+        self.runtime
+            .tool_timings
+            .refresh_elapsed(self.runtime.run_timing.running_duration().is_some(), cx);
         if frame.event == "agent_settled"
             && !self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|previous| matches!(previous.projection.phase, RunPhase::Settled(_)))
@@ -156,27 +156,17 @@ impl Shell {
         if frame.projection.connection == ConnectionState::Online {
             self.reconcile_questions(index, &frame.dialogs);
         }
-        self.queue.observe(index, &frame);
-        self.observe_requests(index, &frame, cx);
-        let pending = self.pending_session_requests();
-        self.transcript_history = self.earlier_history.merge(&frame, &self.transcript_history);
-        let rows = present_rows(
-            &mut self.order,
-            &frame.session_id,
-            &self.transcript_history,
-            &frame.projection.blocks,
-            Some(&frame.projection),
-            pending,
-            &self.rows,
-        );
-        self.rows = rows;
-        self.transcript_session = Some(index);
-        self.refresh_transcript_search(true);
+    }
+
+    fn trace_session_event(&self, event: &str) {
         if std::env::var_os("RPI_GPUI_TRACE").is_some() {
-            if frame.event.is_empty() {
-                eprintln!("session loaded: {} transcript rows", self.rows.len());
+            if event.is_empty() {
+                eprintln!(
+                    "session loaded: {} transcript rows",
+                    self.transcript.rows.len()
+                );
             } else if matches!(
-                frame.event.as_str(),
+                event,
                 "message_update"
                     | "agent_settled"
                     | "agent_start"
@@ -185,9 +175,25 @@ impl Shell {
                     | "connection_reconnecting"
                     | "connection_online"
             ) {
-                eprintln!("session event: {}", frame.event);
+                eprintln!("session event: {}", event);
             }
         }
+    }
+
+    pub(super) fn apply_frame(
+        &mut self,
+        index: usize,
+        frame: SessionFrame,
+        cx: &mut Context<Self>,
+    ) {
+        self.observe_session_frame(index, &frame, cx);
+        self.queue.observe(index, &frame);
+        self.observe_requests(index, &frame, cx);
+        let pending = self.pending_session_requests();
+        self.transcript.refresh(&frame, pending);
+        self.transcript.session = Some(index);
+        self.refresh_transcript_search(true);
+        self.trace_session_event(&frame.event);
         let final_access = matches!(frame.event.as_str(), "" | "access" | "connection_online");
         let refresh_queue = final_access
             || matches!(frame.event.as_str(), "agent_start" | "turn_end")
@@ -198,7 +204,7 @@ impl Shell {
             frame.event.as_str(),
             "connection_offline" | "connection_reconnecting" | "resync_required"
         ) {
-            self.slash_catalog = composer_commands::SessionCatalog::default();
+            self.composer.slash_catalog = composer_commands::SessionCatalog::default();
         }
         let refresh_usage = final_access
             || matches!(
@@ -209,6 +215,7 @@ impl Shell {
         let refresh_turn_timing = final_access || frame.event == "agent_settled";
         let compaction_finished_while_reconnecting = frame.event == "connection_online"
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|previous| previous.projection.compaction_active == Some(true))
@@ -217,7 +224,7 @@ impl Shell {
             || compaction_finished_while_reconnecting
             || (final_access || frame.event == "agent_settled")
                 && frame.projection.phase == RunPhase::Settled(SettlementOutcome::Compacted);
-        self.frame = Some(frame);
+        self.runtime.frame = Some(frame);
         if read_compaction {
             self.refresh_compaction_details(cx);
         }
@@ -240,7 +247,7 @@ impl Shell {
         if refresh_config {
             self.observe_config(cx);
         } else if clear_config {
-            self.composer_config.reset_observation();
+            self.composer.config.reset_observation();
         }
         self.send_deferred_prompt(cx);
     }
@@ -263,10 +270,10 @@ impl Shell {
             || self.session_management.blocks_session(session)
             || self.session_fork.blocks_session(session);
         if let Some(index) = session {
-            if let Some(request) = self.actions.get(&index) {
+            if let Some(request) = self.runtime.actions.get(&index) {
                 request.apply_pending(&mut pending);
             }
-            self.composer_config.pending(index, &mut pending);
+            self.composer.config.pending(index, &mut pending);
             self.queue.pending(index, &mut pending);
         }
         pending
@@ -275,8 +282,8 @@ impl Shell {
     pub(super) fn session_controls(&self) -> SessionControls {
         self.controls_for(
             self.session,
-            self.frame.as_ref(),
-            self.composer_config.observed.as_ref(),
+            self.runtime.frame.as_ref(),
+            self.composer.config.observed.as_ref(),
         )
     }
 
@@ -298,7 +305,7 @@ impl Shell {
             pending_resume: frame.is_some_and(|frame| frame.pending_resume),
             pending: self.pending_for(session),
         });
-        if self.composer_config.has_pending_choices(session) {
+        if self.composer.config.has_pending_choices(session) {
             controls.send = false;
             controls.resume_pending = controls.resume_pending.map(|_| false);
         }

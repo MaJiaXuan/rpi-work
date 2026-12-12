@@ -283,14 +283,14 @@ impl RunButtonAction {
 impl Shell {
     pub(super) fn action_available(&self) -> bool {
         self.session
-            .and_then(|index| self.actions.get(&index))
+            .and_then(|index| self.runtime.actions.get(&index))
             .is_none_or(|request| !request.locked())
     }
 
     pub(super) fn can_abort(&self, controls: &SessionControls) -> bool {
         controls.abort
             && self.action_available()
-            && self.frame.as_ref().is_some_and(|frame| {
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
                 !matches!(
                     frame.projection.phase,
                     RunPhase::Ready | RunPhase::Settled(_)
@@ -299,8 +299,8 @@ impl Shell {
     }
 
     pub(super) fn stop_from_escape(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let conversation_focused = self.inputs.focus.is_focused(window)
-            || self.transcript_focus.contains_focused(window, cx);
+        let conversation_focused = self.composer.inputs.focus.is_focused(window)
+            || self.transcript.focus.contains_focused(window, cx);
         if !conversation_focused
             || !self.navigation_keyboard_enabled()
             || !self.can_abort(&self.session_controls())
@@ -320,7 +320,9 @@ impl Shell {
         if self.session != expected_session {
             return;
         }
-        let (Some(node), Some(index), Some(frame)) = (&self.node, self.session, &self.frame) else {
+        let (Some(node), Some(index), Some(frame)) =
+            (&self.node, self.session, &self.runtime.frame)
+        else {
             return;
         };
         let controls = self.session_controls();
@@ -340,10 +342,10 @@ impl Shell {
         if matches!(action, Action::Abort) {
             self.queue.pause_deferred(index);
         }
-        self.next_action = self.next_action.wrapping_add(1);
-        let ticket = self.next_action;
+        self.runtime.next_action = self.runtime.next_action.wrapping_add(1);
+        let ticket = self.runtime.next_action;
         let task = node.control(frame.session_id.clone(), action.clone());
-        self.actions.insert(
+        self.runtime.actions.insert(
             index,
             Request {
                 ticket,
@@ -392,6 +394,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(request) = self
+            .runtime
             .actions
             .get_mut(&index)
             .filter(|request| request.ticket == ticket)
@@ -400,7 +403,7 @@ impl Shell {
         };
         request.checking = false;
         if request.settled && matches!(stage, Stage::Accepted) {
-            self.actions.remove(&index);
+            self.runtime.actions.remove(&index);
         } else {
             request.stage = if request.settled && matches!(stage, Stage::Unknown(None)) {
                 Stage::Rejected("运行已停止，队列返还结果未知。".into())
@@ -427,6 +430,7 @@ impl Shell {
             return;
         }
         let Some(request) = self
+            .runtime
             .actions
             .get_mut(&index)
             .filter(|request| request.can_check())
@@ -455,6 +459,7 @@ impl Shell {
                 }
                 None => {
                     if let Some(request) = shell
+                        .runtime
                         .actions
                         .get_mut(&index)
                         .filter(|request| request.ticket == ticket)
@@ -481,7 +486,7 @@ impl Shell {
         let session = self.session;
         let resuming = controls.online
             && session.is_some_and(|index| self.queue.resuming(index))
-            && self.frame.as_ref().is_some_and(|frame| {
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
                 matches!(
                     frame.projection.phase,
                     RunPhase::Ready | RunPhase::Settled(_)
@@ -503,11 +508,12 @@ impl Shell {
         };
         let stopping = stop
             && (self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.projection.phase == RunPhase::Cancelling)
                 || session
-                    .and_then(|index| self.actions.get(&index))
+                    .and_then(|index| self.runtime.actions.get(&index))
                     .is_some_and(Request::stopping));
         let spinning = stopping || action == RunButtonAction::Resuming;
         let button = div()
@@ -587,13 +593,14 @@ impl Shell {
     ) -> impl IntoElement {
         let palette = self.palette;
         let reply = controls.reply && self.action_available();
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let session = self.session;
         div()
             .id("pending-approvals")
             .track_focus(&self.approvals_focus)
             .when(
-                self.frame
+                self.runtime
+                    .frame
                     .as_ref()
                     .is_some_and(|frame| !frame.dialogs.is_empty()),
                 |panel| panel.focus(|panel| panel.bg(palette.subtle)),
@@ -602,7 +609,8 @@ impl Shell {
             .overflow_y_scroll()
             .w_full()
             .children(
-                self.frame
+                self.runtime
+                    .frame
                     .iter()
                     .flat_map(|frame| &frame.dialogs)
                     .filter(|dialog| {

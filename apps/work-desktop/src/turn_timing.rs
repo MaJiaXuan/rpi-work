@@ -35,8 +35,8 @@ fn latest_reply_entry(rows: &[Row]) -> Option<&str> {
 
 impl Shell {
     fn latest_completed_turn_entry(&self) -> Option<&str> {
-        let frame = self.frame.as_ref()?;
-        if self.session != self.transcript_session
+        let frame = self.runtime.frame.as_ref()?;
+        if self.session != self.transcript.session
             || frame.pending_resume
             || frame.projection.connection != ConnectionState::Online
             || !matches!(
@@ -46,11 +46,12 @@ impl Shell {
         {
             return None;
         }
-        latest_reply_entry(&self.rows)
+        latest_reply_entry(&self.transcript.rows)
     }
 
     pub(super) fn latest_recorded_turn_duration(&self) -> Option<Duration> {
-        self.turn_timings
+        self.runtime
+            .turn_timings
             .finished
             .get(self.latest_completed_turn_entry()?)
             .copied()
@@ -60,14 +61,14 @@ impl Shell {
         let Some((index, node)) = self.session.zip(self.node.as_ref()) else {
             return;
         };
-        if self.turn_timings.read.is_some() || self.turn_timings.unavailable {
+        if self.runtime.turn_timings.read.is_some() || self.runtime.turn_timings.unavailable {
             return;
         }
         let Some(entry) = self
             .latest_completed_turn_entry()
             .filter(|entry| {
-                !self.turn_timings.finished.contains_key(*entry)
-                    && self.turn_timings.requested.as_deref() != Some(*entry)
+                !self.runtime.turn_timings.finished.contains_key(*entry)
+                    && self.runtime.turn_timings.requested.as_deref() != Some(*entry)
             })
             .map(str::to_owned)
         else {
@@ -77,7 +78,7 @@ impl Shell {
         if RunTimingsQuery::validate_entry_ids(&entries).is_err() {
             return;
         }
-        self.turn_timings.requested = Some(entry);
+        self.runtime.turn_timings.requested = Some(entry);
         let work = node.read_turn_timings(self.snapshot.sessions[index].id.clone(), entries);
         let cancel = AbortRead(work.abort_handle());
         let read = cx.spawn(async move |this, cx| {
@@ -86,7 +87,7 @@ impl Shell {
                 if shell.session != Some(index) {
                     return;
                 }
-                let state = &mut shell.turn_timings;
+                let state = &mut shell.runtime.turn_timings;
                 state.read = None;
                 match result {
                     Ok(Ok(timings)) => state.finished.extend(timings.into_iter().map(|timing| {
@@ -102,7 +103,7 @@ impl Shell {
                 cx.notify();
             });
         });
-        self.turn_timings.read = Some((read, cancel));
+        self.runtime.turn_timings.read = Some((read, cancel));
     }
 }
 

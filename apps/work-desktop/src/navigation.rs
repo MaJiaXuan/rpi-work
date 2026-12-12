@@ -106,6 +106,9 @@ pub(super) struct Panel {
     open_projects: BTreeSet<String>,
     full_project_sessions: BTreeSet<String>,
     pub(super) selected_in_project: bool,
+    pub(super) project_menu: Option<ProjectMenu>,
+    pub(super) session_menu: Option<super::session_menu::Menu>,
+    pub(super) session_shortcut: Option<(super::session_menu::Action, std::time::Instant)>,
     pub(super) hovered_session_row: Option<(usize, bool)>,
     project_preview: Option<ProjectPreview>,
     project_preview_target: Option<String>,
@@ -171,6 +174,9 @@ impl Panel {
             open_projects: initial_project.into_iter().map(str::to_owned).collect(),
             full_project_sessions: BTreeSet::new(),
             selected_in_project: false,
+            project_menu: None,
+            session_menu: None,
+            session_shortcut: None,
             hovered_session_row: None,
             project_preview: None,
             project_preview_target: None,
@@ -693,7 +699,7 @@ impl Shell {
                         })
                         .on_click(cx.listener(move |shell, _, _, cx| {
                             toggle(&mut shell.preferences.navigation.collapsed_sections, key);
-                            shell.project_menu = None;
+                            shell.navigation.project_menu = None;
                             shell.close_session_filter_menu();
                             shell.save_device_preferences();
                             cx.notify();
@@ -975,7 +981,7 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, _, cx| {
                         let node = shell.navigation_node_key();
                         toggle(&mut shell.preferences.navigation.collapsed_nodes, &node);
-                        shell.project_menu = None;
+                        shell.navigation.project_menu = None;
                         shell.close_session_filter_menu();
                         shell.save_device_preferences();
                         cx.notify();
@@ -1225,7 +1231,7 @@ impl Shell {
                     move |shell, _, window, cx| {
                         if grouped {
                             toggle(&mut shell.preferences.navigation.collapsed_nodes, &node);
-                            shell.project_menu = None;
+                            shell.navigation.project_menu = None;
                             shell.close_session_filter_menu();
                             shell.save_device_preferences();
                             cx.notify();
@@ -1328,7 +1334,7 @@ impl Shell {
                             toggle(&mut target.navigation.open_projects, &id);
                             cx.notify();
                         });
-                        shell.project_menu = None;
+                        shell.navigation.project_menu = None;
                         cx.notify();
                     }
                 }));
@@ -1535,7 +1541,7 @@ impl Shell {
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     let id = &shell.snapshot.projects[index].id;
                     toggle(&mut shell.navigation.open_projects, id);
-                    shell.project_menu = None;
+                    shell.navigation.project_menu = None;
                     cx.notify();
                 })),
             )
@@ -1567,10 +1573,10 @@ impl Shell {
         name: &str,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let menu_open = self
-            .project_menu
-            .as_ref()
-            .is_some_and(|menu| menu.view.entity_id() == view.entity_id() && menu.index == index);
+        let menu_open =
+            self.navigation.project_menu.as_ref().is_some_and(|menu| {
+                menu.view.entity_id() == view.entity_id() && menu.index == index
+            });
         let target = view.downgrade();
         let click_target = target.clone();
         let palette = self.palette;
@@ -1620,7 +1626,7 @@ impl Shell {
         row: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.project_menu.is_some() || !self.navigation_keyboard_enabled() {
+        if self.navigation.project_menu.is_some() || !self.navigation_keyboard_enabled() {
             return;
         }
         self.navigation.project_preview_timer = None;
@@ -1906,7 +1912,7 @@ impl Shell {
             .filter(|focus| self.navigation.scope.contains(focus, window))
             .unwrap_or_else(|| self.navigation.first.clone());
         items[0].1.focus(window);
-        self.project_menu = Some(ProjectMenu {
+        self.navigation.project_menu = Some(ProjectMenu {
             view,
             project_id,
             index,
@@ -1918,7 +1924,7 @@ impl Shell {
     }
 
     pub(super) fn project_menu_overlay(&self, cx: &Context<Self>) -> Option<gpui::Anchored> {
-        let menu = self.project_menu.as_ref()?;
+        let menu = self.navigation.project_menu.as_ref()?;
         let entity = menu.view.upgrade()?;
         let target = if entity.entity_id() == cx.entity_id() {
             self
@@ -1966,7 +1972,7 @@ impl Shell {
                         }
                         _ => return,
                     };
-                    if let Some(menu) = &shell.project_menu {
+                    if let Some(menu) = &shell.navigation.project_menu {
                         let current = menu
                             .items
                             .iter()
@@ -2045,7 +2051,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = self.project_menu.take() else {
+        let Some(menu) = self.navigation.project_menu.take() else {
             return;
         };
         menu.trigger.focus(window);
@@ -2164,7 +2170,7 @@ impl Shell {
                 self.open_navigation_icon_menu(IconTarget::Project, id, anchor, window, cx);
             }
             ProjectAction::NodeInfo => {
-                if self.overlay == Some(Overlay::Navigation) {
+                if self.layout.overlay == Some(Overlay::Navigation) {
                     self.dismiss_drawer(window);
                 }
                 self.open_collaboration_settings(window, cx);
@@ -2255,7 +2261,7 @@ impl Shell {
 
     pub(super) fn conversation_welcome(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let draft_key = self.draft_key();
         let project = self
             .project
@@ -2316,7 +2322,8 @@ impl Shell {
                             .child(name)
                             .child(icon("chevron-down", 13.0, palette.muted).flex_none())
                             .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.welcome_project_picker = !shell.welcome_project_picker;
+                                shell.composer.welcome_project_picker =
+                                    !shell.composer.welcome_project_picker;
                                 cx.notify();
                             })),
                     )
@@ -2335,43 +2342,50 @@ impl Shell {
                     )
                 }
             })
-            .when(choose_project && self.welcome_project_picker, |welcome| {
-                welcome.child(
-                    div()
-                        .id("welcome-projects")
-                        .w(px(260.0))
-                        .max_h(px(140.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .p_1()
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(palette.line)
-                        .children(self.snapshot.registered_projects().map(
-                            |(candidate, project)| {
-                                self.button(("welcome-project", candidate), "")
-                                    .justify_start()
-                                    .gap_2()
-                                    .tab_index(0)
-                                    .tab_stop(keyboard)
-                                    .when(Some(candidate) == self.project, |row| {
-                                        row.bg(palette.hover)
-                                    })
-                                    .focus(|row| row.bg(palette.hover))
-                                    .child(icon(self.project_icon(project), 13.0, palette.muted))
-                                    .child(
-                                        self.text(project.name.clone(), 13.0, palette.text)
-                                            .min_w(px(0.0))
-                                            .truncate(),
-                                    )
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.open_project_welcome(candidate, window, cx)
-                                    }))
-                            },
-                        )),
-                )
-            })
+            .when(
+                choose_project && self.composer.welcome_project_picker,
+                |welcome| {
+                    welcome.child(
+                        div()
+                            .id("welcome-projects")
+                            .w(px(260.0))
+                            .max_h(px(140.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .p_1()
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(palette.line)
+                            .children(self.snapshot.registered_projects().map(
+                                |(candidate, project)| {
+                                    self.button(("welcome-project", candidate), "")
+                                        .justify_start()
+                                        .gap_2()
+                                        .tab_index(0)
+                                        .tab_stop(keyboard)
+                                        .when(Some(candidate) == self.project, |row| {
+                                            row.bg(palette.hover)
+                                        })
+                                        .focus(|row| row.bg(palette.hover))
+                                        .child(icon(
+                                            self.project_icon(project),
+                                            13.0,
+                                            palette.muted,
+                                        ))
+                                        .child(
+                                            self.text(project.name.clone(), 13.0, palette.text)
+                                                .min_w(px(0.0))
+                                                .truncate(),
+                                        )
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
+                                            shell.open_project_welcome(candidate, window, cx)
+                                        }))
+                                },
+                            )),
+                    )
+                },
+            )
             .when(project.is_some(), |welcome| {
                 welcome.child(div().flex().flex_wrap().justify_center().gap_2().children(
                     suggestions.into_iter().map(|(shape, label, text)| {
@@ -2399,7 +2413,7 @@ impl Shell {
                                 } else {
                                     input.replace_completion(end..end, &format!("\n\n{text}"));
                                 }
-                                shell.welcome_project_picker = false;
+                                shell.composer.welcome_project_picker = false;
                                 shell.focus_composer(window);
                                 cx.notify();
                             }))
@@ -2409,7 +2423,7 @@ impl Shell {
     }
 
     pub(super) fn dismiss_project_menu(&mut self, window: &mut Window) -> bool {
-        let Some(menu) = self.project_menu.take() else {
+        let Some(menu) = self.navigation.project_menu.take() else {
             return false;
         };
         menu.trigger.focus(window);
@@ -2448,13 +2462,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
         let id = self.snapshot.projects[index].id.clone();
         self.navigation.open_projects.insert(id);
         self.select_project(index, cx);
-        if self.overlay == Some(Overlay::Navigation) {
-            self.overlay = None;
+        if self.layout.overlay == Some(Overlay::Navigation) {
+            self.layout.overlay = None;
         }
         self.focus_composer(window);
     }

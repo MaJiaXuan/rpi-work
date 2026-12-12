@@ -132,25 +132,20 @@ pub(crate) mod workbench;
 #[path = "search.rs"]
 mod workbench_search;
 
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use draft_storage::DraftKey;
 use gpui::{
-    Animation, AnimationExt, Context, Div, Entity, FocusHandle, Hsla, ScrollHandle, SharedString,
-    Task, Window, div, prelude::*, px, relative,
+    Animation, AnimationExt, Context, Div, FocusHandle, Hsla, SharedString, Task, Window, div,
+    prelude::*, px, relative,
 };
-use serde_json::Value;
 use session_creation::{CreationError, SessionCreation};
 use work_client::ClientError;
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 use work_viewmodel::observability::metrics::{percent, tokens};
-use work_viewmodel::session_controls::PendingRequests;
-use work_viewmodel::transcript::TranscriptOrder;
 
-use crate::data::{Node, SessionFrame, Snapshot};
+use crate::data::{Node, Snapshot};
 use crate::icons::icon;
 use crate::theme::Palette;
 
@@ -209,27 +204,23 @@ mod transcript_rows;
 
 use layout::{
     COMPACT_NAVIGATION_WIDTH, MIN_DOCKED_CHAT_WIDTH, MIN_INSPECTOR_WIDTH, MIN_NAVIGATION_WIDTH,
-    NAVIGATION_WIDTH, NavigationLayout, Overlay, Sidebar, SidebarResize, WORKBENCH_RAIL_WIDTH,
+    NAVIGATION_WIDTH, NavigationLayout, Overlay, Sidebar, WORKBENCH_RAIL_WIDTH,
     navigation_width_limit,
 };
 use transcript_rows::{ReplyActions, Row, present_rows};
+
+/// Workbench coordinator. Each panel owns the state that survives a render.
 pub struct Shell {
+    layout: layout::State,
+    transcript: transcript::State,
+    runtime: session_runtime::State,
+    composer: composer_view::State,
     snapshot: Snapshot,
     node: Option<Node>,
     startup: Option<startup::Setup>,
     local_recovery: Option<startup::LocalRecovery>,
     desktop_tools: Option<gpui::Task<()>>,
-    watcher: Option<(Task<()>, tokio::task::AbortHandle)>,
-    frame: Option<SessionFrame>,
-    actions: HashMap<usize, session_action::Request>,
-    next_action: u64,
     delivery: prompt_delivery::Delivery,
-    load_error: Option<String>,
-    conversation_error_view: Option<composer_error::ErrorView>,
-    run_timing: session_context::RunTiming,
-    turn_timings: turn_timing::TurnTimings,
-    tool_timings: tool_timing::ToolTimings,
-    turn_changes: turn_changes::Cache,
     palette: Palette,
     preferences: settings::Preferences,
     settings: settings::Panel,
@@ -253,33 +244,14 @@ pub struct Shell {
     window_active: bool,
     queue: message_queue::Panel,
     dark: bool,
-    navigation_layout: NavigationLayout,
-    navigation_open: Option<bool>,
-    navigation_width: Option<f32>,
     navigation: navigation::Panel,
-    overview_open: bool,
-    auto_hide_empty_changes: bool,
-    immersive: bool,
-    immersive_overlay: Option<Overlay>,
-    immersive_toggle: FocusHandle,
-    inspector_focus: FocusHandle,
-    inspector_fullscreen: bool,
-    inspector_width: Option<f32>,
-    file_tree_width: Option<f32>,
-    sidebar_resize: Option<SidebarResize>,
-    overlay: Option<Overlay>,
-    session_history: Vec<(Option<usize>, Option<usize>)>,
-    history_position: usize,
+    history: session_runtime::History,
     files: project_files::Panel,
     attachment_panel: message_attachments::AttachmentPanel,
     git_plugin: git_plugin::Plugin,
     comment: Option<review::Comment>,
     project_form: project_management::Form,
-    project_menu: Option<navigation::ProjectMenu>,
-    session_menu: Option<session_menu::Menu>,
-    session_shortcut: Option<(session_menu::Action, Instant)>,
     approvals_focus: FocusHandle,
-    welcome_project_picker: bool,
     question: Option<question::Question>,
     settled_question_focus: Option<(usize, FocusHandle)>,
     question_drafts: question::QuestionDrafts,
@@ -288,34 +260,16 @@ pub struct Shell {
     session_fork: session_fork::Panel,
     session_catalog_revision: u64,
     browser: browser::Tabs,
-    composer_config: composer_config::Panel,
-    composer_commands: composer_commands::Menu,
-    slash_catalog: composer_commands::SessionCatalog,
-    btw: btw::Panel,
     desktop_plugins: desktop_plugins::Catalog,
     plugin_ui: desktop_plugins::State,
-    file_references: file_reference::Panel,
     creation: session_creation::State,
     navigation_revision: u64,
-    rows: Vec<Row>,
-    transcript_history: Arc<Vec<Value>>,
-    earlier_history: transcript_history::History,
     project: Option<usize>,
     session: Option<usize>,
-    transcript_session: Option<usize>,
-    transcript_scroll: ScrollHandle,
-    transcript_focus: FocusHandle,
-    transcript_search: transcript_search::Find,
-    user_history: user_history::History,
-    reading_keyboard_focus: bool,
-    reading: transcript::Reading,
     drafts: draft_storage::Drafts,
-    inputs: editor::Inputs,
-    transcript_view: Entity<transcript::View>,
     _draft_observer: gpui::Subscription,
     _save_on_release: gpui::Subscription,
     _save_on_quit: gpui::Subscription,
-    order: TranscriptOrder,
     /// One-shot diagnostic so a headless launch can prove the first frame ran.
     traced: bool,
 }
@@ -350,48 +304,24 @@ impl Shell {
                 .position(|project| project.id == snapshot.sessions[index].project_id),
             None => (!snapshot.projects.is_empty()).then_some(0),
         };
-        let mut order = TranscriptOrder::default();
-        let rows = present_rows(
-            &mut order,
-            "fixture",
-            &snapshot.history,
-            &snapshot.blocks,
-            None,
-            PendingRequests::default(),
-            &[],
-        );
         let (settings, preferences) = settings::Panel::new(cx);
         let navigation = navigation::Panel::new(
             cx,
             project.map(|index| snapshot.projects[index].id.as_str()),
         );
         let mut shell = Self {
+            transcript: transcript::State::new(&snapshot, session.filter(|_| fixture), cx),
+            layout: layout::State::new(cx),
+            runtime: session_runtime::State::default(),
+            composer: composer_view::State::new(cx),
             session: session.filter(|_| fixture),
-            transcript_session: session.filter(|_| fixture),
-            transcript_scroll: ScrollHandle::new(),
-            transcript_focus: cx.focus_handle(),
-            transcript_search: transcript_search::Find::new(cx),
-            user_history: user_history::History::new(cx),
-            reading_keyboard_focus: false,
             project,
-            transcript_history: snapshot.history.clone(),
-            earlier_history: transcript_history::History::default(),
             snapshot,
             node,
             startup: None,
             local_recovery: None,
             desktop_tools: None,
-            watcher: None,
-            frame: None,
-            actions: HashMap::new(),
-            next_action: 0,
             delivery: prompt_delivery::Delivery::default(),
-            load_error: None,
-            conversation_error_view: None,
-            run_timing: session_context::RunTiming::default(),
-            turn_timings: turn_timing::TurnTimings::default(),
-            tool_timings: tool_timing::ToolTimings::default(),
-            turn_changes: turn_changes::Cache::default(),
             palette: Palette::from_theme(
                 preferences.theme_definition(),
                 false,
@@ -419,33 +349,14 @@ impl Shell {
             window_active: false,
             queue: message_queue::Panel::default(),
             dark: false,
-            navigation_layout: NavigationLayout::Expanded,
-            navigation_open: None,
-            navigation_width: None,
             navigation,
-            overview_open: false,
-            auto_hide_empty_changes: true,
-            immersive: false,
-            immersive_overlay: None,
-            immersive_toggle: cx.focus_handle().tab_stop(true),
-            inspector_focus: cx.focus_handle(),
-            inspector_fullscreen: false,
-            inspector_width: None,
-            file_tree_width: None,
-            sidebar_resize: None,
-            overlay: None,
-            session_history: vec![(project, session)],
-            history_position: 0,
+            history: session_runtime::History::new(project, session),
             files: project_files::Panel::default(),
             attachment_panel: Default::default(),
             git_plugin: git_plugin::Plugin::new(cx),
             comment: None,
             project_form: project_management::Form::default(),
-            project_menu: None,
-            session_menu: None,
-            session_shortcut: None,
             approvals_focus: cx.focus_handle(),
-            welcome_project_picker: false,
             question: None,
             settled_question_focus: None,
             question_drafts: Default::default(),
@@ -454,34 +365,19 @@ impl Shell {
             session_fork: session_fork::Panel::default(),
             session_catalog_revision: 0,
             browser: browser::Tabs::default(),
-            composer_config: composer_config::Panel::default(),
-            composer_commands: composer_commands::Menu::default(),
-            slash_catalog: composer_commands::SessionCatalog::default(),
-            btw: btw::Panel::default(),
             plugin_ui: desktop_plugins::State::default(),
             desktop_plugins: if load_plugins {
                 desktop_plugins::Catalog::load_local()
             } else {
                 desktop_plugins::Catalog::default()
             },
-            file_references: file_reference::Panel::default(),
             creation: session_creation::State::default(),
             navigation_revision: 0,
-            rows,
-            reading: transcript::Reading::default(),
             drafts: draft_storage::Drafts::new(!fixture),
-            inputs: editor::Inputs::new(cx),
-            transcript_view: {
-                let shell = cx.weak_entity();
-                cx.new(|_| transcript::View {
-                    shell,
-                    geometry: (0.0, 0.0),
-                })
-            },
             _draft_observer: cx.observe_self(|shell, cx| {
                 shell.sync_queue_workers(cx);
                 shell.persist_drafts(cx.background_executor());
-                gpui::App::notify(cx, shell.transcript_view.entity_id());
+                gpui::App::notify(cx, shell.transcript.view.entity_id());
             }),
             _save_on_release: cx.on_release(|shell, cx| {
                 shell.persist_drafts(cx.background_executor());
@@ -492,7 +388,7 @@ impl Shell {
                 shell.persist_drafts(executor);
                 shell.save_reading_state(executor);
                 let drafts: Vec<_> = shell.drafts.writers().collect();
-                let reading: Vec<_> = shell.reading.writers().collect();
+                let reading: Vec<_> = shell.transcript.reading.writers().collect();
                 executor.spawn(async move {
                     for writer in drafts {
                         writer.flush();
@@ -502,7 +398,6 @@ impl Shell {
                     }
                 })
             }),
-            order,
             traced: false,
         };
         shell.apply_appearance(appearance, true);
@@ -533,7 +428,7 @@ impl Shell {
 
     pub fn focus_composer(&self, window: &mut Window) {
         self.browser.restore_composer_focus();
-        self.inputs.focus.focus(window);
+        self.composer.inputs.focus.focus(window);
     }
 
     fn draft_key(&self) -> DraftKey {
@@ -695,21 +590,22 @@ impl Render for Shell {
             self.traced = true;
             if std::env::var_os("RPI_GPUI_TRACE").is_some() {
                 let groups = self
+                    .transcript
                     .rows
                     .iter()
                     .filter(|row| matches!(row, Row::Activity { .. }))
                     .count();
                 eprintln!(
                     "first frame: {} rows ({} transcript + {} activity groups), {} projects, {} sessions, metrics input={:?} context={:?}",
-                    self.rows.len(),
-                    self.rows.len() - groups,
+                    self.transcript.rows.len(),
+                    self.transcript.rows.len() - groups,
                     groups,
                     self.snapshot.projects.len(),
                     self.snapshot.sessions.len(),
                     self.snapshot.metrics.input,
                     self.snapshot.context.percent,
                 );
-                for row in self.rows.iter().filter(|_| self.node.is_none()) {
+                for row in self.transcript.rows.iter().filter(|_| self.node.is_none()) {
                     eprintln!(
                         "  row {}",
                         match row {
@@ -727,7 +623,7 @@ impl Render for Shell {
             }
         }
         // Register input-only redraws without invalidating the transcript view.
-        self.inputs.repaint.read(cx);
+        self.composer.inputs.repaint.read(cx);
         self.reconcile_plugin_surfaces();
         self.desktop_plugins.begin_frame();
         self.apply_appearance(window.appearance(), false);
@@ -746,8 +642,8 @@ impl Render for Shell {
         let width = f32::from(window.viewport_size().width);
         let height = f32::from(window.viewport_size().height);
         let navigation_layout = NavigationLayout::for_width(width);
-        if self.navigation_layout != navigation_layout {
-            self.navigation_layout = navigation_layout;
+        if self.layout.navigation != navigation_layout {
+            self.layout.navigation = navigation_layout;
             let sidebar_display = self.dismiss_sidebar_display(window);
             self.dismiss_session_menu(window);
             self.dismiss_project_menu(window);
@@ -759,22 +655,23 @@ impl Render for Shell {
             {
                 self.navigation.toggle.focus(window);
             }
-            if self.overlay == Some(Overlay::Navigation) {
-                self.overlay = None;
+            if self.layout.overlay == Some(Overlay::Navigation) {
+                self.layout.overlay = None;
             }
         }
         let compact = navigation_layout == NavigationLayout::Drawer;
         let drawer = self.inspector_uses_drawer(width);
         self.sync_inspector_layout(drawer);
         let inspector_open = self.desktop_inspector_open();
-        self.inspector_fullscreen &= inspector_open || self.overlay == Some(Overlay::Inspector);
-        let inspector_fullscreen = self.inspector_fullscreen;
-        let rail = if compact || self.immersive || inspector_fullscreen {
+        self.layout.inspector_fullscreen &=
+            inspector_open || self.layout.overlay == Some(Overlay::Inspector);
+        let inspector_fullscreen = self.layout.inspector_fullscreen;
+        let rail = if compact || self.layout.immersive || inspector_fullscreen {
             0.0
         } else {
             WORKBENCH_RAIL_WIDTH
         };
-        let docked = inspector_open && !drawer && !self.immersive && !inspector_fullscreen;
+        let docked = inspector_open && !drawer && !self.layout.immersive && !inspector_fullscreen;
         let navigation_limit = navigation_width_limit(width, docked);
         let navigation = if inspector_fullscreen {
             0.0
@@ -791,12 +688,13 @@ impl Render for Shell {
             .max(project_files::SPLIT_VIEW_WIDTH + 30.0);
         let inspector_limit = (remaining - MIN_DOCKED_CHAT_WIDTH).max(MIN_INSPECTOR_WIDTH);
         let dock_width = self
+            .layout
             .inspector_width
             .unwrap_or(default_inspector_width)
             .clamp(MIN_INSPECTOR_WIDTH, inspector_limit);
         let transcript_visible = self.transcript_search_visible();
         self.sync_transcript_search(
-            transcript_visible && !self.user_history.browsing(),
+            transcript_visible && !self.transcript.user_history.browsing(),
             window,
             cx,
         );
@@ -808,13 +706,13 @@ impl Render for Shell {
             || self.project_form.removal.is_some()
             || self.question.is_some()
             || self.session_management.open()
-            || self.overlay.is_some()
+            || self.layout.overlay.is_some()
             || inspector_fullscreen
         {
-            self.composer_config.close_menu();
+            self.composer.config.close_menu();
         }
         let inspector_drawer =
-            drawer && self.overlay == Some(Overlay::Inspector) && !inspector_fullscreen;
+            drawer && self.layout.overlay == Some(Overlay::Inspector) && !inspector_fullscreen;
         let inspector_visible = docked || inspector_drawer || inspector_fullscreen;
         let drawer_width = (width - 20.0).min(default_inspector_width);
         let inspector_width = if inspector_fullscreen {
@@ -825,7 +723,7 @@ impl Render for Shell {
             drawer_width
         };
         self.sync_plugin_inspector(inspector_visible, self.plugin_panel_visible(window), cx);
-        if self.sidebar_resize.is_some_and(|drag| match drag.side {
+        if self.layout.resize.is_some_and(|drag| match drag.side {
             Sidebar::Navigation => navigation == 0.0,
             Sidebar::Inspector => !docked,
             Sidebar::FileTree => {
@@ -835,7 +733,7 @@ impl Render for Shell {
                     || self.plugin_ui.inspector.is_some()
             }
         }) {
-            self.sidebar_resize = None;
+            self.layout.resize = None;
         }
         #[cfg(target_os = "macos")]
         if !inspector_visible
@@ -854,7 +752,7 @@ impl Render for Shell {
         let inset = if compact { 14.0 } else { READING_INSET };
         let available = remaining - if docked { dock_width } else { 0.0 } - inset * 2.0;
         let composer_width = self.preferences.message_width(available);
-        let reading_width = if self.immersive {
+        let reading_width = if self.layout.immersive {
             available.max(0.0)
         } else {
             composer_width
@@ -863,18 +761,18 @@ impl Render for Shell {
         let welcome = self.conversation_is_empty();
         let workbench = div()
             .id("workbench")
-            .when(self.transcript_search.open, |body| {
-                body.track_focus(&self.transcript_search.workbench_scope)
+            .when(self.transcript.search.open, |body| {
+                body.track_focus(&self.transcript.search.workbench_scope)
             })
             .when(
                 self.empty_workbench() && self.navigation_keyboard_enabled(),
-                |body| body.track_focus(&self.inputs.focus),
+                |body| body.track_focus(&self.composer.inputs.focus),
             )
             .relative()
             .capture_any_mouse_down(cx.listener(|shell, _, _, cx| {
                 #[cfg(target_os = "linux")]
                 shell.focus_workbench_from_plugin_panel();
-                if std::mem::take(&mut shell.reading_keyboard_focus) {
+                if std::mem::take(&mut shell.transcript.reading_keyboard_focus) {
                     cx.notify();
                 }
             }))
@@ -896,7 +794,7 @@ impl Render for Shell {
                         && !modifiers.alt
                         && !modifiers.control
                     {
-                        if shell.overlay == Some(Overlay::Navigation) {
+                        if shell.layout.overlay == Some(Overlay::Navigation) {
                             shell.navigation.tab(modifiers.shift, window, cx);
                         } else if modifiers.shift {
                             window.focus_prev();
@@ -904,8 +802,8 @@ impl Render for Shell {
                             window.focus_next();
                         }
                         shell.reveal_resource_focus(window);
-                        if !shell.reading_keyboard_focus {
-                            shell.reading_keyboard_focus = true;
+                        if !shell.transcript.reading_keyboard_focus {
+                            shell.transcript.reading_keyboard_focus = true;
                             cx.notify();
                         }
                         cx.stop_propagation();
@@ -921,16 +819,16 @@ impl Render for Shell {
                             || shell.plugin_ui.dismiss_header_menu(window)
                             || shell.close_transcript_search(window, cx)
                             || (shell.plugin_ui.close_message_menu() && {
-                                shell.transcript_focus.focus(window);
+                                shell.transcript.focus.focus(window);
                                 true
                             })
-                            || (shell.inspector_focus.contains_focused(window, cx)
+                            || (shell.layout.inspector_focus.contains_focused(window, cx)
                                 && shell.cancel_git_form(window, cx))
                             || shell.dismiss_project_form()
                             || shell.dismiss_session_management(window, cx)
                             || shell.dismiss_question(window, cx)
                             || shell.cancel_comment()
-                            || shell.composer_config.close_menu()
+                            || shell.composer.config.close_menu()
                             || shell.dismiss_session_filter_menu(window)
                             || shell.dismiss_sidebar_display(window)
                             || shell.dismiss_navigation_icon_menu(window)
@@ -938,7 +836,7 @@ impl Render for Shell {
                             || shell.dismiss_session_menu(window)
                             || shell.dismiss_focused_history(window, cx)
                             || shell.navigation.clear_project_preview()
-                            || std::mem::take(&mut shell.welcome_project_picker)
+                            || std::mem::take(&mut shell.composer.welcome_project_picker)
                             || shell.exit_inspector_fullscreen(window)
                             || shell.dismiss_focused_attachment_preview(window, cx)
                             || shell.dismiss_drawer(window)
@@ -1007,7 +905,7 @@ impl Render for Shell {
                             })
                             .when(
                                 navigation == 0.0
-                                    && self.overlay != Some(Overlay::Navigation)
+                                    && self.layout.overlay != Some(Overlay::Navigation)
                                     && self.startup.is_some(),
                                 |area| {
                                     area.child(
@@ -1053,7 +951,8 @@ impl Render for Shell {
                         ))
                     })
                     .when(
-                        (compact && self.overlay == Some(Overlay::Navigation)) || inspector_drawer,
+                        (compact && self.layout.overlay == Some(Overlay::Navigation))
+                            || inspector_drawer,
                         |body| {
                             body.child(
                                 div()
@@ -1068,7 +967,7 @@ impl Render for Shell {
                                         cx.notify();
                                     })),
                             )
-                            .when(self.overlay == Some(Overlay::Navigation), |body| {
+                            .when(self.layout.overlay == Some(Overlay::Navigation), |body| {
                                 body.child(
                                     div()
                                         .absolute()
@@ -1099,7 +998,7 @@ impl Render for Shell {
                     ),
             )
             .when(
-                navigation > 0.0 || self.overlay == Some(Overlay::Navigation),
+                navigation > 0.0 || self.layout.overlay == Some(Overlay::Navigation),
                 |body| {
                     body.when_some(self.project_preview_overlay(window, cx), |body, panel| {
                         body.child(gpui::deferred(panel).with_priority(4))

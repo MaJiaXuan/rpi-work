@@ -12,6 +12,36 @@ use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::UNSETTLED_REASON;
 
+pub(super) struct State {
+    pub(super) config: super::composer_config::Panel,
+    pub(super) commands: super::composer_commands::Menu,
+    pub(super) slash_catalog: super::composer_commands::SessionCatalog,
+    pub(super) btw: super::btw::Panel,
+    pub(super) file_references: super::file_reference::Panel,
+    pub(super) welcome_project_picker: bool,
+    pub(super) inputs: super::editor::Inputs,
+}
+
+impl State {
+    pub(super) fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            config: Default::default(),
+            commands: Default::default(),
+            slash_catalog: Default::default(),
+            btw: Default::default(),
+            file_references: Default::default(),
+            welcome_project_picker: false,
+            inputs: super::editor::Inputs::new(cx),
+        }
+    }
+
+    pub(super) fn reset_session(&mut self) {
+        self.slash_catalog = Default::default();
+        self.btw = Default::default();
+        self.config.reset_session();
+    }
+}
+
 impl Shell {
     fn composer_footer(
         &self,
@@ -127,7 +157,8 @@ impl Shell {
                                 .px(px(4.0))
                                 .tab_index(0)
                                 .tab_stop(
-                                    self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                                    self.navigation_keyboard_enabled()
+                                        && self.layout.overlay.is_none(),
                                 )
                                 .focus(|button| button.bg(palette.hover))
                                 .child(icon("gauge", 13.0, palette.muted))
@@ -227,7 +258,7 @@ impl Shell {
             .child(
                 self.navigation_control(
                     self.button("confirm-restored-draft", action),
-                    self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                    self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
                 )
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     let key = shell.draft_key();
@@ -322,7 +353,9 @@ impl Shell {
             && controls.online
             && !checking
             && draft.and_then(Draft::receipt).is_some();
-        let action = self.session.and_then(|index| self.actions.get(&index));
+        let action = self
+            .session
+            .and_then(|index| self.runtime.actions.get(&index));
         let notice = action
             .map(session_action::Request::status)
             .or_else(|| {
@@ -365,6 +398,7 @@ impl Shell {
                     || self.local_node_unavailable()
                     || controls.online
                         && self
+                            .runtime
                             .frame
                             .as_ref()
                             .is_some_and(|frame| !frame.dialogs.is_empty())
@@ -385,6 +419,7 @@ impl Shell {
         let stopping = action.is_some_and(session_action::Request::stopping)
             || (status.is_none()
                 && self
+                    .runtime
                     .frame
                     .as_ref()
                     .is_some_and(|frame| frame.projection.phase == RunPhase::Cancelling));
@@ -579,7 +614,8 @@ impl Shell {
                             )
                             .children(
                                 self.local_node_recovery_status(
-                                    self.navigation_keyboard_enabled() && self.overlay.is_none(),
+                                    self.navigation_keyboard_enabled()
+                                        && self.layout.overlay.is_none(),
                                     cx,
                                 )
                                 .map(|row| row.px(px(4.0))),

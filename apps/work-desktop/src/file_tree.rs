@@ -344,7 +344,7 @@ impl Shell {
                             {
                                 shell.drafts.edit(draft).add_file_reference(&path);
                                 shell.track_reference(&path, cx);
-                                if shell.overlay.is_none() {
+                                if shell.layout.overlay.is_none() {
                                     shell.focus_composer(window);
                                 }
                                 cx.notify();

@@ -166,7 +166,7 @@ impl Shell {
         let session = self.session;
         let line = location.line;
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let button = self.navigation_tooltip(
             self.button(id, "")
                 .h(px(24.0))

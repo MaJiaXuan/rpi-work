@@ -914,7 +914,9 @@ impl Panel {
 
 impl Shell {
     pub(super) fn refresh_queue(&mut self, cx: &mut Context<Self>) {
-        let (Some(node), Some(index), Some(frame)) = (&self.node, self.session, &self.frame) else {
+        let (Some(node), Some(index), Some(frame)) =
+            (&self.node, self.session, &self.runtime.frame)
+        else {
             return;
         };
         if !self.session_controls().queue_read {
@@ -934,6 +936,7 @@ impl Shell {
                 shell.queue.read_failed = match result {
                     Ok(Ok(snapshot)) => {
                         let history = shell
+                            .runtime
                             .frame
                             .as_ref()
                             .map_or(&[][..], |frame| frame.history.as_slice());
@@ -957,7 +960,7 @@ impl Shell {
     }
 
     pub(super) fn draft_action(&self, controls: &SessionControls) -> DraftAction {
-        let Some((index, frame)) = self.session.zip(self.frame.as_ref()) else {
+        let Some((index, frame)) = self.session.zip(self.runtime.frame.as_ref()) else {
             return DraftAction::Blocked;
         };
         let key = DraftKey::Session(index);
@@ -985,7 +988,7 @@ impl Shell {
                 access.descriptor.supports("prompt") && access.supports_command("prompt")
             }),
             backlog: self.queue.has_deferred(index),
-            pending_model: self.composer_config.has_pending_choices(Some(index)),
+            pending_model: self.composer.config.has_pending_choices(Some(index)),
         })
     }
 
@@ -998,8 +1001,8 @@ impl Shell {
 
     fn immediate_available(&self, controls: &SessionControls) -> bool {
         self.queue_available(controls)
-            && !self.composer_config.has_pending_choices(self.session)
-            && self.frame.as_ref().is_some_and(|frame| {
+            && !self.composer.config.has_pending_choices(self.session)
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
                 frame.dialogs.is_empty()
                     && frame.projection.compaction_active != Some(true)
                     && matches!(
@@ -1156,7 +1159,9 @@ impl Shell {
         {
             return;
         }
-        let Some(frame) = &self.frame else { return };
+        let Some(frame) = &self.runtime.frame else {
+            return;
+        };
         self.dispatch_deferred(
             index,
             self.supports_attachments(),
@@ -1360,6 +1365,7 @@ impl Shell {
         };
         let action = Action::Resume {
             after: self
+                .runtime
                 .frame
                 .as_ref()
                 .and_then(|frame| frame.projection.cursor),
@@ -1727,7 +1733,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let project = self.local_image_project();
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let image_label = self.tr("图片", "Image");
         let mut images = self
             .queue
@@ -1842,7 +1848,7 @@ impl Shell {
                         }
                         DeferredStage::Sending => self.tr("本机 · 发送中", "Local · Sending"),
                         DeferredStage::Waiting
-                            if self.composer_config.has_pending_choices(Some(index)) =>
+                            if self.composer.config.has_pending_choices(Some(index)) =>
                         {
                             self.tr("本机 · 等待配置", "Local · Settings")
                         }
@@ -1935,7 +1941,7 @@ impl Shell {
                 }));
             let (_, zh, en) = RowAction::SendNow.appearance();
             self.navigation_tooltip(
-                self.navigation_control(button, self.overlay.is_none()),
+                self.navigation_control(button, self.layout.overlay.is_none()),
                 self.tr(zh, en),
             )
         });
@@ -1949,7 +1955,7 @@ impl Shell {
                     shell.start_control(Some(index), session_action::Action::Abort, cx);
                     shell.focus_composer(window);
                 }));
-            self.navigation_control(button, self.overlay.is_none())
+            self.navigation_control(button, self.layout.overlay.is_none())
         });
         if !self.queue.shows_panel(index) {
             return panel

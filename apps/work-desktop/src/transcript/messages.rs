@@ -18,7 +18,7 @@ impl Shell {
             .h(px(25.0))
             .px_0()
             .tab_index(0)
-            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+            .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .when(reveal_on_interaction, |button| {
                 button
                     .opacity(0.0)
@@ -91,6 +91,7 @@ impl Shell {
         };
         let label = format!("{source} · {status}");
         let open = self
+            .transcript
             .reading
             .is_open(self.session, key, !phase.starts_turn());
         let has_details = !view.nodes.is_empty();
@@ -147,7 +148,7 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM)
         };
         let badge = || icon("circle-alert", 15.0, palette.danger).flex_none();
-        let open = self.reading.is_open(self.session, key, false);
+        let open = self.transcript.reading.is_open(self.session, key, false);
         div()
             .min_w_0()
             .flex()

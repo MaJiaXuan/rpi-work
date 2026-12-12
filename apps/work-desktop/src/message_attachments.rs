@@ -1505,7 +1505,7 @@ impl Shell {
         let palette = self.palette;
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
         let tiled = attachments.len() + images.len() > 1;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let project = self.local_image_project();
         div()
             .flex()

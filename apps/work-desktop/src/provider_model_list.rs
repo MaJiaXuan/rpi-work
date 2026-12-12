@@ -92,7 +92,8 @@ impl Shell {
         let count = models.len();
         let page = self.provider_settings.model_page(p, count);
         let current = self
-            .composer_config
+            .composer
+            .config
             .displayed_observation()
             .filter(|o| o.runtime.provider.as_ref() == Some(p))
             .and_then(|o| o.runtime.model_id.as_deref());

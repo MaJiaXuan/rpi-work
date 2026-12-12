@@ -71,7 +71,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.comment.is_some()
-            || self.frame.is_none()
+            || self.runtime.frame.is_none()
             || self.project_form.open
             || self.question.is_some()
             || self.session_management.open()
@@ -79,7 +79,7 @@ impl Shell {
             return;
         }
         self.drafts.finish_composition(self.draft_key());
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         self.comment = Some(Comment {
             target,
             location,
@@ -95,7 +95,7 @@ impl Shell {
         if self.comment.take().is_none() {
             return false;
         }
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         true
     }
 
@@ -186,8 +186,8 @@ impl Shell {
 
     fn finish_comment(&mut self, cx: &mut Context<Self>) {
         self.cancel_comment();
-        if self.overlay == Some(Overlay::Inspector) {
-            self.overlay = None;
+        if self.layout.overlay == Some(Overlay::Inspector) {
+            self.layout.overlay = None;
         }
         cx.notify();
     }

@@ -181,10 +181,10 @@ fn usage_anchor(frame: &SessionFrame) -> Option<&str> {
 
 impl Shell {
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
-        if let Some(running) = self.run_timing.running_duration() {
+        if let Some(running) = self.runtime.run_timing.running_duration() {
             return Some((
                 format_run_duration(running),
-                if self.run_timing.joined_in_progress {
+                if self.runtime.run_timing.joined_in_progress {
                     self.tr(
                         "本轮耗时（从桌面看到任务运行起）",
                         "Current turn duration (since first seen running)",
@@ -206,7 +206,7 @@ impl Shell {
                 ),
             ));
         }
-        self.run_timing.elapsed().map(|elapsed| {
+        self.runtime.run_timing.elapsed().map(|elapsed| {
             (
                 elapsed,
                 self.tr(
@@ -219,8 +219,8 @@ impl Shell {
 
     pub(super) fn last_measured_context(&self) -> Option<f64> {
         self.session
-            .filter(|_| self.session == self.transcript_session)
-            .and_then(|_| Usage::last_measured(&self.transcript_history))
+            .filter(|_| self.session == self.transcript.session)
+            .and_then(|_| Usage::last_measured(&self.transcript.history))
     }
 
     pub(super) fn current_context_label(&self, usage: &Usage) -> &'static str {
@@ -236,7 +236,8 @@ impl Shell {
 
     fn latest_runtime_state(&self) -> Option<&RuntimeState> {
         self.session_context.runtime.as_ref().or_else(|| {
-            self.composer_config
+            self.composer
+                .config
                 .observed
                 .as_ref()
                 .map(|observed| &observed.runtime)
@@ -244,7 +245,7 @@ impl Shell {
     }
 
     pub(super) fn session_is_compacting(&self) -> bool {
-        let Some(frame) = self.frame.as_ref() else {
+        let Some(frame) = self.runtime.frame.as_ref() else {
             return false;
         };
         if frame.projection.phase == RunPhase::Cancelling {
@@ -269,23 +270,23 @@ impl Shell {
 
     fn latest_compaction(&self) -> Option<CompactionDetails> {
         self.session_context.compaction_details.clone().or_else(|| {
-            (self.session == self.transcript_session)
-                .then(|| CompactionDetails::latest(&self.transcript_history))
+            (self.session == self.transcript.session)
+                .then(|| CompactionDetails::latest(&self.transcript.history))
                 .flatten()
         })
     }
 
     pub(super) fn has_compaction_details(&self) -> bool {
         self.session_context.compaction_details.is_some()
-            || self.session == self.transcript_session
-                && CompactionDetails::latest_message(&self.transcript_history).is_some()
-            || self.frame.as_ref().is_some_and(|frame| {
+            || self.session == self.transcript.session
+                && CompactionDetails::latest_message(&self.transcript.history).is_some()
+            || self.runtime.frame.as_ref().is_some_and(|frame| {
                 frame.projection.phase == RunPhase::Settled(work_core::SettlementOutcome::Compacted)
             })
     }
 
     pub(super) fn refresh_compaction_details(&mut self, cx: &mut Context<Self>) {
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
         if frame.projection.connection != ConnectionState::Online {
@@ -308,7 +309,7 @@ impl Shell {
     }
 
     fn runtime_usage(&self) -> (Usage, Metrics) {
-        if self.node.is_none() && self.session.is_some() && self.session == self.transcript_session
+        if self.node.is_none() && self.session.is_some() && self.session == self.transcript.session
         {
             return (self.snapshot.context.clone(), self.snapshot.metrics.clone());
         }
@@ -336,9 +337,9 @@ impl Shell {
         let (context, metrics, source) = self.session_usage_details();
         if !metrics.has_token_usage()
             && self.session.is_some()
-            && self.session == self.transcript_session
+            && self.session == self.transcript.session
         {
-            let (metrics, fallback) = metrics.for_footer(&self.transcript_history);
+            let (metrics, fallback) = metrics.for_footer(&self.transcript.history);
             let source = match fallback {
                 FooterUsageSource::Session => source,
                 FooterUsageSource::LastRequest => UsageSource::LastRequest,
@@ -350,12 +351,13 @@ impl Shell {
 
     fn session_usage_details(&self) -> (Usage, Metrics, UsageSource) {
         let (context, reported) = self.runtime_usage();
-        if let Some(frame) = self.frame.as_ref()
+        if let Some(frame) = self.runtime.frame.as_ref()
             && self.session.is_some()
-            && self.session == self.transcript_session
+            && self.session == self.transcript.session
         {
             let earlier_loaded = self
-                .transcript_history
+                .transcript
+                .history
                 .len()
                 .saturating_sub(frame.history.len());
             let prefix = self
@@ -367,13 +369,13 @@ impl Shell {
                         && (prefix.complete || prefix.entries > earlier_loaded)
                 });
             let mut messages = MessageUsage::default();
-            let mut complete = !self.earlier_history.has_more(frame);
+            let mut complete = !self.transcript.earlier.has_more(frame);
             if let Some((_, prefix)) = prefix.filter(|_| !complete) {
                 messages = prefix.usage.clone();
                 messages.extend(&frame.history);
                 complete = prefix.complete;
             } else {
-                messages.extend(&self.transcript_history);
+                messages.extend(&self.transcript.history);
             }
             let (metrics, source) = reconcile_usage(reported, &messages.into_metrics(), complete);
             return (context, metrics, source);
@@ -385,14 +387,14 @@ impl Shell {
         if !self.session_context.open {
             return;
         }
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
         let Some(before) = usage_anchor(frame) else {
             return;
         };
         if frame.projection.connection != ConnectionState::Online
-            || !self.earlier_history.has_more(frame)
+            || !self.transcript.earlier.has_more(frame)
             || !frame
                 .access
                 .as_ref()
@@ -446,7 +448,7 @@ impl Shell {
     fn refresh_model_context_window(&mut self, cx: &mut Context<Self>) {
         let (Some(node), Some(frame), Some(state)) = (
             self.node.as_ref(),
-            self.frame.as_ref(),
+            self.runtime.frame.as_ref(),
             self.latest_runtime_state(),
         ) else {
             return;
@@ -489,7 +491,7 @@ impl Shell {
     }
 
     pub(super) fn refresh_session_usage(&mut self, cx: &mut Context<Self>) {
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
         if frame.projection.connection != ConnectionState::Online {
@@ -527,11 +529,11 @@ impl Shell {
             return;
         }
         self.close_resource_catalog();
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
-        self.composer_config.close_menu();
+        self.composer.config.close_menu();
         self.browser.restore_composer_focus();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.session_context.open = true;
         self.session_context.close.focus(window);
         self.refresh_session_usage(cx);

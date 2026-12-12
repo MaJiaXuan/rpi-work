@@ -1801,7 +1801,8 @@ impl Shell {
                     .filter(|name| !name.is_empty())
                     .unwrap_or(id);
                 let current = self
-                    .composer_config
+                    .composer
+                    .config
                     .observed
                     .as_ref()
                     .is_some_and(|observed| {
@@ -2120,7 +2121,8 @@ impl Shell {
             return None;
         }
         let current = self
-            .composer_config
+            .composer
+            .config
             .displayed_observation()
             .is_some_and(|o| {
                 o.runtime.provider.as_ref() == Some(&draft.value.id)
@@ -2436,7 +2438,8 @@ impl Shell {
             Some(Editor::Definition(d))
                 if d.model.is_none() && !d.connection_expanded && self.session.is_some() =>
             {
-                self.composer_config
+                self.composer
+                    .config
                     .displayed_observation()
                     .filter(|o| o.runtime.provider.as_ref() == Some(&d.value.id))
                     .and_then(|o| o.runtime.model_id.as_deref())

@@ -211,8 +211,8 @@ impl Shell {
         cx.on_next_frame(window, move |shell, window, cx| {
             if shell.files.sequence != sequence
                 || !(shell.desktop_inspector_open()
-                    || shell.inspector_fullscreen
-                    || shell.overlay == Some(super::Overlay::Inspector))
+                    || shell.layout.inspector_fullscreen
+                    || shell.layout.overlay == Some(super::Overlay::Inspector))
             {
                 return;
             }
@@ -505,7 +505,7 @@ impl Shell {
                     }
                 } else if let Some(focus) = editor_focus
                     && shell.project_keyboard_enabled()
-                    && shell.inspector_focus.contains(&focus, window)
+                    && shell.layout.inspector_focus.contains(&focus, window)
                 {
                     focus.focus(window);
                 }

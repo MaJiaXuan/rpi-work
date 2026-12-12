@@ -416,10 +416,10 @@ impl Shell {
             return;
         }
         self.close_resource_catalog();
-        if self.overlay == Some(super::Overlay::Navigation) {
+        if self.layout.overlay == Some(super::Overlay::Navigation) {
             self.dismiss_drawer(window);
         }
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
         if !matches!(dialog, Dialog::Status(_) | Dialog::Delete(_)) {
             self.read_session_management_capabilities(cx);
@@ -464,7 +464,7 @@ impl Shell {
         if let Dialog::Actions(index) | Dialog::Status(index) = dialog {
             self.poll_session_status(index, cx);
         }
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         self.focus_composer(window);
         cx.notify();
     }
@@ -472,6 +472,7 @@ impl Shell {
     pub(super) fn live_session_activity(&self, index: usize) -> Option<SessionActivity> {
         let session = self.snapshot.sessions.get(index)?;
         let frame = self
+            .runtime
             .frame
             .as_ref()
             .filter(|frame| self.session == Some(index) && frame.session_id == session.id)?;
@@ -571,7 +572,7 @@ impl Shell {
         self.session_management.scope = None;
         self.session_management.opener = None;
         self.session_management.status_poll = None;
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         if self.session_management.request.is_none() {
             self.session_management.error = None;
         }
@@ -672,7 +673,7 @@ impl Shell {
         {
             session.id.clone()
         } else if self.session == Some(index) && !session.archived {
-            let Some(frame) = self.frame.as_ref() else {
+            let Some(frame) = self.runtime.frame.as_ref() else {
                 return;
             };
             let controls = self.session_controls();
@@ -714,6 +715,7 @@ impl Shell {
             && self.action_available()
             && !self.files.checking_review()
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.dialogs.is_empty() && !frame.pending_resume)
@@ -819,7 +821,7 @@ impl Shell {
         } else if renamed && matches!(dialog, Some(Dialog::Actions(target)) if target == index) {
             self.session_management.input = Buffer::default();
             self.session_management.input.replace(None, &session.title);
-            self.inputs.clear_layout();
+            self.composer.inputs.clear_layout();
         }
         super::session_filter::merge_catalog_metadata(&mut self.snapshot.sessions[index], session);
         self.session_catalog_revision += 1;
@@ -933,7 +935,7 @@ impl Shell {
     pub(super) fn session_actions_button(&self, cx: &Context<Self>) -> impl IntoElement {
         self.navigation_control(
             self.icon_button("session-actions", "ellipsis", 26.0),
-            self.overlay.is_none(),
+            self.layout.overlay.is_none(),
         )
         .on_click(cx.listener(|shell, _, window, cx| {
             if let Some(index) = shell.session {
@@ -994,7 +996,7 @@ impl Shell {
             .rounded(px(12.0))
             .shadow_lg()
             .when(!panel.editing() && !confirming_delete, |dialog| {
-                dialog.track_focus(&self.inputs.focus)
+                dialog.track_focus(&self.composer.inputs.focus)
             })
             .child(
                 div()
@@ -1269,7 +1271,7 @@ impl Shell {
                 .track_focus(scope)
                 .map(|dialog| {
                     let scope = if panel.editing() && self.composer_is_marked() {
-                        &self.inputs.focus
+                        &self.composer.inputs.focus
                     } else {
                         scope
                     };
@@ -1461,7 +1463,7 @@ impl Shell {
                             } else {
                                 panel.open()
                                     || self.navigation_keyboard_enabled()
-                                        && self.overlay != Some(super::Overlay::Inspector)
+                                        && self.layout.overlay != Some(super::Overlay::Inspector)
                             })
                             .focus(|button| button.bg(palette.hover))
                             .on_click(cx.listener(

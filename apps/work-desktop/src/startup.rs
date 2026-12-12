@@ -122,7 +122,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut updates = owner.subscribe();
-        self.overview_open = false;
+        self.layout.overview_open = false;
         let task = cx.spawn_in(window, async move |this, cx| {
             while updates.changed().await.is_ok() {
                 let status = updates.borrow_and_update().clone();
