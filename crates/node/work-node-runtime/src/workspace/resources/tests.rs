@@ -157,7 +157,7 @@ async fn clearing_stale_project_defaults_preserves_revision() {
         .create_project("Project", Some(root.path().to_str().unwrap()), false)
         .await
         .unwrap();
-    let stale = NativeApply {
+    let stale_request = NativeApply {
         expected_revision: 0,
         operation_id: "stale".into(),
         target: NativeSelection {
@@ -167,8 +167,12 @@ async fn clearing_stale_project_defaults_preserves_revision() {
         },
         supersedes_operation_id: None,
     };
-    commit_project_resource_intent(&workspace.project_resource_path(&project.id), &stale, None)
-        .unwrap();
+    commit_project_resource_intent(
+        &workspace.project_resource_path(&project.id),
+        &stale_request,
+        None,
+    )
+    .unwrap();
     let clear = NativeApply {
         expected_revision: 1,
         operation_id: "clear".into(),

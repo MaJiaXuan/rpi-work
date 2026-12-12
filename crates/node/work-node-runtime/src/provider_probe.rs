@@ -646,7 +646,7 @@ mod tests {
     fn discovers_only_declared_capabilities_and_filters_credentials() {
         with_runtime(async {
             let reply = json!({"data":[
-                {"id":"magpie", "reasoning":true, "context_window":200000,
+                {"id":"magpie", "reasoning":true, "context_window":200_000,
                  "supported_reasoning_levels":[{"effort":"high","description":KEY},{"effort":KEY},{"effort":"low"},{"effort":"high"}],
                  "modalities":{"input":["text",KEY,"image","text"],"output":["audio"]}},
                 {"id":"magpie", "max_output_tokens":8192}, {"id":KEY},
@@ -665,7 +665,7 @@ mod tests {
             assert_eq!(
                 output,
                 json!({"type":"modelsWithCapabilities","value":[
-                    {"id":"magpie","reasoning":true,"supportedThinkingLevels":["high","low"],"input":["text","image"],"contextWindow":200000},
+                    {"id":"magpie","reasoning":true,"supportedThinkingLevels":["high","low"],"input":["text","image"],"contextWindow":200_000},
                     {"id":"small","reasoning":false,"supportedThinkingLevels":["medium","low"],"maxTokens":4096},
                     {"id":"bare"}
                 ]})
@@ -758,21 +758,21 @@ mod tests {
             .map(|level| json!({"effort": level, "description": KEY}))
             .collect();
         let entry = json!({"id":"vendor/reasoner", "supports_reasoning":true,
-            "context_window":272000, "max_output_tokens":128000,
+            "context_window":272_000, "max_output_tokens":128_000,
             "input_modalities":["text","image"], "supported_reasoning_levels":advertised});
         let model = discovered_model("vendor/reasoner", &entry, &[KEY]);
         assert_eq!(model.supported_thinking_levels.unwrap(), levels);
         assert_eq!(model.input.unwrap(), ["text", "image"]);
         assert_eq!(model.reasoning, Some(true));
-        assert_eq!(model.context_window, Some(272000));
-        assert_eq!(model.max_tokens, Some(128000));
+        assert_eq!(model.context_window, Some(272_000));
+        assert_eq!(model.max_tokens, Some(128_000));
     }
 
     #[test]
     fn filters_invalid_efforts_before_applying_the_list_limit() {
         let max = "é".repeat(32);
         let mut levels = vec![
-            "".into(),
+            String::new(),
             "bad token".into(),
             "bad\u{2003}token".into(),
             "ctl\u{001b}".into(),
@@ -807,7 +807,7 @@ mod tests {
         let model = discovered_model(
             "m",
             &json!({"reasoning_levels":["low","high"],
-            "modalities":{"input":["image"]}, "context_window":100000001,"max_tokens":0}),
+            "modalities":{"input":["image"]}, "context_window":100_000_001,"max_tokens":0}),
             &["low", "image"],
         );
         assert_eq!(model.supported_thinking_levels, Some(vec!["high".into()]));

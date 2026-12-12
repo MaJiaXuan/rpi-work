@@ -339,7 +339,7 @@ async fn commit_and_push_uses_the_staged_tree_and_observed_upstream_only() {
 #[tokio::test]
 async fn stale_parent_is_rejected_and_failed_push_can_be_retried_without_a_second_commit() {
     let (fixture, remote) = push_fixture().await;
-    let stale = fixture.state().await;
+    let previous = fixture.state().await;
     fixture
         .git(&[
             "commit",
@@ -349,7 +349,7 @@ async fn stale_parent_is_rejected_and_failed_push_can_be_retried_without_a_secon
             "Concurrent commit",
         ])
         .await;
-    assert!(fixture.action(commit_and_push(&stale)).await.is_err());
+    assert!(fixture.action(commit_and_push(&previous)).await.is_err());
     let state = fixture.state().await;
     assert_eq!(state.staged, 1);
     assert_eq!(state.commits[0].subject, "Concurrent commit");
