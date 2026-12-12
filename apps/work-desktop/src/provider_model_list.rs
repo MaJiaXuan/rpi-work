@@ -304,8 +304,8 @@ impl Shell {
         ))
         .child(self.text(
             self.tr(
-                "留空保留原值。完成后点击「应用更改」保存到节点。",
-                "Blank limits stay unchanged. Finish, then apply changes to save on the node.",
+                "留空保留原值。完成批量修改后，请在供应商表单保存更改。",
+                "Blank limits stay unchanged. Finish the batch edit, then save the provider form.",
             ),
             12.,
             self.palette.muted,

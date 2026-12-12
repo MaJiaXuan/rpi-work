@@ -1093,7 +1093,7 @@ impl Shell {
             .child(self.text(format!("{name} · {id}"), 13.0, palette.text))
             .child(self.text(match change {
                 CredentialChange::SetKey if !replacing => self.tr("输入该供应商的 API Key，保存到当前节点。", "Enter the provider’s API key to save it on this node."),
-                CredentialChange::SetKey => self.tr("仅更新此节点授权文件中该服务商的 API Key。输入新 Key 后点击应用；取消不会修改已保存的凭据。", "Update this provider’s API key in the node’s authorization file. Enter a new key and apply; cancelling preserves saved credentials."),
+                CredentialChange::SetKey => self.tr("仅更新此节点授权文件中该服务商的 API Key。输入新 Key 后保存。取消会保留原凭据。", "Update this provider’s API key in the node’s authorization file. Enter a new key and save. Cancel to keep the existing credentials."),
                 CredentialChange::Clear(CredentialLocation::Stored) => self.tr("仅删除此服务商在节点授权文件中保存的凭据。服务商配置内的 Key、环境变量和远端订阅授权会保留；此操作无法撤销。", "Delete only this provider’s saved authorization credentials on the node. Configuration keys, environment variables and remote subscription grants remain. This cannot be undone."),
                 CredentialChange::Clear(CredentialLocation::Config) => self.tr("仅删除此服务商配置中保存的凭据，模型和连接设置会保留。单独的授权凭据及环境变量不受影响；此操作无法撤销。", "Delete only the credentials saved in this provider’s configuration. Models, connection settings, separate authorization credentials and environment variables remain. This cannot be undone."),
             }, 13.0, palette.muted))
@@ -1102,7 +1102,7 @@ impl Shell {
                 13.0, palette.danger,
             )))
             .when(matches!(change, CredentialChange::SetKey) && entry.is_some_and(|entry| matches!(entry.stored_credential, StoredCredential::OAuth | StoredCredential::Other)), |form| form.child(self.text(
-                self.tr("应用新 API Key 会替换此服务商已保存的订阅登录或其他授权凭据。", "Applying a new API key replaces this provider’s saved subscription sign-in or other authorization credentials."), 13.0, palette.danger,
+                self.tr("保存新 API Key 会替换此服务商已保存的订阅登录或其他授权凭据。", "Saving a new API key replaces this provider’s saved subscription sign-in or other authorization credentials."), 13.0, palette.danger,
             )))
             .when(matches!(change, CredentialChange::SetKey), |form| {
                 form.child(

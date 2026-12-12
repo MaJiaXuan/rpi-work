@@ -341,8 +341,8 @@ impl Shell {
                 )
             } else {
                 self.tr(
-                    "请先应用更改并打开可切换模型的会话",
-                    "Apply edits and open a session with model switching available",
+                    "请先保存更改并打开可切换模型的会话",
+                    "Save changes and open a session with model switching available",
                 )
             },
         )

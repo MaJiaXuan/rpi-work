@@ -1467,7 +1467,7 @@ impl Shell {
                         .filter(|resource| resource.kind == kind)
                         .peekable();
                     let (label, empty) = match kind {
-                        NativeKind::Extension => ("插件", "节点未报告已安装的插件。"),
+                        NativeKind::Extension => ("扩展", "节点未报告已安装的扩展。"),
                         NativeKind::Skill => ("技能", "节点未报告已安装的技能。"),
                         NativeKind::Package => ("Packages", "节点未报告已安装的 Package。"),
                     };

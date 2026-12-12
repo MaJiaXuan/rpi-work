@@ -134,6 +134,8 @@ Agent 会话配置仅在以下条件**同时成立**时可修改：
 
 主题相关修改遵循 [视觉规格契约](theme-design.md)：先将受控参数解析为语义 token，再由组件消费，不把 CSS 文本、字体 URL 或布局选择器作为主题输入。新增文字使用角色字号或 `--type-scale`，常规间距使用 `--space-*`；不要新增独立固定配色或字号绕过主题。v1/v2 往返、取消恢复、跨主题无残留、密度组合、手机 16px 输入/44px 触控下限以及 reduced-motion 必须保持。主题不拥有业务布局和 Agent 状态；新增字段需同时有实际消费者和 computed-style 回归。
 
+- 更改操作入口、默认值或失败恢复方式时，对照实际控件更新[桌面指南](desktop-user-guide.md)、[移动端说明](../../apps/work-mobile/README.md)、相关专题和[内置帮助](../../apps/work-desktop/agent-extension/src/desktop-docs.md)。临时帮助窗口和 `desktop-docs` 工具共用这份指南。旧原型和历史验收记录保留原有语境。
+- 关键入口改名或迁移时，一并维护[产品文档检查](../../tools/review/check-product-docs.cjs)与[反向测试](../../tests/structure/check-structure.test.cjs)。文档用「控件名」和「一级 → 二级」标明实际入口。运行 `node tools/review/check-structure.cjs` 和 `node --test tests/structure/check-structure.test.cjs`。静态检查覆盖登记过的名称、路径和数量，配置作用范围、权限及跨设备行为仍需按场景验证。
 - 行为或契约变化同步更新架构说明；“已实现”“预留类型”“未来协议”必须分开描述。
 - Review 结论给出严重级别、定位、可复现场景、影响和修复/测试结果，不用“暂未发现问题”代替实际检查范围。
 - 测试日志、截图和临时构建物遵循 [测试产物规则](testing-artifacts.md)，不提交本机索引、异常文件、凭据或会话数据。

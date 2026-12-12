@@ -17,7 +17,7 @@ mod model_list;
 const MAX_MODELS: usize = 128;
 const DISCOVERY_PAGE: usize = super::cards::MODEL_PAGE;
 const APPLY_CONNECTION_FIRST: &str =
-    "请先应用服务地址或 API 协议的更改，再打开管理使用节点保存的授权。";
+    "请先保存服务地址或 API 协议的更改，再打开「管理」使用节点保存的授权。";
 
 pub(super) enum Editor {
     Definition(Box<Draft>),
@@ -647,7 +647,7 @@ fn provider_probe_error(error: work_client::ClientError, locale: Locale) -> Stri
 fn provider_form_error(error: &'static str, locale: Locale) -> &'static str {
     let english = match error {
         APPLY_CONNECTION_FIRST => {
-            "Apply the URL or API protocol changes, then reopen Manage to use the node’s saved authorization."
+            "Save the URL or API protocol changes, then reopen Manage to use the node’s saved authorization."
         }
         "API 密钥最多 8192 字节，且不能包含空白或控制字符。" => {
             "API keys must be at most 8192 bytes and contain no whitespace or control characters."
@@ -2062,13 +2062,13 @@ impl Shell {
             .child(self.text(
                 if draft.original.is_some() {
                     self.tr(
-                        "留空会沿用节点保存的授权。输入新 Key 会替换服务商定义中的 Key。修改地址或协议后，请先应用更改再使用节点授权。",
-                        "Leave the key blank to use the node’s saved authorization. Enter a new key to replace the key in the provider definition. Apply URL or protocol changes before using saved authorization.",
+                        "留空会沿用节点保存的授权。输入新 Key 会替换服务商定义中的 Key。修改地址或协议后，请先保存更改再使用节点授权。",
+                        "Leave the key blank to use the node’s saved authorization. Enter a new key to replace the key in the provider definition. Save URL or protocol changes before using saved authorization.",
                     )
                 } else {
                     self.tr(
-                        "应用更改时将 API Key 保存到节点。公开接口可留空。",
-                        "Apply changes to save the API key to the node. A public endpoint can use a blank key.",
+                        "保存更改时将 API Key 写入节点。公开接口可留空。",
+                        "Saving changes stores the API key on the node. A public endpoint can use a blank key.",
                     )
                 },
                 12.0,
@@ -2269,7 +2269,7 @@ impl Shell {
                         ))
                     })
                     .child(self.text(
-                        self.tr("移除只修改本次草稿，应用更改后才会写入节点。返回服务商后可撤销本次移除；取消整个编辑也会保留已保存的模型。", "Removal changes only this draft until you apply it. You can undo it on the provider form, or cancel this edit to keep the saved model."),
+                        self.tr("移除只修改本次草稿，保存更改后才会写入节点。返回服务商后可撤销本次移除；取消整个编辑也会保留已保存的模型。", "Removal changes only this draft until you save it. You can undo it on the provider form, or cancel this edit to keep the saved model."),
                         12.0,
                         palette.muted,
                     ))
@@ -2292,7 +2292,7 @@ impl Shell {
             )
         })
         .child(self.text(
-            self.tr("完成后返回模型管理，确认保存才会写入节点。", "Finish editing to return to the provider, then apply changes to save. The current session model stays the same."),
+            self.tr("完成后返回模型管理，确认保存才会写入节点。", "Finish editing to return to the provider, then save your changes."),
             12.0,
             palette.muted,
         ))

@@ -1275,8 +1275,8 @@ impl Shell {
                 } else { match form_kind {
                     NativeKind::Extension => "确认信任此来源后，节点将下载并安装该版本。安装可能重新连接空闲会话，旧版运行时未保存的模型和思考等级可能恢复为默认值。",
                     NativeKind::Skill => self.tr(
-                        "节点将下载并安装此技能包。安装后可在「技能 → 已安装」管理。",
-                        "The node will download and install this skill bundle. Manage it under Skills → Installed.",
+                        "节点将下载并安装此技能包。安装后可在「已安装 → 技能」管理。",
+                        "The node will download and install this skill bundle. Manage it under Installed → Skills.",
                     ),
                     NativeKind::Package => "确认信任此来源后，节点将下载并安装该版本。",
                 }};
