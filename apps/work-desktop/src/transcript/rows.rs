@@ -176,134 +176,13 @@ pub(super) fn present_rows(
             )
         })
         .map(|block| format!("text/{}", block.id()));
-    let previous_markdown: HashMap<_, _> = previous
-        .iter()
-        .filter_map(|row| match row {
-            Row::User {
-                key, text, view, ..
-            } => Some((key.as_str(), (text, false, view))),
-            Row::Assistant {
-                key,
-                source,
-                streaming,
-                view,
-                ..
-            } => Some((key.as_str(), (source, *streaming, view))),
-            _ => None,
-        })
+
+    let mut builder = RowBuilder::new(previous, streaming_key);
+    let mut rows: Vec<_> = conversation
+        .parts
+        .into_iter()
+        .map(|part| builder.row(part))
         .collect();
-    let mut rows = Vec::new();
-    let mut reply_parts = HashMap::<String, Vec<_>>::new();
-    for part in conversation.parts {
-        match part {
-            Part::Message {
-                role: "user",
-                key,
-                reading_key,
-                fork_entry_id,
-                sent_at_ms,
-                text,
-                attachments,
-                ..
-            } => {
-                let durable_key = reading_key.is_some();
-                let key = reading_key.unwrap_or(key);
-                let view = previous_markdown
-                    .get(key.as_str())
-                    .filter(|(source, _, _)| *source == &text)
-                    .map_or_else(
-                        || Rc::new(markdown::present(&text)),
-                        |(_, _, view)| Rc::clone(view),
-                    );
-                rows.push(Row::User {
-                    key,
-                    durable_key,
-                    entry_id: fork_entry_id,
-                    sent_time: sent_at_ms
-                        .and_then(chrono::DateTime::from_timestamp_millis)
-                        .map(|utc| {
-                            SharedString::from(
-                                utc.with_timezone(&chrono::Local)
-                                    .format("%H:%M")
-                                    .to_string(),
-                            )
-                        }),
-                    text,
-                    view,
-                    attachments,
-                });
-            }
-            Part::Notice {
-                key,
-                reading_key,
-                entry_id,
-                source,
-                phase,
-                text,
-            } => rows.push(Row::Notice {
-                key: reading_key.unwrap_or(key),
-                entry_id,
-                source,
-                phase,
-                view: markdown::present(&text),
-            }),
-            Part::Message {
-                key,
-                reading_key,
-                fork_entry_id,
-                rating_entry_id: final_reply_entry_id,
-                text,
-                attachments,
-                ..
-            } => {
-                let durable_key = reading_key.is_some();
-                let key = reading_key.unwrap_or(key);
-                let streaming = streaming_key.as_deref() == Some(key.as_str());
-                let view = previous_markdown
-                    .get(key.as_str())
-                    .filter(|(source, was_streaming, _)| {
-                        *source == &text && *was_streaming == streaming
-                    })
-                    .map_or_else(
-                        || {
-                            Rc::new(if streaming {
-                                markdown::present_streaming(&text)
-                            } else {
-                                markdown::present(&text)
-                            })
-                        },
-                        |(_, _, view)| Rc::clone(view),
-                    );
-                let reply = match fork_entry_id {
-                    Some(entry) => {
-                        reply_parts.entry(entry).or_default().push(Rc::clone(&view));
-                        final_reply_entry_id.and_then(|entry| {
-                            let parts = reply_parts.remove(&entry)?;
-                            Some(ReplyActions {
-                                entry_id: Some(entry),
-                                parts,
-                            })
-                        })
-                    }
-                    None => Some(ReplyActions {
-                        entry_id: None,
-                        parts: vec![Rc::clone(&view)],
-                    }),
-                };
-                rows.push(Row::Assistant {
-                    key,
-                    durable_key,
-                    source: text,
-                    streaming,
-                    view,
-                    attachments,
-                    reply,
-                });
-            }
-            Part::Failure { key, detail } => rows.push(Row::Failure { key, detail }),
-            Part::Activity { key, items, .. } => rows.push(Row::Activity { key, items }),
-        }
-    }
     if let Some(run) =
         projection.filter(|run| run.phase == RunPhase::Settled(SettlementOutcome::Failed))
         && !pending.submitting
@@ -325,6 +204,181 @@ pub(super) fn present_rows(
         && !pending.awaiting_reply;
     retain_stop_messages(&mut rows, previous, stopped);
     rows
+}
+
+struct PreviousMessage<'a> {
+    source: &'a str,
+    streaming: bool,
+    view: &'a Rc<markdown::MarkdownView>,
+}
+
+/// Per-update data only. Reuse unchanged Markdown and join replies split by tool calls.
+struct RowBuilder<'a> {
+    previous: HashMap<&'a str, PreviousMessage<'a>>,
+    streaming_key: Option<String>,
+    reply_parts: HashMap<String, Vec<Rc<markdown::MarkdownView>>>,
+}
+
+impl<'a> RowBuilder<'a> {
+    fn new(previous: &'a [Row], streaming_key: Option<String>) -> Self {
+        let previous = previous
+            .iter()
+            .filter_map(|row| match row {
+                Row::User {
+                    key, text, view, ..
+                } => Some((
+                    key.as_str(),
+                    PreviousMessage {
+                        source: text,
+                        streaming: false,
+                        view,
+                    },
+                )),
+                Row::Assistant {
+                    key,
+                    source,
+                    streaming,
+                    view,
+                    ..
+                } => Some((
+                    key.as_str(),
+                    PreviousMessage {
+                        source,
+                        streaming: *streaming,
+                        view,
+                    },
+                )),
+                _ => None,
+            })
+            .collect();
+        Self {
+            previous,
+            streaming_key,
+            reply_parts: HashMap::new(),
+        }
+    }
+
+    fn markdown(
+        &self,
+        key: &str,
+        text: &str,
+        streaming: Option<bool>,
+    ) -> Rc<markdown::MarkdownView> {
+        if let Some(previous) = self.previous.get(key)
+            && previous.source == text
+            && streaming.is_none_or(|mode| mode == previous.streaming)
+        {
+            return Rc::clone(previous.view);
+        }
+        Rc::new(if streaming == Some(true) {
+            markdown::present_streaming(text)
+        } else {
+            markdown::present(text)
+        })
+    }
+
+    fn reply(
+        &mut self,
+        fork_entry_id: Option<String>,
+        final_reply_entry_id: Option<String>,
+        view: &Rc<markdown::MarkdownView>,
+    ) -> Option<ReplyActions> {
+        match fork_entry_id {
+            Some(entry) => {
+                self.reply_parts
+                    .entry(entry)
+                    .or_default()
+                    .push(Rc::clone(view));
+                final_reply_entry_id.and_then(|entry| {
+                    let parts = self.reply_parts.remove(&entry)?;
+                    Some(ReplyActions {
+                        entry_id: Some(entry),
+                        parts,
+                    })
+                })
+            }
+            None => Some(ReplyActions {
+                entry_id: None,
+                parts: vec![Rc::clone(view)],
+            }),
+        }
+    }
+
+    fn row(&mut self, part: Part) -> Row {
+        match part {
+            Part::Message {
+                role: "user",
+                key,
+                reading_key,
+                fork_entry_id,
+                sent_at_ms,
+                text,
+                attachments,
+                ..
+            } => {
+                let durable_key = reading_key.is_some();
+                let key = reading_key.unwrap_or(key);
+                let view = self.markdown(&key, &text, None);
+                Row::User {
+                    key,
+                    durable_key,
+                    entry_id: fork_entry_id,
+                    sent_time: sent_at_ms
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|utc| {
+                            SharedString::from(
+                                utc.with_timezone(&chrono::Local)
+                                    .format("%H:%M")
+                                    .to_string(),
+                            )
+                        }),
+                    text,
+                    view,
+                    attachments,
+                }
+            }
+            Part::Notice {
+                key,
+                reading_key,
+                entry_id,
+                source,
+                phase,
+                text,
+            } => Row::Notice {
+                key: reading_key.unwrap_or(key),
+                entry_id,
+                source,
+                phase,
+                view: markdown::present(&text),
+            },
+            Part::Message {
+                key,
+                reading_key,
+                fork_entry_id,
+                rating_entry_id: final_reply_entry_id,
+                text,
+                attachments,
+                ..
+            } => {
+                let durable_key = reading_key.is_some();
+                let key = reading_key.unwrap_or(key);
+                let streaming = self.streaming_key.as_deref() == Some(key.as_str());
+                let view = self.markdown(&key, &text, Some(streaming));
+                let reply = self.reply(fork_entry_id, final_reply_entry_id, &view);
+                Row::Assistant {
+                    key,
+                    durable_key,
+                    source: text,
+                    streaming,
+                    view,
+                    attachments,
+                    reply,
+                }
+            }
+            Part::Failure { key, detail } => Row::Failure { key, detail },
+            Part::Activity { key, items, .. } => Row::Activity { key, items },
+        }
+    }
 }
 
 pub(super) fn retain_stop_messages(rows: &mut Vec<Row>, previous: &[Row], stopped: bool) {
@@ -367,6 +421,34 @@ mod activity_tests {
     use super::*;
     use crate::shell::tool_activity::{activity_sections, sole_running_tool};
     use serde_json::json;
+
+    #[test]
+    fn streaming_markdown_is_reused_only_until_the_answer_settles() {
+        let source = "**partial";
+        let view = Rc::new(markdown::present_streaming(source));
+        let previous = [Row::Assistant {
+            key: "k".into(),
+            durable_key: true,
+            source: source.into(),
+            streaming: true,
+            view: view.clone(),
+            attachments: Vec::new(),
+            reply: None,
+        }];
+        let builder = RowBuilder::new(&previous, None);
+        assert!(Rc::ptr_eq(
+            &view,
+            &builder.markdown("k", source, Some(true))
+        ));
+        assert!(!Rc::ptr_eq(
+            &view,
+            &builder.markdown("k", source, Some(false))
+        ));
+        assert!(!Rc::ptr_eq(
+            &view,
+            &builder.markdown("k", "**partial**", Some(true))
+        ));
+    }
 
     #[test]
     fn extension_notices_preserve_goal_turns_and_row_identity() {

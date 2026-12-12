@@ -82,7 +82,7 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   controls(rust('composer_config'), desktopGuides, '取消待应用设置');
   controls(rust('message_queue'), [...desktopGuides, desktop, sessions], '节点已排队', '本机 · 待核对');
   controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送');
-  controls(rust('transcript/list'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');
+  controls(rust('transcript/render'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');
   controls(rust('session_action'), [...desktopGuides, desktop], '停止运行（Esc）');
   assert(/Self::SendNow\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(source(rust('message_queue'))),
     'message_queue.rs: verify the immediate send action and its tooltip');

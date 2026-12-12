@@ -271,7 +271,6 @@ impl Shell {
         duration: Option<Duration>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let palette = self.palette;
         let tools: Vec<_> = items
             .iter()
             .filter_map(|item| match item {
@@ -292,10 +291,50 @@ impl Shell {
                 tool_result::show_read_preview(tool) || tool_result::has_tool_images(tool, history)
             }),
         );
+        div()
+            .id(SharedString::from(key.to_owned()))
+            .w_full()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .items_start()
+            .gap_1()
+            .child(self.tool_group_header(key, &tools, open, progress, duration, cx))
+            .when(open, |group| {
+                group.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .pl_4()
+                        .children(items.iter().filter_map(|item| match item {
+                            ActivityItem::Tool {
+                                key: tool_key,
+                                block,
+                            } => Some(self.tool_card(Some(key), tool_key, block, cx)),
+                            _ => None,
+                        })),
+                )
+            })
+    }
+
+    fn tool_group_header(
+        &self,
+        key: &str,
+        tools: &[&ToolView],
+        open: bool,
+        progress: Option<&'static str>,
+        duration: Option<Duration>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let (label, status) = self.tool_group_label(tools, open);
+        let palette = self.palette;
         let group_meter = if open {
             None
         } else {
-            sole_running_tool(&tools).and_then(|tool| {
+            sole_running_tool(tools).and_then(|tool| {
                 let progress = self.delegate_progress(tool)?;
                 Some((
                     tool,
@@ -306,6 +345,69 @@ impl Shell {
                 ))
             })
         };
+        self.activity_disclosure("activity-summary", key, open, cx)
+            .w_full()
+            .px_2()
+            .child(icon("layers", 14.0, palette.muted).flex_none())
+            .child(
+                self.text(label, self.preferences.activity_size(), palette.muted)
+                    .flex_1()
+                    .min_w_0()
+                    .line_clamp(1)
+                    .truncate(),
+            )
+            .when_some(status, |button, status| {
+                button.child(self.tool_state_icon(status, false))
+            })
+            .when_some(group_meter, |button, (tool, meter)| {
+                let instance = format!("{key}/progress/{}", tool.id);
+                button
+                    .when(tools.len() > 1, |row| {
+                        row.child(self.text(
+                            self.tr("委派", "Delegate"),
+                            self.preferences.activity_size() - 2.0,
+                            palette.muted,
+                        ))
+                    })
+                    .children(self.plugin_tool_message_slot(
+                        work_plugin_api::slots::TOOL_MESSAGE_STATUS,
+                        PluginInput {
+                            instance: Some(&instance),
+                            tool: Some("delegate_task"),
+                            message: None,
+                        },
+                        Some(meter),
+                        vec![meter.render(self, Default::default()).into_any_element()],
+                        cx,
+                    ))
+            })
+            .when_some(
+                progress.filter(|_| group_meter.is_none()),
+                |button, label| {
+                    let label = if tools.iter().any(|tool| tool.status == "running") {
+                        self.tr("工具运行中", "Tool running")
+                    } else {
+                        label
+                    };
+                    button.child(self.activity_progress_dot(label))
+                },
+            )
+            .children(self.activity_duration(duration.map(tool_timing::format_elapsed)))
+            .child(
+                icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    11.0,
+                    palette.muted,
+                )
+                .flex_none(),
+            )
+    }
+
+    fn tool_group_label(&self, tools: &[&ToolView], open: bool) -> (String, Option<&'static str>) {
         type ToolCategory = (fn(&str) -> bool, &'static str);
         let categories: [ToolCategory; 7] = [
             (
@@ -323,7 +425,7 @@ impl Shell {
             ),
         ];
         let mut counts = [0; 7];
-        for tool in &tools {
+        for tool in tools {
             if let Some(index) = categories
                 .iter()
                 .position(|(matches, _)| matches(&tool.name))
@@ -369,94 +471,7 @@ impl Shell {
             }
             summary
         };
-        div()
-            .id(SharedString::from(key.to_owned()))
-            .w_full()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .items_start()
-            .gap_1()
-            .child(
-                self.activity_disclosure("activity-summary", key, open, cx)
-                    .w_full()
-                    .px_2()
-                    .child(icon("layers", 14.0, palette.muted).flex_none())
-                    .child(
-                        self.text(label, self.preferences.activity_size(), palette.muted)
-                            .flex_1()
-                            .min_w_0()
-                            .line_clamp(1)
-                            .truncate(),
-                    )
-                    .when_some(status, |button, status| {
-                        button.child(self.tool_state_icon(status, false))
-                    })
-                    .when_some(group_meter, |button, (tool, meter)| {
-                        let instance = format!("{key}/progress/{}", tool.id);
-                        button
-                            .when(tools.len() > 1, |row| {
-                                row.child(self.text(
-                                    self.tr("委派", "Delegate"),
-                                    self.preferences.activity_size() - 2.0,
-                                    palette.muted,
-                                ))
-                            })
-                            .children(self.plugin_tool_message_slot(
-                                work_plugin_api::slots::TOOL_MESSAGE_STATUS,
-                                PluginInput {
-                                    instance: Some(&instance),
-                                    tool: Some("delegate_task"),
-                                    message: None,
-                                },
-                                Some(meter),
-                                vec![meter.render(self, Default::default()).into_any_element()],
-                                cx,
-                            ))
-                    })
-                    .when_some(
-                        progress.filter(|_| group_meter.is_none()),
-                        |button, label| {
-                            let label = if tools.iter().any(|tool| tool.status == "running") {
-                                self.tr("工具运行中", "Tool running")
-                            } else {
-                                label
-                            };
-                            button.child(self.activity_progress_dot(label))
-                        },
-                    )
-                    .children(self.activity_duration(duration.map(tool_timing::format_elapsed)))
-                    .child(
-                        icon(
-                            if open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            11.0,
-                            palette.muted,
-                        )
-                        .flex_none(),
-                    ),
-            )
-            .when(open, |group| {
-                group.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .pl_4()
-                        .children(items.iter().filter_map(|item| match item {
-                            ActivityItem::Tool {
-                                key: tool_key,
-                                block,
-                            } => Some(self.tool_card(Some(key), tool_key, block, cx)),
-                            _ => None,
-                        })),
-                )
-            })
+        (label, status)
     }
 }
 // A group percentage is meaningful only when it refers to one identifiable running call.
