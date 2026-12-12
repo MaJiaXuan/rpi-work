@@ -86,37 +86,7 @@ impl Shell {
             .rounded_full()
             .bg(palette.subtle);
         if !frame.dialogs.is_empty() {
-            let label = if self.pending_text_question().is_some() {
-                self.tr("等待你的回答", "Waiting for your answer")
-            } else {
-                self.tr("等待审批回复", "Waiting for approval")
-            };
-            return Some(
-                self.navigation_tooltip(
-                    badge
-                        .bg(palette.warning.opacity(0.13))
-                        .cursor_pointer()
-                        .tab_index(0)
-                        .tab_stop(
-                            self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
-                        )
-                        .focus(|badge| badge.bg(palette.warning.opacity(0.22)))
-                        .hover(|badge| badge.bg(palette.warning.opacity(0.22)))
-                        .child(icon("bell", 15.0, palette.warning))
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            if shell.question.is_some() {
-                                return;
-                            }
-                            if let Some(dialog) = shell.pending_text_question().cloned() {
-                                shell.open_question(dialog, window, cx);
-                            } else {
-                                shell.approvals_focus.focus(window);
-                                cx.notify();
-                            }
-                        })),
-                    label,
-                ),
-            );
+            return Some(self.pending_dialog_badge(badge, cx));
         }
 
         if self.session_is_compacting() {
@@ -164,5 +134,40 @@ impl Shell {
         }
 
         Some(badge.child(self.reply_wait_indicator(label, true)))
+    }
+
+    fn pending_dialog_badge(
+        &self,
+        badge: gpui::Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        let label = if self.pending_text_question().is_some() {
+            self.tr("等待你的回答", "Waiting for your answer")
+        } else {
+            self.tr("等待审批回复", "Waiting for approval")
+        };
+        self.navigation_tooltip(
+            badge
+                .bg(palette.warning.opacity(0.13))
+                .cursor_pointer()
+                .tab_index(0)
+                .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
+                .focus(|badge| badge.bg(palette.warning.opacity(0.22)))
+                .hover(|badge| badge.bg(palette.warning.opacity(0.22)))
+                .child(icon("bell", 15.0, palette.warning))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    if shell.question.is_some() {
+                        return;
+                    }
+                    if let Some(dialog) = shell.pending_text_question().cloned() {
+                        shell.open_question(dialog, window, cx);
+                    } else {
+                        shell.approvals_focus.focus(window);
+                        cx.notify();
+                    }
+                })),
+            label,
+        )
     }
 }

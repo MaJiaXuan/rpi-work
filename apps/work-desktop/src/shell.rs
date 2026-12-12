@@ -1,5 +1,8 @@
-//! Native workbench layout. The shared view model owns transcript ordering, tool
-//! labels, code tokens and metrics.
+//! Native workbench coordinator. Each render reconciles plugin surfaces and
+//! delegates the window to `workbench_layout`. Session selection and stream
+//! updates live in `session_runtime` and `session_updates`. The transcript
+//! owns its rows and reading position independently of the current subscription.
+//! The shared view model supplies ordering, tool labels, code tokens and metrics.
 
 #[path = "attachment_storage.rs"]
 mod attachment_storage;
@@ -13,6 +16,8 @@ mod btw;
 mod changelog;
 #[path = "chat_integrations.rs"]
 mod chat_integrations;
+#[path = "layout/chrome.rs"]
+mod chrome;
 #[path = "codemode_output.rs"]
 mod codemode_output;
 #[path = "collaboration.rs"]
@@ -23,6 +28,10 @@ mod composer_commands;
 pub(crate) mod composer_config;
 #[path = "composer_error.rs"]
 mod composer_error;
+#[path = "composer/progress.rs"]
+mod composer_progress;
+#[path = "composer/view.rs"]
+mod composer_view;
 #[path = "plugins/mod.rs"]
 mod desktop_plugins;
 #[path = "desktop_tools.rs"]
@@ -43,6 +52,8 @@ mod file_reference;
 pub(crate) mod git_plugin;
 #[path = "help.rs"]
 mod help;
+#[path = "layout/mod.rs"]
+mod layout;
 #[path = "mcp_config.rs"]
 mod mcp_config;
 #[path = "mcp_settings.rs"]
@@ -93,10 +104,16 @@ pub(crate) mod session_fork;
 pub(crate) mod session_management;
 #[path = "session_menu.rs"]
 mod session_menu;
+#[path = "session_runtime/mod.rs"]
+mod session_runtime;
 #[path = "session_storage.rs"]
 mod session_storage;
+#[path = "session_runtime/updates.rs"]
+mod session_updates;
 #[path = "settings.rs"]
 mod settings;
+#[path = "sidebar/mod.rs"]
+mod sidebar;
 #[path = "startup.rs"]
 pub(crate) mod startup;
 #[path = "static_html.rs"]
@@ -105,6 +122,10 @@ mod static_html;
 mod target_context;
 #[path = "text_selection.rs"]
 mod text_selection;
+#[path = "tool_activity/mod.rs"]
+mod tool_activity;
+#[path = "tool_activity/card.rs"]
+mod tool_card;
 #[path = "tool_files.rs"]
 mod tool_files;
 #[path = "tool_preview.rs"]
@@ -119,6 +140,12 @@ mod tool_timing;
 mod transcript;
 #[path = "transcript_history.rs"]
 mod transcript_history;
+#[path = "transcript/list.rs"]
+mod transcript_list;
+#[path = "transcript/messages.rs"]
+mod transcript_messages;
+#[path = "transcript/rows.rs"]
+mod transcript_rows;
 #[path = "transcript_search.rs"]
 mod transcript_search;
 #[path = "turn_changes.rs"]
@@ -129,6 +156,8 @@ mod turn_timing;
 mod user_history;
 #[path = "workbench.rs"]
 pub(crate) mod workbench;
+#[path = "layout/workbench.rs"]
+mod workbench_layout;
 #[path = "search.rs"]
 mod workbench_search;
 
@@ -141,14 +170,19 @@ use gpui::{
 };
 use session_creation::{CreationError, SessionCreation};
 use work_client::ClientError;
-#[path = "layout/workbench.rs"]
-mod workbench_layout;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 use work_viewmodel::observability::metrics::{percent, tokens};
 
 use crate::data::{Node, Snapshot};
 use crate::icons::icon;
 use crate::theme::Palette;
+
+use layout::{
+    COMPACT_NAVIGATION_WIDTH, MIN_DOCKED_CHAT_WIDTH, MIN_INSPECTOR_WIDTH, MIN_NAVIGATION_WIDTH,
+    NAVIGATION_WIDTH, NavigationLayout, Overlay, Sidebar, WORKBENCH_RAIL_WIDTH,
+    navigation_width_limit,
+};
+use transcript_rows::{ReplyActions, Row, present_rows};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InstallFeedback {
@@ -178,37 +212,6 @@ const READING_INSET: f32 = 24.0;
 const CONVERSATION_AVATAR_SIZE: f32 = 26.0;
 const CONVERSATION_AVATAR_GAP: f32 = 8.0;
 const MESSAGE_ACTION_GROUP: &str = "transcript-message-actions";
-#[path = "layout/chrome.rs"]
-mod chrome;
-#[path = "composer/progress.rs"]
-mod composer_progress;
-#[path = "composer/view.rs"]
-mod composer_view;
-#[path = "layout/mod.rs"]
-mod layout;
-#[path = "session_runtime/mod.rs"]
-mod session_runtime;
-#[path = "session_runtime/updates.rs"]
-mod session_updates;
-#[path = "sidebar/mod.rs"]
-mod sidebar;
-#[path = "tool_activity/mod.rs"]
-mod tool_activity;
-#[path = "tool_activity/card.rs"]
-mod tool_card;
-#[path = "transcript/list.rs"]
-mod transcript_list;
-#[path = "transcript/messages.rs"]
-mod transcript_messages;
-#[path = "transcript/rows.rs"]
-mod transcript_rows;
-
-use layout::{
-    COMPACT_NAVIGATION_WIDTH, MIN_DOCKED_CHAT_WIDTH, MIN_INSPECTOR_WIDTH, MIN_NAVIGATION_WIDTH,
-    NAVIGATION_WIDTH, NavigationLayout, Overlay, Sidebar, WORKBENCH_RAIL_WIDTH,
-    navigation_width_limit,
-};
-use transcript_rows::{ReplyActions, Row, present_rows};
 
 /// Workbench coordinator. Each panel owns the state that survives a render.
 pub struct Shell {

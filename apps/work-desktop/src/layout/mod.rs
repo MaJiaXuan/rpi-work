@@ -448,20 +448,7 @@ impl Shell {
                             return;
                         };
                         entity.update(cx, |shell, cx| {
-                            if !event.dragging() {
-                                shell.layout.resize = None;
-                                cx.notify();
-                                return;
-                            }
-                            let proposed = drag
-                                .width_at(f32::from(event.position.x))
-                                .clamp(min_width, max_width);
-                            let preferred = shell.sidebar_width_override(side);
-                            if proposed != preferred.unwrap_or(width).clamp(min_width, max_width) {
-                                *preferred = Some(proposed);
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
+                            shell.resize_sidebar(drag, event, width, min_width..=max_width, cx)
                         });
                     });
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
@@ -483,6 +470,31 @@ impl Shell {
                     });
                 },
             ))
+    }
+
+    fn resize_sidebar(
+        &mut self,
+        drag: SidebarResize,
+        event: &MouseMoveEvent,
+        width: f32,
+        limits: std::ops::RangeInclusive<f32>,
+        cx: &mut Context<Self>,
+    ) {
+        let (min_width, max_width) = (*limits.start(), *limits.end());
+        if !event.dragging() {
+            self.layout.resize = None;
+            cx.notify();
+            return;
+        }
+        let proposed = drag
+            .width_at(f32::from(event.position.x))
+            .clamp(min_width, max_width);
+        let preferred = self.sidebar_width_override(drag.side);
+        if proposed != preferred.unwrap_or(width).clamp(min_width, max_width) {
+            *preferred = Some(proposed);
+            cx.notify();
+        }
+        cx.stop_propagation();
     }
 
     fn sidebar_width_override(&mut self, side: Sidebar) -> &mut Option<f32> {
@@ -515,94 +527,7 @@ impl Shell {
             .when(!self.layout.inspector_fullscreen, |panel| {
                 panel.border_l_1().border_color(palette.line)
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(46.0))
-                    .px(px(8.0))
-                    .border_b_1()
-                    .border_color(palette.line)
-                    .child(
-                        div()
-                            .id("inspector-tab-scroll")
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_x_scroll()
-                            .child(self.project_tabs(cx))
-                            .children(self.attachment_panel_tab(cx))
-                            .child(self.browser_tabs(cx))
-                            .children(self.plugin_items(
-                                UiSlot::InspectorTabs,
-                                PluginInput::default(),
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .children(self.plugin_inspector_menu(cx))
-                            .children(self.browser_copy_control(cx))
-                            .children(self.browser_console_control(cx))
-                            .child(
-                                self.navigation_tooltip(
-                                    self.icon_button(
-                                        "inspector-fullscreen",
-                                        if self.layout.inspector_fullscreen {
-                                            "minimize"
-                                        } else {
-                                            "maximize"
-                                        },
-                                        26.0,
-                                    ),
-                                    match (
-                                        self.selected_browser_tab().is_some(),
-                                        self.layout.inspector_fullscreen,
-                                    ) {
-                                        (true, true) => {
-                                            self.tr("退出网页全屏", "Exit Webpage Full Screen")
-                                        }
-                                        (true, false) => {
-                                            self.tr("网页全屏", "View Webpage Full Screen")
-                                        }
-                                        (false, true) => self
-                                            .tr("退出右侧栏全屏查看", "Exit Full Screen Sidebar"),
-                                        (false, false) => {
-                                            self.tr("全屏查看右侧栏", "View Sidebar Full Screen")
-                                        }
-                                    },
-                                )
-                                .tab_index(0)
-                                .tab_stop(self.project_keyboard_enabled())
-                                .focus(|button| button.bg(palette.hover))
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| {
-                                        shell.toggle_inspector_fullscreen(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                self.navigation_tooltip(
-                                    self.icon_button("close-inspector", "x", 26.0),
-                                    self.tr("关闭项目面板", "Close Project Panel"),
-                                )
-                                .tab_index(0)
-                                .tab_stop(self.project_keyboard_enabled())
-                                .focus(|button| button.bg(palette.hover))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.close_inspector_panel(window);
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
+            .child(self.inspector_header(cx))
             .child(if let Some(plugin) = self.plugin_inspector(window, cx) {
                 plugin
             } else if self.files.tab == project_files::Tab::Attachment {
@@ -612,6 +537,87 @@ impl Shell {
             } else {
                 self.project_contents(width, height, cx)
             })
+    }
+
+    fn inspector_header(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let palette = self.palette;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(46.0))
+            .px(px(8.0))
+            .border_b_1()
+            .border_color(palette.line)
+            .child(
+                div()
+                    .id("inspector-tab-scroll")
+                    .flex()
+                    .items_center()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_x_scroll()
+                    .child(self.project_tabs(cx))
+                    .children(self.attachment_panel_tab(cx))
+                    .child(self.browser_tabs(cx))
+                    .children(self.plugin_items(UiSlot::InspectorTabs, PluginInput::default(), cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .children(self.plugin_inspector_menu(cx))
+                    .children(self.browser_copy_control(cx))
+                    .children(self.browser_console_control(cx))
+                    .child(
+                        self.navigation_tooltip(
+                            self.icon_button(
+                                "inspector-fullscreen",
+                                if self.layout.inspector_fullscreen {
+                                    "minimize"
+                                } else {
+                                    "maximize"
+                                },
+                                26.0,
+                            ),
+                            match (
+                                self.selected_browser_tab().is_some(),
+                                self.layout.inspector_fullscreen,
+                            ) {
+                                (true, true) => self.tr("退出网页全屏", "Exit Webpage Full Screen"),
+                                (true, false) => self.tr("网页全屏", "View Webpage Full Screen"),
+                                (false, true) => {
+                                    self.tr("退出右侧栏全屏查看", "Exit Full Screen Sidebar")
+                                }
+                                (false, false) => {
+                                    self.tr("全屏查看右侧栏", "View Sidebar Full Screen")
+                                }
+                            },
+                        )
+                        .tab_index(0)
+                        .tab_stop(self.project_keyboard_enabled())
+                        .focus(|button| button.bg(palette.hover))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.toggle_inspector_fullscreen(window, cx);
+                        })),
+                    )
+                    .child(
+                        self.navigation_tooltip(
+                            self.icon_button("close-inspector", "x", 26.0),
+                            self.tr("关闭项目面板", "Close Project Panel"),
+                        )
+                        .tab_index(0)
+                        .tab_stop(self.project_keyboard_enabled())
+                        .focus(|button| button.bg(palette.hover))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.close_inspector_panel(window);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
     }
 }
 #[cfg(test)]

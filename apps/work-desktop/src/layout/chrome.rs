@@ -9,7 +9,6 @@ use work_plugin_api::UiSlot;
 impl Shell {
     pub(super) fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let downloads = self.resource_download_count();
         let rail_button = |id, shape, label, active| {
             self.navigation_tooltip(
                 self.navigation_control(self.icon_button(id, shape, 34.0), true)
@@ -46,42 +45,7 @@ impl Shell {
                     false,
                 )
                 .relative()
-                .when(downloads > 0, |button| {
-                    button.child(
-                        div()
-                            .absolute()
-                            .top(px(-4.0))
-                            .right(px(-2.0))
-                            .h(px(12.0))
-                            .min_w(px(12.0))
-                            .px(px(3.0))
-                            .rounded_full()
-                            .bg(palette.info)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                self.text(downloads.to_string(), 10.0, palette.bg)
-                                    .line_height(px(12.0)),
-                            ),
-                    )
-                })
-                .when(
-                    downloads == 0
-                        && (self.has_new_resource_result()
-                            || self.known_resource_update().is_some()),
-                    |button| {
-                        button.child(
-                            div()
-                                .absolute()
-                                .top(px(3.0))
-                                .right(px(3.0))
-                                .size(px(6.0))
-                                .rounded_full()
-                                .bg(palette.info),
-                        )
-                    },
-                )
+                .children(self.resource_badge())
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.open_resource_downloads(window, cx);
                 })),
@@ -121,6 +85,43 @@ impl Shell {
                 rail_button("settings", "settings", self.tr("设置", "Settings"), false)
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
+    }
+
+    fn resource_badge(&self) -> Option<Div> {
+        let palette = self.palette;
+        let downloads = self.resource_download_count();
+        if downloads > 0 {
+            Some(
+                div()
+                    .absolute()
+                    .top(px(-4.0))
+                    .right(px(-2.0))
+                    .h(px(12.0))
+                    .min_w(px(12.0))
+                    .px(px(3.0))
+                    .rounded_full()
+                    .bg(palette.info)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        self.text(downloads.to_string(), 10.0, palette.bg)
+                            .line_height(px(12.0)),
+                    ),
+            )
+        } else if self.has_new_resource_result() || self.known_resource_update().is_some() {
+            Some(
+                div()
+                    .absolute()
+                    .top(px(3.0))
+                    .right(px(3.0))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(palette.info),
+            )
+        } else {
+            None
+        }
     }
 
     pub(super) fn header(

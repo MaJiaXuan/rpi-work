@@ -20,7 +20,8 @@ struct SessionEntry<'a> {
     running: bool,
     status: Option<(&'static str, gpui::Hsla)>,
     project_name: Option<&'a str>,
-    location: Option<String>,
+    target: &'a Shell,
+    location: Option<gpui::SharedString>,
 }
 
 impl Shell {
@@ -361,17 +362,52 @@ impl Shell {
                 running,
                 status,
                 project_name,
-                location,
+                target,
+                location: location.map(Into::into),
             },
             tooltip,
         )
+    }
+
+    fn session_label(&self, entry: &SessionEntry<'_>) -> Div {
+        let title = self.session_title(entry.row.session);
+        let location = entry.location.as_ref();
+        let unread = entry.unread;
+        let palette = self.palette;
+        // Keep each line independent so GPUI can remeasure truncated text.
+        let title = self
+            .text(title.to_owned(), 13.0, palette.text)
+            .font_weight(if unread {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            })
+            .min_w_0()
+            .line_clamp(1)
+            .truncate();
+        if let Some(location) = location {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_1()
+                .child(title.line_height(px(18.0)))
+                .child(
+                    self.text(location.clone(), 11.0, palette.muted)
+                        .line_height(px(15.0))
+                        .min_w_0()
+                        .line_clamp(1)
+                        .truncate(),
+                )
+        } else {
+            title
+        }
     }
 
     fn session_button(&self, entry: &SessionEntry<'_>, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let SessionEntry {
             nested,
             icon_inset,
-            unread,
             project_name,
             ..
         } = *entry;
@@ -382,9 +418,8 @@ impl Shell {
             session,
             inactive,
         } = entry.row;
-        let target = inactive.map_or(self, |view| view.read(cx));
+        let target = entry.target;
         let palette = self.palette;
-        let title = self.session_title(session);
         self.navigation_control(
             self.button_frame((if nested { "project-session" } else { "session" }, index)),
             true,
@@ -398,36 +433,7 @@ impl Shell {
         .gap_1()
         .justify_start()
         .child(icon(target.session_icon(session), 13.0, palette.muted))
-        .child({
-            // Keep each line independent so GPUI can remeasure truncated text.
-            let title = self
-                .text(title.to_owned(), 13.0, palette.text)
-                .font_weight(if unread {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .min_w_0()
-                .line_clamp(1)
-                .truncate();
-            if let Some(location) = location {
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .flex_1()
-                    .child(title.line_height(px(18.0)))
-                    .child(
-                        self.text(location.clone(), 11.0, palette.muted)
-                            .line_height(px(15.0))
-                            .min_w_0()
-                            .line_clamp(1)
-                            .truncate(),
-                    )
-            } else {
-                title
-            }
-        })
+        .child(self.session_label(entry))
         .when_some(
             project_name.filter(|_| {
                 !show_location && self.preferences.navigation.layout == navigation::Layout::Merged
@@ -494,8 +500,8 @@ impl Shell {
             inactive,
         } = entry.row;
         let palette = self.palette;
-        let row_key = (index, nested);
-        let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
+        let hovered =
+            inactive.is_none() && self.navigation.hovered_session_row == Some((index, nested));
         let menu_open = inactive.is_none()
             && self
                 .navigation
@@ -544,23 +550,7 @@ impl Shell {
             })
             .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
             .when(inactive.is_none(), |row| {
-                row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
-                    let current = &mut shell.navigation.hovered_session_row;
-                    if *hovered && *current != Some(row_key) {
-                        *current = Some(row_key);
-                        cx.notify();
-                    } else if !*hovered && *current == Some(row_key) {
-                        *current = None;
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
-                        shell.open_session_menu(index, nested, event.position, window, cx);
-                        cx.stop_propagation();
-                    }),
-                )
+                self.session_row_events(row, index, nested, cx)
             })
             .child(if self.navigation.session_menu.is_none() {
                 navigation::session_tooltip(
@@ -589,6 +579,33 @@ impl Shell {
         }
     }
 
+    fn session_row_events(
+        &self,
+        row: gpui::Stateful<Div>,
+        index: usize,
+        nested: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let row_key = (index, nested);
+        row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
+            let current = &mut shell.navigation.hovered_session_row;
+            if *hovered && *current != Some(row_key) {
+                *current = Some(row_key);
+                cx.notify();
+            } else if !*hovered && *current == Some(row_key) {
+                *current = None;
+                cx.notify();
+            }
+        }))
+        .on_mouse_down(
+            gpui::MouseButton::Right,
+            cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                shell.open_session_menu(index, nested, event.position, window, cx);
+                cx.stop_propagation();
+            }),
+        )
+    }
+
     fn session_indicators(
         &self,
         row: gpui::Stateful<Div>,
@@ -609,7 +626,7 @@ impl Shell {
             session,
             inactive,
         } = entry.row;
-        let target = inactive.map_or(self, |view| view.read(cx));
+        let target = entry.target;
         let palette = self.palette;
         row.when(
             !nested && !show_location && target.node.as_ref().is_some_and(|node| !node.is_local()),

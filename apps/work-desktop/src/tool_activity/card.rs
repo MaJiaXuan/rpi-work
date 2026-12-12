@@ -29,7 +29,6 @@ struct ToolDetail<'a> {
     file: Option<&'a FileLocation>,
     result: &'a ToolResult<'a>,
     project_link: bool,
-    has_output: bool,
     progress: Option<tool_progress::Progress>,
 }
 
@@ -38,8 +37,15 @@ impl ToolDetail<'_> {
         !matches!(self.arguments.trim(), "" | "{}")
     }
 
+    fn has_output(&self) -> bool {
+        !self.result.text.trim().is_empty()
+            || self.result.image_result
+            || !self.block.attachments.is_empty()
+            || self.read_excerpt().is_some()
+    }
+
     fn expandable(&self) -> bool {
-        self.has_output
+        self.has_output()
             || matches!(self.block.status, "completed" | "failed")
             || self.result.diff.is_some()
             || self.result.shell.is_some()
@@ -92,13 +98,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let palette = &self.palette;
-        let ToolView {
-            name,
-            status,
-            attachments,
-            ..
-        } = block;
-        let read_tool = tool_display::is_read(name);
+        let ToolView { name, status, .. } = block;
         let context = self.transcript.user_history.context.as_deref();
         let history = context.map_or(&self.transcript.history, |page| &page.messages);
         let arguments = block.display_arguments(history);
@@ -106,11 +106,7 @@ impl Shell {
         let target = tool_display::target(name, arguments);
         let mut result = tool_result::ToolResult::present(block, history, arguments);
         let file = tool_files::FileLocation::from_call(name, arguments);
-        let has_attachments = result.image_result || !attachments.is_empty();
-        let captured_text = read_tool.then(|| result.captured_text(block)).flatten();
-
         let links = self.tool_links(block, &result, file.as_ref(), cx);
-        let read_excerpt = file.as_ref().filter(|_| captured_text.is_some());
         let open = self.transcript.reading.is_open(
             self.session,
             key,
@@ -120,10 +116,7 @@ impl Shell {
             .is_none()
             .then(|| self.runtime.tool_timings.get(&block.id))
             .flatten();
-        let running = *status == "running";
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
-        let has_output =
-            !result.text.trim().is_empty() || has_attachments || read_excerpt.is_some();
         let elapsed = timing
             .and_then(|timing| timing.duration(Instant::now()))
             .map(tool_timing::format_elapsed);
@@ -139,7 +132,6 @@ impl Shell {
             file: file.as_ref(),
             result: &result,
             project_link: links.project_file_button.is_some(),
-            has_output,
             progress,
         };
         let expandable = detail_data.expandable();
@@ -171,20 +163,17 @@ impl Shell {
             .bg(palette.bg)
             .child(self.tool_summary(summary, name, title, &result, cx))
             .children(detail)
-            .when(
-                !running && matches!(*status, "completed" | "failed"),
-                |card| {
-                    card.children(self.plugin_items(
-                        UiSlot::ConversationToolResult,
-                        PluginInput {
-                            instance: Some(key),
-                            tool: Some(name),
-                            message: None,
-                        },
-                        cx,
-                    ))
-                },
-            )
+            .when(matches!(*status, "completed" | "failed"), |card| {
+                card.children(self.plugin_items(
+                    UiSlot::ConversationToolResult,
+                    PluginInput {
+                        instance: Some(key),
+                        tool: Some(name),
+                        message: None,
+                    },
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 

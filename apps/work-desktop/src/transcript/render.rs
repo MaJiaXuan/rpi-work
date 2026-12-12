@@ -173,28 +173,14 @@ impl Shell {
                 key,
                 view,
                 attachments,
-                reply,
                 ..
             } => {
-                let progress = row.is_progress_reply(&rows[index + 1..]);
-
                 let body = self
                     .assistant_body(key, view, cx)
                     .when(!attachments.is_empty(), |row| {
                         row.child(self.attachment_cards(history, attachments, message_width))
                     });
-                let actions = reply.as_ref().and_then(|reply| {
-                    let fork = reply
-                        .entry_id
-                        .as_deref()
-                        .filter(|_| messages.actions.can_fork(index))
-                        .map(|entry| (key.as_str(), entry));
-                    let copy = (messages.actions.can_copy(index) && reply.can_copy())
-                        .then_some((key.as_str(), reply));
-                    self.reply_actions(fork, copy, progress, cx)
-                });
-
-                self.reply_with_actions(body, actions, progress)
+                self.reply_with_actions(body, messages, index, row, cx)
             }
             Row::Failure { key, detail } => self.reply_failure(key, detail, cx).into_any_element(),
             Row::Stopped { .. } => self.stopped_row().into_any_element(),
@@ -281,7 +267,26 @@ impl Shell {
             })
     }
 
-    fn reply_with_actions(&self, body: Div, actions: Option<Div>, progress: bool) -> AnyElement {
+    fn reply_with_actions(
+        &self,
+        body: Div,
+        messages: &Messages<'_>,
+        index: usize,
+        row: &Row,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let rows = messages.page.rows;
+        let progress = row.is_progress_reply(&rows[index + 1..]);
+        let actions = row.reply_target().and_then(|(key, reply)| {
+            let fork = reply
+                .entry_id
+                .as_deref()
+                .filter(|_| messages.actions.can_fork(index))
+                .map(|entry| (key, entry));
+            let copy =
+                (messages.actions.can_copy(index) && reply.can_copy()).then_some((key, reply));
+            self.reply_actions(fork, copy, progress, cx)
+        });
         let compact = self.preferences.compact;
         if progress {
             div()

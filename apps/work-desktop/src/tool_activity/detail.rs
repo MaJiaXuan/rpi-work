@@ -132,7 +132,6 @@ impl Shell {
             result,
             history,
             arguments,
-            has_output,
             progress,
             ..
         } = *detail;
@@ -152,7 +151,7 @@ impl Shell {
             cx,
         );
         let detail_has_progress = progress.is_some() && !progress_items.is_empty();
-        let show_empty = !has_output
+        let show_empty = !detail.has_output()
             && result.diff.is_none()
             && progress_items.is_empty()
             && structured.is_none();
