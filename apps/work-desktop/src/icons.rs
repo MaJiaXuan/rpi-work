@@ -228,7 +228,7 @@ pub fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
 }
 
 pub fn remote_node_icon(size: f32, color: Hsla, online: bool) -> Div {
-    let status = gpui::rgb(if online { 0x13753b } else { 0xbd2429 }).into();
+    let status = gpui::rgb(if online { 0x13753b } else { 0xbd2429 });
     div()
         .relative()
         .size(px(size))
@@ -237,15 +237,10 @@ pub fn remote_node_icon(size: f32, color: Hsla, online: bool) -> Div {
         .child(
             div()
                 .absolute()
-                .right(px(-4.0))
-                .bottom(px(-4.0))
-                .size(px(9.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(online, |marker| {
-                    marker.child(div().size(px(4.0)).rounded_full().bg(status))
-                })
-                .when(!online, |marker| marker.child(icon("x", 9.0, status))),
+                .right(px(-1.5))
+                .bottom(px(-1.5))
+                .size(px(4.0))
+                .rounded_full()
+                .bg(status),
         )
 }

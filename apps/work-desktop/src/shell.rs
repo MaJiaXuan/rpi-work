@@ -2197,6 +2197,7 @@ impl Shell {
         if unread {
             tooltip.push_str(self.tr(" · 未读", " · Unread"));
         }
+        let icon_inset = navigation::tree_inset(depth + usize::from(nested));
         let button = self
             .navigation_control(
                 self.button_frame((if nested { "project-session" } else { "session" }, index)),
@@ -2206,7 +2207,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl(navigation::tree_inset(depth + usize::from(nested)))
+            .pl(icon_inset)
             .pr(px(4.0))
             .gap_1()
             .justify_start()
@@ -2288,19 +2289,22 @@ impl Shell {
             .rounded(px(6.0))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(hovered || menu_open, |row| row.bg(palette.subtle))
-            .when(selected, |row| {
-                row.bg(palette.hover).font_weight(FontWeight::MEDIUM).child(
+            // Keep the entire row clickable, but align the highlight with its tree level.
+            .when(selected || hovered || menu_open, |row| {
+                row.child(
                     div()
                         .absolute()
-                        .left(px(2.0))
-                        .top(px(6.0))
-                        .bottom(px(6.0))
-                        .w(px(2.0))
-                        .rounded_full()
-                        .bg(palette.text),
+                        .inset_0()
+                        .left((icon_inset - px(8.0)).max(px(0.0)))
+                        .rounded(px(6.0))
+                        .bg(if selected {
+                            palette.hover
+                        } else {
+                            palette.subtle
+                        }),
                 )
             })
+            .when(selected, |row| row.font_weight(FontWeight::MEDIUM))
             .when(inactive.is_none(), |row| {
                 row.on_hover(cx.listener(move |shell, hovered: &bool, _, cx| {
                     let current = &mut shell.navigation.hovered_session_row;
@@ -2697,6 +2701,7 @@ impl Shell {
 
     fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let downloads = self.resource_download_count();
         let rail_button = |id, shape, label, active| {
             self.navigation_tooltip(
                 self.navigation_control(self.icon_button(id, shape, 34.0), true)
@@ -2733,26 +2738,39 @@ impl Shell {
                     false,
                 )
                 .relative()
+                .when(downloads > 0, |button| {
+                    button.child(
+                        div()
+                            .absolute()
+                            .top(px(-4.0))
+                            .right(px(-2.0))
+                            .h(px(12.0))
+                            .min_w(px(12.0))
+                            .px(px(3.0))
+                            .rounded_full()
+                            .bg(palette.info)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                self.text(downloads.to_string(), 10.0, palette.bg)
+                                    .line_height(px(12.0)),
+                            ),
+                    )
+                })
                 .when(
-                    self.resource_download_count() > 0
-                        || self.has_new_resource_result()
-                        || self.known_resource_update().is_some(),
+                    downloads == 0
+                        && (self.has_new_resource_result()
+                            || self.known_resource_update().is_some()),
                     |button| {
-                        let count = self.resource_download_count();
-                        let label = if count > 0 {
-                            count.to_string()
-                        } else {
-                            "•".to_string()
-                        };
                         button.child(
                             div()
                                 .absolute()
-                                .top_0()
-                                .right_0()
+                                .top(px(3.0))
+                                .right(px(3.0))
+                                .size(px(6.0))
                                 .rounded_full()
-                                .px_1()
-                                .bg(palette.info)
-                                .child(self.text(label, 11., palette.bg)),
+                                .bg(palette.info),
                         )
                     },
                 )
