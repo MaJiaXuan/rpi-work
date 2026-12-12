@@ -130,6 +130,46 @@ final class EasyTierProfile {
   final String id;
   final int port;
 
+  // The same policy applies to every P2P and relay stage. EasyTier tracks
+  // replies to permitted outbound connections, so no inbound rule is needed.
+  // Chain 1 = inbound, 2 = outbound, 3 = subnet forwarding. Action 2 = drop.
+  static const _desktop = '10.201.17.2';
+
+  String localForward(int localPort) =>
+      '''
+[[port_forward]]
+bind_addr = "127.0.0.1:$localPort"
+dst_addr = "$_desktop:$port"
+proto = "tcp"
+
+[[acl.acl_v1.chains]]
+name = "no_inbound"
+chain_type = 1
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "no_subnets"
+chain_type = 3
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "desktop_only"
+chain_type = 2
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains.rules]]
+name = "allow_desktop_tls"
+priority = 1000
+protocol = 1
+destination_ips = ["$_desktop/32"]
+ports = ["$port"]
+action = 1
+enabled = true
+''';
+
   Map<String, Object> toJson() => {
     'relay': relay.toString(),
     'network': network,
@@ -254,11 +294,7 @@ disable_relay_data = true
 [[peer]]
 uri = ${jsonEncode(peer.toString())}
 
-[[port_forward]]
-bind_addr = "127.0.0.1:$local"
-dst_addr = "10.201.17.2:${profile.port}"
-proto = "tcp"
-''';
+${profile.localForward(local)}''';
     final encoded = config.toNativeUtf8();
     try {
       if (library.run(encoded) != 0) {

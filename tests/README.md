@@ -32,12 +32,15 @@ node tests/e2e/desktop-web-attachment.cjs \
   /path/to/rpi-extension/packages/rpi-web/frontend
 ```
 
-EasyTier 用户态中继可用真实 WorkrPi 节点 fixture 验证。先准备 EasyTier 2.6.4 的 `easytier-core`，再运行以下命令。测试使用本机回环上的三个独立 EasyTier 实例，验证从直连切换至中继、再切回直连时可沿用同一份授权和证书指纹，也会验证节点的其他回环端口没有通过中继开放。
+EasyTier 设备隔离测试使用本机回环、独立临时目录和真实 WorkrPi 节点 fixture。请准备 EasyTier 2.6.4 的 `easytier-core`，以及由 `rpi-extension/.github/scripts/build-easytier-sdk.sh` 构建的带设备凭据接口的动态库。下面用 macOS 文件名举例。
 
 ```sh
 cargo build --locked -p work-node-service --example desktop_fixture -p work-client --bin rpc-fixture
-python3 tools/review/smoke-easytier.py /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture
+python3 tools/review/smoke-easytier.py /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture /path/to/libeasytier_ffi.dylib
+python3 tools/review/smoke-easytier.py --p2p /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture /path/to/libeasytier_ffi.dylib
 ```
+
+两种模式都检查两台手机可以同时访问电脑，不能互连，也不接受主动入站。允许入站的对照设备用于确认网络可达，并单独验证节点拒绝其他端口。默认模式还测试凭据撤销、重启恢复、中继停止和原地址直连。`--p2p` 使用回环上的直连对等节点，不涉及公网打洞。
 
 HTML 设计原型与浏览器验证使用 `npm ci --prefix tools` 和 `npm run install-browser --prefix tools`。已有 Chrome 时可设置 `CHROME_PATH`。节点与资源的独立集成回归仍位于 `tests/e2e/`。
 

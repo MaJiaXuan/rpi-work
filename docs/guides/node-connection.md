@@ -39,6 +39,10 @@ Work 节点保存项目、会话和历史。桌面端可以打开本机工作区
 
 每个 WorkrPi 节点使用独立的 EasyTier 私网，管理密钥由 `rpi-node` 保管。已绑定且获得凭据的设备才能通过该私网回连。桌面「设置 → 工作协同 → 外网发现 → 绑定设备」可与手机「连接诊断」中的绑定 ID 核对并撤销单个凭据。漫游凭据有效期为 30 天，App 会话过期后需重新授权。早期仅局域网配对的手机需要重新扫码一次才能取得漫游凭据。桌面运行期间修改漫游权限或中继后，按提示重启 WorkrPi。
 
+**设备隔离默认开启。** 请同步更新桌面、`rpi-node` 扩展和每台 Android 手机，重启桌面并重新连接。只升级隔离功能无需重新绑定。若扩展未声明隔离能力，桌面会停用漫游，仍可通过局域网登录。
+
+漫游时，手机只向已绑定电脑的 App TLS 端口建立业务连接，拒绝其他设备主动连入。电脑不为手机转发到其他设备或局域网。此限制仅作用于 WorkrPi 漫游隧道。手机自己的 Wi-Fi 通信、Web 入口和同一节点的项目、会话权限保持原样。
+
 桌面内置的主入口为 `wss://rpi-net.bigfisharc.cn`。只用默认入口时无需编辑文件。若要增加打洞或中继路径，在「设置 → 常规 → 高级编辑」打开 `settings.json`，修改 `remoteAccess`。下面的 `.example` 地址仅用于说明格式。请替换为实际部署地址，未部署的可选项请直接省略。
 
 ```json
@@ -55,4 +59,4 @@ Work 节点保存项目、会话和历史。桌面端可以打开本机工作区
 
 `privatePeer` 用于独立打洞，`officialRelay` 用于打洞失败后的最后一次中继尝试。两者均无默认值。地址应互不相同，支持 `wss://` 或带端口的 `tcp://`、`udp://`。配置多入口时需使用支持多入口的 `rpi-node` 版本。独立启动对应的可选变量为 `RPI_NODE_EASYTIER_PRIVATE_PEER` 和 `RPI_NODE_EASYTIER_OFFICIAL_RELAY`。
 
-桌面需要支持设备凭据的 `rpi-node` 扩展，中继服务需启用 `--secure-mode true` 并能从手机和电脑访问。使用自建 WSS 中继时，填入实际提供 EasyTier WebSocket 升级的完整地址。修改中继后，为原有设备重新签发带异地授权的二维码。独立运行的 `rpi-node` 仍可通过 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_RELAY` 启用异地连接。
+桌面需要支持设备凭据和隔离的 `rpi-node` 扩展，中继服务需启用 `--secure-mode true` 并能从手机和电脑访问。使用自建 WSS 中继时，填入实际提供 EasyTier WebSocket 升级的完整地址。修改中继后，为原有设备重新签发带异地授权的二维码。独立运行的 `rpi-node` 仍可通过 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_RELAY` 启用异地连接。

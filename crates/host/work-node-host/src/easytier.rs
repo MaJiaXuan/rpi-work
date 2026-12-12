@@ -108,6 +108,26 @@ fn closing_an_offline_tunnel_retires_all_previous_credentials() {
     assert!(active_storage(root.path()).is_err());
 }
 
+// Older credential-capable supervisors can still forward peer traffic.
+// Fail closed for roaming only. Direct App TLS has its own listener.
+fn require_isolation(directory: &Path) -> Result<(), String> {
+    match std::fs::read_to_string(directory.join("isolation")).as_deref() {
+        Ok("app-tls-only-v1") => Ok(()),
+        _ => Err("请更新 rpi-node 以启用设备隔离和异地连接。".into()),
+    }
+}
+
+#[test]
+fn roaming_requires_explicit_device_isolation() {
+    let control = tempfile::tempdir().unwrap();
+    let path = control.path().join("isolation");
+    assert!(require_isolation(control.path()).is_err());
+    std::fs::write(&path, "unknown").unwrap();
+    assert!(require_isolation(control.path()).is_err());
+    std::fs::write(&path, "app-tls-only-v1").unwrap();
+    require_isolation(control.path()).unwrap();
+}
+
 fn configured_peers() -> Vec<(&'static str, String)> {
     [
         ("privatePeer", "RPI_NODE_EASYTIER_PRIVATE_PEER"),
@@ -140,6 +160,7 @@ impl Tunnel {
         {
             return Err("异地连接需要支持设备凭据的 rpi-node 版本".into());
         }
+        require_isolation(&directory)?;
         let peers = configured_peers();
         if !peers.is_empty() {
             let expected: Vec<_> = peers.iter().map(|(_, address)| address).collect();

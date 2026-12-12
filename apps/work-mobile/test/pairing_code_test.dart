@@ -90,6 +90,35 @@ void main() {
     },
   );
 
+  test('roaming permits only the bound desktop App TLS endpoint', () {
+    final profile = EasyTierProfile.parse({
+      'network': 'work-${'a' * 32}',
+      'credential': '${'A' * 43}=',
+      'id': '00000000-0000-0000-0000-000000000000',
+      'port': 18093,
+      'relay': 'tcp://relay.test:11010',
+    });
+    final config = profile.localForward(45201);
+    expect(config, contains('bind_addr = "127.0.0.1:45201"'));
+    expect(config, contains('dst_addr = "10.201.17.2:18093"'));
+    expect(config, isNot(contains(profile.credential)));
+    final chains = config.split('[[acl.acl_v1.chains]]').skip(1).toList();
+    expect(chains, hasLength(3));
+    for (final type in [1, 2, 3]) {
+      final chain = chains.singleWhere((c) => c.contains('chain_type = $type'));
+      expect(chain, contains('enabled = true\ndefault_action = 2'));
+      final rules = chain.split('[[acl.acl_v1.chains.rules]]').skip(1);
+      if (type != 2) {
+        expect(rules, isEmpty);
+        continue;
+      }
+      expect(rules.single, contains('protocol = 1'));
+      expect(rules.single, contains('destination_ips = ["10.201.17.2/32"]'));
+      expect(rules.single, contains('ports = ["18093"]'));
+      expect(rules.single, contains('action = 1\nenabled = true'));
+    }
+  });
+
   test(
     'EasyTier profiles accept WSS and preserve legacy TCP and UDP relays',
     () {

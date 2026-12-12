@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise WorkrPi HTTPS and WebSocket through an unprivileged EasyTier relay."""
+"""Verify WorkrPi device isolation and App TLS over a local EasyTier relay or direct peers."""
 
 import argparse
 import base64
@@ -23,6 +23,10 @@ from urllib.parse import urlsplit
 
 
 DESKTOP_IP = "10.201.17.2"
+# Deterministic virtual addresses let us probe both directions. Production uses DHCP.
+FIRST_IP = "10.201.17.3"
+SECOND_IP = "10.201.17.4"
+CONTROL_IP = "10.201.17.5"
 
 
 def bound_socket():
@@ -32,9 +36,10 @@ def bound_socket():
     return sock
 
 
-def free_port():
-    with bound_socket() as sock:
-        return sock.getsockname()[1]
+def free_ports(count):
+    # Hold all reservations until we have a distinct listener for every path.
+    with ExitStack() as stack:
+        return [stack.enter_context(closing(bound_socket())).getsockname()[1] for _ in range(count)]
 
 
 def stop(process):
@@ -66,7 +71,7 @@ def start_peer(stack, binary, folder, name, config):
 
 def peer_config(
     ip, listeners, network, key, relay=None, *, credential=None, storage=None,
-    disable_p2p=True, encryption_algorithm=None,
+    mode="relay", encryption_algorithm=None,
 ):
     address = f'ipv4 = "{ip}"' if ip else "dhcp = true"
     config = f"{address}\nlisteners = {json.dumps(listeners)}\n"
@@ -85,21 +90,25 @@ enable_ipv6 = false
 disable_kcp_input = true
 disable_quic_input = true
 """
-    if disable_p2p:
+    if mode == "relay":
         config += "disable_p2p = true\n"
+    elif mode == "p2p":
+        config += "p2p_only = true\n"
     if encryption_algorithm is not None:
         config += f"encryption_algorithm = {json.dumps(encryption_algorithm)}\n"
+    if storage is not None or credential is not None:
+        config += "disable_relay_data = true\n"
     if relay is not None:
         config += f'\n[[peer]]\nuri = "{relay}"\n'
 
     return config
 
 
-def forward(listen_port, target_port):
+def forward(listen_port, target_port, destination=DESKTOP_IP):
     return f'''
 [[port_forward]]
 bind_addr = "127.0.0.1:{listen_port}"
-dst_addr = "{DESKTOP_IP}:{target_port}"
+dst_addr = "{destination}:{target_port}"
 proto = "tcp"
 '''
 
@@ -220,17 +229,19 @@ def verify(args):
             cookie = headers["Set-Cookie"].split(";", 1)[0]
 
         unrelated = stack.enter_context(closing(bound_socket()))
-        relay_port = free_port()
+        (
+            relay_port, allowed_port, second_port, outsider_port, denied_port, old_key_port,
+            to_first, to_second, to_control, from_admin, control_port,
+        ) = free_ports(11)
         relay = f"tcp://127.0.0.1:{relay_port}"
-        allowed_port, second_port, outsider_port, denied_port, old_key_port = [
-            free_port() for _ in range(5)
-        ]
         network, key = f"work-smoke-{secrets.token_hex(8)}", secrets.token_hex(32)
-        relay_config = peer_config("10.201.17.1", [relay], "work-relay", "")
-        # Match the published rpi-node profile and force relay routing on the client peers.
+        # In P2P mode the desktop itself listens on loopback. There is no relay
+        # process, and the clients cannot fall back to a relayed data path.
+        mode = "p2p" if args.p2p else "relay"
         desktop_config = peer_config(
-            DESKTOP_IP, [], network, key, relay, storage=folder / "credentials.json",
-            disable_p2p=False, encryption_algorithm="aes-gcm",
+            DESKTOP_IP, [relay] if args.p2p else [], network, key,
+            None if args.p2p else relay, storage=folder / "credentials.json",
+            mode="auto", encryption_algorithm="aes-gcm",
         ) + f'''
 [[acl.acl_v1.chains]]
 name = "workrpi_tls"
@@ -245,15 +256,28 @@ protocol = 1
 ports = ["{origin.port}"]
 action = 1
 enabled = true
+destination_ips = ["{DESKTOP_IP}/32"]
+
+[[acl.acl_v1.chains]]
+name = "no_subnets"
+chain_type = 3
+enabled = true
+default_action = 2
 '''
-        shared = start_peer(stack, args.easytier, folder, "relay", relay_config)
+        # Test-only probes. The same local TLS fixture is reachable at the
+        # same port on an unfiltered control peer but not on either phone.
+        desktop_config += forward(from_admin, origin.port, FIRST_IP)
+        desktop_config += forward(to_control, origin.port, CONTROL_IP)
+        if not args.p2p:
+            relay_config = peer_config("10.201.17.1", [relay], "work-relay", "")
+            shared = start_peer(stack, args.easytier, folder, "relay", relay_config)
 
-        def check_relay_listener():
-            assert shared.poll() is None, "Shared EasyTier relay exited during startup"
-            with socket.create_connection(("127.0.0.1", relay_port), timeout=1):
-                pass
+            def check_relay_listener():
+                assert shared.poll() is None, "Shared EasyTier relay exited during startup"
+                with socket.create_connection(("127.0.0.1", relay_port), timeout=1):
+                    pass
 
-        eventually(check_relay_listener)
+            eventually(check_relay_listener)
         sdk = SDK(args.sdk)
         stack.callback(sdk.retain)
         sdk.start("work-node", desktop_config)
@@ -262,8 +286,37 @@ enabled = true
         assert first["id"] != second["id"] and first["credential"] != second["credential"]
         assert len(sdk.credentials("list")) == 2
 
-        def app_config(credential, port):
-            return peer_config(None, [], network, None, relay, credential=credential) + forward(port, origin.port)
+        def app_config(credential, port, address=None):
+            # Match EasyTierProfile.localForward including return traffic tracking.
+            client = peer_config(address, [], network, None, relay, credential=credential, mode=mode)
+            return client + forward(port, origin.port) + f'''
+[[acl.acl_v1.chains]]
+name = "no_inbound"
+chain_type = 1
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "no_subnets"
+chain_type = 3
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains]]
+name = "desktop_only"
+chain_type = 2
+enabled = true
+default_action = 2
+
+[[acl.acl_v1.chains.rules]]
+name = "allow_desktop_tls"
+priority = 1000
+protocol = 1
+destination_ips = ["{DESKTOP_IP}/32"]
+ports = ["{origin.port}"]
+action = 1
+enabled = true
+'''
 
         def verify_https(port):
             with closing(PinnedConnection(origin, port, pin)) as client:
@@ -278,10 +331,37 @@ enabled = true
                     return True
             return False
 
-        sdk.start("app", app_config(first["credential"], allowed_port) + forward(denied_port, unrelated.getsockname()[1]))
+        sdk.start("app", app_config(first["credential"], allowed_port, FIRST_IP)
+                  + forward(to_second, origin.port, SECOND_IP))
         eventually(lambda: verify_https(allowed_port))
-        sdk.start("second", app_config(second["credential"], second_port))
+        sdk.start("second", app_config(second["credential"], second_port, SECOND_IP)
+                  + forward(to_first, origin.port, FIRST_IP))
         eventually(lambda: verify_https(second_port))
+
+        # The control has no client ACL. It must be able to receive a connection
+        # and reach App TLS, but the desktop must still block its other ports.
+        control = sdk.credentials("issue")
+        sdk.start("control", peer_config(CONTROL_IP, [], network, None, relay,
+                                         credential=control["credential"], mode=mode)
+                  + forward(control_port, origin.port)
+                  + forward(denied_port, unrelated.getsockname()[1]))
+        eventually(lambda: verify_https(to_control))
+        eventually(lambda: verify_https(control_port))
+        for port, label in [(from_admin, "desktop to phone"), (to_first, "B to A"), (to_second, "A to B")]:
+            # A missing or unbound local forward must not count as isolation.
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                pass
+            assert blocked(port), f"Unsolicited connection succeeded: {label}"
+        with socket.create_connection(("127.0.0.1", denied_port), timeout=3) as connection:
+            connection.sendall(b"unexpected service")
+            assert not select.select([unrelated], [], [], 2)[0], "EasyTier reached another host port"
+        # Confirm the failures above did not coincide with the mesh going down.
+        for port in (allowed_port, second_port, to_control):
+            verify_https(port)
+        sdk.credentials("revoke", id=control["id"])
+        if args.p2p:
+            print("Verified isolated phones and App TLS over direct EasyTier peers.")
+            return
 
         unknown = base64.b64encode(secrets.token_bytes(32)).decode()
         sdk.start("outsider", app_config(unknown, outsider_port))
@@ -291,10 +371,6 @@ enabled = true
         for _ in range(3):
             assert blocked(outsider_port), "An unregistered EasyTier credential reached App TLS"
         assert blocked(old_key_port), "An invalid network secret reached App TLS"
-
-        with socket.create_connection(("127.0.0.1", denied_port), timeout=3) as connection:
-            connection.sendall(b"unexpected service")
-            assert not select.select([unrelated], [], [], 2)[0], "EasyTier reached another host port"
 
         sdk.credentials("revoke", id=first["id"])
         assert {entry["id"] for entry in sdk.credentials("list")} == {second["id"]}
@@ -323,11 +399,13 @@ enabled = true
             )
             check_websocket(client, cookie, direct_transport)
 
-        print("Verified HTTPS and WebSocket over the relay, credential revocation and restart, relay dependency, and direct access.")
+        print("Verified isolated phones, App TLS only, HTTPS and WebSocket over the relay, "
+              "credential revocation and restart, relay dependency, and direct access.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--p2p", action="store_true", help="Test isolation with direct loopback peers")
     parser.add_argument("easytier", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("rpc", type=lambda value: Path(value).resolve(strict=True))

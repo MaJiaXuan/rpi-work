@@ -2,6 +2,38 @@
 use std::{path::Path, process::Command, sync::Mutex, time::Duration};
 use work_host::setup::{DesktopSetup, Phase, Selection};
 
+fn setup_app_tls(command: &mut Command, directory: &Path, mode: &str) {
+    // Keep all reservations live while selecting addresses. Otherwise an
+    // auto-bound HTTP or Web listener can take the App port first.
+    let reserve_port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (http, app, web) = (reserve_port(), reserve_port(), reserve_port());
+    let port = |listener: &std::net::TcpListener| listener.local_addr().unwrap().port();
+    let app_port = port(&app);
+    let web_port = if mode == "app-tls-conflict" {
+        app_port
+    } else {
+        port(&web)
+    };
+    command
+        .env("RPI_WORK_HTTP_PORT", port(&http).to_string())
+        .env("RPI_WORK_HTTP_PUBLIC_URL", "http://legacy.example")
+        .env("RPI_WORK_HTTP_ALLOWED_HOSTS", "legacy.example")
+        .env("RPI_WORK_HTTP_WEB_PORT", "1")
+        .env_remove("RPI_WORK_WEB_PUBLIC_URL")
+        .env("RPI_WORK_APP_TLS_PUBLIC_URL", "https://app.example")
+        .env("RPI_WORK_APP_TLS_PORT", app_port.to_string())
+        .env("RPI_WORK_WEB_LISTEN_PORT", web_port.to_string());
+    if mode != "app-tls-conflict" {
+        let control = directory.join("easytier-control");
+        std::fs::create_dir(&control).unwrap();
+        std::fs::write(control.join("protocol"), "workrpi-easytier-credentials-v1").unwrap();
+        if mode == "app-tls" {
+            std::fs::write(control.join("isolation"), "app-tls-only-v1").unwrap();
+        }
+        command.env("RPI_NODE_EASYTIER_CONTROL_DIR", control);
+    }
+}
+
 fn child(mode: &str) {
     // The App TLS worker releases reserved ports before the child binds them.
     // Keep other setup workers from auto-binding one of those ports first.
@@ -50,33 +82,11 @@ fn child(mode: &str) {
             .env("RPI_WORK_WEB_LISTEN_PORT", "0")
             .env_remove("RPI_WORK_WEB_PUBLIC_URL");
     }
-    if matches!(mode, "app-tls" | "app-tls-conflict") {
-        // Keep all reservations live while selecting addresses. Otherwise an
-        // auto-bound HTTP or Web listener can take the App port first.
-        let reserve_port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (http, app, web) = (reserve_port(), reserve_port(), reserve_port());
-        let port = |listener: &std::net::TcpListener| listener.local_addr().unwrap().port();
-        let app_port = port(&app);
-        let web_port = if mode == "app-tls-conflict" {
-            app_port
-        } else {
-            port(&web)
-        };
-        command
-            .env("RPI_WORK_HTTP_PORT", port(&http).to_string())
-            .env("RPI_WORK_HTTP_PUBLIC_URL", "http://legacy.example")
-            .env("RPI_WORK_HTTP_ALLOWED_HOSTS", "legacy.example")
-            .env("RPI_WORK_HTTP_WEB_PORT", "1")
-            .env_remove("RPI_WORK_WEB_PUBLIC_URL")
-            .env("RPI_WORK_APP_TLS_PUBLIC_URL", "https://app.example")
-            .env("RPI_WORK_APP_TLS_PORT", app_port.to_string())
-            .env("RPI_WORK_WEB_LISTEN_PORT", web_port.to_string());
-        if mode == "app-tls" {
-            let control = directory.path().join("easytier-control");
-            std::fs::create_dir(&control).unwrap();
-            std::fs::write(control.join("protocol"), "workrpi-easytier-credentials-v1").unwrap();
-            command.env("RPI_NODE_EASYTIER_CONTROL_DIR", control);
-        }
+    if matches!(
+        mode,
+        "app-tls" | "app-tls-conflict" | "app-tls-old-extension"
+    ) {
+        setup_app_tls(&mut command, directory.path(), mode);
     }
     if matches!(mode, "missing" | "cancel-download") {
         command
@@ -156,6 +166,11 @@ fn app_tls_uses_its_own_origin_and_issuer_and_preserves_the_web_port() {
 }
 
 #[test]
+fn old_extension_keeps_local_tls_but_cannot_start_unisolated_roaming() {
+    child("app-tls-old-extension");
+}
+
+#[test]
 fn saved_web_domain_is_advertised_after_node_restart() {
     child("web-domain");
 }
@@ -200,7 +215,10 @@ fn setup_worker() {
         .enable_all()
         .build()
         .unwrap();
-    if matches!(mode.as_str(), "app-tls" | "app-tls-conflict") {
+    if matches!(
+        mode.as_str(),
+        "app-tls" | "app-tls-conflict" | "app-tls-old-extension"
+    ) {
         runtime.block_on(check_app_tls(executable, mode == "app-tls-conflict"));
         return;
     }
@@ -351,14 +369,18 @@ async fn check_web_domain(executable: std::path::PathBuf, reopened: bool) {
     let info = work_host::http::sharing().await;
     assert!(info.web.listening, "{}", info.web.status);
     assert_eq!(info.password_configured, Some(reopened));
-    assert!(info.password.is_empty());
+    assert_eq!(
+        info.password.len(),
+        0,
+        "sharing status must redact the password"
+    );
     let status = info.web_public_url.unwrap();
     assert!(!status.overridden && !status.restart_required);
     if reopened {
         assert_eq!(status.configured, ORIGIN);
         assert_eq!(info.web.url, ORIGIN);
     } else {
-        assert!(status.configured.is_empty());
+        assert_eq!(status.configured, "");
         let value = work_host::client()
             .unwrap()
             .component_capability(
@@ -501,7 +523,11 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     let info = sharing().await;
     assert!(info.listening && info.web.listening);
     assert_eq!(info.password_configured, Some(true));
-    assert!(info.password.is_empty());
+    assert_eq!(
+        info.password.len(),
+        0,
+        "sharing status must redact the password"
+    );
     assert_eq!(info.public_url, "http://legacy.example/");
     assert!(info.app_cert_sha256.is_none());
     assert!(issue_mobile_authorization(APP_URL).is_err());
@@ -526,19 +552,21 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
             sharing().await.app_cert_sha256.as_deref(),
             Some(grant.cert_sha256.as_str())
         );
-        if let Some(control) = std::env::var_os("RPI_NODE_EASYTIER_CONTROL_DIR") {
-            assert!(
-                std::path::PathBuf::from(control)
-                    .join("workrpi-secure.json")
-                    .is_file()
-            );
-            assert!(!grant.allow_relay);
-            let relay_grant = issue_mobile_authorization_with_relay(APP_URL, true).unwrap();
+        let control =
+            std::path::PathBuf::from(std::env::var_os("RPI_NODE_EASYTIER_CONTROL_DIR").unwrap());
+        let isolated = control.join("isolation").is_file();
+        assert_eq!(control.join("workrpi-secure.json").is_file(), isolated);
+        assert_eq!(sharing().await.relay_available, isolated);
+        assert!(!grant.allow_relay);
+        let relay_grant = issue_mobile_authorization_with_relay(APP_URL, true);
+        if isolated {
+            let relay_grant = relay_grant.unwrap();
             assert!(relay_grant.allow_relay);
             let encoded = serde_json::to_value(&relay_grant).unwrap();
             assert!(encoded.get("easyTier").is_none());
-            let control = std::env::var_os("RPI_NODE_EASYTIER_CONTROL_DIR").unwrap();
-            check_device_revocation(control.into()).await;
+            check_device_revocation(control).await;
+        } else {
+            assert!(relay_grant.is_err());
         }
         assert!(remote.redeem_qr_authorization(&grant.ticket).await.is_err());
         let port = std::env::var("RPI_WORK_APP_TLS_PORT").unwrap();

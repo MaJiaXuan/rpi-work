@@ -143,8 +143,8 @@ impl Shell {
         if !self.roaming_available() {
             return self
                 .tr(
-                    "需要支持设备凭据的 rpi-node 和 EasyTier 安全模式。",
-                    "Requires rpi-node device credentials and EasyTier Secure Mode.",
+                    "请更新 rpi-node 至支持设备隔离的版本，并确认 EasyTier 已开启安全模式。",
+                    "Update rpi-node for device isolation and check that EasyTier Secure Mode is enabled.",
                 )
                 .into();
         }
@@ -520,7 +520,9 @@ impl Shell {
             })
             .child(self.access_box().child(self.access_row("smartphone",self.tr("绑定 Android 设备","Bind an Android Device"),
                 &self.relay_summary(), self.authorization_button(true,cx))))
-            .when(self.relay_available(),|body|body.child(self.relay_device_settings(cx)))
+            .when(self.relay_available(),|body|body
+                .child(self.relay_device_settings(cx))
+                .child(self.text(self.tr("漫游仅开放本机 App 入口。请将手机更新到最新版以阻止设备互访。同一节点的项目和会话仍然共享。","Roaming exposes only this computer’s App endpoint. Update all phones to block connections between devices. Projects and sessions on this node remain shared."),13.,self.palette.muted)))
             .when(!self.relay_available(),|body|body.child(self.page_link("relay-requirements",self.tr("本机设置","Local Settings"),Page::Local,cx)))
             .child(self.text(self.tr("首次扫码时，手机必须能访问本机 App HTTPS 地址。建议连接同一局域网。每台手机的独立凭据有效期为 30 天。","For initial pairing the phone must reach this computer’s App HTTPS address. Use the same LAN if possible. Each phone gets a separate 30-day credential."),13.,self.palette.muted))
             .child(self.text(self.tr("切换网络后，从 Android「最近连接」打开电脑。会先尝试直连，再依次尝试已配置的漫游入口。凭据过期或撤销后，请重新扫码绑定。","After switching networks, open this computer in Recent connections. Android tries EasyTier if direct dialing fails. Scan again after expiry or revocation."),13.,self.palette.muted))
