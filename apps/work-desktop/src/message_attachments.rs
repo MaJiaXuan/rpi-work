@@ -347,7 +347,7 @@ pub(super) fn preview_raster(bytes: &[u8], format: ImageFormat) -> Option<Arc<Re
     scaled_raster(bytes, format, PREVIEW_IMAGE_SIDE)
 }
 
-fn scaled_raster(bytes: &[u8], format: ImageFormat, side: u32) -> Option<Arc<RenderImage>> {
+fn decode_raster(bytes: &[u8], format: ImageFormat) -> Option<image::RgbaImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -359,9 +359,16 @@ fn scaled_raster(bytes: &[u8], format: ImageFormat, side: u32) -> Option<Arc<Ren
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_000_000 {
         return None;
     }
-    let mut pixels = image::DynamicImage::from_decoder(decoder)
-        .ok()?
-        .into_rgba8();
+    Some(
+        image::DynamicImage::from_decoder(decoder)
+            .ok()?
+            .into_rgba8(),
+    )
+}
+
+fn scaled_raster(bytes: &[u8], format: ImageFormat, side: u32) -> Option<Arc<RenderImage>> {
+    let mut pixels = decode_raster(bytes, format)?;
+    let (width, height) = pixels.dimensions();
     if width > side || height > side {
         pixels = image::DynamicImage::ImageRgba8(pixels)
             .thumbnail(side, side)
@@ -867,6 +874,10 @@ fn save_file(path: &Path, block: &Block, text: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+#[path = "attachment_copy.rs"]
+mod attachment_copy;
+use attachment_copy::CopyButton;
+
 #[derive(IntoElement)]
 struct BlockCard {
     source: Block,
@@ -977,7 +988,7 @@ impl BlockCard {
         let title = label.to_owned();
         let image = image.clone();
         let palette = self.palette;
-        PreviewLink {
+        let preview = PreviewLink {
             button: super::navigation::tooltip(
                 div()
                     .id("attachment-image")
@@ -1006,7 +1017,16 @@ impl BlockCard {
                     cx,
                 );
             },
-        }
+        };
+        div().relative().max_w_full().child(preview).child(
+            div()
+                .absolute()
+                .top_1()
+                .right_1()
+                .rounded(px(6.))
+                .bg(palette.bg.opacity(0.9))
+                .child(CopyButton::attachment(self, label, true)),
+        )
     }
 
     fn card(&self, kind: Kind, label: &str, status: &str) -> Div {
@@ -1021,24 +1041,29 @@ impl BlockCard {
         let relative_path = relative_path.to_owned();
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
-        file_tile(palette).child(PreviewLink {
-            button: file_open_button(
-                "project-attachment",
-                kind,
-                label,
-                palette,
-                self.keyboard,
-                None,
-            ),
-            keyboard: self.keyboard,
-            open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
-                let root = root.clone();
-                let relative_path = relative_path.clone();
-                shell.load_attachment(title.clone(), window, cx, move || {
-                    staged_preview(&root, &relative_path, system)
-                });
-            },
-        })
+        file_tile(palette)
+            .flex_row()
+            .items_center()
+            .pr_1()
+            .child(PreviewLink {
+                button: file_open_button(
+                    "project-attachment",
+                    kind,
+                    label,
+                    palette,
+                    self.keyboard,
+                    None,
+                ),
+                keyboard: self.keyboard,
+                open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
+                    let root = root.clone();
+                    let relative_path = relative_path.clone();
+                    shell.load_attachment(title.clone(), window, cx, move || {
+                        staged_preview(&root, &relative_path, system)
+                    });
+                },
+            })
+            .child(CopyButton::attachment(self, label, false))
     }
 
     fn inline_file(
@@ -1099,6 +1124,7 @@ impl BlockCard {
             suggested.push('.');
             suggested.push_str(ext);
         }
+        let copy = CopyButton::attachment(self, &suggested, false);
         let save_label = if extension.is_some() {
             "保存并播放"
         } else {
@@ -1171,6 +1197,7 @@ impl BlockCard {
                     .min_w_0()
                     .pr_1()
                     .child(preview)
+                    .child(copy)
                     .child(save),
             )
             .when_some(file_status, |card, status| {
@@ -1340,17 +1367,23 @@ fn file_open_button(
 }
 
 fn link_card(kind: Kind, label: &str, url: String, palette: Palette, keyboard: bool) -> Div {
-    file_tile(palette).child(
-        file_open_button(
-            "attachment-open",
-            kind,
-            label,
-            palette,
-            keyboard,
-            Some(&url),
+    let copy = CopyButton::link(url.clone(), palette, keyboard);
+    file_tile(palette)
+        .flex_row()
+        .items_center()
+        .pr_1()
+        .child(
+            file_open_button(
+                "attachment-open",
+                kind,
+                label,
+                palette,
+                keyboard,
+                Some(&url),
+            )
+            .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
         )
-        .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
-    )
+        .child(copy)
 }
 
 /// Preserve ordinary links in prose and give standalone download links a card.

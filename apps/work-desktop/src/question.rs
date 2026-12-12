@@ -278,6 +278,163 @@ impl Question {
     }
 }
 
+pub(super) fn is_answer_result(block: &super::ToolView) -> bool {
+    (block.status == "completed" || block.status == "unknown" && block.result_message.is_some())
+        && super::tool_display::icon(&block.name) == "ask"
+}
+
+// Read the node's result, never the selection draft. A question may have
+// been answered on another device, cancelled or timed out.
+fn recorded_answers(details: &serde_json::Value, separator: &str) -> Option<Vec<(String, String)>> {
+    let answers = details.get("answers")?.as_array()?;
+    if answers.is_empty() || details["cancelled"] == true {
+        return None;
+    }
+    answers
+        .iter()
+        .map(|item| {
+            let question = item["question"].as_str()?.trim();
+            let mut parts: Vec<_> = item["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .collect();
+            if let Some(text) = item["text"].as_str().filter(|text| !text.trim().is_empty())
+                && !parts.contains(&text)
+            {
+                parts.push(text);
+            }
+            // "confirmed" only reflects whether the first value was Yes.
+            (!question.is_empty() && !parts.is_empty())
+                .then(|| (question.to_owned(), parts.join(separator)))
+        })
+        .collect()
+}
+
+impl Shell {
+    pub(super) fn recorded_question(
+        &self,
+        key: &str,
+        block: &super::ToolView,
+        history: &[serde_json::Value],
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        if !is_answer_result(block) {
+            return None;
+        }
+        let sep = self.tr("、", ", ");
+        let details = block
+            .result_message
+            .and_then(|i| history.get(i))
+            .and_then(|m| m.get("details"));
+        let answers =
+            if let Some(details) = details.filter(|details| details.get("answers").is_some()) {
+                recorded_answers(details, sep)?
+            } else if let Ok(value) = serde_json::from_str::<serde_json::Value>(&block.output) {
+                recorded_answers(value.get("details").unwrap_or(&value), sep)?
+            } else {
+                if block.status != "completed" {
+                    return None;
+                }
+                let summary = block.output.trim();
+                if summary.is_empty() || summary.contains("(no answer)") {
+                    return None;
+                }
+                vec![(
+                    self.tr("提问与回答", "Question and answer").to_owned(),
+                    summary.to_owned(),
+                )]
+            };
+        let palette = self.palette;
+        let key = format!("question/{key}");
+        let open = self
+            .reading
+            .is_open(self.session, &key, self.preferences.expand_tool_activity);
+        let mut card = div()
+            .id(gpui::SharedString::from(key.clone()))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.bg);
+        for (index, (title, answer)) in answers.into_iter().enumerate() {
+            let copy = answer.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(index > 0, |row| {
+                        row.pt_2().border_t_1().border_color(palette.line)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(super::icon("circle-help", 15., palette.muted))
+                            .child(self.text(title, 13., palette.muted).flex_1().min_w_0())
+                            .child(
+                                self.navigation_tooltip(
+                                    self.button_frame(("copy-answer", index))
+                                        .tab_index(0)
+                                        .tab_stop(
+                                            self.navigation_keyboard_enabled()
+                                                && self.overlay.is_none(),
+                                        )
+                                        .hover(|b| b.bg(palette.hover))
+                                        .focus(|b| b.bg(palette.hover))
+                                        .child(super::icon("copy", 14., palette.muted))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ))
+                                        }),
+                                    self.tr("复制回答", "Copy answer"),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_start()
+                            .child(super::icon("check", 15., palette.info).mt_1())
+                            .child(
+                                self.text(answer, 14., palette.text)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_weight(FontWeight::MEDIUM),
+                            ),
+                    ),
+            );
+        }
+        Some(
+            card.child(
+                self.activity_disclosure("question-details", &key, open, cx)
+                    .child(self.text(self.tr("调用详情", "Tool details"), 12., palette.muted))
+                    .child(super::icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        11.,
+                        palette.muted,
+                    )),
+            )
+            .when(open, |c| {
+                c.child(self.tool_card(None, &format!("{key}/tool"), block, cx))
+            }),
+        )
+    }
+}
+
 impl Shell {
     pub(super) fn pending_text_question(&self) -> Option<&PendingDialog> {
         self.frame
@@ -427,59 +584,221 @@ impl Shell {
         self.start_control(session, action, cx);
     }
 
+    fn select_inline_answer(
+        &mut self,
+        session: usize,
+        dialog: &PendingDialog,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session != Some(session)
+            || !self.session_controls().reply
+            || !self.action_available()
+            || self.question.is_some()
+            || !self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.dialogs.contains(dialog))
+        {
+            return;
+        }
+        let Some(spec) = Spec::from_dialog(dialog) else {
+            return;
+        };
+        if !spec.options.iter().any(|choice| choice.value == value) {
+            return;
+        }
+        let mut draft = self
+            .question_drafts
+            .take(session, dialog)
+            .unwrap_or_default();
+        draft.toggle_choice(value, spec.multiple);
+        self.question_drafts.save(session, dialog.clone(), draft);
+        cx.notify();
+    }
+
     pub(super) fn pending_question_card(
         &self,
         dialog: &PendingDialog,
-        preview: String,
         reply: bool,
         cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Option<gpui::Stateful<Div>> {
+        let session = self.session?;
+        let spec = Spec::from_dialog(dialog)?;
         let palette = self.palette;
-        let dialog = dialog.clone();
-        let continuing = self
-            .session
-            .is_some_and(|session| self.question_drafts.position(session, &dialog).is_some());
-        let label = if continuing {
-            self.tr("继续回答", "Continue Answering")
+        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let draft = self
+            .question_drafts
+            .position(session, dialog)
+            .map(|i| &self.question_drafts.0[i].answer);
+        let answer = draft.and_then(|draft| spec.answer(draft));
+        let freeform = draft.filter(|d| d.input.can_send());
+        let label = if freeform.is_some() {
+            self.tr("编辑回答", "Edit answer")
+        } else if spec.text_only() {
+            self.tr("填写回答", "Write answer")
+        } else if spec.text {
+            self.tr("其他回答", "Other answer")
         } else {
-            self.tr("回答", "Answer")
+            self.tr("详情", "Details")
         };
-        div()
+        let open = dialog.clone();
+        let details = self
+            .button("answer-question", label)
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .when(!reply, |b| b.opacity(0.5).cursor_default())
+            .when(reply, |b| {
+                b.tab_index(0)
+                    .tab_stop(keyboard)
+                    .focus(|b| b.bg(palette.hover))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.session == Some(session) {
+                            shell.open_question(open.clone(), window, cx);
+                        }
+                    }))
+            });
+        let can_submit = reply && answer.is_some();
+        let requested = dialog.clone();
+        let submit = self
+            .dialog_button(
+                "submit-inline-answer",
+                self.tr("提交回答", "Submit"),
+                can_submit,
+                true,
+            )
+            .when(can_submit, |button| {
+                button.tab_index(0).tab_stop(keyboard).on_click(cx.listener(
+                    move |shell, _, _, cx| {
+                        if shell.question.is_none()
+                            && shell
+                                .frame
+                                .as_ref()
+                                .is_some_and(|frame| frame.dialogs.contains(&requested))
+                        {
+                            shell.start_control(
+                                Some(session),
+                                Action::Reply {
+                                    request_id: requested.request_id.clone(),
+                                    answer: answer.clone(),
+                                },
+                                cx,
+                            );
+                        }
+                    },
+                ))
+            });
+        let mut card = div()
             .id(gpui::SharedString::from(format!(
                 "approval-{}",
                 dialog.request_id
             )))
             .flex()
-            .items_center()
+            .flex_col()
             .gap_2()
             .min_w_0()
             .mb_2()
-            .px_3()
-            .py_1()
-            .rounded(px(10.0))
+            .p_3()
+            .rounded(px(12.))
             .border_1()
-            .border_color(palette.line)
-            .bg(palette.subtle)
-            .child(super::icon("circle-help", 16.0, palette.info).flex_none())
+            .border_color(palette.strong_line)
+            .bg(palette.bg)
             .child(
-                self.text(preview, 13.0, palette.text)
-                    .flex_1()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(super::icon("circle-help", 16., palette.info).flex_none())
+                    .child(
+                        self.text(spec.title.clone(), 14., palette.text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(2),
+                    )
+                    .child(details),
+            );
+        if let Some(draft) = freeform {
+            card = card.child(
+                self.text(draft.input.text.clone(), 13., palette.info)
+                    .line_clamp(2),
+            );
+        }
+        if !spec.options.is_empty() || freeform.is_some() {
+            let multiple = spec.multiple;
+            let mut choices = div().flex().flex_1().min_w_0().flex_wrap().gap_1();
+            for (index, choice) in spec.options.into_iter().enumerate() {
+                let selected = draft.is_some_and(|d| d.selected.contains(&choice.value));
+                let dialog = dialog.clone();
+                let value = choice.value;
+                let color = if selected {
+                    palette.info
+                } else {
+                    palette.muted
+                };
+                let hint = choice.description.map_or_else(
+                    || choice.title.clone(),
+                    |detail| format!("{}\n{detail}", choice.title),
+                );
+                let option = div()
+                    .id(("inline-answer", index))
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .min_w_0()
-                    .line_clamp(1)
-                    .truncate(),
-            )
-            .child(
-                self.dialog_button("answer-question", label, reply, false)
+                    .max_w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if selected { palette.info } else { palette.line })
+                    .when(selected, |b| b.bg(palette.info.opacity(0.08)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(13.))
+                            .border_1()
+                            .border_color(color)
+                            .rounded(px(if multiple { 3. } else { 7. }))
+                            .when(selected, |mark| {
+                                mark.bg(color).child(super::icon("check", 10., palette.bg))
+                            }),
+                    )
+                    .child(
+                        self.text(
+                            choice.title,
+                            13.,
+                            if selected { color } else { palette.text },
+                        )
+                        .min_w_0()
+                        .truncate(),
+                    )
                     .when(reply, |button| {
                         button
+                            .cursor_pointer()
                             .tab_index(0)
-                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
-                            .focus(|button| button.border_color(palette.info))
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.open_question(dialog.clone(), window, cx)
+                            .tab_stop(keyboard)
+                            .hover(|b| b.bg(palette.hover))
+                            .focus(|b| b.border_color(palette.info))
+                            .on_click(cx.listener(move |shell, _, _, cx| {
+                                shell.select_inline_answer(session, &dialog, &value, cx)
                             }))
-                    }),
-            )
+                    });
+                choices = choices.child(self.navigation_tooltip(option, hint));
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_2()
+                    .child(choices)
+                    .child(submit),
+            );
+        }
+        Some(card)
     }
 
     pub(super) fn question_dialog(
@@ -844,6 +1163,29 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_preserves_question_pairs_and_only_shows_recorded_values() {
+        let result = json!({"answers":[
+            {"id":"q1","question":"进度","values":["已登录","已验证"],"confirmed":false},
+            {"id":"q2","question":"备注","values":["完成"],"text":"完成"}
+        ]});
+        assert_eq!(
+            recorded_answers(&result, "、").unwrap(),
+            vec![
+                ("进度".into(), "已登录、已验证".into()),
+                ("备注".into(), "完成".into())
+            ]
+        );
+        for missing in [
+            json!({"cancelled":true,"answers":[{"question":"Q","values":["A"]}]}),
+            json!({"answers":[{"question":"Q","confirmed":false}]}),
+            json!({"answers":[{"question":"Q","values":[],"text":null}]}),
+            json!({"answers":[]}),
+        ] {
+            assert!(recorded_answers(&missing, "、").is_none());
+        }
+    }
 
     #[test]
     fn ask_preview_preserves_nested_context_and_option_details() {

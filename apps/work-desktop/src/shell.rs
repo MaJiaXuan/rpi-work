@@ -2943,6 +2943,13 @@ impl Shell {
             .rounded_full()
             .bg(palette.subtle);
         if !frame.dialogs.is_empty() {
+            if frame
+                .dialogs
+                .iter()
+                .all(|dialog| question::Question::preview(dialog).is_some())
+            {
+                return None;
+            }
             let label = if self.pending_text_question().is_some() {
                 self.tr("等待你的回答", "Waiting for your answer")
             } else {
@@ -4132,6 +4139,12 @@ impl Shell {
                         .group_duration(section, history, live, now)
                 })
                 .flatten();
+            if let [ActivityItem::Tool { key, block }] = section
+                && let Some(card) = self.recorded_question(key, block, history, cx)
+            {
+                group = group.child(card);
+                continue;
+            }
             group = match &section[0] {
                 ActivityItem::Note { key, .. } => {
                     let key = if expanded {
@@ -6417,8 +6430,14 @@ fn sole_running_tool<'a>(tools: &[&'a ToolView]) -> Option<&'a ToolView> {
 }
 
 fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
-    items.chunk_by(|a, b| {
-        matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
+    let question = |item: &ActivityItem| {
+        matches!(item, ActivityItem::Tool {block, ..}
+        if question::is_answer_result(block))
+    };
+    items.chunk_by(move |a, b| {
+        !question(a)
+            && !question(b)
+            && matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
     })
 }
 
