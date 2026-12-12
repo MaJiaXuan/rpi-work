@@ -84,11 +84,18 @@ fn record_path(directory: &Path, name: &str) -> PathBuf {
 }
 
 fn read_record(path: &Path) -> Result<(Profile, String), String> {
+    if !fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+    {
+        return Err("Invalid browser profile record".into());
+    }
     let file = fs::File::open(path).map_err(|e| e.to_string())?;
     let record: Record = serde_json::from_reader(file).map_err(|e| e.to_string())?;
     let name = validate_name(&record.name)?;
     if record.name != name
         || record.id.get_version_num() != 4
+        || record.id.get_variant() != uuid::Variant::RFC4122
         || record.id == uuid::uuid!("8470d145-6bd3-46a3-809d-5b60aa95b603")
         || path.file_name() != record_path(Path::new(""), name).file_name()
     {
@@ -143,6 +150,159 @@ fn create_in(directory: &Path, input: &str) -> Result<(Profile, String), String>
             Ok(existing)
         }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(super) const BUSY: &str = "Close this profile in all windows and retry after the browser exits";
+
+// A separate file lets Windows read the JSON while deletion holds an exclusive lock.
+// Keep the lock through native completion, even if the requesting window disappears.
+fn lock_store(directory: &Path, id: uuid::Uuid, exclusive: bool) -> Result<fs::File, String> {
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("{id}.lock")))
+        .map_err(|e| e.to_string())?;
+    if exclusive {
+        lock.try_lock()
+    } else {
+        lock.try_lock_shared()
+    }
+    .map_err(|_| BUSY)?;
+    Ok(lock)
+}
+
+fn registered_name(directory: &Path, id: uuid::Uuid) -> Result<String, String> {
+    let mut matches = list_in(directory)?
+        .into_iter()
+        .filter(|(profile, _)| *profile == Profile::Named(id));
+    match (matches.next(), matches.next()) {
+        (Some((_, name)), None) => Ok(name),
+        _ => Err("Missing or ambiguous browser profile".into()),
+    }
+}
+
+pub(super) fn acquire_store(id: uuid::Uuid) -> Result<fs::File, String> {
+    let directory = registry_directory()?;
+    let lock = lock_store(&directory, id, false)?;
+    // A stale tab must never recreate a store after its record has disappeared.
+    registered_name(&directory, id)?;
+    Ok(lock)
+}
+
+struct Removal {
+    directory: PathBuf,
+    id: uuid::Uuid,
+    name: String,
+    _lock: fs::File,
+}
+
+impl Removal {
+    fn begin(directory: PathBuf, profile: Profile, name: &str) -> Result<Self, String> {
+        let Profile::Named(id) = profile else {
+            return Err("Built-in browser profiles cannot be removed".into());
+        };
+        if validate_name(name)? != name || registered_name(&directory, id)? != name {
+            return Err("Browser profile changed. Refresh and retry".into());
+        }
+        #[cfg(not(target_os = "macos"))]
+        super::system::release_profile(profile)?;
+        let lock = lock_store(&directory, id, true)?;
+        let removal = Self {
+            directory,
+            id,
+            name: name.to_owned(),
+            _lock: lock,
+        };
+        removal.check_record()?;
+        Ok(removal)
+    }
+
+    fn check_record(&self) -> Result<PathBuf, String> {
+        let path = record_path(&self.directory, &self.name);
+        let (profile, name) = read_record(&path)?;
+        if profile != Profile::Named(self.id) || name != self.name {
+            return Err("Browser profile changed. Refresh and retry".into());
+        }
+        Ok(path)
+    }
+
+    fn finish(self) -> Result<(), String> {
+        // create_in never overwrites a record and other removers need our UUID lock.
+        fs::remove_file(self.check_record()?).map_err(|e| e.to_string())?;
+        drop(self._lock);
+        let _ = fs::remove_file(self.directory.join(format!("{}.lock", self.id)));
+        Ok(())
+    }
+}
+
+/// Start on GPUI's main thread after closing the profile's tabs.
+pub(super) async fn remove(profile: Profile, name: &str) -> Result<(), String> {
+    profile.check()?;
+    let removal = Removal::begin(registry_directory()?, profile, name)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    #[cfg(target_os = "macos")]
+    mac::remove_store(removal, tx)?;
+    #[cfg(not(target_os = "macos"))]
+    std::thread::Builder::new()
+        .spawn(move || {
+            let result = super::system::remove_store(removal.id).and_then(|()| removal.finish());
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+    rx.await
+        .map_err(|_| "Browser profile removal interrupted. Please retry")?
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{BUSY, Removal};
+    use std::{
+        ffi::{CStr, CString, c_char, c_void},
+        os::fd::IntoRawFd,
+    };
+    use tokio::sync::oneshot::Sender;
+
+    type Completion = Sender<Result<(), String>>;
+    unsafe extern "C" {
+        fn work_browser_remove_profile(
+            uuid: *const c_char,
+            context: *mut c_void,
+            done: unsafe extern "C" fn(*mut c_void, bool),
+        );
+    }
+
+    // SAFETY: The native caller passes a canonical UUID and closes the returned fd
+    // when the tab is destroyed. A negative result aborts creation before WebKit.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn work_browser_lock_profile(uuid: *const c_char) -> i32 {
+        unsafe { CStr::from_ptr(uuid) }
+            .to_str()
+            .ok()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .and_then(|id| super::acquire_store(id).ok())
+            .map_or(-1, IntoRawFd::into_raw_fd)
+    }
+
+    unsafe extern "C" fn completed(context: *mut c_void, success: bool) {
+        // SAFETY: WebKit completes exactly once, including native validation errors.
+        let (removal, tx) = *unsafe { Box::from_raw(context.cast::<(Removal, Completion)>()) };
+        let result = if success {
+            removal.finish()
+        } else {
+            Err(BUSY.into())
+        };
+        let _ = tx.send(result);
+    }
+
+    pub(super) fn remove_store(removal: Removal, tx: Completion) -> Result<(), String> {
+        let uuid = CString::new(removal.id.to_string()).map_err(|e| e.to_string())?;
+        let context = Box::into_raw(Box::new((removal, tx)));
+        // SAFETY: Native code copies the UUID synchronously and owns context until completed.
+        unsafe { work_browser_remove_profile(uuid.as_ptr(), context.cast(), completed) };
+        Ok(())
     }
 }
 
@@ -209,5 +369,34 @@ mod tests {
             profiles.iter().filter(|(_, name)| name == "Shared").count(),
             1
         );
+    }
+
+    #[test]
+    fn removal_guards_live_stores_and_recreated_names() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (profile, name) = create_in(dir, "临时账号").unwrap();
+        let sibling = create_in(dir, "保留账号").unwrap();
+        let begin = || Removal::begin(dir.to_owned(), profile, &name);
+        for builtin in [Profile::Personal, Profile::Work] {
+            assert!(Removal::begin(dir.to_owned(), builtin, &name).is_err());
+        }
+        assert!(Removal::begin(dir.to_owned(), profile, &sibling.1).is_err());
+        let Profile::Named(id) = profile else {
+            unreachable!()
+        };
+        let live = lock_store(dir, id, false).unwrap();
+        assert!(begin().is_err());
+        drop(live);
+        let removal = begin().unwrap();
+        assert!(lock_store(dir, id, false).is_err());
+        drop(removal); // a failed native deletion leaves the registry intact
+        assert_eq!(create_in(dir, &name).unwrap().0, profile);
+        begin().unwrap().finish().unwrap();
+        assert_eq!(list_in(dir).unwrap(), [sibling]);
+        let replacement = create_in(dir, &name).unwrap();
+        assert_ne!(replacement.0, profile);
+        assert!(begin().is_err());
+        assert_eq!(create_in(dir, &name).unwrap(), replacement);
     }
 }

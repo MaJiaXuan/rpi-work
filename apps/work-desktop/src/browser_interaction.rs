@@ -135,6 +135,7 @@ fn dom_arguments(args: &Value) -> Result<Value, String> {
             };
             input["limit"] = json!(limit);
         }
+        "fill" if args.get("text").is_none() => (), // Focus a password input for local entry.
         "fill" | "select_option" => {
             let field = if kind == "fill" { "text" } else { "value" };
             let text = args[field]
@@ -198,6 +199,8 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
             Some("disabled") => "The element is disabled or inert",
             Some("covered") => "The element cannot receive pointer events at a visible point",
             Some("unsupported") => "This operation is unsupported for the selected element",
+            Some("password_text") => "Never pass a password as a tool argument. Call browser.fill with the selector and omit text so the user can type or paste directly into the webpage.",
+            Some("text_required") => "Ordinary fields require text. Only omit text for a visible, editable input[type=password].",
             Some("option") => "Expected one enabled option matching the supplied value",
             Some("validation") => "Form submission was blocked by field validation",
             Some("rejected") => "The control did not accept the requested change",
@@ -246,8 +249,14 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
             let truncated = result["truncated"].as_bool().ok_or(INVALID)?;
             Ok(json!({"status":"text", "id":id, "text":text, "truncated":truncated}))
         }
+        (Some("fill"), "awaiting_user_input") if args.get("text").is_none() => Ok(json!({
+            "status":status, "id":id,
+            "message":"请在本机网页的密码框中直接输入或粘贴密码，并自行提交。请勿将密码发送到聊天或工具。"
+        })),
+        (Some("fill"), "filled") if args["text"].is_string() => {
+            Ok(json!({"status":status, "id":id}))
+        }
         (Some("click_element"), "clicked")
-        | (Some("fill"), "filled")
         | (Some("select_option"), "selected")
         | (Some("set_checked"), "checked")
         | (Some("wait_for"), "waiting" | "visible")
@@ -316,4 +325,32 @@ fn viewport_jpeg(data: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, Stri
         }
     }
     Err("Reduce the viewport before taking a screenshot of this page".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_distinguishes_manual_password_entry_from_clearing_text() {
+        let mut args = json!({"kind":"fill", "selector":"#field"});
+        let waiting = br#"{"status":"awaiting_user_input","value":"PRIVATE"}"#;
+        let filled = br#"{"status":"filled"}"#;
+        assert_eq!(dom_arguments(&args).unwrap(), args);
+        let reply = dom_reply(7, &args, waiting).unwrap();
+        assert_eq!(reply["status"], "awaiting_user_input");
+        assert_eq!(reply["id"], 7);
+        assert!(reply["message"].is_string());
+        assert!(!reply.to_string().contains("PRIVATE"));
+        assert!(dom_reply(7, &args, filled).is_err());
+
+        args["text"] = json!("");
+        assert_eq!(dom_arguments(&args).unwrap(), args);
+        assert!(dom_reply(7, &args, waiting).is_err());
+        assert_eq!(dom_reply(7, &args, filled).unwrap()["status"], "filled");
+        let error = dom_reply(7, &args, br#"{"error":"password_text"}"#).unwrap_err();
+        assert!(error.contains("omit text"));
+        args["text"] = Value::Null;
+        assert!(dom_arguments(&args).is_err());
+    }
 }

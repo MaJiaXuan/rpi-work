@@ -21,6 +21,8 @@ pub(super) struct Surface {
     title: Rc<RefCell<String>>,
     changed: tokio::sync::mpsc::Sender<()>,
     _address_events: Rc<Subscription>,
+    // Includes unmounted tabs in other windows. Dropped after the native view.
+    _store: Option<Rc<std::fs::File>>,
 }
 
 #[derive(Default)]
@@ -53,6 +55,13 @@ impl Surface {
             title: Rc::default(),
             changed,
             _address_events: Rc::new(address_events),
+            // prepare_profile acquired the lease before creating this tab.
+            _store: CONTEXTS.with(|contexts| {
+                contexts
+                    .borrow()
+                    .get(&profile)
+                    .and_then(|entry| entry.store.clone())
+            }),
         }
     }
 
@@ -281,6 +290,16 @@ impl Surface {
         }
     }
 
+    pub(super) fn focus_page(&self) -> Result<(), String> {
+        let state = self.state.borrow();
+        let native = state
+            .native
+            .as_ref()
+            .filter(|n| n.visible)
+            .ok_or("Reveal this webpage first")?;
+        native.view.focus().map_err(|error| error.to_string())
+    }
+
     pub(super) fn restore_focus(&self) {
         if let Some(native) = self
             .state
@@ -436,15 +455,19 @@ fn create(
     })
 }
 
-fn browser_profile_directory(profile: Profile) -> Result<PathBuf, String> {
+fn browser_profile_path(profile: Profile) -> Result<PathBuf, String> {
     let root = work_client::native_config_directory()
         .filter(|path| path.is_absolute())
         .ok_or("Browser profile directory is unavailable")?;
-    let directory = match profile {
+    Ok(match profile {
         Profile::Personal => root.join("browser-profile"),
         Profile::Work => root.join("browser-profile-work"),
         Profile::Named(_) => root.join(format!("browser-profile-{}", profile.id())),
-    };
+    })
+}
+
+fn browser_profile_directory(profile: Profile) -> Result<PathBuf, String> {
+    let directory = browser_profile_path(profile)?;
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(target_os = "linux")]
@@ -518,6 +541,68 @@ fn verify_profile_storage(
     Ok(())
 }
 
+struct CachedContext {
+    web: WebContext,
+    store: Option<Rc<std::fs::File>>,
+}
+
+thread_local! {
+    static CONTEXTS: RefCell<HashMap<Profile, CachedContext>> = RefCell::default();
+}
+
+pub(super) fn release_profile(profile: Profile) -> Result<(), String> {
+    CONTEXTS.with(|contexts| {
+        let mut contexts = contexts
+            .try_borrow_mut()
+            .map_err(|_| super::profiles::BUSY)?;
+        if let Some(entry) = contexts.get(&profile) {
+            if entry
+                .store
+                .as_ref()
+                .is_none_or(|store| Rc::strong_count(store) != 1)
+            {
+                return Err(super::profiles::BUSY.into());
+            }
+            if entry.web.data_directory() != Some(browser_profile_path(profile)?.as_path()) {
+                return Err("Browser profile directory changed".into());
+            }
+        }
+        let entry = contexts.remove(&profile);
+        drop(contexts);
+        drop(entry);
+        Ok(())
+    })
+}
+
+pub(super) fn remove_store(id: uuid::Uuid) -> Result<(), String> {
+    let path = browser_profile_path(Profile::Named(id))?;
+    remove_directory(&path).map_err(|e| {
+        format!(
+            "Could not remove browser storage. {}: {e}",
+            super::profiles::BUSY
+        )
+    })
+}
+
+fn remove_directory(path: &std::path::Path) -> std::io::Result<()> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other("Redirected profile directory"));
+        }
+    }
+    if !metadata.is_dir() {
+        return Err(std::io::Error::other("Invalid profile directory"));
+    }
+    std::fs::remove_dir_all(path)
+}
+
 pub(super) fn prepare_profile(profile: Profile) -> Result<(), String> {
     with_browser_context(profile, |_| Ok(()))
 }
@@ -526,9 +611,6 @@ fn with_browser_context<T>(
     profile: Profile,
     use_context: impl FnOnce(&mut WebContext) -> Result<T, String>,
 ) -> Result<T, String> {
-    thread_local! {
-        static CONTEXTS: RefCell<HashMap<Profile, WebContext>> = RefCell::default();
-    }
     profile.check()?;
     #[cfg(target_os = "linux")]
     initialize_gtk_for_browser()?;
@@ -541,10 +623,17 @@ fn with_browser_context<T>(
         let context = match contexts.entry(profile) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                entry.insert(WebContext::new(Some(browser_profile_directory(profile)?)))
+                let store = match profile {
+                    Profile::Named(id) => Some(Rc::new(super::profiles::acquire_store(id)?)),
+                    _ => None,
+                };
+                entry.insert(CachedContext {
+                    web: WebContext::new(Some(browser_profile_directory(profile)?)),
+                    store,
+                })
             }
         };
-        use_context(context)
+        use_context(&mut context.web)
     })
 }
 

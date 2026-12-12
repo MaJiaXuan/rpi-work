@@ -177,7 +177,15 @@
         }
         return {options, options_truncated: truncated};
     }
+    function isPassword(el) {
+        return el instanceof HTMLInputElement && el.type === 'password';
+    }
     function info(el, selector) {
+        // Keep page-provided strings out of password metadata, including ARIA labels.
+        if (isPassword(el)) return {
+            selector, tag: 'input', type: 'password', disabled: disabled(el),
+            role: '', label: '', name: '', text: '',
+        };
         const label = el.labels?.length ? visibleText(el.labels[0], 160).text : '';
         const references = (el.getAttribute('aria-labelledby') || '').slice(0, 1024).trim().split(/\s+/, 8);
         const labelledBy = references.map(id => id && document.getElementById(id)).filter(Boolean).map(ref => visibleText(ref, 160).text).join(' ').trim();
@@ -194,9 +202,29 @@
         el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
         el.dispatchEvent(new Event('change', {bubbles: true}));
     }
+    function focus(el) {
+        HTMLElement.prototype.focus.call(el, {preventScroll: true});
+        return document.activeElement === el;
+    }
+    function readOnly(el) {
+        return el.readOnly || el.closest('[aria-readonly="true" i]');
+    }
     function fill(el) {
-        const sensitive = /(?:current-password|new-password|one-time-code|cc-csc)/i.test(el.getAttribute('autocomplete') || '');
-        if (el.readOnly || el.closest('[aria-readonly="true" i]') || sensitive || (style(el).webkitTextSecurity && style(el).webkitTextSecurity !== 'none')) return error('unsupported');
+        const hasText = Object.prototype.hasOwnProperty.call(input, 'text');
+        const autocomplete = el.getAttribute('autocomplete') || '';
+        const passwordField = isPassword(el);
+        if (passwordField && hasText) return error('password_text');
+        if (readOnly(el) || /(?:one-time-code|cc-csc)/i.test(autocomplete)) return error('unsupported');
+        if (passwordField) {
+            // Focus handlers can synchronously redirect focus or hide/change the field.
+            if (!focus(el) || !isPassword(el) || disabled(el) || readOnly(el)) return error('rejected');
+            clips.delete(el);
+            const box = visibleBox(el);
+            if (!box) return error('visibility');
+            return receivesPointer(el, box) ? success('awaiting_user_input') : error('covered');
+        }
+        if (!hasText) return error('text_required');
+        if (/(?:current-password|new-password)/i.test(autocomplete) || (style(el).webkitTextSecurity && style(el).webkitTextSecurity !== 'none')) return error('unsupported');
         let proto;
         if (el instanceof HTMLTextAreaElement) proto = HTMLTextAreaElement.prototype;
         if (el instanceof HTMLInputElement && ['text', 'search', 'email', 'tel', 'url', 'number'].includes(el.type)) proto = HTMLInputElement.prototype;
@@ -264,9 +292,7 @@
                 HTMLFormElement.prototype.requestSubmit.call(el);
                 return invalid ? error('validation') : success('submit_requested');
             }
-            case 'focus':
-                HTMLElement.prototype.focus.call(el, {preventScroll: true});
-                return document.activeElement === el ? success('focused') : error('rejected');
+            case 'focus': return focus(el) ? success('focused') : error('rejected');
             case 'fill': return fill(el);
             case 'select_option': {
                 if (!(el instanceof HTMLSelectElement) || el.closest('[aria-readonly="true" i]')) return error('unsupported');

@@ -2801,6 +2801,7 @@ impl Shell {
                             .items_center()
                             .gap(px(2.0))
                             .children(self.plugin_inspector_menu(cx))
+                            .children(self.browser_manager_control(cx))
                             .children(self.browser_copy_control(cx))
                             .children(self.browser_console_control(cx))
                             .child(
@@ -5889,7 +5890,8 @@ impl Render for Shell {
                         && !event.is_held
                         && !modifiers.modified()
                         && !shell.focused_input_is_marked(window)
-                        && (shell.close_node_name(window, cx)
+                        && (shell.browser.dismiss_manager()
+                            || shell.close_node_name(window, cx)
                             || shell.dismiss_node_connection_dialog(window, cx)
                             || shell.dismiss_project_removal(window)
                             || shell.close_project_node_list(window)

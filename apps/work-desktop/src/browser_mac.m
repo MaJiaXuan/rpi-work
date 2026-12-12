@@ -88,6 +88,7 @@ static NSString *annotationScript(NSNumber *token) {
 @property(nonatomic, strong) NSButton *forward;
 @property(nonatomic, strong) NSButton *reload;
 @property(nonatomic, strong) NSButton *annotate;
+@property(nonatomic, strong) NSFileHandle *profileLock;
 @property(nonatomic, copy) NSNumber *annotationToken;
 @property(nonatomic) uint64_t annotationScope;
 @property(nonatomic) uint64_t annotationCounter;
@@ -166,12 +167,20 @@ static NSString *annotationScript(NSNumber *token) {
     self.address.usesSingleLineMode = YES;
     [self.addressWell addSubview:self.address];
     // Route shortcuts before GPUI handles key equivalents for the workbench.
+    __weak WorkBrowser *owner = self;
     __weak NSTextField *address = self.address;
     self.addressKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
             NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
         if ((modifiers & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand ||
             event.window != address.window) return event;
+        // GPUI may consume Cmd+V before WebKit receives it. Keep the paste
+        // entirely within the focused WebView, including secure text fields.
+        NSResponder *target = event.window.firstResponder;
+        WKWebView *page = owner.page;
+        if (modifiers == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"v"] &&
+            page && !page.hiddenOrHasHiddenAncestor && [target isKindOfClass:NSView.class] &&
+            [(NSView *)target isDescendantOf:page] && [target tryToPerform:@selector(paste:) with:nil]) return nil;
         NSText *editor = address.currentEditor;
         if (!editor || editor != event.window.firstResponder) return event;
         NSString *key = event.charactersIgnoringModifiers.lowercaseString;
@@ -528,16 +537,77 @@ bool work_browser_supports_work_profile(void) {
     return false;
 }
 
+static NSString *const workStoreUUID = @"8470D145-6BD3-46A3-809D-5B60AA95B603";
+
+static NSUUID *profileIdentifier(const char *storeUUID) {
+    if (!storeUUID) return nil;
+    NSString *uuid = [NSString stringWithUTF8String:storeUUID];
+    if (uuid.length != 36) return nil;
+    NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:uuid];
+    if (!identifier || [uuid caseInsensitiveCompare:identifier.UUIDString] != NSOrderedSame) return nil;
+    uuid_t bytes;
+    [identifier getUUIDBytes:bytes];
+    return (bytes[6] >> 4) == 4 && (bytes[8] & 0xc0) == 0x80 ? identifier : nil;
+}
+
+typedef void (*WorkProfileRemoved)(void *, bool);
+
+static void removeUnusedStore(NSUUID *identifier, void *context, WorkProfileRemoved done, unsigned retries)
+    API_AVAILABLE(macos(14.0)) {
+    [WKWebsiteDataStore removeDataStoreForIdentifier:identifier completionHandler:^(NSError *error) {
+        // WebKit may still be releasing the network process after clearing site data.
+        if (error && retries) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                removeUnusedStore(identifier, context, done, retries - 1);
+            });
+        } else {
+            done(context, error == nil);
+        }
+    }];
+}
+
+void work_browser_remove_profile(const char *storeUUID, void *context, WorkProfileRemoved done) {
+    if (@available(macOS 14.0, *)) {
+        NSUUID *identifier = profileIdentifier(storeUUID);
+        if (!NSThread.isMainThread || !identifier || [identifier.UUIDString isEqualToString:workStoreUUID]) {
+            done(context, false);
+            return;
+        }
+        @autoreleasepool {
+            // Reopening a removed identifier can otherwise recover its cookies from
+            // WebKit's network process. Flush site data before deleting the store.
+            WKWebsiteDataStore *store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
+            if (!store.persistent || ![store.identifier isEqual:identifier]) {
+                done(context, false);
+                return;
+            }
+            [store removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast
+                completionHandler:^{
+                    // Let WebKit release the store used for clearing before removal.
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        removeUnusedStore(identifier, context, done, 6);
+                    });
+                }];
+            return;
+        }
+    }
+    done(context, false);
+}
+
+extern int work_browser_lock_profile(const char *uuid);
+
 void *work_browser_create_profile(const void *context, WorkAnnotationSelected callback, const char *consoleScript, const char *store_uuid) {
     WKWebsiteDataStore *store;
+    NSFileHandle *profileLock = nil;
     if (store_uuid != NULL) {
         if (@available(macOS 14.0, *)) {
-            NSString *uuid = [NSString stringWithUTF8String:store_uuid];
-            if (uuid.length != 36) return NULL;
-            NSUUID *identifier = [[NSUUID alloc] initWithUUIDString:uuid];
-            if (!identifier || [uuid caseInsensitiveCompare:identifier.UUIDString] != NSOrderedSame ||
-                [uuid isEqualToString:@"00000000-0000-0000-0000-000000000000"] ||
-                [uuid caseInsensitiveCompare:@"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"] == NSOrderedSame) return NULL;
+            NSUUID *identifier = profileIdentifier(store_uuid);
+            if (!identifier) return NULL;
+            if (![identifier.UUIDString isEqualToString:workStoreUUID]) {
+                int fd = work_browser_lock_profile(store_uuid);
+                if (fd < 0) return NULL;
+                profileLock = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+            }
             store = [WKWebsiteDataStore dataStoreForIdentifier:identifier];
             if (!store.persistent || ![store.identifier isEqual:identifier]) return NULL;
         } else {
@@ -550,6 +620,7 @@ void *work_browser_create_profile(const void *context, WorkAnnotationSelected ca
     WKUserScript *script = [[WKUserScript alloc] initWithSource:[NSString stringWithUTF8String:consoleScript]
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
     [browser.page.configuration.userContentController addUserScript:script];
+    browser.profileLock = profileLock;
     browser.selectionContext = context;
     browser.selectionCallback = callback;
     return (__bridge_retained void *)browser;
@@ -697,6 +768,12 @@ void work_browser_console(void *raw, const char *script, void *context, WorkBrow
         if (data.length > 256 * 1024) data = nil;
         done(context, data != nil, data.bytes, data.length);
     }];
+}
+
+bool work_browser_focus_page(void *raw) {
+    WorkBrowser *browser = (__bridge WorkBrowser *)raw;
+    return browser.window && !browser.page.hiddenOrHasHiddenAncestor &&
+        [browser.window makeFirstResponder:browser.page];
 }
 
 void work_browser_restore_focus(void *raw) {

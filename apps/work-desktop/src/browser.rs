@@ -39,6 +39,10 @@ use profiles::Profile;
 #[path = "browser_profile_ui.rs"]
 mod profile_ui;
 use profile_ui::ProfileForm;
+#[path = "browser_manager.rs"]
+mod manager;
+use manager::Manager;
+pub(super) use manager::{MAX_TILES, tile_columns};
 
 fn page_title(title: &str, url: Option<&str>) -> Option<String> {
     let title: String = title
@@ -63,6 +67,9 @@ pub(super) struct Tabs {
     tab_menu: Option<Subscription>,
     named_profiles: Vec<(Profile, String)>,
     profile_form: Option<ProfileForm>,
+    manager: Option<Manager>,
+    removing: Option<Profile>,
+    tiles: Vec<u64>,
     console: Option<ConsolePanel>,
     #[cfg(target_os = "linux")]
     gtk_events: Option<gpui::Task<()>>,
@@ -79,6 +86,7 @@ struct ConsolePanel {
 enum BrowserTabAction {
     New(Profile),
     CreateProfile,
+    ManageProfiles,
     CopyLink(u64),
     Pin(u64),
     Reopen,
@@ -102,7 +110,7 @@ impl Tabs {
         cx: &mut Context<Shell>,
     ) {
         for (id, surface) in &self.items {
-            if Some(*id) != active {
+            if !active.is_some_and(|selected| self.visible_in_layout(selected, *id)) {
                 let surface = surface.clone();
                 window.defer(cx, move |_, _| surface.hide());
             }
@@ -352,6 +360,12 @@ impl Shell {
                     .to_owned(),
                 available.is_ok(),
             ));
+            actions.push((
+                BrowserTabAction::ManageProfiles,
+                self.tr("管理容器与并排查看…", "Manage and Tile Containers…")
+                    .to_owned(),
+                available.is_ok(),
+            ));
             match self.refresh_browser_profiles() {
                 Ok(()) => {
                     actions.extend(self.browser.named_profiles.iter().map(|(profile, name)| {
@@ -423,6 +437,7 @@ impl Shell {
     ) {
         match action {
             BrowserTabAction::CreateProfile => self.start_browser_profile_form(window, cx),
+            BrowserTabAction::ManageProfiles => self.start_browser_manager(window, cx),
             BrowserTabAction::New(profile) => {
                 if let Err(error) = self.open_browser_profile(None, &profile.id(), window, cx) {
                     self.browser_open_error(&error, window, cx);
@@ -746,6 +761,8 @@ impl Shell {
         };
         let (_, surface) = self.browser.items.remove(index);
         self.browser.pinned.remove(&id);
+        let tiled = self.browser.tiles.contains(&id);
+        self.browser.tiles.retain(|key| *key != id);
         self.browser
             .closed
             .push((surface.profile(), surface.current_url()));
@@ -767,8 +784,15 @@ impl Shell {
                 .items
                 .get(index)
                 .or_else(|| self.browser.items.last());
-            self.files.tab = next.map_or(Tab::Files, |(id, _)| Tab::Browser(*id));
+            self.files.tab = if tiled && !self.browser.tiles.is_empty() {
+                Tab::Browser(self.browser.tiles[0])
+            } else {
+                next.map_or(Tab::Files, |(id, _)| Tab::Browser(*id))
+            };
             self.reset_project_files(cx);
+        }
+        if self.browser.tiles.len() < 2 {
+            self.browser.tiles.clear();
         }
         self.inspector_focus.focus(window);
         cx.notify();
@@ -814,6 +838,10 @@ impl Shell {
             .find(|(key, _)| *key == id)
             .map(|(_, s)| s)
             .ok_or_else(|| "Unknown browser tab".into())
+    }
+
+    pub(super) fn focus_browser_page(&self, id: u64) -> Result<(), String> {
+        self.tool_surface(id)?.focus_page()
     }
 
     pub(super) fn browser_interaction(
@@ -960,6 +988,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(String, String), String> {
         Profile::Work.check()?;
+        if let Some(profile) = self.browser.removing
+            && self.browser_profile_name(profile) == name.trim()
+        {
+            return Err(profiles::BUSY.into());
+        }
         let (profile, name) = profiles::create(name)?;
         self.refresh_browser_profiles()?;
         cx.notify();
@@ -1032,6 +1065,9 @@ impl Shell {
                     .ok_or("Unknown browser profile")?
             }
         };
+        if self.browser.removing == Some(profile) {
+            return Err(profiles::BUSY.into());
+        }
         profile.check()?;
         self.create_browser_tab(url, profile, window, cx)
     }
@@ -1198,6 +1234,7 @@ impl Shell {
         self.project_keyboard_enabled()
             && self.browser.tab_menu.is_none()
             && self.browser.profile_form.is_none()
+            && self.browser.manager.is_none()
             && !self.composer_config.menu_open()
             && !self.plugin_ui.inspector_menu
             && !self.plugin_ui.view_menu
@@ -1208,6 +1245,13 @@ impl Shell {
         if !self.browser_surface_available() {
             return gpui::div().flex_1().into_any_element();
         }
+        if self.browser.tiles.contains(&id) {
+            return self.tiled_browser_contents(id, cx);
+        }
+        self.browser_page(id, cx)
+    }
+
+    fn browser_page(&self, id: u64, cx: &Context<Self>) -> AnyElement {
         let Some((_, surface)) = self.browser.items.iter().find(|(key, _)| *key == id) else {
             return gpui::div().into_any_element();
         };
@@ -1217,7 +1261,9 @@ impl Shell {
         let page = {
             let dark = self.dark;
             let scope = self.navigation_revision;
-            let annotatable = self.frame.is_some() && self.session.is_some();
+            let annotatable = self.frame.is_some()
+                && self.session.is_some()
+                && self.selected_browser_tab() == Some(id);
             let surface = surface.clone();
             gpui::canvas(
                 |_, _, _| (),
@@ -1240,7 +1286,9 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .child(page)
-            .children(self.browser_console_panel(id, cx))
+            .when(self.selected_browser_tab() == Some(id), |page| {
+                page.children(self.browser_console_panel(id, cx))
+            })
             .into_any_element()
     }
 
@@ -1471,6 +1519,7 @@ mod mac {
             context: *mut c_void,
             done: Completion,
         );
+        fn work_browser_focus_page(view: *mut c_void) -> bool;
         fn work_browser_restore_focus(view: *mut c_void);
         fn work_browser_hide(view: *mut c_void);
         fn work_browser_destroy(view: *mut c_void);
@@ -1704,6 +1753,13 @@ mod mac {
             let Ok(url) = CString::new(url) else { return };
             // SAFETY: The surface is retained and AppKit copies the URL on the main thread.
             unsafe { work_browser_navigate(self.0.native.as_ptr(), url.as_ptr()) };
+        }
+
+        pub(super) fn focus_page(&self) -> Result<(), String> {
+            // SAFETY: the surface owns the mounted AppKit view on this thread.
+            unsafe { work_browser_focus_page(self.0.native.as_ptr()) }
+                .then_some(())
+                .ok_or_else(|| "Click the password field in the webpage to continue".into())
         }
 
         pub(super) fn restore_focus(&self) {
