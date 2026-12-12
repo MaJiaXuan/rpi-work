@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{
     Bounds, Context, Corner, Div, FontWeight, MouseButton, Pixels, Task, Window, anchored,
-    deferred, div, prelude::*, px,
+    deferred, div, prelude::*, px, relative,
 };
 use work_client::{ClientError, RuntimeState, SessionConfiguration, WorkspaceClient};
 use work_core::api::realtime::OperationRef;
@@ -824,14 +824,14 @@ impl Shell {
             .border_color(palette.line)
             .shadow_md()
             .p(px(5.0))
-            .child(
-                self.target_caption("config-target", self.conversation_target_label())
-                    .flex_none()
-                    .px_2()
-                    .py_1(),
-            )
             .when(is_model_menu, |menu| {
                 menu.child(
+                    self.target_caption("config-target", self.conversation_target_label())
+                        .flex_none()
+                        .px_2()
+                        .py_1(),
+                )
+                .child(
                     self.text(
                         if self.session.is_none() {
                             self.tr("发送时应用并更新全局默认模型。", "Apply on send and update the global default.")
@@ -1191,14 +1191,19 @@ impl Shell {
         let palette = self.palette;
         let bounds = Rc::new(Cell::new(None));
         let count = options.len();
+        let segmented = self.model_settings_open();
         let track = div()
             .id("thinking-track")
-            .flex()
-            .items_center()
-            .rounded(px(7.0))
-            .p(px(3.0))
-            .bg(palette.subtle)
-            .h(px(34.0))
+            .when(segmented, |track| {
+                track
+                    .flex()
+                    .items_center()
+                    .rounded(px(7.0))
+                    .p(px(3.0))
+                    .bg(palette.subtle)
+                    .h(px(34.0))
+            })
+            .when(!segmented, |track| track.relative().flex_none().h(px(24.0)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1245,38 +1250,87 @@ impl Shell {
                         cx.notify();
                     }
                 }),
-            )
-            .children(options.iter().enumerate().map(|(index, (choice, label))| {
-                let active = selected == Some(index);
-                let choice = choice.clone();
-                self.button(("thinking-level", index), "")
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(28.0))
-                    .px_0()
-                    .tab_index(0)
-                    .focus(|b| b.border_1().border_color(palette.strong_line))
-                    .when(active, |b| b.bg(palette.bg))
-                    .child(
-                        self.text(
-                            self.thinking_label(label).to_owned(),
-                            11.0,
-                            if active { palette.text } else { palette.muted },
-                        )
+            );
+        let labels = options.iter().enumerate().map(|(index, (choice, label))| {
+            let active = selected == Some(index);
+            let choice = choice.clone();
+            let color = if !active {
+                palette.muted
+            } else if segmented {
+                palette.text
+            } else {
+                palette.info
+            };
+            self.button(("thinking-level", index), "")
+                .min_w_0()
+                .tab_index(0)
+                .focus(|b| b.border_1().border_color(palette.strong_line))
+                .when(segmented, |b| {
+                    b.flex_1()
+                        .h(px(28.0))
+                        .px_0()
+                        .when(active, |b| b.bg(palette.bg))
+                })
+                .when(!segmented, |b| {
+                    b.h(px(24.0))
+                        .px(px(5.0))
+                        .max_w_full()
+                        .when(active, |b| b.bg(palette.subtle))
+                })
+                .child(
+                    self.text(self.thinking_label(label).to_owned(), 11.0, color)
                         .truncate(),
+                )
+                .on_click(
+                    cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                        // Only the segmented control handles mouse releases on the labels via its track.
+                        if !segmented || matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            shell.choose_composer_config(choice.clone(), window, cx);
+                        }
+                    }),
+                )
+        });
+        let body = div()
+            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()));
+        if segmented {
+            return body.child(track.children(labels));
+        }
+        let track = track.child(
+            div()
+                .absolute()
+                .left(px(10.0))
+                .right(px(10.0))
+                .top(px(10.0))
+                .h(px(4.0))
+                .rounded_full()
+                .bg(palette.line)
+                .when_some(selected, |track, index| {
+                    track.child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(palette.info)
+                            .w(relative(level_position(index, count))),
                     )
-                    // Mouse releases commit through the track, keyboard activation through the button.
-                    .on_click(
-                        cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                            if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                                shell.choose_composer_config(choice.clone(), window, cx);
-                            }
-                        }),
-                    )
-            }));
-        div()
-            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+                })
+                .children((0..count).map(|index| {
+                    let active = selected == Some(index);
+                    let size = if active { 12.0 } else { 6.0 };
+                    div()
+                        .absolute()
+                        .left(relative(level_position(index, count)))
+                        .top(px(2.0 - size / 2.0))
+                        .ml(px(-size / 2.0))
+                        .size(px(size))
+                        .rounded_full()
+                        .bg(if active { palette.info } else { palette.muted })
+                })),
+        );
+        body.flex()
+            .flex_col()
+            .gap_2()
             .child(track)
+            .child(div().flex().flex_wrap().gap_1().children(labels))
     }
 
     fn preview_thinking_level(
@@ -1286,17 +1340,20 @@ impl Shell {
         count: usize,
         cx: &mut Context<Self>,
     ) {
+        let segmented = self.model_settings_open();
         let (Some(bounds), Some(menu)) = (bounds, self.thinking_menu()) else {
             return;
         };
         if menu.field != ConfigField::Thinking {
             return;
         }
-        let index = nearest_level(
-            f32::from(x - bounds.left()) - 3.0,
-            f32::from(bounds.size.width) - 6.0,
-            count,
-        );
+        let x = f32::from(x - bounds.left());
+        let width = f32::from(bounds.size.width);
+        let index = if segmented {
+            level_segment(x - 3.0, width - 6.0, count)
+        } else {
+            nearest_level(x - 10.0, width - 20.0, count)
+        };
         if menu.dragging_level != Some(index) {
             menu.dragging_level = Some(index);
             cx.notify();
@@ -1369,7 +1426,20 @@ fn enabled(field: ConfigField, controls: &SessionControls) -> bool {
     }
 }
 
+fn level_position(index: usize, count: usize) -> f32 {
+    if count <= 1 {
+        0.5
+    } else {
+        index as f32 / (count - 1) as f32
+    }
+}
+
 fn nearest_level(x: f32, width: f32, count: usize) -> usize {
+    let fraction = (x / width.max(1.0)).clamp(0.0, 1.0);
+    (fraction * count.saturating_sub(1) as f32).round() as usize
+}
+
+fn level_segment(x: f32, width: f32, count: usize) -> usize {
     let fraction = (x / width.max(1.0)).clamp(0.0, 1.0);
     ((fraction * count as f32) as usize).min(count.saturating_sub(1))
 }
@@ -1379,12 +1449,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_segments_use_equal_widths() {
+        assert_eq!(level_segment(-5.0, 200.0, 5), 0);
+        assert_eq!(level_segment(119.0, 200.0, 5), 2);
+        assert_eq!(level_segment(120.0, 200.0, 5), 3);
+        assert_eq!(level_segment(240.0, 200.0, 5), 4);
+        assert_eq!(level_segment(100.0, 200.0, 1), 0);
+        assert_eq!(level_segment(50.0, 200.0, 4), 1);
+    }
+
+    #[test]
     fn slider_snaps_to_reported_levels_and_clamps_the_edges() {
         assert_eq!(nearest_level(-5.0, 200.0, 5), 0);
-        assert_eq!(nearest_level(119.0, 200.0, 5), 2);
-        assert_eq!(nearest_level(120.0, 200.0, 5), 3);
+        assert_eq!(nearest_level(124.0, 200.0, 5), 2);
+        assert_eq!(nearest_level(126.0, 200.0, 5), 3);
         assert_eq!(nearest_level(240.0, 200.0, 5), 4);
         assert_eq!(nearest_level(100.0, 200.0, 1), 0);
-        assert_eq!(nearest_level(50.0, 200.0, 4), 1);
+        assert_eq!(level_position(0, 1), 0.5);
+        for count in [1, 2, 5, 7, 9] {
+            for index in 0..count {
+                let x = level_position(index, count) * 258.0;
+                assert_eq!(nearest_level(x, 258.0, count), index);
+            }
+        }
     }
 }
