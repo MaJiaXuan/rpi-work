@@ -59,9 +59,10 @@ impl Shell {
             .when_some(plugin.form, |panel, form| {
                 panel.child(self.git_action_form(form, cx))
             })
-            .when(plugin.busy, |panel| {
-                panel.child(self.text(self.tr("处理中…", "Working…"), 12.0, palette.muted))
-            })
+            .when(
+                self.git_busy() && plugin.form != Some(Form::Commit),
+                |panel| panel.child(self.text(self.tr("处理中…", "Working…"), 12.0, palette.muted)),
+            )
             .when_some(plugin.notice, |panel, notice| {
                 panel.child(self.text(notice, 12.0, palette.success))
             })
@@ -74,12 +75,9 @@ impl Shell {
     }
 
     fn git_button(&self, id: &'static str, label: &str, enabled: bool) -> Stateful<Div> {
-        self.navigation_control(
-            self.button(id, label),
-            enabled && self.project_keyboard_enabled(),
-        )
-        .bg(self.palette.subtle)
-        .when(!enabled, |button| button.opacity(0.55).cursor_default())
+        self.dialog_button(id, label, enabled, false)
+            .tab_index(0)
+            .tab_stop(enabled && self.project_keyboard_enabled())
     }
 
     fn git_icon_button(
@@ -91,7 +89,21 @@ impl Shell {
     ) -> Stateful<Div> {
         let button = self
             .navigation_control(
-                self.icon_button(id, glyph, 28.0),
+                self.button_frame(id)
+                    .w(px(28.))
+                    .px_0()
+                    .when(enabled, |button| {
+                        button.hover(|style| style.bg(self.palette.hover))
+                    })
+                    .child(icon(
+                        glyph,
+                        16.,
+                        if enabled {
+                            self.palette.text
+                        } else {
+                            self.palette.muted
+                        },
+                    )),
                 enabled && self.project_keyboard_enabled(),
             )
             .when(!enabled, |button| button.opacity(0.55).cursor_default());
@@ -106,7 +118,7 @@ impl Shell {
     }
 
     fn git_panel_header(&self, cx: &mut Context<Self>) -> Div {
-        let can_refresh = !self.git_plugin.busy;
+        let can_refresh = !self.git_busy();
         div()
             .flex()
             .items_center()
@@ -175,7 +187,7 @@ impl Shell {
 
     fn git_action_buttons(&self, state: &ProjectGit, cx: &mut Context<Self>) -> Div {
         let plugin = &self.git_plugin;
-        let available = !plugin.busy && plugin.form.is_none();
+        let available = !self.git_busy() && plugin.form.is_none();
         let can_pull = available && state.upstream.is_some();
         let can_push = available && plugin.push_target().is_some();
         let can_commit = available && plugin.can_commit();
@@ -277,122 +289,219 @@ impl Shell {
             )
     }
 
+    pub(in crate::shell) fn changes_commit_panel(&self, cx: &mut Context<Self>) -> Div {
+        let plugin = &self.git_plugin;
+        div()
+            .mt_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.git_action_form(Form::Commit, cx))
+            .when_some(plugin.notice, |panel, notice| {
+                panel.child(self.text(notice, 12., self.palette.success))
+            })
+            .when_some(plugin.error.as_ref(), |panel, error| {
+                panel.child(self.text(error.clone(), 12., self.palette.danger))
+            })
+    }
+
+    fn commit_hint(&self) -> Option<&'static str> {
+        let plugin = &self.git_plugin;
+        if self.files.staging_files() {
+            return Some(self.tr("正在更新暂存区…", "Updating staged files…"));
+        }
+        if plugin.busy {
+            return Some(self.tr("处理中…", "Working…"));
+        }
+        let state = plugin.state.as_ref()?;
+        if state.index_tree.is_none() {
+            Some(self.tr("请先解决暂存区冲突", "Resolve index conflicts first"))
+        } else if state.staged == 0 {
+            Some(if self.files.changes_empty() == Some(true) {
+                self.tr("没有可提交的改动", "No changes to commit")
+            } else {
+                self.tr(
+                    "在变更文件列表中勾选要暂存的文件",
+                    "Select files in Changes to stage them",
+                )
+            })
+        } else if plugin.stale_draft() {
+            Some(self.tr(
+                "暂存内容已变化，请重新拟稿或清空说明后手动填写。",
+                "Staged changes changed. Regenerate or clear the message and retype it.",
+            ))
+        } else if !plugin.input.buffer.can_send() {
+            Some(self.tr(
+                "请输入提交说明或使用 AI 拟稿",
+                "Enter a message or draft it with AI",
+            ))
+        } else if plugin.push_target().is_none() {
+            Some(self.tr(
+                "未配置上游或没有历史提交，仅可本地提交。",
+                "No upstream or previous commit. Only local commit is available.",
+            ))
+        } else {
+            None
+        }
+    }
+
     fn git_action_form(&self, form: Form, cx: &mut Context<Self>) -> Div {
         let plugin = &self.git_plugin;
         let palette = self.palette;
-        let editing_commit = form == Form::Commit;
-        let can_draft = !plugin.busy && plugin.can_commit();
-        let can_submit = !plugin.busy
+        let commit = form == Form::Commit;
+        let inline = self.files.tab == Tab::Changes;
+        let ready = !self.git_busy();
+        let can_draft = ready && plugin.can_commit() && plugin.input.buffer.is_committed();
+        let can_submit = ready
             && plugin.input.buffer.can_send()
-            && (!editing_commit || plugin.can_commit());
-        let push_target = plugin.push_target();
-        let can_submit_push = can_submit && push_target.is_some();
-        let (label, confirm) = match form {
-            Form::Commit => (
-                self.tr("提交说明", "Commit Message"),
-                self.tr("提交暂存改动", "Commit Staged Changes"),
-            ),
-            Form::Branch => (
-                self.tr("分支名称", "Branch Name"),
-                self.tr("创建并切换", "Create and Switch"),
-            ),
+            && (!commit || (plugin.can_commit() && !plugin.stale_draft()));
+        let target = plugin.push_target();
+        let can_push = can_submit && target.is_some();
+        let label = if commit {
+            self.tr("提交说明", "Commit Message")
+        } else {
+            self.tr("分支名称", "Branch Name")
         };
+        let confirm = if !commit {
+            self.tr("创建并切换", "Create and Switch")
+        } else if inline {
+            self.tr("提交", "Commit")
+        } else {
+            self.tr("提交暂存改动", "Commit Staged Changes")
+        };
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(
+                self.text(label, 12., palette.text)
+                    .font_weight(FontWeight::MEDIUM),
+            )
+            .when_some(plugin.state.as_ref().filter(|_| inline), |row, state| {
+                row.child(self.text(
+                    format!("{} · {}", self.tr("已暂存", "Staged"), state.staged),
+                    12.,
+                    palette.muted,
+                ))
+            })
+            .when(!inline || plugin.input.buffer.has_content(), |row| {
+                let hint = if inline {
+                    self.tr("清空提交说明", "Clear Commit Message")
+                } else {
+                    self.tr("取消", "Cancel")
+                };
+                row.child(self.git_icon_button("git-cancel", "x", hint, ready).when(
+                    ready,
+                    |button| {
+                        button.on_click(cx.listener(move |shell, _, window, cx| {
+                            if inline {
+                                shell.git_plugin.close_form();
+                                shell.git_plugin.input.focus.focus(window);
+                                cx.notify();
+                            } else {
+                                shell.cancel_git_form(window, cx);
+                            }
+                        }))
+                    },
+                ))
+            });
         let buttons = div()
             .flex()
             .flex_wrap()
-            .gap_2()
-            .when(editing_commit, |row| {
-                row.child(
-                    self.git_icon_button(
-                        "git-draft",
-                        "sparkles",
-                        self.tr("重新生成提交说明", "Regenerate commit message"),
-                        can_draft,
-                    )
-                    .when(can_draft, |button| {
-                        button.on_click(cx.listener(|shell, _, _, cx| shell.draft_git_commit(cx)))
-                    }),
-                )
-            })
+            .gap_1()
             .child(
-                self.git_button("git-confirm", confirm, can_submit)
+                self.dialog_button("git-confirm", confirm, can_submit, can_submit)
+                    .when(can_submit, |button| {
+                        button.bg(palette.info).border_color(palette.info)
+                    })
+                    .tab_index(0)
+                    .tab_stop(can_submit && self.project_keyboard_enabled())
                     .when(can_submit, |button| {
                         button.on_click(cx.listener(|shell, _, _, cx| shell.submit_git_form(cx)))
                     }),
             )
-            .when(editing_commit, |row| {
+            .when(commit, |row| {
+                let hint = target.map_or_else(
+                    || {
+                        self.tr(
+                            "需要已配置上游的分支及提交历史",
+                            "An upstream and commit history are required",
+                        )
+                        .to_owned()
+                    },
+                    |(branch, upstream)| format!("{branch} → {upstream}"),
+                );
                 row.child(
                     self.navigation_tooltip(
                         self.git_button(
                             "git-commit-push",
                             self.tr("提交并推送", "Commit and Push"),
-                            can_submit_push,
+                            can_push,
                         )
-                        .when(can_submit_push, |button| {
+                        .when(can_push, |button| {
                             button.on_click(cx.listener(|shell, _, _, cx| {
-                                shell.submit_git_form_with_push(true, cx);
+                                shell.submit_git_form_with_push(true, cx)
                             }))
                         }),
-                        push_target.map_or_else(
-                            || {
-                                self.tr("当前分支未配置上游", "This branch has no upstream")
-                                    .to_owned()
-                            },
-                            |(_, upstream)| {
-                                format!(
-                                    "{} · {upstream}",
-                                    self.git_action_hint(self.tr("提交并推送", "Commit and Push"))
+                        hint,
+                    ),
+                )
+                .child(
+                    self.navigation_tooltip(
+                        self.git_button("git-draft", self.tr("AI 拟稿", "AI Draft"), can_draft)
+                            .when(can_draft, |button| {
+                                button.on_click(
+                                    cx.listener(|shell, _, _, cx| shell.draft_git_commit(cx)),
                                 )
-                            },
+                            }),
+                        self.tr(
+                            "根据暂存差异生成提交说明",
+                            "Generate a message from staged changes",
                         ),
                     ),
                 )
-            })
-            .child(
-                self.git_icon_button("git-cancel", "x", self.tr("取消", "Cancel"), !plugin.busy)
-                    .when(!plugin.busy, |button| {
-                        button.on_click(cx.listener(|shell, _, window, cx| {
-                            shell.cancel_git_form(window, cx);
-                        }))
-                    }),
-            );
+            });
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .rounded(px(8.0))
+            .gap_1()
+            .rounded(px(8.))
             .border_1()
             .border_color(palette.line)
             .p_2()
-            .child(self.text(label, 12.0, palette.text))
+            .child(header)
             .child(
                 div()
                     .flex()
                     .min_w_0()
                     .w_full()
                     .border_1()
-                    .border_color(palette.line)
-                    .rounded(px(6.0))
+                    .border_color(palette.strong_line)
+                    .rounded(px(6.))
                     .px_1()
                     .child(self.git_editor(cx)),
             )
-            .when(editing_commit, |form| {
-                form.child(self.text(
+            .child(buttons)
+            .when(commit, |form| {
+                form.when_some(self.commit_hint(), |form, hint| {
+                    form.child(self.text(hint, 12., palette.info))
+                })
+                .when_some(target.filter(|_| can_push), |form, (branch, upstream)| {
+                    form.child(
+                        self.text(format!("{branch} → {upstream}"), 11., palette.muted)
+                            .truncate(),
+                    )
+                })
+                .child(self.text(
                     self.tr(
-                        "AI 拟写会将暂存差异发送给当前或默认模型。",
+                        "AI 拟稿会将暂存差异发送给当前或默认模型。",
                         "AI drafting sends the staged diff to the current or default model.",
                     ),
-                    11.0,
+                    11.,
                     palette.muted,
                 ))
             })
-            .when_some(
-                push_target.filter(|_| editing_commit),
-                |form, (branch, upstream)| {
-                    form.child(self.text(format!("{branch} → {upstream}"), 11.0, palette.muted))
-                },
-            )
-            .child(buttons)
     }
 
     fn git_history(&self, commits: &[GitCommit]) -> Div {

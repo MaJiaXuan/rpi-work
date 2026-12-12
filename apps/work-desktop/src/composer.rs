@@ -395,10 +395,7 @@ impl Shell {
             && let Some(field) = self.provider_settings.focused_search(window)
         {
             InputField::ProviderSearch(field)
-        } else if self.files.tab == super::project_files::Tab::Git
-            && self.git_plugin_available()
-            && self.git_plugin.form.is_some()
-            && self.git_plugin.input.focus.is_focused(window)
+        } else if self.active_git_form().is_some() && self.git_plugin.input.focus.is_focused(window)
         {
             self.git_input_field()
         } else if self.settings.json_open && self.settings.json_focus.is_focused(window) {
@@ -564,7 +561,7 @@ impl Shell {
     }
 
     fn git_input_field(&self) -> InputField {
-        if self.git_plugin.form == Some(super::git_plugin::Form::Branch) {
+        if self.active_git_form() == Some(super::git_plugin::Form::Branch) {
             InputField::GitBranch
         } else {
             InputField::GitMessage

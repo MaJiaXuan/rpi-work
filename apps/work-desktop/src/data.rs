@@ -368,7 +368,7 @@ pub enum Prompt {
         payload: Value,
     },
     Attachments {
-        content: Value,
+        content: rpi_extcore::prompt::PromptContent,
         project_files: Option<(
             std::path::PathBuf,
             Vec<crate::shell::attachments::Attachment>,
@@ -1629,13 +1629,18 @@ impl Node {
                     content,
                     project_files,
                 } => {
-                    if let Some((root, items)) = project_files {
-                        tokio::task::spawn_blocking(move || {
-                            crate::shell::attachments::stage_project_attachments(&root, &items)
-                        })
-                        .await
-                        .map_err(|_| "准备项目附件失败。".to_owned())??;
-                    }
+                    let content = tokio::task::spawn_blocking(move || {
+                        use crate::shell::attachments::{
+                            prepare_content, stage_project_attachments,
+                        };
+                        let blocks = prepare_content(content)?;
+                        if let Some((root, items)) = project_files {
+                            stage_project_attachments(&root, &items)?;
+                        }
+                        Ok::<_, String>(blocks)
+                    })
+                    .await
+                    .map_err(|_| "准备附件失败。".to_owned())??;
                     client.prompt_content(&id, &content).await
                 }
             })
@@ -1819,9 +1824,14 @@ impl Node {
             match action {
                 Action::Abort => client.abort(&id).await.map(abort_admission),
                 Action::Reply { request_id, answer } => {
-                    let reply = client
-                        .dialog_response(&id, &request_id, answer.payload())
-                        .await?;
+                    let reply = match answer {
+                        Some(answer) => {
+                            client
+                                .dialog_response(&id, &request_id, answer.payload())
+                                .await?
+                        }
+                        None => client.cancel_dialog(&id, &request_id).await?,
+                    };
                     Ok(dialog_admission(&reply).map(|result| result.map(|()| None)))
                 }
             }

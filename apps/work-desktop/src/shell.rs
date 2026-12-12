@@ -1644,6 +1644,9 @@ impl Shell {
                 }
             }
         };
+        // Only an explicit send should leave history. Background queue dispatch
+        // and incoming stream updates must preserve the user's reading position.
+        self.show_latest_messages();
         self.submit_prompt(index, input, !review, cx);
     }
 
@@ -4328,11 +4331,7 @@ impl Shell {
                                     ))
                                     .on_click(cx.listener(
                                         |shell, event: &gpui::ClickEvent, window, cx| {
-                                            shell.user_history.live_highlight = None;
-                                            let scroll = &shell.transcript_scroll;
-                                            shell
-                                                .reading
-                                                .scroll_to(scroll, -scroll.max_offset().height);
+                                            shell.show_latest_messages();
                                             shell.reading_keyboard_focus =
                                                 event.mouse_position().is_none();
                                             shell.transcript_focus.focus(window);

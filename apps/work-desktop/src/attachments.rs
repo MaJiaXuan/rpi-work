@@ -14,7 +14,11 @@ use gpui::{
     ClipboardEntry, Context, Div, ExternalPaths, ImageFormat, PathPromptOptions, Window, div,
     prelude::*, px,
 };
-use image::{ImageEncoder, ImageReader, RgbaImage, codecs::png::PngEncoder};
+use image::{
+    DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbaImage,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    metadata::Orientation,
+};
 use rpi_extcore::prompt::{self, PromptBlock, PromptContent};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -30,7 +34,7 @@ const PROJECT_ATTACHMENTS: &str = "rpi-attachments";
 const MAX_PROJECT_FILE: usize = 24 * 1024 * 1024;
 pub(crate) const MAX_PROJECT_TOTAL: usize = 48 * 1024 * 1024;
 const PROMPT_IMAGE_SIDE: u32 = 2000;
-const MAX_CLIPBOARD_PIXELS: u64 = 32 * 1024 * 1024;
+const MAX_SOURCE_PIXELS: u64 = 32 * 1024 * 1024;
 
 enum AttachmentSource {
     Paths(Vec<PathBuf>),
@@ -94,14 +98,37 @@ impl Attachment {
     }
 }
 
-pub(crate) fn content_blocks(message: String, items: &[Attachment]) -> Result<Value, String> {
+pub(crate) fn content_blocks(
+    message: String,
+    items: &[Attachment],
+) -> Result<PromptContent, String> {
     let text = (!message.trim().is_empty()).then_some(PromptBlock::Text { text: message });
     let blocks = text
         .into_iter()
         .chain(items.iter().map(|file| file.block.clone()))
         .collect();
-    let content = PromptContent::new(blocks)?;
-    serde_json::to_value(content).map_err(|error| error.to_string())
+    PromptContent::new(blocks)
+}
+
+// Run on a blocking worker. Queued messages, edited messages and restored drafts
+// can carry original image bytes from before the picker normalized images.
+pub(crate) fn prepare_content(content: PromptContent) -> Result<Value, String> {
+    let mut blocks = content.blocks().to_vec();
+    let mut number = 0;
+    for block in &mut blocks {
+        if let PromptBlock::Image { mime_type, data } = block {
+            number += 1;
+            let bytes = STANDARD.decode(&*data).map_err(|_| "图片数据无效。")?;
+            if let Some(prepared) = prepare_image(mime_type, &bytes)
+                .map_err(|reason| format!("第 {number} 张图片：{reason}"))?
+            {
+                *data = STANDARD.encode(prepared);
+            }
+        }
+    }
+    // Re-encoding can increase byte length, so recheck the aggregate budget.
+    let prepared = PromptContent::new(blocks)?;
+    serde_json::to_value(prepared).map_err(|error| error.to_string())
 }
 
 fn attachment_name(path: &Path) -> Option<String> {
@@ -133,27 +160,50 @@ fn inline_image(name: String, mime_type: &str, bytes: &[u8]) -> Attachment {
     )
 }
 
-fn screenshot_dimensions(width: u32, height: u32) -> Result<(), String> {
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_CLIPBOARD_PIXELS {
-        return Err("剪贴板截图尺寸过大或无效。".into());
+fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS {
+        return Err("图片尺寸过大或无效，请先缩小图片。".into());
     }
     Ok(())
 }
 
+// None preserves an already compatible image byte-for-byte.
+fn prepare_image(mime: &str, bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let format = message_attachments::image_format(mime).ok_or("不支持的图片格式。")?;
+    let invalid = |_| "图片数据损坏或超出解码限制，请重新导出 PNG 或 JPEG。";
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().map_err(invalid)?;
+    let (width, height) = decoder.dimensions();
+    check_dimensions(width, height)?;
+    limits.reserve(decoder.total_bytes()).map_err(invalid)?;
+    decoder.set_limits(limits).map_err(invalid)?;
+    let orientation = decoder.orientation().map_err(invalid)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
+    if width.max(height) <= PROMPT_IMAGE_SIDE
+        && bytes.len() <= prompt::MAX_IMAGE_BYTES
+        && orientation == Orientation::NoTransforms
+    {
+        return Ok(None);
+    }
+    image.apply_orientation(orientation);
+    encode_bounded(image, format).map(Some)
+}
+
 fn encoded_screenshot(format: ImageFormat, bytes: &[u8]) -> Result<Attachment, String> {
-    let (format, name, mime) = match format {
-        ImageFormat::Png => (image::ImageFormat::Png, "截图.png", "image/png"),
-        ImageFormat::Jpeg => (image::ImageFormat::Jpeg, "截图.jpg", "image/jpeg"),
+    let (name, mime) = match format {
+        ImageFormat::Png => ("截图.png", "image/png"),
+        ImageFormat::Jpeg => ("截图.jpg", "image/jpeg"),
         _ => return Err("剪贴板截图格式无效。".into()),
     };
-    let reader = || ImageReader::with_format(Cursor::new(bytes), format);
-    let decode_error = |error| format!("无法读取剪贴板截图：{error}");
-    let (width, height) = reader().into_dimensions().map_err(decode_error)?;
-    screenshot_dimensions(width, height)?;
-    if width.max(height) <= PROMPT_IMAGE_SIDE && bytes.len() <= prompt::MAX_IMAGE_BYTES {
-        return Ok(inline_image(name.into(), mime, bytes));
-    }
-    encode_screenshot_png(reader().decode().map_err(decode_error)?.into_rgba8())
+    let prepared = prepare_image(mime, bytes)?;
+    Ok(inline_image(
+        name.into(),
+        mime,
+        prepared.as_deref().unwrap_or(bytes),
+    ))
 }
 
 fn encode_screenshot(image: arboard::ImageData<'_>) -> Result<Attachment, String> {
@@ -163,42 +213,41 @@ fn encode_screenshot(image: arboard::ImageData<'_>) -> Result<Attachment, String
     let Some((width, height)) = dimensions else {
         return Err("剪贴板图像尺寸无效。".into());
     };
-    screenshot_dimensions(width, height)?;
+    check_dimensions(width, height)?;
     let image = RgbaImage::from_raw(width, height, image.bytes.into_owned())
         .ok_or("剪贴板图像数据无效。")?;
-    encode_screenshot_png(image)
+    let bytes = encode_bounded(DynamicImage::ImageRgba8(image), image::ImageFormat::Png)?;
+    Ok(inline_image("截图.png".into(), "image/png", &bytes))
 }
 
-fn encode_screenshot_png(mut image: RgbaImage) -> Result<Attachment, String> {
+fn encode_bounded(mut image: DynamicImage, format: image::ImageFormat) -> Result<Vec<u8>, String> {
     let mut max_side = image.width().max(image.height()).min(PROMPT_IMAGE_SIDE);
     let mut buffer = vec![0; prompt::MAX_IMAGE_BYTES];
     loop {
-        let (width, height) = image.dimensions();
-        let longest = width.max(height);
-        if longest > max_side {
-            let scale =
-                |side| (u64::from(side) * u64::from(max_side) / u64::from(longest)).max(1) as u32;
-            image = image::imageops::thumbnail(&image, scale(width), scale(height));
+        if image.width().max(image.height()) > max_side {
+            image = image.thumbnail(max_side, max_side);
         }
         let mut output = buffer.as_mut_slice();
-        match PngEncoder::new(&mut output).write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        ) {
+        let result = if format == image::ImageFormat::Jpeg {
+            JpegEncoder::new_with_quality(&mut output, 88).encode_image(&image.to_rgb8())
+        } else {
+            PngEncoder::new(&mut output).write_image(
+                &image.to_rgba8(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+        };
+        match result {
             Ok(()) => {
                 let written = prompt::MAX_IMAGE_BYTES - output.len();
-                return Ok(inline_image(
-                    "截图.png".into(),
-                    "image/png",
-                    &buffer[..written],
-                ));
+                buffer.truncate(written);
+                return Ok(buffer);
             }
             Err(_) if output.is_empty() && max_side > 1 => {
                 max_side = (max_side * 3 / 4).max(1);
             }
-            Err(error) => return Err(format!("无法编码剪贴板截图：{error}")),
+            Err(error) => return Err(format!("无法编码图片：{error}")),
         }
     }
 }
@@ -227,23 +276,14 @@ pub(super) fn load_file(
     if !path.is_absolute() || !info.is_file() {
         return Err(format!("{name} 不是普通文件。"));
     }
-    let limit = if local {
-        MAX_PROJECT_FILE
-    } else {
-        prompt::MAX_IMAGE_BYTES
-    };
     let mut bytes = Vec::new();
     File::open(&path)
         .map_err(read_error)?
-        .take((limit + 1) as u64)
+        .take((MAX_PROJECT_FILE + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(read_error)?;
-    if bytes.len() > limit {
-        return Err(if local {
-            format!("{name} 超过 24 MiB。")
-        } else {
-            remote_file_error(&name)
-        });
+    if bytes.len() > MAX_PROJECT_FILE {
+        return Err(format!("{name} 超过 24 MiB。"));
     }
     *total += bytes.len();
     if *total > MAX_PROJECT_TOTAL {
@@ -275,8 +315,14 @@ fn file_attachment(name: String, bytes: Vec<u8>, local: bool) -> Result<Attachme
     } else {
         None
     };
-    if let Some(mime_type) = mime.filter(|_| bytes.len() <= prompt::MAX_IMAGE_BYTES) {
-        return Ok(inline_image(name, mime_type, &bytes));
+    if let Some(mime_type) = mime.filter(|_| !local || bytes.len() <= prompt::MAX_IMAGE_BYTES) {
+        let prepared =
+            prepare_image(mime_type, &bytes).map_err(|error| format!("{name}：{error}"))?;
+        return Ok(inline_image(
+            name,
+            mime_type,
+            prepared.as_deref().unwrap_or(&bytes),
+        ));
     }
     let text = format!("\n\n附件 · {name}\n");
     if bytes.len() + text.len() <= prompt::MAX_TEXT_BYTES
@@ -693,7 +739,10 @@ mod tests {
             bytes: (&pixels[..]).into(),
         })
         .unwrap();
-        let blocks = content_blocks("Describe the screenshot".into(), &[attachment]).unwrap();
+        let blocks = prepare_content(
+            content_blocks("Describe the screenshot".into(), &[attachment]).unwrap(),
+        )
+        .unwrap();
         assert_eq!(blocks[1]["mimeType"], "image/png");
         let png = STANDARD
             .decode(blocks[1]["data"].as_str().unwrap())
@@ -721,7 +770,7 @@ mod tests {
             bytes: bytes.into(),
         })
         .unwrap();
-        let blocks = content_blocks(String::new(), &[result]).unwrap();
+        let blocks = prepare_content(content_blocks(String::new(), &[result]).unwrap()).unwrap();
         let bytes = STANDARD
             .decode(blocks[0]["data"].as_str().unwrap())
             .unwrap();
@@ -729,6 +778,83 @@ mod tests {
         let picture = image::load_from_memory(&bytes).unwrap();
         assert!(picture.width() < 1024);
         assert_eq!(picture.width() / 2, picture.height());
+    }
+
+    fn test_image(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
+        let mut output = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(width, height)
+            .write_to(&mut output, format)
+            .unwrap();
+        output.into_inner()
+    }
+
+    #[test]
+    fn remote_files_and_restored_drafts_fit_rpc_dimensions_without_changing_order() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("wide.png");
+        let original = test_image(image::ImageFormat::Png, 3000, 1500);
+        assert!(original.len() < prompt::MAX_IMAGE_BYTES);
+        fs::write(&file, &original).unwrap();
+        let selected = load(vec![file.clone()], false).unwrap();
+        let restored = vec![inline_image("old.png".into(), "image/png", &original)];
+        for items in [selected, restored] {
+            let blocks =
+                prepare_content(content_blocks("describe".into(), &items).unwrap()).unwrap();
+            assert_eq!(blocks[0]["text"], "describe");
+            assert_eq!(blocks[1]["mimeType"], "image/png");
+            let bytes = STANDARD
+                .decode(blocks[1]["data"].as_str().unwrap())
+                .unwrap();
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (2000, 1000));
+            assert!(bytes.len() <= prompt::MAX_IMAGE_BYTES);
+        }
+        assert_eq!(fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn remote_large_files_are_reencoded_but_local_project_files_keep_original_bytes() {
+        let mut bytes = test_image(image::ImageFormat::Jpeg, 1200, 2400);
+        bytes.resize(prompt::MAX_IMAGE_BYTES + 1, 0);
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("photo.jpg");
+        fs::write(&file, &bytes).unwrap();
+        let remote = load(vec![file.clone()], false).unwrap();
+        let PromptBlock::Image { data, mime_type } = &remote[0].block else {
+            panic!("expected image")
+        };
+        assert_eq!(mime_type, "image/jpeg");
+        let bytes_sent = STANDARD.decode(data).unwrap();
+        assert!(bytes_sent.len() <= prompt::MAX_IMAGE_BYTES);
+        let decoded = image::load_from_memory(&bytes_sent).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (1000, 2000));
+        let local = load(vec![file], true).unwrap();
+        assert_eq!(local[0].project_file.as_deref(), Some(bytes.as_slice()));
+    }
+
+    #[test]
+    fn valid_images_are_preserved_and_corrupt_images_are_rejected_before_submission() {
+        let png = test_image(image::ImageFormat::Png, 2000, 1);
+        assert!(prepare_image("image/png", &png).unwrap().is_none());
+        assert!(file_attachment("bad.png".into(), png[..16].to_vec(), false).is_err());
+        let corrupt = inline_image("old.png".into(), "image/png", &png[..16]);
+        let content = content_blocks(String::new(), &[corrupt]).unwrap();
+        assert!(
+            prepare_content(content)
+                .unwrap_err()
+                .contains("第 1 张图片")
+        );
+    }
+
+    #[test]
+    fn jpeg_orientation_is_applied_before_sending() {
+        let mut jpeg = test_image(image::ImageFormat::Jpeg, 3, 2);
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        jpeg.splice(2..2, exif.iter().copied());
+        let rotated = prepare_image("image/jpeg", &jpeg).unwrap().unwrap();
+        let decoded = image::load_from_memory(&rotated).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (2, 3));
+        assert!(prepare_image("image/jpeg", &rotated).unwrap().is_none());
     }
 
     #[test]
@@ -742,7 +868,7 @@ mod tests {
         let items = load(vec![file.clone(), file.clone()], true).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].project_bytes(), bytes.len());
-        let blocks = content_blocks(String::new(), &items).unwrap();
+        let blocks = prepare_content(content_blocks(String::new(), &items).unwrap()).unwrap();
         let (name, relative) = project_attachment(blocks[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(name, "预算 报告.pdf");
         let destination = project.path().join(relative);

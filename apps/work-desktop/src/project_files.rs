@@ -317,6 +317,7 @@ pub(super) struct Panel {
     result: Option<Result<Contents, String>>,
     changes: Option<GitStatus>,
     change_target: Option<(String, Option<bool>)>,
+    changes_scroll: ScrollHandle,
     git_file_write: Option<Task<()>>,
     git_file_notice: Option<(String, bool)>,
     line_counts: HashMap<String, LineCounts>,
@@ -329,6 +330,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn staging_files(&self) -> bool {
+        self.git_file_write.is_some()
+    }
+
     pub(super) fn changes_empty(&self) -> Option<bool> {
         self.changes.as_ref().map(|status| status.files.is_empty())
     }
@@ -415,6 +420,7 @@ impl Shell {
         self.reset_project_lookup();
         self.update_git_plugin(cx);
         self.files.cancel_review_check();
+        self.files.changes_scroll = ScrollHandle::new();
         self.files.changes = None;
         self.files.git_file_notice = None;
         self.files.line_counts.clear();
@@ -434,6 +440,12 @@ impl Shell {
             self.files.tab.root()
         };
         self.read_project(route, cx);
+    }
+
+    pub(super) fn refresh_git_changes(&mut self, cx: &mut Context<Self>) {
+        self.files.changes = None;
+        self.files.git_file_notice = None;
+        self.read_project(Some(Route::Changes), cx);
     }
 
     fn observe_line_counts(&mut self, cx: &mut Context<Self>) {
@@ -1289,7 +1301,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn review_panel(&self, cx: &Context<Self>) -> AnyElement {
+    fn review_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let Some(status) = self.files.changes.as_ref() else {
             return match self.files.result.as_ref() {
@@ -1300,6 +1312,8 @@ impl Shell {
         if !status.is_repository {
             return self.project_note("该项目没有 Git 工作树。", false);
         }
+        let local_git = self.git_plugin_available();
+        let commit = local_git.then(|| self.changes_commit_panel(cx));
         let summary = div()
             .flex()
             .items_center()
@@ -1349,7 +1363,17 @@ impl Shell {
             .justify_between()
             .mt(px(8.0))
             .mb(px(4.0))
-            .child(self.text("变更文件", 12.0, palette.text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .pl(px(7.0))
+                    .when(local_git && !status.files.is_empty(), |row| {
+                        row.child(self.stage_all_control(status, cx))
+                    })
+                    .child(self.text(self.tr("变更文件", "Changed Files"), 12.0, palette.text)),
+            )
             .child(
                 div()
                     .flex()
@@ -1425,6 +1449,13 @@ impl Shell {
             );
         let files = status.files.iter().enumerate().filter_map(|(index, file)| {
             let staged = file.staged;
+            let status_label = if staged && file.unstaged {
+                self.tr("部分暂存", "Partial").to_owned()
+            } else if staged {
+                self.tr("已暂存", "Staged").to_owned()
+            } else {
+                file.status.clone()
+            };
             let path = file.path.clone();
             let target = changes_menu::change_route(file, None)?;
             let menu_file = file.clone();
@@ -1434,11 +1465,12 @@ impl Shell {
             Some(div().id(("change", index)).flex().items_center().gap(px(7.0)).h(px(34.0)).px(px(7.0))
                 .rounded(px(7.0)).cursor_pointer().hover(|style| style.bg(palette.hover))
                 .when(selected, |row| row.bg(palette.subtle))
-                .child(icon("file-diff", 14.0, palette.muted))
+                .when(local_git, |row| row.child(self.stage_file_control(index, file, cx)))
+                .when(!local_git, |row| row.child(icon("file-diff", 14.0, palette.muted)))
                 .child(self.text(path, 12.0, palette.text).font_family("Menlo").flex_1().min_w(px(0.0)).truncate())
                 .when_some(self.files.line_counts.get(&file.path), |row, counts| row.child(self.git_line_counts(*counts)))
                 .when(!self.files.line_counts.contains_key(&file.path) || staged, |row| {
-                    row.child(self.text(if staged { "已暂存".to_owned() } else { file.status.clone() }, 11.0, palette.muted).flex_none())
+                    row.child(self.text(status_label, 11.0, palette.muted).flex_none())
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)))
                 .context_menu(move |menu, _, cx| {
@@ -1558,6 +1590,7 @@ impl Shell {
         };
         div()
             .id("project-review")
+            .track_scroll(&self.files.changes_scroll)
             .flex_1()
             .min_h(px(0.0))
             .overflow_y_scroll()
@@ -1567,6 +1600,7 @@ impl Shell {
                     .pt(px(8.0))
                     .pb(px(24.0))
                     .child(summary)
+                    .children(commit)
                     .child(header)
                     .when_some(
                         self.files.git_file_notice.as_ref(),

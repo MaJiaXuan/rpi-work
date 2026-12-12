@@ -998,6 +998,9 @@ impl Shell {
     }
 
     fn send_now(&mut self, index: usize, source: SendSource, text: String, cx: &mut Context<Self>) {
+        if self.session == Some(index) {
+            self.show_latest_messages();
+        }
         self.track_queue_operation(
             index,
             Action::SendNow(source),

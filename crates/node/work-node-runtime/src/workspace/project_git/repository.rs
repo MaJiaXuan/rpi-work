@@ -247,27 +247,27 @@ impl<'a> Repository<'a> {
                     .await?;
                 return Ok(self.push(&reference, &upstream, &commit).await.is_err());
             }
+            ProjectGitAction::SetFilesStaged { paths, staged } => {
+                self.set_files_staged(&paths, staged).await?;
+            }
             ProjectGitAction::SetFileStaged {
                 path,
                 original_path,
                 staged,
             } => {
-                self.set_file_staged(&path, original_path.as_deref(), staged)
-                    .await?;
+                let mut paths = vec![path];
+                paths.extend(original_path);
+                self.set_files_staged(&paths, staged).await?;
             }
         }
         Ok(false)
     }
 
-    async fn set_file_staged(
-        &self,
-        path: &str,
-        original_path: Option<&str>,
-        staged: bool,
-    ) -> Result<(), WorkspaceError> {
-        let paths: Vec<_> = std::iter::once(path)
-            .chain(original_path.filter(|original| *original != path))
-            .collect();
+    async fn set_files_staged(&self, paths: &[String], staged: bool) -> Result<(), WorkspaceError> {
+        let paths: std::collections::BTreeSet<_> = paths.iter().map(String::as_str).collect();
+        if paths.is_empty() {
+            return Err(git_error("Select at least one changed file"));
+        }
         for path in &paths {
             if path.contains(['\\', ':'])
                 || path.chars().any(char::is_control)
@@ -298,9 +298,10 @@ impl<'a> Repository<'a> {
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
         {
-            let Some(path) = paths
-                .iter()
-                .find(|path| entry.get(3..) == Some(path.as_bytes()))
+            let Some(path) = entry
+                .get(3..)
+                .and_then(|name| std::str::from_utf8(name).ok())
+                .and_then(|name| paths.get(name))
             else {
                 return Err(git_error(
                     "A selected Git path contains other changed files",

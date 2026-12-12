@@ -1020,7 +1020,14 @@ impl BlockCard {
         let system = system_preview_extension(label, "", kind).is_some();
         let title = label.to_owned();
         file_tile(palette).child(PreviewLink {
-            button: file_open_button("project-attachment", kind, label, palette, self.keyboard),
+            button: file_open_button(
+                "project-attachment",
+                kind,
+                label,
+                palette,
+                self.keyboard,
+                None,
+            ),
             keyboard: self.keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                 let root = root.clone();
@@ -1062,6 +1069,7 @@ impl BlockCard {
                     caption.as_deref().unwrap_or(label),
                     palette,
                     self.keyboard,
+                    None,
                 ),
                 keyboard: self.keyboard,
                 open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
@@ -1311,6 +1319,7 @@ fn file_open_button(
     label: &str,
     palette: Palette,
     keyboard: bool,
+    url: Option<&str>,
 ) -> gpui::Stateful<Div> {
     super::navigation::tooltip(
         div()
@@ -1323,15 +1332,22 @@ fn file_open_button(
             .focus(move |file| file.bg(palette.hover))
             .hover(move |file| file.bg(palette.hover))
             .child(card_title(kind, label, None, palette)),
-        format!("{} · {label}", kind.open_label()),
+        url.map_or_else(|| format!("{} · {label}", kind.open_label()), str::to_owned),
         palette,
     )
 }
 
 fn link_card(kind: Kind, label: &str, url: String, palette: Palette, keyboard: bool) -> Div {
     file_tile(palette).child(
-        file_open_button("attachment-open", kind, label, palette, keyboard)
-            .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
+        file_open_button(
+            "attachment-open",
+            kind,
+            label,
+            palette,
+            keyboard,
+            Some(&url),
+        )
+        .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
     )
 }
 

@@ -17,9 +17,11 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::theme::Palette;
+
 #[derive(Clone)]
 pub(super) struct SelectionFragments {
-    color: Hsla,
+    palette: Palette,
     state: Rc<OnceCell<Entity<Selection>>>,
     fragments: Rc<RefCell<Vec<Fragment>>>,
     link_target: LinkTarget,
@@ -168,6 +170,7 @@ struct Selection {
     endpoints: Option<(Endpoint, Endpoint)>,
     drag: Option<Drag>,
     pending_link: Option<Task<()>>,
+    hovered_link: Option<(usize, usize)>,
 }
 
 impl Selection {
@@ -230,11 +233,11 @@ pub(super) struct SelectableRegion {
 
 impl SelectableRegion {
     pub(super) fn new(
-        color: Hsla,
+        palette: Palette,
         contents: impl FnOnce(SelectionFragments) -> AnyElement,
     ) -> Self {
         let fragments = SelectionFragments {
-            color,
+            palette,
             state: Rc::new(OnceCell::new()),
             fragments: Rc::new(RefCell::new(Vec::new())),
             link_target: LinkTarget::External,
@@ -253,6 +256,7 @@ impl RenderOnce for SelectableRegion {
             endpoints: None,
             drag: None,
             pending_link: None,
+            hovered_link: None,
         });
         let focus = state.read(cx).focus.clone();
         let _ = self.fragments.state.set(state.clone());
@@ -432,8 +436,10 @@ impl SelectionFragments {
         links: Vec<(Range<usize>, String)>,
         build: impl FnOnce(Option<Range<usize>>, Hsla) -> StyledText,
     ) -> AnyElement {
+        let palette = self.palette;
+        let color = palette.info.opacity(0.24);
         if source.is_empty() {
-            return build(None, self.color).into_any_element();
+            return build(None, color).into_any_element();
         }
         let state = self
             .state
@@ -455,7 +461,7 @@ impl SelectionFragments {
             .flatten()
             .filter(|range| !range.is_empty());
         drop(fragments);
-        let text = build(range, self.color);
+        let text = build(range, color);
         let layout = text.layout().clone();
         let click_layout = layout.clone();
         let link_layout = layout.clone();
@@ -466,7 +472,8 @@ impl SelectionFragments {
         let link_target = self.link_target;
         let links = (!links.is_empty()).then(|| Rc::new(links));
         let click_links = links.clone();
-        let has_links = links.is_some();
+        let tooltip_links = links.clone();
+        let tooltip_state = state.clone();
         div()
             .id(("selectable-text", index))
             .min_w_0()
@@ -481,6 +488,7 @@ impl SelectionFragments {
                 focus.focus(window);
                 click_state.update(cx, |selection, cx| {
                     selection.pending_link = None;
+                    selection.hovered_link = None;
                     let drag = if let Some((anchor, _)) =
                         selection.endpoints.as_ref().filter(|_| extend)
                     {
@@ -554,10 +562,33 @@ impl SelectionFragments {
             .child(text)
             .child(
                 canvas(
-                    move |_, window, _| {
-                        has_links.then(|| {
-                            window.insert_hitbox(cursor_layout.bounds(), HitboxBehavior::Normal)
-                        })
+                    move |_, window, cx| {
+                        let links = tooltip_links?;
+                        let hitbox =
+                            window.insert_hitbox(cursor_layout.bounds(), HitboxBehavior::Normal);
+                        let pointer = window.mouse_position();
+                        let selection = tooltip_state.read(cx);
+                        if let Some((fragment, link)) = selection.hovered_link
+                            && fragment == index
+                            && selection.drag.is_none()
+                            && hitbox.content_mask.bounds.contains(&pointer)
+                            && link_at(&cursor_layout, &links, pointer) == Some(link)
+                        {
+                            let view = super::navigation::tooltip_view(
+                                links[link].1.clone().into(),
+                                palette,
+                                cx,
+                            );
+                            window.set_tooltip(gpui::AnyTooltip {
+                                view,
+                                mouse_position: pointer,
+                                check_visible_and_update: Rc::new(move |_, window, _| {
+                                    link_at(&cursor_layout, &links, window.mouse_position())
+                                        == Some(link)
+                                }),
+                            });
+                        }
+                        Some(hitbox)
                     },
                     move |_, hitbox, window, cx| {
                         fragments.borrow_mut()[index].layout = Some(layout.clone());
@@ -565,21 +596,36 @@ impl SelectionFragments {
                             return;
                         };
                         let cursor_hitbox = hitbox.clone();
-                        let over_link = move |position, window: &Window, cx: &App| {
-                            cursor_hitbox.is_hovered(window)
-                                && hover_state.read(cx).drag.is_none()
-                                && link_at(&layout, &links, position).is_some()
+                        let over_link = move |position, window: &Window| {
+                            if cursor_hitbox.is_hovered(window) {
+                                link_at(&layout, &links, position)
+                            } else {
+                                None
+                            }
                         };
-                        let hovered = over_link(window.mouse_position(), window, cx);
-                        if hovered {
+                        if hover_state.read(cx).drag.is_none()
+                            && over_link(window.mouse_position(), window).is_some()
+                        {
                             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
                         }
-                        let view = window.current_view();
                         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Bubble
-                                && over_link(event.position, window, cx) != hovered
-                            {
-                                cx.notify(view);
+                            if phase != DispatchPhase::Bubble {
+                                return;
+                            }
+                            let selection = hover_state.read(cx);
+                            let current = selection
+                                .hovered_link
+                                .filter(|(fragment, _)| *fragment == index);
+                            let next = if event.dragging() || selection.drag.is_some() {
+                                None
+                            } else {
+                                over_link(event.position, window).map(|link| (index, link))
+                            };
+                            if current != next {
+                                hover_state.update(cx, |selection, cx| {
+                                    selection.hovered_link = next;
+                                    cx.notify();
+                                });
                             }
                         });
                     },

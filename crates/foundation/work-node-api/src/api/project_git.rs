@@ -49,6 +49,10 @@ pub enum ProjectGitAction {
         upstream: String,
         parent: String,
     },
+    SetFilesStaged {
+        paths: Vec<String>,
+        staged: bool,
+    },
     SetFileStaged {
         path: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

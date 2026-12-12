@@ -129,7 +129,7 @@ impl Shell {
                 if self.preferences.compact { 10.0 } else { 15.0 },
             )
         };
-        let selection = SelectableRegion::new(self.palette.info.opacity(0.24), |fragments| {
+        let selection = SelectableRegion::new(self.palette, |fragments| {
             let render = Markdown {
                 palette: self.palette,
                 font_size,
@@ -272,25 +272,22 @@ impl Shell {
                     div()
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
-                        .child(SelectableRegion::new(
-                            palette.info.opacity(0.24),
-                            |fragments| {
-                                SelectableCode {
-                                    text: display,
-                                    block: TextBlock::Code,
-                                    highlights,
-                                    fragments,
-                                }
-                                .into_any_element()
-                            },
-                        )),
+                        .child(SelectableRegion::new(palette, |fragments| {
+                            SelectableCode {
+                                text: display,
+                                block: TextBlock::Code,
+                                highlights,
+                                fragments,
+                            }
+                            .into_any_element()
+                        })),
                 ),
         }
     }
 }
 
 pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement {
-    SelectableRegion::new(palette.info.opacity(0.24), |fragments| {
+    SelectableRegion::new(palette, |fragments| {
         SelectableCode {
             text: text.to_owned().into(),
             block: TextBlock::Plain,

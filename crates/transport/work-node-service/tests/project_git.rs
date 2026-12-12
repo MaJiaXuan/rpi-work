@@ -116,9 +116,19 @@ async fn git_actions_use_the_authenticated_private_ipc_entrance() {
         .unwrap();
     assert_eq!(branch.branch.as_deref(), Some("topic/http"));
     std::fs::write(root.join("file.txt"), "staged change\n").unwrap();
-    git(&root, &["add", "file.txt"]);
-    let staged = local.project_git(&project.id).await.unwrap();
-    assert_eq!(staged.staged, 1);
+    std::fs::write(root.join("other.txt"), "second change\n").unwrap();
+    let staged = local
+        .project_git_action(
+            &project.id,
+            ProjectGitAction::SetFilesStaged {
+                paths: vec!["file.txt".into(), "other.txt".into()],
+                staged: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(staged.staged, 2);
+    assert_eq!(local.project_git(&project.id).await.unwrap(), staged);
     let committed = local
         .project_git_action(
             &project.id,

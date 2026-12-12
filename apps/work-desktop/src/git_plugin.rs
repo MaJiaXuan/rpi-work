@@ -52,7 +52,7 @@ impl Request {
 pub(super) struct Plugin {
     project: Option<String>,
     state: Option<ProjectGit>,
-    pub(super) form: Option<Form>,
+    form: Option<Form>,
     pub(super) input: SearchInput,
     busy: bool,
     error: Option<String>,
@@ -90,6 +90,15 @@ impl Plugin {
         }
     }
 
+    fn stale_draft(&self) -> bool {
+        self.draft_tree.as_ref().is_some_and(|tree| {
+            self.state
+                .as_ref()
+                .and_then(|state| state.index_tree.as_ref())
+                != Some(tree)
+        })
+    }
+
     fn can_commit(&self) -> bool {
         self.state
             .as_ref()
@@ -119,28 +128,64 @@ impl Shell {
             None
         };
         self.git_plugin.set_project(project);
-        if self.files.tab == Tab::Git {
-            if self.git_plugin_available() {
-                self.request_git(Request::Refresh, cx);
-            } else {
+        if !self.git_plugin_available() {
+            if self.files.tab == Tab::Git {
                 self.files.tab = Tab::Changes;
             }
+            return;
         }
+        if self.files.tab == Tab::Changes && self.git_plugin.form == Some(Form::Branch) {
+            self.git_plugin.close_form();
+        }
+        if matches!(self.files.tab, Tab::Changes | Tab::Git) {
+            self.request_git(Request::Refresh, cx);
+        }
+    }
+
+    pub(super) fn active_git_form(&self) -> Option<Form> {
+        match self.files.tab {
+            Tab::Changes if self.git_plugin_available() => Some(Form::Commit),
+            Tab::Git if self.git_plugin_available() => self.git_plugin.form,
+            _ => None,
+        }
+    }
+
+    pub(super) fn git_busy(&self) -> bool {
+        self.git_plugin.busy || self.files.staging_files()
+    }
+
+    pub(super) fn accept_staging_state(&mut self, state: ProjectGit) {
+        self.git_plugin.state = Some(state);
+        self.git_plugin.notice = None;
+        self.git_plugin.error = None;
     }
 
     fn request_git(&mut self, request: Request, cx: &mut Context<Self>) {
         let Some((node, project)) = self.node.as_ref().zip(self.git_plugin.project.clone()) else {
             return;
         };
-        if self.git_plugin.busy || !self.git_plugin_available() {
+        if self.git_busy() || !self.git_plugin_available() {
             return;
         }
+        let mutation = matches!(request, Request::Mutate(_));
+        let submitted_form = matches!(
+            request,
+            Request::Mutate(
+                ProjectGitAction::Branch { .. }
+                    | ProjectGitAction::Commit { .. }
+                    | ProjectGitAction::CommitAndPush { .. }
+            )
+        );
+        let refresh = matches!(request, Request::Refresh);
         let result_notice = match &request {
             Request::Mutate(ProjectGitAction::Pull) => Some(self.tr("拉取完成", "Pull completed")),
             Request::Mutate(ProjectGitAction::Branch { .. }) => {
                 Some(self.tr("已创建并切换分支", "Branch created and checked out"))
             }
-            Request::Mutate(ProjectGitAction::SetFileStaged { staged, .. }) => Some(if *staged {
+            Request::Mutate(
+                ProjectGitAction::SetFileStaged { staged, .. }
+                | ProjectGitAction::SetFilesStaged { staged, .. },
+            ) => Some(if *staged {
                 self.tr("文件已暂存", "File staged")
             } else {
                 self.tr("已取消暂存", "File unstaged")
@@ -171,7 +216,7 @@ impl Shell {
                 if shell.git_plugin.project.as_ref() != Some(&project)
                     || !shell.git_plugin_available()
                 {
-                    if shell.files.tab == Tab::Git {
+                    if matches!(shell.files.tab, Tab::Changes | Tab::Git) {
                         shell.update_git_plugin(cx);
                     }
                     cx.notify();
@@ -181,10 +226,11 @@ impl Shell {
                     "本地提交已创建，推送未确认。检查远端、凭据或分支状态后，可单独重试推送。",
                     "The local commit was created, but the push could not be confirmed. Check the remote, credentials, or branch, then retry Push.",
                 );
+                let inline = shell.files.tab == Tab::Changes;
                 let plugin = &mut shell.git_plugin;
                 match result {
                     Ok(Response::State(state)) => {
-                        if result_notice.is_some() {
+                        if submitted_form && plugin.input.buffer.revision == editor_revision {
                             plugin.close_form();
                         }
                         if state.push_failed {
@@ -196,7 +242,7 @@ impl Shell {
                     }
                     Ok(Response::Draft { draft, state }) => {
                         plugin.state = Some(state);
-                        if plugin.form == Some(Form::Commit)
+                        if (inline || plugin.form == Some(Form::Commit))
                             && plugin.input.buffer.revision == editor_revision
                         {
                             plugin.input.buffer.select_all();
@@ -204,7 +250,15 @@ impl Shell {
                             plugin.draft_tree = Some(draft.index_tree);
                         }
                     }
-                    Err(error) => plugin.error = Some(error),
+                    Err(error) => {
+                        if refresh {
+                            plugin.state = None;
+                        }
+                        plugin.error = Some(error);
+                    }
+                }
+                if mutation && inline {
+                    shell.refresh_git_changes(cx);
                 }
                 cx.notify();
             });
@@ -215,7 +269,9 @@ impl Shell {
 
     fn edit_git_form(&mut self, form: Form, window: &mut Window, cx: &mut Context<Self>) {
         if self.git_plugin.form != Some(form) {
-            self.git_plugin.close_form();
+            if form != Form::Commit || self.git_plugin.form.is_some() {
+                self.git_plugin.close_form();
+            }
             self.git_plugin.form = Some(form);
         }
         self.git_plugin.input.focus.focus(window);
@@ -242,11 +298,11 @@ impl Shell {
 
     fn submit_git_form_with_push(&mut self, push: bool, cx: &mut Context<Self>) {
         let plugin = &self.git_plugin;
-        if plugin.busy || !plugin.input.buffer.can_send() {
+        if self.git_busy() || !plugin.input.buffer.can_send() {
             return;
         }
         let text = plugin.input.buffer.text.trim().to_owned();
-        let action = match plugin.form {
+        let action = match self.active_git_form() {
             Some(Form::Branch) if !push => ProjectGitAction::Branch { name: text },
             Some(Form::Commit) if plugin.can_commit() => {
                 let Some(tree) = plugin
@@ -256,9 +312,7 @@ impl Shell {
                 else {
                     return;
                 };
-                if let Some(draft) = plugin.draft_tree.as_ref()
-                    && draft != &tree
-                {
+                if plugin.stale_draft() {
                     self.git_plugin.error = Some(self.tr("暂存改动已变化，请重新生成提交说明或关闭后手动输入。", "Staged changes changed. Regenerate the message or reopen the editor to enter it manually.").into());
                     cx.notify();
                     return;
@@ -317,7 +371,7 @@ impl Shell {
 
     fn draft_git_commit(&mut self, cx: &mut Context<Self>) {
         if !self.git_plugin.can_commit()
-            || self.git_plugin.form != Some(Form::Commit)
+            || self.active_git_form() != Some(Form::Commit)
             || !self.git_plugin.input.buffer.is_committed()
         {
             return;

@@ -5,7 +5,7 @@ use std::{cell::Cell, collections::HashSet};
 use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, ScrollHandle, Window, div, prelude::*, px,
 };
-use work_core::api::{PendingDialog, UiDialogPayload};
+use work_core::api::{PendingDialog, UiDialogOption, UiDialogPayload};
 use work_viewmodel::conversation::markdown::{self, MarkdownView};
 
 use super::{
@@ -91,6 +91,16 @@ impl QuestionDrafts {
     }
 }
 
+// Native ask_user sends the title as the answer. An explicit value, even
+// an invalid one, must never be replaced with a display label.
+pub(super) fn option_value(option: &UiDialogOption) -> Option<&str> {
+    let value = match &option.value {
+        Some(value) => value.as_str()?,
+        None => option.raw.get("title")?.as_str()?,
+    };
+    (!value.trim().is_empty()).then_some(value)
+}
+
 struct Choice {
     title: String,
     value: String,
@@ -172,8 +182,8 @@ impl Spec {
             .options
             .iter()
             .filter_map(|option| {
-                let value = option.value.as_ref()?.as_str()?.to_owned();
-                (!value.trim().is_empty() && seen.insert(value.clone())).then(|| Choice {
+                let value = option_value(option)?.to_owned();
+                seen.insert(value.clone()).then(|| Choice {
                     title: option.title.clone().unwrap_or_else(|| value.clone()),
                     value,
                     description: option.description.clone(),
@@ -416,7 +426,7 @@ impl Shell {
         let session = Some(question.session);
         let action = Action::Reply {
             request_id: question.dialog.request_id.clone(),
-            answer,
+            answer: Some(answer),
         };
         self.start_control(session, action, cx);
     }
@@ -849,6 +859,21 @@ mod tests {
         let spec = Spec::from_dialog(&dialog).unwrap();
         assert_eq!(spec.context.as_deref(), Some("Inner context"));
         assert_eq!(spec.options[0].description.as_deref(), Some("Explanation"));
+    }
+
+    #[test]
+    fn native_multiple_choice_uses_titles_without_overriding_explicit_values() {
+        let dialog: PendingDialog = serde_json::from_value(json!({
+            "requestId":"q", "ui":{"kind":"selector", "question":"Choose", "allowMultiple":true,
+                "allowFreeform":true, "options":[{"title":"A"}, {"title":"B", "value":"b"},
+                    {"title":"C", "value":null}, {"title":"D", "value":" "}]}
+        }))
+        .unwrap();
+        let spec = Spec::from_dialog(&dialog).unwrap();
+        assert!(!spec.text_only());
+        assert_eq!(spec.options.len(), 2);
+        assert!(spec.permits(&Answer::Selection(vec!["A".into(), "b".into()])));
+        assert!(!spec.permits(&Answer::Selection(vec!["B".into()])));
     }
 
     #[test]

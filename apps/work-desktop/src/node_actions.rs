@@ -30,6 +30,18 @@ struct NameDialog {
 }
 
 impl Shell {
+    pub(super) fn switch_sidebar_node(
+        &mut self,
+        target: Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Some(super::Overlay::Navigation) {
+            self.dismiss_drawer(window);
+        }
+        Workbench::switch_to(target, window, cx, |_, _, _| {});
+    }
+
     pub(super) fn sidebar_node_menu(
         &self,
         row: Div,
@@ -45,6 +57,12 @@ impl Shell {
             .as_ref()
             .is_some_and(crate::data::Node::is_local);
         let owner = cx.weak_entity();
+        let active = view.entity_id() == cx.entity_id();
+        let switch_label = if active {
+            self.tr("当前节点", "Current Node")
+        } else {
+            self.tr("切换为当前节点", "Set as Current Node")
+        };
         let settings = [
             (
                 self.tr("节点信息", "Node Information"),
@@ -74,6 +92,20 @@ impl Shell {
             ("node-actions", view.entity_id()),
             self.tr("节点操作", "Node Actions"),
             move |mut menu, _, _| {
+                let target = view.clone();
+                let source = owner.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new(switch_label)
+                            .checked(active)
+                            .disabled(active)
+                            .on_click(move |_, window, cx| {
+                                let _ = source.update(cx, |shell, cx| {
+                                    shell.switch_sidebar_node(target.clone(), window, cx)
+                                });
+                            }),
+                    )
+                    .separator();
                 for (label, action) in settings.into_iter().chain(local.then_some((
                     sharing,
                     Self::open_local_sharing_settings as super::workbench_search::Execute,

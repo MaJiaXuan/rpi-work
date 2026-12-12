@@ -499,11 +499,20 @@ impl Reading {
     }
 
     pub(super) fn show_start(&self, scroll: &ScrollHandle) {
-        let top = px(0.0);
-        self.scroll_to(scroll, top);
+        self.scroll_to(scroll, px(0.0));
+        self.restore_on_layout(scroll, Position::Offset(px(0.0)));
+    }
+
+    pub(super) fn show_latest(&self, scroll: &ScrollHandle) {
+        // The submitted row and the resized composer may not have been laid out yet.
+        self.scroll_to(scroll, -scroll.max_offset().height);
+        self.restore_on_layout(scroll, Position::Bottom);
+    }
+
+    fn restore_on_layout(&self, scroll: &ScrollHandle, position: Position) {
         let mut state = self.viewport.borrow_mut();
-        state.last_layout_offset = Some(top);
-        state.restore = Some(Position::Offset(top));
+        state.last_layout_offset = Some(scroll.offset().y);
+        state.restore = Some(position);
     }
 
     pub(super) fn preserve_top_on_prepend(&self, scroll: &ScrollHandle) {
@@ -884,6 +893,25 @@ mod tests {
         );
         assert_eq!(updated.offset(initial.position(px(-400.0))), px(-500.0));
         assert_eq!(initial.position(px(40.0)), initial.position(px(0.0)));
+    }
+
+    #[test]
+    fn show_latest_replaces_a_history_jump_and_follows_the_next_layout_only() {
+        let scroll = ScrollHandle::new();
+        let reading = Reading::default();
+        reading.jump_to_row(&scroll, "user/older".into());
+        reading.show_latest(&scroll);
+        let updated = Geometry {
+            rows: vec![("user/older".into(), true, px(28.0))],
+            max: px(640.0),
+        };
+        assert_eq!(
+            updated.offset(reading.position(&scroll).unwrap()),
+            px(-640.0)
+        );
+        assert!(reading.viewport.borrow().jumped_user.is_none());
+        reading.scroll_to(&scroll, px(0.0));
+        assert!(reading.viewport.borrow().restore.is_none());
     }
 
     #[test]

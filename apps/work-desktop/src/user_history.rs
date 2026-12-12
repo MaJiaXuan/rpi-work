@@ -386,13 +386,15 @@ impl Shell {
             && self.close_user_history(window, cx)
     }
 
-    fn return_to_live_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_latest_messages(&mut self) {
         self.plugin_ui.close_message_menu();
         self.user_history.clear_context();
         self.user_history.live_highlight = None;
-        let scroll = &self.transcript_scroll;
-        self.reading.scroll_to(scroll, -scroll.max_offset().height);
-        scroll.scroll_to_bottom();
+        self.reading.show_latest(&self.transcript_scroll);
+    }
+
+    fn return_to_live_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_latest_messages();
         if self.rows.is_empty() {
             self.focus_composer(window);
         } else {

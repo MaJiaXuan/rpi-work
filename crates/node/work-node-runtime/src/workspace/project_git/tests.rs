@@ -452,3 +452,43 @@ async fn staging_a_modified_rename_and_unstaging_both_rename_paths() {
     assert!(fixture.root.join("new.txt").is_file());
     assert!(!fixture.root.join("old.txt").exists());
 }
+
+#[tokio::test]
+async fn batch_staging_validates_the_whole_selection_and_preserves_unlisted_files() {
+    let fixture = Fixture::new().await;
+    for path in ["one.txt", "[two].txt", "t.txt", "keep.txt"] {
+        fs::write(fixture.root.join(path), path).unwrap();
+    }
+    fixture.git(&["add", "keep.txt"]).await;
+    let batch = |paths: &[&str], staged| ProjectGitAction::SetFilesStaged {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        staged,
+    };
+    assert!(fixture.action(batch(&[], true)).await.is_err());
+    assert!(
+        fixture
+            .action(batch(&["one.txt", "../outside"], true))
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.state().await.staged, 1);
+    let paths = ["one.txt", "[two].txt", "one.txt"];
+    assert_eq!(fixture.action(batch(&paths, true)).await.unwrap().staged, 3);
+    assert_eq!(
+        fixture.git(&["diff", "--cached", "--name-only"]).await,
+        "[two].txt\nkeep.txt\none.txt"
+    );
+    fs::write(fixture.root.join("one.txt"), "new edit").unwrap();
+    assert_eq!(
+        fixture.action(batch(&paths, false)).await.unwrap().staged,
+        1
+    );
+    assert_eq!(
+        fixture.git(&["diff", "--cached", "--name-only"]).await,
+        "keep.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("one.txt")).unwrap(),
+        "new edit"
+    );
+}

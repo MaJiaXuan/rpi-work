@@ -79,6 +79,7 @@ struct ConsolePanel {
 enum BrowserTabAction {
     New(Profile),
     CreateProfile,
+    CopyLink(u64),
     Pin(u64),
     Reopen,
     Close(u64),
@@ -110,6 +111,21 @@ impl Tabs {
 }
 
 impl Shell {
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn bind_browser_keys(cx: &mut App) {
+        use gpui::KeyBinding;
+        use gpui_component::input::{Copy, Cut, Paste, Redo};
+
+        // Input already binds Ctrl+A/C/X/V/Z/Y. Keep the alternate keys local to the address bar.
+        let context = Some("BrowserAddress > Input");
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-z", Redo, context),
+            KeyBinding::new("ctrl-insert", Copy, context),
+            KeyBinding::new("shift-insert", Paste, context),
+            KeyBinding::new("shift-delete", Cut, context),
+        ]);
+    }
+
     pub(super) fn selected_browser_tab(&self) -> Option<u64> {
         self.files
             .tab
@@ -274,6 +290,11 @@ impl Shell {
             actions.extend(
                 [
                     (
+                        BrowserTabAction::CopyLink(id),
+                        self.tr("复制网页链接", "Copy Page Link"),
+                        self.browser_link(id).is_some(),
+                    ),
+                    (
                         BrowserTabAction::Pin(id),
                         if pinned {
                             self.tr("取消固定", "Unpin Tab")
@@ -407,6 +428,7 @@ impl Shell {
                     self.browser_open_error(&error, window, cx);
                 }
             }
+            BrowserTabAction::CopyLink(id) => self.copy_browser_link(id, cx),
             BrowserTabAction::Pin(id) => {
                 if self.browser.items.iter().any(|(key, _)| *key == id)
                     && !self.browser.pinned.remove(&id)
@@ -684,9 +706,23 @@ impl Shell {
         )
     }
 
+    fn browser_link(&self, id: u64) -> Option<String> {
+        self.tool_surface(id).ok()?.current_url()
+    }
+
+    fn copy_browser_link(&mut self, id: u64, cx: &mut Context<Self>) {
+        let message = if let Some(url) = self.browser_link(id) {
+            cx.write_to_clipboard(ClipboardItem::new_string(url));
+            self.tr("已复制网页链接。", "Page link copied.")
+        } else {
+            self.tr("此标签没有可复制的网址。", "No URL to copy for this tab.")
+        };
+        self.show_workbench_notice(message, std::time::Duration::from_secs(2), cx);
+    }
+
     pub(super) fn browser_copy_control(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
         let id = self.selected_browser_tab()?;
-        self.tool_surface(id).ok()?.current_url()?;
+        self.browser_link(id)?;
         Some(
             self.navigation_tooltip(
                 self.navigation_control(
@@ -695,11 +731,7 @@ impl Shell {
                 ),
                 self.tr("复制当前网页链接", "Copy Current Page Link"),
             )
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                if let Some(url) = shell.tool_surface(id).ok().and_then(Surface::current_url) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
-                }
-            })),
+            .on_click(cx.listener(move |shell, _, _, cx| shell.copy_browser_link(id, cx))),
         )
     }
 
@@ -1306,6 +1338,8 @@ impl Shell {
                     })
                     .child(
                         gpui::div()
+                            .id("browser-address-input")
+                            .key_context("BrowserAddress")
                             .flex_1()
                             .min_w(px(92.0))
                             .child(Input::new(&address)),

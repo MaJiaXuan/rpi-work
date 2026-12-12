@@ -82,6 +82,7 @@ static NSString *annotationScript(NSNumber *token) {
 @interface WorkBrowser : NSView <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property(nonatomic, strong) WKWebView *page;
 @property(nonatomic, strong) NSTextField *address;
+@property(nonatomic, strong) id addressKeyMonitor;
 @property(nonatomic, strong) NSTextField *status;
 @property(nonatomic, strong) NSButton *back;
 @property(nonatomic, strong) NSButton *forward;
@@ -161,8 +162,30 @@ static NSString *annotationScript(NSNumber *token) {
     self.address.target = self;
     self.address.action = @selector(navigate:);
     self.address.cell.sendsActionOnEndEditing = NO;
+    self.address.cell.allowsUndo = YES;
     self.address.usesSingleLineMode = YES;
     [self.addressWell addSubview:self.address];
+    // Route shortcuts before GPUI handles key equivalents for the workbench.
+    __weak NSTextField *address = self.address;
+    self.addressKeyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        NSEventModifierFlags modifiers = event.modifierFlags & (NSEventModifierFlagCommand |
+            NSEventModifierFlagShift | NSEventModifierFlagOption | NSEventModifierFlagControl);
+        if ((modifiers & ~NSEventModifierFlagShift) != NSEventModifierFlagCommand ||
+            event.window != address.window) return event;
+        NSText *editor = address.currentEditor;
+        if (!editor || editor != event.window.firstResponder) return event;
+        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+        if (modifiers & NSEventModifierFlagShift) {
+            if (![key isEqualToString:@"z"]) return event;
+            [editor.undoManager redo];
+        } else if ([key isEqualToString:@"a"]) [editor selectAll:nil];
+        else if ([key isEqualToString:@"c"]) [editor copy:nil];
+        else if ([key isEqualToString:@"x"]) [editor cut:nil];
+        else if ([key isEqualToString:@"v"]) [editor paste:nil];
+        else if ([key isEqualToString:@"z"]) [editor.undoManager undo];
+        else return event;
+        return nil;
+    }];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     configuration.websiteDataStore = store;
     self.page = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:configuration];
@@ -687,6 +710,7 @@ void work_browser_hide(void *raw) {
 void work_browser_destroy(void *raw) {
     WorkBrowser *browser = (__bridge_transfer WorkBrowser *)raw;
     browser.selectionCallback = NULL;
+    [NSEvent removeMonitor:browser.addressKeyMonitor];
     [browser.page removeObserver:browser forKeyPath:@"title"];
     [browser.page removeObserver:browser forKeyPath:@"URL"];
     [browser hideAndRestoreFocus];

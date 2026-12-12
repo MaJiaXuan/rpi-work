@@ -13,7 +13,11 @@ use work_core::{ConnectionState, RunPhase};
 use work_viewmodel::session_controls::{PendingRequests, SessionControls};
 use work_viewmodel::session_receipts::{command_admission, interpret_receipt};
 
-use super::{Shell, question::Question, rejected};
+use super::{
+    Shell,
+    question::{Question, option_value},
+    rejected,
+};
 use crate::data::SessionFrame;
 
 pub(super) fn rejection(error: &ClientError) -> Option<String> {
@@ -29,7 +33,11 @@ pub(super) fn rejection(error: &ClientError) -> Option<String> {
 #[derive(Clone)]
 pub(crate) enum Action {
     Abort,
-    Reply { request_id: String, answer: Answer },
+    // None cancels the pending dialog without supplying an answer.
+    Reply {
+        request_id: String,
+        answer: Option<Answer>,
+    },
 }
 
 #[derive(Clone)]
@@ -120,6 +128,7 @@ impl Request {
             (_, Stage::Unknown(_)) => "操作结果未知，等待节点状态或回执",
             (Action::Abort, Stage::Sending) => "正在请求停止…",
             (Action::Abort, Stage::Accepted) => "节点已受理停止，等待运行结算…",
+            (Action::Reply { answer: None, .. }, Stage::Sending) => "正在取消请求…",
             (Action::Reply { .. }, Stage::Sending) => "正在提交审批回复…",
             (Action::Reply { .. }, Stage::Accepted) => "节点已受理回复，等待审批关闭…",
         }
@@ -183,25 +192,52 @@ fn control_receipt(status: OperationStatus, abort: bool) -> ControlAdmission {
 
 fn options(dialog: &PendingDialog) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
     let ui = &dialog.ui;
-    ui.options.iter().filter_map(move |option| {
-        if ui.allow_multiple
-            || ui.allow_freeform
-            || ui.raw.get("questions").is_some()
-            || !matches!(ui.kind.as_deref(), None | Some("selector" | "confirm"))
-        {
-            return None;
-        }
-        let value = option
-            .value
-            .as_ref()?
-            .as_str()
-            .filter(|value| !value.trim().is_empty())?;
+    let single = !ui.allow_multiple
+        && !ui.allow_freeform
+        && ui.raw.get("questions").is_none()
+        && matches!(ui.kind.as_deref(), None | Some("selector" | "confirm"));
+    let explicit = ui.options.iter().filter_map(|option| {
+        let value = option_value(option)?;
         Some((
             option.title.as_deref().unwrap_or(value),
             value,
             option.description.as_deref(),
         ))
-    })
+    });
+    // Like the native TUI, a plain confirm question can omit Yes/No.
+    // Permission dialogs must always supply their own choices.
+    let implicit_confirm = ui.kind.as_deref() == Some("confirm")
+        && matches!(ui.purpose.as_deref(), None | Some("question"))
+        && ui.raw.get("acpPermission").is_none()
+        && ui.options.is_empty()
+        && ui.raw.get("options").is_none_or(Value::is_array)
+        && dialog_title(dialog).is_some();
+    let defaults = [("Yes", "Yes", None), ("No", "No", None)];
+    explicit
+        .chain(defaults.into_iter().filter(move |_| implicit_confirm))
+        .filter(move |_| single)
+}
+
+fn dialog_title(dialog: &PendingDialog) -> Option<&str> {
+    let ui = &dialog.ui;
+    ui.question
+        .as_deref()
+        .or_else(|| ui.raw.get("summary")?.as_str())
+        .or(ui.message.as_deref())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn permits_reply(dialog: &PendingDialog, answer: Option<&Answer>) -> bool {
+    let Some(answer) = answer else {
+        return Question::preview(dialog).is_none() && options(dialog).next().is_none();
+    };
+    Question::permits(dialog, answer)
+        || match answer {
+            Answer::Selection(values) if values.len() == 1 => {
+                options(dialog).any(|(_, option, _)| option == values[0])
+            }
+            _ => false,
+        }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,14 +330,7 @@ impl Shell {
                 controls.reply
                     && self.action_available()
                     && frame.dialogs.iter().any(|dialog| {
-                        dialog.request_id == *request_id
-                            && (Question::permits(dialog, answer)
-                                || match answer {
-                                    Answer::Selection(values) if values.len() == 1 => {
-                                        options(dialog).any(|(_, option, _)| option == values[0])
-                                    }
-                                    _ => false,
-                                })
+                        dialog.request_id == *request_id && permits_reply(dialog, answer.as_ref())
                     })
             }
         };
@@ -593,11 +622,10 @@ impl Shell {
                             return self.pending_question_card(dialog, preview, reply, cx);
                         }
                         let ui = &dialog.ui;
-                        let title = ui
-                            .question
-                            .as_deref()
-                            .or(ui.message.as_deref())
-                            .unwrap_or("等待会话回复");
+                        let title = dialog_title(dialog)
+                            .unwrap_or(self.tr("等待会话回复", "Waiting for a reply"));
+                        let confirm =
+                            ui.kind.as_deref() == Some("confirm") || ui.raw["id"] == "confirm";
                         let mut options = options(dialog).peekable();
                         div()
                             .id(gpui::SharedString::from(format!(
@@ -623,11 +651,38 @@ impl Shell {
                                 },
                             )
                             .when(options.peek().is_none(), |card| {
+                                let request_id = dialog.request_id.clone();
                                 card.child(self.text(
-                                    "此请求暂无可直接提交的单选项",
+                                    self.tr(
+                                        "暂不支持此请求格式，可取消本次请求。",
+                                        "Unsupported request format. You can cancel this request.",
+                                    ),
                                     12.0,
                                     palette.muted,
                                 ))
+                                .child(
+                                    self.dialog_button(
+                                        "cancel-dialog",
+                                        self.tr("取消请求", "Cancel Request"),
+                                        reply,
+                                        false,
+                                    )
+                                    .when(reply, |button| {
+                                        button.tab_index(0).tab_stop(keyboard).on_click(
+                                            cx.listener(move |shell, _, window, cx| {
+                                                shell.start_control(
+                                                    session,
+                                                    Action::Reply {
+                                                        request_id: request_id.clone(),
+                                                        answer: None,
+                                                    },
+                                                    cx,
+                                                );
+                                                shell.focus_composer(window);
+                                            }),
+                                        )
+                                    }),
+                                )
                             })
                             .child(
                                 div()
@@ -638,7 +693,12 @@ impl Shell {
                                         |(index, (title, value, description))| {
                                             let action = Action::Reply {
                                                 request_id: dialog.request_id.clone(),
-                                                answer: Answer::Selection(vec![value.into()]),
+                                                answer: Some(Answer::Selection(vec![value.into()])),
+                                            };
+                                            let title = match (confirm, title, value) {
+                                                (true, "Yes", "Yes") => self.tr("是", "Yes"),
+                                                (true, "No", "No") => self.tr("否", "No"),
+                                                _ => title,
                                             };
                                             div()
                                                 .id(("approval-option", index))
@@ -819,6 +879,54 @@ mod tests {
     }
 
     #[test]
+    fn native_confirmation_offers_both_titles_and_sends_the_selected_value() {
+        let dialog: PendingDialog = serde_json::from_value(json!({
+            "requestId":"ask-1", "ui":{
+                "kind":"selector", "id":"confirm", "question":"Continue?",
+                "options":[{"title":"Yes"},{"title":"No"}],
+                "allowMultiple":false, "allowFreeform":false, "allowComment":false
+            }
+        }))
+        .unwrap();
+        assert!(Question::preview(&dialog).is_none());
+        assert_eq!(
+            options(&dialog).collect::<Vec<_>>(),
+            [("Yes", "Yes", None), ("No", "No", None)]
+        );
+        for value in ["Yes", "No"] {
+            let answer = Answer::Selection(vec![value.into()]);
+            assert!(permits_reply(&dialog, Some(&answer)));
+            assert_eq!(
+                answer.payload(),
+                json!({"kind":"selector", "values":[value]})
+            );
+        }
+        assert!(!permits_reply(&dialog, Some(&Answer::Text("继续".into()))));
+        assert!(!permits_reply(
+            &dialog,
+            Some(&Answer::Selection(vec!["是".into()]))
+        ));
+        assert!(!permits_reply(&dialog, None));
+    }
+
+    #[test]
+    fn only_plain_confirmation_questions_get_default_choices() {
+        let mut dialog: PendingDialog = serde_json::from_value(json!({
+            "requestId":"ask-2", "ui":{"kind":"confirm", "summary":"Continue?"}
+        }))
+        .unwrap();
+        assert_eq!(dialog_title(&dialog), Some("Continue?"));
+        assert_eq!(options(&dialog).count(), 2);
+        dialog.ui.purpose = Some("permission".into());
+        assert_eq!(options(&dialog).count(), 0);
+        assert!(permits_reply(&dialog, None));
+        assert!(!permits_reply(
+            &dialog,
+            Some(&Answer::Selection(vec!["Yes".into()]))
+        ));
+    }
+
+    #[test]
     fn approval_uses_exact_values_and_only_supported_single_options() {
         let mut dialog: PendingDialog = serde_json::from_value(json!({
             "requestId": "id",
@@ -877,7 +985,7 @@ mod tests {
             .push(serde_json::from_value(json!({"requestId": "pending", "ui": {}})).unwrap());
         request.action = Action::Reply {
             request_id: "pending".into(),
-            answer: Answer::Selection(vec!["deny".into()]),
+            answer: Some(Answer::Selection(vec!["deny".into()])),
         };
         assert!(!request.observed(&frame));
         frame.dialogs.clear();

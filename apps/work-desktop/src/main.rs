@@ -120,6 +120,8 @@ fn main() {
         Shell::bind_search_keys(cx);
         shell::project_management::bind_keys(cx);
         Shell::bind_settings_keys(cx);
+        #[cfg(not(target_os = "macos"))]
+        Shell::bind_browser_keys(cx);
         #[cfg(target_os = "macos")]
         macos::install_app_menu(cx);
         #[cfg(target_os = "windows")]

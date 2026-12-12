@@ -12,6 +12,61 @@ static BOOL recordOpen(id workspace, SEL command, NSURL *url) {
     return YES;
 }
 
+// Use a private pasteboard for native cut, copy and paste without touching the user's clipboard.
+static NSPasteboard *testBoard;
+static NSPasteboard *privateBoard(id receiver, SEL command) { return testBoard; }
+
+static void sendCommand(NSWindow *window, NSString *key, unsigned short code) {
+    NSEventModifierFlags modifiers = NSEventModifierFlagCommand;
+    if ([key isEqualToString:@"Z"]) modifiers |= NSEventModifierFlagShift;
+    [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:modifiers timestamp:NSProcessInfo.processInfo.systemUptime
+        windowNumber:window.windowNumber context:nil characters:key charactersIgnoringModifiers:key
+        isARepeat:NO keyCode:code]];
+    // Finish the field editor's undo group between keystrokes.
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+
+static void checkAddressEditing(WorkBrowser *browser) {
+    NSWindow *window = browser.window;
+    [window makeKeyAndOrderFront:nil];
+    [browser.address selectText:nil];
+    NSTextView *editor = (NSTextView *)browser.address.currentEditor;
+    assert(editor && editor == window.firstResponder);
+    testBoard = [NSPasteboard pasteboardWithUniqueName];
+    Method method = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
+    IMP original = method_setImplementation(method, (IMP)privateBoard);
+    assert(testBoard && NSPasteboard.generalPasteboard == testBoard);
+    NSString *url = browser.page.URL.absoluteString;
+    editor.selectedRange = NSMakeRange(0, 0);
+    sendCommand(window, @"a", 0);
+    assert(NSEqualRanges(editor.selectedRange, NSMakeRange(0, url.length)));
+    sendCommand(window, @"c", 8);
+    assert([[testBoard stringForType:NSPasteboardTypeString] isEqualToString:url]);
+    editor.selectedRange = NSMakeRange(0, 4);
+    sendCommand(window, @"c", 8);
+    assert([[testBoard stringForType:NSPasteboardTypeString] isEqualToString:@"http"]);
+    editor.selectedRange = NSMakeRange(0, 7);
+    sendCommand(window, @"x", 7);
+    assert([[testBoard stringForType:NSPasteboardTypeString] isEqualToString:@"http://"]);
+    assert([editor.string isEqualToString:[url substringFromIndex:7]]);
+    sendCommand(window, @"z", 6);
+    assert([editor.string isEqualToString:url]);
+    sendCommand(window, @"Z", 6);
+    assert([editor.string isEqualToString:[url substringFromIndex:7]]);
+    sendCommand(window, @"v", 9);
+    assert([editor.string isEqualToString:url]);
+    sendCommand(window, @"z", 6);
+    assert([editor.string isEqualToString:[url substringFromIndex:7]]);
+    sendCommand(window, @"Z", 6);
+    assert([editor.string isEqualToString:url]);
+    assert([browser.page.URL.absoluteString isEqualToString:url]);
+    method_setImplementation(method, original);
+    [testBoard releaseGlobally];
+    testBoard = nil;
+    [window makeFirstResponder:browser.page];
+}
+
 static void finish(void *context, bool success, const uint8_t *bytes, size_t length) {
     NSData *data = bytes ? [NSData dataWithBytes:bytes length:length] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -173,6 +228,7 @@ int main(int argc, const char **argv) {
         work_browser_navigate(view, argv[2]);
         waitFor(^BOOL { return browser.hasLoadedPage; });
         assert(work_browser_page_size(view, &width, &height) && width == 640 && height == 440);
+        checkAddressEditing(browser);
         work_browser_set_mobile(view, true);
         assert(work_browser_page_size(view, &width, &height) && width == 390 && height == 440);
         Method method = class_getInstanceMethod(NSWorkspace.class, @selector(openURL:));
@@ -193,7 +249,7 @@ int main(int argc, const char **argv) {
         work_browser_hide(view);
         assert(!work_browser_page_size(view, &width, &height));
         work_browser_destroy(view);
-        NSLog(@"Passed browser layout at four widths, external URL, mobile snapshot, gestures, annotation and hide");
+        NSLog(@"Passed address editing, browser layout at four widths, external URL, mobile snapshot, gestures, annotation and hide");
         checkProfiles(window.contentView, argv[2], key, NO, argv[5], argv[6]);
     }
 }

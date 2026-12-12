@@ -262,6 +262,7 @@ impl Preferences {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProjectAction {
+    SwitchNode,
     Open,
     NewConversation,
     ResourceConfiguration,
@@ -282,6 +283,10 @@ impl ProjectAction {
         locale: super::settings::Locale,
     ) -> (&'static str, &'static str) {
         match self {
+            Self::SwitchNode => (
+                "arrow-right",
+                locale.text("切换为当前节点", "Set as Current Node"),
+            ),
             Self::Open => ("folder", locale.text("打开此项目", "Open This Project")),
             Self::NewConversation => ("compose", locale.text("新建对话", "New Conversation")),
             Self::ResourceConfiguration => (
@@ -359,14 +364,16 @@ pub(super) fn tooltip(
     palette: Palette,
 ) -> Stateful<Div> {
     let label = label.into();
-    element.tooltip(move |_, cx: &mut App| {
-        cx.new(|_| Tooltip {
-            _read: None,
-            label: label.clone(),
-            palette,
-        })
-        .into()
+    element.tooltip(move |_, cx| tooltip_view(label.clone(), palette, cx))
+}
+
+pub(super) fn tooltip_view(label: SharedString, palette: Palette, cx: &mut App) -> gpui::AnyView {
+    cx.new(|_| Tooltip {
+        _read: None,
+        label,
+        palette,
     })
+    .into()
 }
 
 fn short_resource_name(identity: &str) -> String {
@@ -1867,6 +1874,7 @@ impl Shell {
         let local = target.node.as_ref().is_some_and(|node| node.is_local());
         let path = std::path::Path::new(&project.path);
         let items: Vec<_> = [
+            (ProjectAction::SwitchNode, inactive && target.node.is_some()),
             (ProjectAction::Open, inactive),
             (ProjectAction::NewConversation, true),
             (ProjectAction::ResourceConfiguration, target.node.is_some()),
@@ -2053,7 +2061,8 @@ impl Shell {
         if inactive
             && !matches!(
                 action,
-                ProjectAction::Pin
+                ProjectAction::SwitchNode
+                    | ProjectAction::Pin
                     | ProjectAction::Archive
                     | ProjectAction::CopyPath
                     | ProjectAction::OpenFolder
@@ -2105,6 +2114,7 @@ impl Shell {
         };
         let id = project.id.clone();
         match action {
+            ProjectAction::SwitchNode => self.switch_sidebar_node(view.clone(), window, cx),
             ProjectAction::Pin => {
                 let node = target.navigation_node_key();
                 toggle(
