@@ -703,6 +703,7 @@ impl Shell {
         let contents = contents.when(background, |contents| {
             contents.child(self.background_controls(cx))
         });
+        let check_devices = share.allow_relay && (ready || share.redeemed.is_some());
         let actions = (!background).then(|| {
             div()
                 .flex()
@@ -710,10 +711,24 @@ impl Shell {
                 .flex_none()
                 .flex_wrap()
                 .gap_2()
+                .when(check_devices, |actions| {
+                    actions.child(
+                        self.dialog_button(
+                            "dismiss-node-pairing",
+                            self.tr("关闭", "Close"),
+                            true,
+                            false,
+                        )
+                        .tab_index(0)
+                        .on_click(
+                            cx.listener(|shell, _, window, cx| shell.close_node_share(window, cx)),
+                        ),
+                    )
+                })
                 .child(
                     self.dialog_button(
                         "close-node-authorization",
-                        if share.allow_relay && (ready || share.redeemed.is_some()) {
+                        if check_devices {
                             self.tr("核对绑定设备", "Check Bound Devices")
                         } else if ready || share.redeemed.is_some() {
                             self.tr("完成", "Done")

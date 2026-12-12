@@ -1193,46 +1193,6 @@ impl Shell {
             .when(self.provider_settings.editing(), |list| {
                 list.child(self.model_filter_bar(&provider.id, listed.len(), cx))
             })
-            .when(!self.provider_settings.editing(), |list| {
-                let id = provider.id.clone();
-                list.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(self.text(
-                            if count > MODEL_PAGE {
-                                self.tr(
-                                    "每页最多 5 个，可搜索或翻页。",
-                                    "Up to 5 per page. Search or change pages.",
-                                )
-                            } else {
-                                self.tr(
-                                    "可在上方搜索模型名称或 ID。",
-                                    "Search above by model name or ID.",
-                                )
-                            },
-                            12.,
-                            palette.muted,
-                        ))
-                        .child(
-                            self.button(
-                                SharedString::from(format!("open-all-models-{id}")),
-                                self.tr("管理全部模型", "Manage all models"),
-                            )
-                            .tab_index(0)
-                            .gap_1()
-                            .child(crate::icons::icon("arrow-right", 13., palette.muted))
-                            .on_click(cx.listener(
-                                move |shell, _, window, cx| {
-                                    shell.open_provider_management(&id, window, cx)
-                                },
-                            )),
-                        ),
-                )
-            })
             .when(
                 count > MODEL_PAGE && self.provider_settings.editing(),
                 |list| {
@@ -1270,7 +1230,8 @@ impl Shell {
                     .into_iter()
                     .skip(page * MODEL_PAGE)
                     .take(MODEL_PAGE)
-                    .map(|(index, model)| {
+                    .enumerate()
+                    .map(|(page_index, (index, model))| {
                         let copy_id = model.id.clone();
                         let is_default = default_model == Some(model.id.as_str());
                         let in_session = Some(model.id.as_str()) == current_model;
@@ -1282,8 +1243,9 @@ impl Shell {
                             .gap_2()
                             .py_2()
                             .flex_wrap()
-                            .border_t_1()
-                            .border_color(palette.line)
+                            .when(page_index > 0 || self.provider_settings.editing(), |row| {
+                                row.border_t_1().border_color(palette.line)
+                            })
                             .child(
                                 self.navigation_tooltip(
                                     self.provider_model_identity(model)

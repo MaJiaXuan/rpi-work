@@ -895,11 +895,7 @@ impl Shell {
                     )
                     .when(self.node.is_some(), |heading| {
                         let refresh = self
-                            .provider_icon_action(
-                                "refresh-providers",
-                                "refresh-cw",
-                                self.tr("刷新服务商", "Refresh providers"),
-                            )
+                            .setting_choice("refresh-providers", self.tr("刷新", "Refresh"), false)
                             .when(pending, |button| button.opacity(0.55).tab_stop(false))
                             .when(!pending, |button| {
                                 button.on_click(
@@ -923,7 +919,7 @@ impl Shell {
                                             true,
                                         )
                                         .tab_index(0)
-                                        .h(px(32.0))
+                                        .h(px(34.0))
                                         .px_3()
                                         .on_click(
                                             cx.listener(|shell, _, window, cx| {
