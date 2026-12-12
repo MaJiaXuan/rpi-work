@@ -77,7 +77,7 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   const access = [...desktopGuides, connections, desktop];
   controls(rust('settings'), desktopGuides, '模型', '工作协同', '资源目录', '资源配置');
   controls(rust('help'), [...desktopGuides, desktop], '使用帮助');
-  controls(rust('shell'), desktopGuides, '新对话', '核对新会话');
+  controls(rust('sidebar/mod'), desktopGuides, '新对话', '核对新会话');
   controls(rust('transcript_search'), desktopGuides, '搜索全部历史', '包含工具输出');
   controls(rust('composer_config'), desktopGuides, '取消待应用设置');
   controls(rust('message_queue'), [...desktopGuides, desktop, sessions], '立即发送', '节点已排队', '本机 · 待核对');

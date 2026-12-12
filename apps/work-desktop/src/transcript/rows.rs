@@ -1,0 +1,683 @@
+//! Transcript row identity, presentation order and stop-message reconciliation.
+
+use super::message_attachments;
+use gpui::SharedString;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use work_client::NoticePhase;
+use work_core::{MessageBlock, RunPhase, RunProjection, SettlementOutcome};
+use work_viewmodel::conversation::transcript_view::{ActivityItem, ContentRef, Part};
+use work_viewmodel::conversation::{markdown, transcript_view};
+use work_viewmodel::session_controls::PendingRequests;
+use work_viewmodel::transcript::TranscriptOrder;
+
+pub(super) enum Row {
+    User {
+        key: String,
+        durable_key: bool,
+        entry_id: Option<String>,
+        sent_time: Option<SharedString>,
+        text: String,
+        view: Rc<markdown::MarkdownView>,
+        attachments: Vec<ContentRef>,
+    },
+    Notice {
+        key: String,
+        entry_id: Option<String>,
+        source: &'static str,
+        phase: NoticePhase,
+        view: markdown::MarkdownView,
+    },
+    Assistant {
+        key: String,
+        durable_key: bool,
+        source: String,
+        streaming: bool,
+        view: Rc<markdown::MarkdownView>,
+        attachments: Vec<ContentRef>,
+        reply: Option<ReplyActions>,
+    },
+    Failure {
+        key: String,
+        detail: String,
+    },
+    Stopped {
+        key: String,
+    },
+    Activity {
+        key: String,
+        items: Vec<ActivityItem>,
+    },
+}
+
+pub(super) struct ReplyActions {
+    pub(super) entry_id: Option<String>,
+    pub(super) parts: Vec<Rc<markdown::MarkdownView>>,
+}
+
+impl ReplyActions {
+    pub(super) fn can_copy(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| !part.copy_text.trim().is_empty())
+    }
+}
+
+impl Row {
+    pub(super) fn key(&self) -> &str {
+        match self {
+            Self::User { key, .. }
+            | Self::Notice { key, .. }
+            | Self::Assistant { key, .. }
+            | Self::Failure { key, .. }
+            | Self::Stopped { key }
+            | Self::Activity { key, .. } => key,
+        }
+    }
+
+    pub(super) fn has_durable_key(&self) -> bool {
+        match self {
+            Self::User { durable_key, .. } | Self::Assistant { durable_key, .. } => *durable_key,
+            Self::Notice { entry_id, .. } => entry_id.is_some(),
+            Self::Failure { .. } | Self::Stopped { .. } => false,
+            Self::Activity { items, .. } => items.iter().any(
+                |item| matches!(item, ActivityItem::Tool { block, .. } if !block.id.is_empty()),
+            ),
+        }
+    }
+
+    pub(super) fn starts_turn(&self) -> bool {
+        match self {
+            Self::User { .. } => true,
+            Self::Notice { phase, .. } => phase.starts_turn(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn is_progress_reply(&self, following: &[Self]) -> bool {
+        self.is_short_reply()
+            && following
+                .iter()
+                .find(|row| !row.is_reasoning_only())
+                .is_some_and(Self::has_tools)
+    }
+
+    pub(super) fn reply_target(&self) -> Option<(&str, &ReplyActions)> {
+        match self {
+            Self::Assistant {
+                key,
+                reply: Some(reply),
+                ..
+            } => Some((key, reply)),
+            _ => None,
+        }
+    }
+
+    fn is_reasoning_only(&self) -> bool {
+        matches!(self, Self::Activity { items, .. } if items.iter().all(|item| matches!(item, ActivityItem::Note { .. })))
+    }
+
+    fn has_tools(&self) -> bool {
+        matches!(self, Self::Activity { items, .. } if items.iter().any(|item| matches!(item, ActivityItem::Tool { .. })))
+    }
+
+    fn is_short_reply(&self) -> bool {
+        matches!(self, Self::Assistant { view, attachments, .. } if attachments.is_empty()
+            && matches!(view.nodes.as_slice(), [markdown::Node::Element { tag: markdown::Element::P, .. }]))
+    }
+
+    pub(super) fn spacing_before(&self, previous: Option<&Self>, compact: bool) -> f32 {
+        let (comfortable, compact_spacing) = match (previous, self) {
+            (None, _) => (0.0, 0.0),
+            (Some(_), Self::Failure { .. } | Self::Stopped { .. }) => (6.0, 4.0),
+            (Some(Self::User { .. }), Self::User { .. }) => (14.0, 10.0),
+            (Some(_), Self::User { .. }) => (28.0, 18.0),
+            (Some(Self::User { .. }), _) => (18.0, 12.0),
+            (Some(Self::Assistant { .. } | Self::Activity { .. }), Self::Activity { .. }) => {
+                (8.0, 6.0)
+            }
+            (Some(Self::Activity { .. }), Self::Assistant { .. }) => (12.0, 8.0),
+            _ => (24.0, 14.0),
+        };
+        if compact {
+            compact_spacing
+        } else {
+            comfortable
+        }
+    }
+}
+pub(super) fn present_rows(
+    order: &mut TranscriptOrder,
+    scope: &str,
+    history: &[Value],
+    blocks: &[MessageBlock],
+    projection: Option<&RunProjection>,
+    pending: PendingRequests,
+    previous: &[Row],
+) -> Vec<Row> {
+    let ordered = order.update(scope, history, blocks);
+    let conversation = transcript_view::present_with_history_refs(
+        &ordered,
+        history,
+        blocks,
+        projection.map(|run| &run.phase),
+        projection.map(|run| &run.connection),
+        pending,
+        message_attachments::claims,
+    );
+    let streaming_key = projection
+        .filter(|run| run.phase == RunPhase::Text)
+        .and_then(|_| blocks.last())
+        .filter(|block| {
+            matches!(
+                block,
+                MessageBlock::Text { .. } | MessageBlock::PublicSummary { .. }
+            )
+        })
+        .map(|block| format!("text/{}", block.id()));
+    let previous_markdown: HashMap<_, _> = previous
+        .iter()
+        .filter_map(|row| match row {
+            Row::User {
+                key, text, view, ..
+            } => Some((key.as_str(), (text, false, view))),
+            Row::Assistant {
+                key,
+                source,
+                streaming,
+                view,
+                ..
+            } => Some((key.as_str(), (source, *streaming, view))),
+            _ => None,
+        })
+        .collect();
+    let mut rows = Vec::new();
+    let mut reply_parts = HashMap::<String, Vec<_>>::new();
+    for part in conversation.parts {
+        match part {
+            Part::Message {
+                role: "user",
+                key,
+                reading_key,
+                fork_entry_id,
+                sent_at_ms,
+                text,
+                attachments,
+                ..
+            } => {
+                let durable_key = reading_key.is_some();
+                let key = reading_key.unwrap_or(key);
+                let view = previous_markdown
+                    .get(key.as_str())
+                    .filter(|(source, _, _)| *source == &text)
+                    .map_or_else(
+                        || Rc::new(markdown::present(&text)),
+                        |(_, _, view)| Rc::clone(view),
+                    );
+                rows.push(Row::User {
+                    key,
+                    durable_key,
+                    entry_id: fork_entry_id,
+                    sent_time: sent_at_ms
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|utc| {
+                            SharedString::from(
+                                utc.with_timezone(&chrono::Local)
+                                    .format("%H:%M")
+                                    .to_string(),
+                            )
+                        }),
+                    text,
+                    view,
+                    attachments,
+                });
+            }
+            Part::Notice {
+                key,
+                reading_key,
+                entry_id,
+                source,
+                phase,
+                text,
+            } => rows.push(Row::Notice {
+                key: reading_key.unwrap_or(key),
+                entry_id,
+                source,
+                phase,
+                view: markdown::present(&text),
+            }),
+            Part::Message {
+                key,
+                reading_key,
+                fork_entry_id,
+                rating_entry_id: final_reply_entry_id,
+                text,
+                attachments,
+                ..
+            } => {
+                let durable_key = reading_key.is_some();
+                let key = reading_key.unwrap_or(key);
+                let streaming = streaming_key.as_deref() == Some(key.as_str());
+                let view = previous_markdown
+                    .get(key.as_str())
+                    .filter(|(source, was_streaming, _)| {
+                        *source == &text && *was_streaming == streaming
+                    })
+                    .map_or_else(
+                        || {
+                            Rc::new(if streaming {
+                                markdown::present_streaming(&text)
+                            } else {
+                                markdown::present(&text)
+                            })
+                        },
+                        |(_, _, view)| Rc::clone(view),
+                    );
+                let reply = match fork_entry_id {
+                    Some(entry) => {
+                        reply_parts.entry(entry).or_default().push(Rc::clone(&view));
+                        final_reply_entry_id.and_then(|entry| {
+                            let parts = reply_parts.remove(&entry)?;
+                            Some(ReplyActions {
+                                entry_id: Some(entry),
+                                parts,
+                            })
+                        })
+                    }
+                    None => Some(ReplyActions {
+                        entry_id: None,
+                        parts: vec![Rc::clone(&view)],
+                    }),
+                };
+                rows.push(Row::Assistant {
+                    key,
+                    durable_key,
+                    source: text,
+                    streaming,
+                    view,
+                    attachments,
+                    reply,
+                });
+            }
+            Part::Failure { key, detail } => rows.push(Row::Failure { key, detail }),
+            Part::Activity { key, items, .. } => rows.push(Row::Activity { key, items }),
+        }
+    }
+    if let Some(run) =
+        projection.filter(|run| run.phase == RunPhase::Settled(SettlementOutcome::Failed))
+        && !pending.submitting
+        && !pending.awaiting_reply
+        && !rows
+            .iter()
+            .rev()
+            .take_while(|row| !row.starts_turn())
+            .any(|row| matches!(row, Row::Failure { .. }))
+    {
+        rows.push(Row::Failure {
+            key: "failure/settlement".into(),
+            detail: run.settlement_error.clone().unwrap_or_default(),
+        });
+    }
+    let stopped = projection
+        .is_some_and(|run| run.phase == RunPhase::Settled(SettlementOutcome::Interrupted))
+        && !pending.submitting
+        && !pending.awaiting_reply;
+    retain_stop_messages(&mut rows, previous, stopped);
+    rows
+}
+
+pub(super) fn retain_stop_messages(rows: &mut Vec<Row>, previous: &[Row], stopped: bool) {
+    let previous_stops: HashSet<_> = previous
+        .iter()
+        .filter_map(|row| match row {
+            Row::Stopped { key } => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !stopped && previous_stops.is_empty() {
+        return;
+    }
+    let mut turn: Option<String> = None;
+    let mut inserts = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.starts_turn() {
+            if let Some(key) = turn.take()
+                && previous_stops.contains(key.as_str())
+            {
+                inserts.push((index, key));
+            }
+            turn = Some(format!("stopped/{}", row.key()));
+        }
+    }
+    if let Some(key) = turn {
+        if stopped || previous_stops.contains(key.as_str()) {
+            inserts.push((rows.len(), key));
+        }
+    } else if stopped {
+        inserts.push((rows.len(), "stopped/current".into()));
+    }
+    for (index, key) in inserts.into_iter().rev() {
+        rows.insert(index, Row::Stopped { key });
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use crate::shell::tool_activity::{activity_sections, sole_running_tool};
+    use serde_json::json;
+
+    #[test]
+    fn extension_notices_preserve_goal_turns_and_row_identity() {
+        let history = [
+            json!({"entryId":"goal-start","role":"custom","content":"Internal instructions",
+                "data":{"customType":"goal","display":true,"details":{"iteration":1,"title":"Check layout"}}}),
+            json!({"entryId":"reply","role":"assistant","content":"Checking the layout."}),
+            json!({"entryId":"goal-paused","role":"custom","content":"Paused",
+                "data":{"customType":"goal","display":true,"details":{"status":"paused"}}}),
+        ];
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "fixture",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let [started, Row::Assistant { .. }, paused] = rows.as_slice() else {
+            panic!("expected the start, assistant reply and status update");
+        };
+        let Row::Notice {
+            source,
+            phase,
+            view,
+            ..
+        } = started
+        else {
+            panic!("expected a generic notice for the Goal start");
+        };
+        assert_eq!(*source, "Goal");
+        assert_eq!(*phase, NoticePhase::Started);
+        assert_eq!(view.copy_text.trim(), "Check layout");
+        assert_eq!(started.key(), "goal/goal-start");
+        assert!(started.has_durable_key());
+        assert!(started.starts_turn());
+        assert_eq!(paused.key(), "goal/goal-paused");
+        assert!(!paused.starts_turn());
+    }
+
+    #[test]
+    fn stop_message_appears_at_settlement_and_stays_with_its_turn() {
+        let mut order = TranscriptOrder::default();
+        let mut run = RunProjection::new("session");
+        let mut history = vec![
+            json!({"entryId":"first","role":"user","content":"First message"}),
+            json!({"entryId":"partial","role":"assistant","content":"Partial reply"}),
+        ];
+        run.phase = RunPhase::Cancelling;
+        let rows = present_rows(
+            &mut order,
+            "session",
+            &history,
+            &[],
+            Some(&run),
+            Default::default(),
+            &[],
+        );
+        assert_eq!(rows.len(), 2);
+        run.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
+        let stopped = present_rows(
+            &mut order,
+            "session",
+            &history,
+            &[],
+            Some(&run),
+            Default::default(),
+            &rows,
+        );
+        assert!(matches!(
+            stopped.as_slice(),
+            [Row::User { .. }, Row::Assistant { .. }, Row::Stopped { .. }]
+        ));
+        let refreshed = present_rows(
+            &mut order,
+            "session",
+            &history,
+            &[],
+            Some(&run),
+            Default::default(),
+            &stopped,
+        );
+        assert_eq!(refreshed.len(), 3);
+        history.push(json!({"entryId":"second","role":"user","content":"Next message"}));
+        run.phase = RunPhase::Text;
+        let next = present_rows(
+            &mut order,
+            "session",
+            &history,
+            &[],
+            Some(&run),
+            Default::default(),
+            &refreshed,
+        );
+        assert!(matches!(
+            next.as_slice(),
+            [
+                Row::User { .. },
+                Row::Assistant { .. },
+                Row::Stopped { .. },
+                Row::User { .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn only_one_active_call_can_own_the_collapsed_groups_percentage() {
+        let blocks = [
+            ("done", "read", work_core::ToolStatus::Completed),
+            (
+                "first",
+                "functions.delegate_task",
+                work_core::ToolStatus::Running,
+            ),
+            ("second", "bash", work_core::ToolStatus::Running),
+        ]
+        .map(|(id, name, status)| work_core::MessageBlock::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: "{}".into(),
+            output: String::new(),
+            status,
+        });
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "sample",
+            &[],
+            &blocks,
+            None,
+            Default::default(),
+            &[],
+        );
+        let [Row::Activity { items, .. }] = rows.as_slice() else {
+            panic!("expected a single tool group")
+        };
+        let tools: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                ActivityItem::Tool { block, .. } => Some(block),
+                _ => None,
+            })
+            .collect();
+        assert!(sole_running_tool(&tools[..1]).is_none());
+        assert_eq!(sole_running_tool(&tools[..2]).unwrap().id, "first");
+        assert!(sole_running_tool(&tools).is_none());
+    }
+
+    #[test]
+    fn sent_user_message_keeps_source_and_reuses_its_markdown_view() {
+        let source =
+            "First line\nSecond **bold** line\n\n- [Reference](https://example.test/)\n- `code`";
+        let history = [json!({"entryId":"person","role":"user","content":source})];
+        let mut order = TranscriptOrder::default();
+        let present = |order: &mut TranscriptOrder, previous: &[Row]| {
+            present_rows(
+                order,
+                "fixture",
+                &history,
+                &[],
+                None,
+                Default::default(),
+                previous,
+            )
+        };
+        let rows = present(&mut order, &[]);
+        let refreshed = present(&mut order, &rows);
+        let ([Row::User { text, view, .. }], [Row::User { view: next, .. }]) =
+            (rows.as_slice(), refreshed.as_slice())
+        else {
+            panic!("expected a user message");
+        };
+        let [
+            markdown::Node::Element {
+                tag: markdown::Element::P,
+                children,
+                ..
+            },
+            markdown::Node::Element {
+                tag: markdown::Element::Ul,
+                ..
+            },
+        ] = view.nodes.as_slice()
+        else {
+            panic!("expected a paragraph and list");
+        };
+        assert!(
+            children
+                .iter()
+                .any(|node| matches!(node, markdown::Node::Text { text } if text == "\n"))
+        );
+        assert!(children.iter().any(|node| matches!(
+            node,
+            markdown::Node::Element {
+                tag: markdown::Element::Strong,
+                ..
+            }
+        )));
+        assert_eq!(text, source);
+        assert!(Rc::ptr_eq(view, next));
+    }
+
+    #[test]
+    fn reasoning_stays_before_reply_and_tools_during_live_history_reconciliation() {
+        let mut order = TranscriptOrder::default();
+        let blocks = [
+            MessageBlock::Thinking {
+                id: "work-thinking-0".into(),
+                text: "plan".into(),
+            },
+            MessageBlock::Text {
+                id: "work-text-1".into(),
+                text: "I'll check the startup path.".into(),
+            },
+            MessageBlock::ToolCall {
+                id: "read".into(),
+                name: "read".into(),
+                arguments: "{}".into(),
+                output: String::new(),
+                status: work_core::ToolStatus::Running,
+            },
+        ];
+        let before_tool = present_rows(
+            &mut order,
+            "fixture",
+            &[],
+            &blocks[..2],
+            None,
+            Default::default(),
+            &[],
+        );
+        let live = present_rows(
+            &mut order,
+            "fixture",
+            &[],
+            &blocks,
+            None,
+            Default::default(),
+            &before_tool,
+        );
+        let history = [
+            json!({"entryId":"work","role":"assistant","content":[
+                {"type":"thinking","thinking":"plan"},
+                {"type":"text","text":"I'll check the startup path."},
+                {"type":"toolCall","id":"read","name":"read","arguments":{}}
+            ]}),
+            json!({"entryId":"final","role":"assistant","content":[
+                {"type":"thinking","thinking":"summarizing"},
+                {"type":"text","text":"The service holds the lock."}
+            ]}),
+        ];
+        let saved = present_rows(
+            &mut order,
+            "fixture",
+            &history,
+            &blocks,
+            None,
+            Default::default(),
+            &live,
+        );
+        assert_eq!(saved.len(), 4);
+        for rows in [&before_tool[..], &live[..2], &saved[..2]] {
+            assert!(matches!(rows, [reasoning, Row::Assistant { source, .. }]
+                if reasoning.is_reasoning_only() && source == "I'll check the startup path."));
+        }
+        assert!(live[2].has_tools());
+        let [
+            _,
+            _,
+            Row::Activity { items, .. },
+            Row::Assistant {
+                reply: Some(reply), ..
+            },
+        ] = saved.as_slice()
+        else {
+            panic!("expected tools, then the final answer");
+        };
+        assert!(
+            matches!(items.as_slice(), [ActivityItem::Tool { .. }, ActivityItem::Note { text, .. }] if text == "summarizing")
+        );
+        assert_eq!(reply.entry_id.as_deref(), Some("final"));
+    }
+
+    #[test]
+    fn reasoning_splits_tool_groups_in_transcript_order() {
+        let history = [json!({"entryId":"reply","role":"assistant","content":[
+            {"type":"thinking","thinking":"before tools"},
+            {"type":"toolCall","id":"read","name":"read","arguments":{}},
+            {"type":"toolCall","id":"list","name":"ls","arguments":{}},
+            {"type":"thinking","thinking":"between tools"},
+            {"type":"toolCall","id":"search","name":"search","arguments":{}},
+            {"type":"text","text":"final answer"}
+        ]})];
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "fixture",
+            &history,
+            &[],
+            None,
+            PendingRequests::default(),
+            &[],
+        );
+        let [Row::Activity { items, .. }, Row::Assistant { .. }] = rows.as_slice() else {
+            panic!("expected activity followed by the reply");
+        };
+        let sections: Vec<_> = activity_sections(items).collect();
+        assert!(matches!(sections.as_slice(), [
+            [ActivityItem::Note { text: first, .. }],
+            [ActivityItem::Tool { block: read, .. }, ActivityItem::Tool { block: list, .. }],
+            [ActivityItem::Note { text: second, .. }],
+            [ActivityItem::Tool { block: search, .. }],
+        ] if first == "before tools" && read.id == "read" && list.id == "list" && second == "between tools" && search.id == "search"));
+    }
+}

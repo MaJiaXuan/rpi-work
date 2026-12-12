@@ -130,7 +130,11 @@ impl Shell {
                             .gap_2()
                             .px_2()
                             .py_1()
-                            .child(icon(super::tool_glyph(&call.name), 13.0, palette.muted))
+                            .child(icon(
+                                super::tool_activity::tool_glyph(&call.name),
+                                13.0,
+                                palette.muted,
+                            ))
                             .child(
                                 self.text(call.name.clone(), 12.0, palette.text)
                                     .min_w_0()
