@@ -94,6 +94,37 @@ void main() {
           expect(calls, [for (var i = 0; i <= winner && i < 3; i++) i]);
           expect(released, [for (var i = 0; i < winner; i++) i]);
         }
+        final early = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(early.close);
+        early.listen((socket) => socket.listen((_) => socket.destroy()));
+        final opened = <String>[];
+        HttpClient staged(String fingerprint, int firstPort) =>
+            pinnedNodeClient(
+              address,
+              fingerprint,
+              relayTimeout: const Duration(seconds: 2),
+              routes: () => [
+                ForwardRoute('first', () async {
+                  opened.add('first');
+                  return firstPort;
+                }),
+                ForwardRoute('fallback', () async {
+                  opened.add('fallback');
+                  return relay.port;
+                }),
+              ],
+            );
+        expect(
+          await request(staged(pin, early.port), address),
+          address.authority,
+        );
+        expect(opened, ['first', 'fallback']);
+        opened.clear();
+        await expectLater(
+          request(staged('0' * 64, relay.port), address),
+          throwsA(isA<HandshakeException>()),
+        );
+        expect(opened, ['first']);
         final direct = address.replace(port: relay.port);
         expect(
           await request(

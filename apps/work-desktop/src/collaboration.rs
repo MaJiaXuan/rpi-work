@@ -2346,7 +2346,7 @@ impl Shell {
         let (title, text, label) = match modal {
             Modal::Revoke => {
                 let id = self.collaboration.revoke_id.as_deref()?;
-                let text = format!("{} · {}  {}",self.tr("绑定 ID","Binding ID"),id.get(..8).unwrap_or(id),
+                let text = format!("{} · {}  {}",self.tr("绑定 ID","Binding ID"),id,
                     self.tr("仅撤销这台手机的异地访问。其他设备和同网登录不受影响。恢复需要重新扫码。",
                         "Only this phone loses private network access. Other devices and LAN sign-ins are unaffected. Pair again to restore access."));
                 (

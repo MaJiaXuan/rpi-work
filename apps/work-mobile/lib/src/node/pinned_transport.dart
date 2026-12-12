@@ -78,12 +78,24 @@ HttpClient pinnedNodeClient(
             throw const SocketException('Connection cancelled.');
           }
           cancelAttempt = raw.destroy;
-          final tls = await SecureSocket.secure(
-            raw,
-            host: uri.host,
-            context: context,
-            onBadCertificate: matchesPin,
-          );
+          var sawCertificate = false;
+          final SecureSocket tls;
+          try {
+            tls = await SecureSocket.secure(
+              raw,
+              host: uri.host,
+              context: context,
+              onBadCertificate: (certificate) {
+                sawCertificate = true;
+                return matchesPin(certificate);
+              },
+            );
+          } on HandshakeException {
+            // A loopback listener can accept TCP before the mesh has a route
+            // and then close without forwarding a TLS handshake.
+            if (route == 'direct' || sawCertificate) rethrow;
+            throw const SocketException('Forward not ready.');
+          }
           if (expired || cancelled) {
             tls.destroy();
             throw const SocketException('Connection cancelled.');
