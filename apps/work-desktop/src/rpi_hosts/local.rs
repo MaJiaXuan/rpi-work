@@ -194,18 +194,26 @@ fn session_directory(args: &[OsString], home: &Path) -> io::Result<Option<PathBu
     {
         return Ok(None);
     }
+    Ok(Some(sessions_at(home, &std::env::current_dir()?)))
+}
+
+/// The read-only preview must use the same storage directory as the RPC client.
+pub(crate) fn preview_directory(project: &Path) -> io::Result<PathBuf> {
+    Ok(sessions_at(&agent_home()?, project))
+}
+
+fn sessions_at(home: &Path, cwd: &Path) -> PathBuf {
     let settings = read_text(&home.join("settings.json"), 1024 * 1024)
         .ok()
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(&uncomment_settings(&text)).ok());
-    let cwd = std::env::current_dir()?;
     let selected = settings
         .as_ref()
         .and_then(|value| value["sessionDir"].as_str())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("RPI_CODING_AGENT_SESSION_DIR").map(PathBuf::from))
         .unwrap_or_else(|| cwd.join(".rpi/sessions"));
-    Ok(Some(cwd.join(selected)))
+    cwd.join(selected)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -289,6 +297,45 @@ pub(super) fn launch(
     run(prefs, runtime, args, extension).map_err(|error| format!("WorkrPi Host 启动失败：{error}"))
 }
 
+// Only stable inputs belong in the Host name. A node launcher's random
+// directory identifies its desktop inbox, not the version of the extension.
+fn host_name(
+    area: &Path,
+    policy: &Value,
+    runtime: &Path,
+    library: Option<&[u8]>,
+) -> io::Result<String> {
+    let key = serde_json::to_vec(&(
+        "desktop-inbox-v1",
+        area.as_os_str().as_encoded_bytes(),
+        std::env::var_os("RPI_WORK_DATA_DIR").map(|value| value.as_encoded_bytes().to_vec()),
+        policy,
+        runtime.as_os_str().as_encoded_bytes(),
+        fs::metadata(runtime)?.modified()?,
+        library.map(short_hash),
+        std::env::var_os(EXTENSION_DIRS).map(|value| value.as_encoded_bytes().to_vec()),
+    ))?;
+    Ok(format!("{AREA_PREFIX}{}", short_hash(&key)))
+}
+
+/// The Host retains this path in its environment. Repoint it under the area
+/// lock even when reusing a live Host. Never share the previous node's inbox.
+fn bind_inbox(generation: &Path, extension: &Path) -> io::Result<PathBuf> {
+    let launcher = extension
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::other("missing desktop launcher directory"))?;
+    let target = launcher.join(desktop_tools_protocol::DIRECTORY);
+    let link = generation.join(desktop_tools_protocol::DIRECTORY);
+    if fs::read_link(&link).ok().as_ref() != Some(&target) {
+        let staging = tempfile::tempdir_in(generation)?;
+        let next = staging.path().join("next");
+        std::os::unix::fs::symlink(target, &next)?;
+        fs::rename(next, &link)?;
+    }
+    Ok(link)
+}
+
 fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path) -> io::Result<()> {
     let home = agent_home()?;
     fs::create_dir_all(&home)?;
@@ -305,17 +352,7 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
     } else {
         fs::read(extension)?
     };
-    let key = serde_json::to_vec(&(
-        area.as_os_str().as_encoded_bytes(),
-        &policy,
-        runtime.as_os_str().as_encoded_bytes(),
-        fs::metadata(runtime)?.modified()?,
-        exact,
-        short_hash(&library),
-        (!exact).then_some(extension.parent()),
-        std::env::var_os(EXTENSION_DIRS).map(|value| value.as_encoded_bytes().to_vec()),
-    ))?;
-    let name = format!("{AREA_PREFIX}{}", short_hash(&key));
+    let name = host_name(&area, &policy, runtime, (!exact).then_some(&library))?;
     let socket = socket(&home, &name);
     SocketAddr::from_pathname(&socket)?;
     let generation = area.join(&name);
@@ -332,6 +369,9 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
             )));
         }
         private_dir(&sessions)?;
+        let inbox = (!exact)
+            .then(|| bind_inbox(&generation, extension))
+            .transpose()?;
         let token = tempfile::Builder::new()
             .prefix("session-")
             .tempfile_in(&sessions)?;
@@ -362,11 +402,8 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
             let mut command = Command::new(std::env::current_exe()?);
             configure_client(&mut command);
             command.env_remove(desktop_tools_protocol::ENV);
-            if !exact && let Some(parent) = extension.parent() {
-                command.env(
-                    desktop_tools_protocol::ENV,
-                    parent.join(desktop_tools_protocol::DIRECTORY),
-                );
+            if let Some(inbox) = inbox {
+                command.env(desktop_tools_protocol::ENV, inbox);
             }
             let mut supervisor = command
                 .arg(super::SUPERVISOR)
@@ -478,6 +515,36 @@ pub(super) fn supervise(runtime: &Path, generation: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_domain_and_extension_reuse_host_while_inbox_tracks_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let runtime = root.join("rpi");
+        fs::write(&runtime, b"runtime").unwrap();
+        let name =
+            |area: &Path, lib: Option<&[u8]>| host_name(area, &json!({}), &runtime, lib).unwrap();
+        let generation = root.join(name(&root, Some(b"v1")));
+        private_dir(&generation).unwrap();
+        let mut links = Vec::new();
+        for which in ["one", "two"] {
+            let launcher = root.join(which);
+            let inbox = launcher.join(desktop_tools_protocol::DIRECTORY);
+            private_dir(&inbox).unwrap();
+            let extension = launcher.join("desktop_tools");
+            fs::write(&extension, b"v1").unwrap();
+            assert_eq!(
+                root.join(name(&root, Some(&fs::read(&extension).unwrap()))),
+                generation
+            );
+            links.push(bind_inbox(&generation, &extension).unwrap());
+            assert_eq!(fs::canonicalize(&links[0]).unwrap(), inbox);
+        }
+        assert_eq!(links[0], links[1]);
+        assert_ne!(name(&root, Some(b"v1")), name(&root, Some(b"v2")));
+        assert_ne!(name(&root, Some(b"v1")), name(&root, None));
+        assert_ne!(name(&root, None), name(&root.join("other"), None));
+    }
 
     #[test]
     fn counts_live_launchers_and_discards_completed_slots() {

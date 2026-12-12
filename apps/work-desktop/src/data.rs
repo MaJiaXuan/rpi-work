@@ -22,6 +22,8 @@ use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
 
 #[path = "resource_skill_files.rs"]
 mod resource_skill_files;
+#[cfg(unix)]
+mod session_preview;
 mod session_trace;
 use resource_skill_files::read_skill_import;
 

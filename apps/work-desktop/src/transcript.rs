@@ -91,6 +91,25 @@ impl State {
         }
     }
 
+    /// Never seed live ordering, command state or pagination from a disk preview.
+    #[cfg(unix)]
+    pub(super) fn preview(&mut self, index: usize, id: &str, messages: Vec<Value>) {
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            id,
+            &messages,
+            &[],
+            None,
+            PendingRequests::default(),
+            &[],
+        );
+        if !rows.is_empty() {
+            self.history = Arc::new(messages);
+            self.rows = rows;
+            self.session = Some(index);
+        }
+    }
+
     /// New frames and older pages must use exactly the same ordering and row identity rules.
     pub(super) fn refresh(&mut self, frame: &SessionFrame, pending: PendingRequests) {
         self.history = self.earlier.merge(frame, &self.history);

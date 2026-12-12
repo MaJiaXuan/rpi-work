@@ -150,6 +150,8 @@ pub(crate) const SUPERVISOR: &str = "--rpi-work-host-supervisor";
 #[cfg(unix)]
 #[path = "local.rs"]
 mod local;
+#[cfg(unix)]
+pub(crate) use local::preview_directory;
 
 pub(super) fn current_sessions(prefs: &Preferences) -> Option<u16> {
     #[cfg(unix)]

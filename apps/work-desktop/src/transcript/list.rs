@@ -212,7 +212,14 @@ impl Shell {
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let compacting = !browsing && self.session_is_compacting();
         let compaction_label = self.tr("正在压缩消息…", "Compacting messages…");
-        let progress_label = if compacting {
+        let progress_label = if show_live
+            && !browsing
+            && !rows.is_empty()
+            && self.runtime.waiting_for_frame()
+            && self.runtime.load_error.is_none()
+        {
+            Some(self.tr("正在连接会话…", "Connecting to session…"))
+        } else if compacting {
             Some(compaction_label)
         } else {
             (!browsing).then(|| self.reply_progress()).flatten()

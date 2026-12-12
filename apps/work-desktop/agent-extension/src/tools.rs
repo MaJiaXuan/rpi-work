@@ -52,6 +52,12 @@ fn submit(params: &str) -> Result<Pending, String> {
     let root = std::env::var_os(ENV)
         .map(PathBuf::from)
         .ok_or("This session is not connected to a WorkrPi desktop window")?;
+    // A reused Host may be rebound to a new desktop. Pin this entire call,
+    // including reply polling and cleanup, to the inbox that accepted it.
+    #[cfg(unix)]
+    let root = root
+        .canonicalize()
+        .map_err(|_| "WorkrPi desktop is unavailable")?;
     let call = Call::submit(&root, &Request::new(session, action, args))
         .map_err(|_| "WorkrPi desktop is unavailable")?;
     Ok(Pending {

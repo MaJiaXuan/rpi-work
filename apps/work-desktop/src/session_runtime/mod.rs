@@ -12,6 +12,8 @@ use std::collections::HashMap;
 /// contrast, must survive selection changes until their receipts are observed.
 #[derive(Default)]
 pub(super) struct State {
+    #[cfg(unix)]
+    preview: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     watcher: Option<(gpui::Task<()>, tokio::task::AbortHandle)>,
     pub(super) frame: Option<SessionFrame>,
     pub(super) actions: HashMap<usize, session_action::Request>,
@@ -29,6 +31,8 @@ impl State {
     }
 
     fn rebind(&mut self) {
+        #[cfg(unix)]
+        self.preview.take();
         self.frame = None;
         self.turn_timings.rebind();
         self.tool_timings = Default::default();
@@ -230,6 +234,33 @@ impl Shell {
         if let Some((node, index)) = self.node.as_ref().zip(self.session) {
             let session_id = self.snapshot.sessions[index].id.clone();
             let (mut updates, cancel) = node.watch(session_id);
+            // Do not make the real subscription wait on the optional disk read.
+            #[cfg(unix)]
+            if self.transcript.session != Some(index)
+                && let Some(read) = node.preview_session(&self.snapshot, index)
+            {
+                let abort = crate::data::AbortRead(read.abort_handle());
+                let display = cx.spawn(async move |this, cx| {
+                    let Ok(Some(messages)) = read.await else {
+                        return;
+                    };
+                    let _ = this.update(cx, |shell, cx| {
+                        if shell.session == Some(index)
+                            && shell.runtime.waiting_for_frame()
+                            && shell.runtime.load_error.is_none()
+                            && shell.transcript.session != Some(index)
+                        {
+                            shell.transcript.preview(
+                                index,
+                                &shell.snapshot.sessions[index].id,
+                                messages,
+                            );
+                            cx.notify();
+                        }
+                    });
+                });
+                self.runtime.preview = Some((display, abort));
+            }
             let executor = cx.background_executor().clone();
             let display = cx.spawn(async move |this, cx| {
                 let mut pending = None;
@@ -267,6 +298,8 @@ impl Shell {
                             if shell.session != Some(index) {
                                 return true;
                             }
+                            #[cfg(unix)]
+                            shell.runtime.preview.take();
                             match result {
                                 Ok(frame) => shell.apply_frame(index, frame, cx),
                                 Err(error) => {
