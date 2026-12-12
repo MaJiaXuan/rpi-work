@@ -580,10 +580,10 @@ impl Shell {
                 update.recovery = None;
                 match result {
                     ResultState::Verified => {
-                        if field == ConfigField::Model {
-                            if let Choice::Model { provider, id } = &choice {
-                                shell.record_recent_model(provider, id);
-                            }
+                        if field == ConfigField::Model
+                            && let Choice::Model { provider, id } = &choice
+                        {
+                            shell.record_recent_model(provider, id);
                         }
                         shell.refresh_open_provider_catalog(cx);
                     }

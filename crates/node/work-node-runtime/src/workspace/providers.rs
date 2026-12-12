@@ -729,6 +729,47 @@ fn save_default_model(
     })
 }
 
+fn set_default(
+    store: &Store,
+    before: &Snapshot,
+    available: &[ProviderModelRef],
+    id: &str,
+    model: &str,
+    thinking_level: Option<&String>,
+) -> Result<ProviderReceipt, WorkspaceError> {
+    let saved = project_definition(id, &before.models["providers"][id], &before.auth[id]);
+    let configured = saved
+        .as_ref()
+        .and_then(|def| def.models.iter().find(|m| m.id == model));
+    if configured.is_none()
+        && !available
+            .iter()
+            .any(|entry| entry.provider == id && entry.id == model)
+    {
+        return Err(invalid("select a model from the node's available models"));
+    }
+    if let (Some(level), Some(entry)) = (thinking_level, configured)
+        && (entry.reasoning == Some(false) && level != "off"
+            || entry
+                .supported_thinking_levels
+                .as_ref()
+                .is_some_and(|levels| !levels.contains(level)))
+    {
+        return Err(invalid("unsupported thinking level for the selected model"));
+    }
+    save_default_model(
+        store,
+        id,
+        model,
+        thinking_level.map(String::as_str),
+        Some(&before.revision),
+    )?;
+    Ok(ProviderReceipt {
+        catalog: catalog(&snapshot(store)?),
+        requires_restart: false,
+    })
+}
+
 fn mutate(
     store: &Store,
     request: &ProviderMutation,
@@ -752,37 +793,8 @@ fn mutate(
             model,
             thinking_level,
         } => {
-            let saved = project_definition(id, &before.models["providers"][id], &auth[id]);
-            let configured = saved
-                .as_ref()
-                .and_then(|def| def.models.iter().find(|m| m.id == *model));
-            if configured.is_none()
-                && !available
-                    .iter()
-                    .any(|entry| entry.provider == *id && entry.id == *model)
-            {
-                return Err(invalid("select a model from the node's available models"));
-            }
-            if let (Some(level), Some(entry)) = (thinking_level, configured)
-                && (entry.reasoning == Some(false) && level != "off"
-                    || entry
-                        .supported_thinking_levels
-                        .as_ref()
-                        .is_some_and(|levels| !levels.contains(level)))
-            {
-                return Err(invalid("unsupported thinking level for the selected model"));
-            }
-            save_default_model(
-                store,
-                id,
-                model,
-                thinking_level.as_deref(),
-                Some(&before.revision),
-            )?;
-            return Ok(ProviderReceipt {
-                catalog: catalog(&snapshot(store)?),
-                requires_restart: false,
-            });
+            let level = thinking_level.as_ref();
+            return set_default(store, &before, available, id, model, level);
         }
         ProviderAction::Upsert { definition }
         | ProviderAction::UpsertWithKey { definition, .. } => {

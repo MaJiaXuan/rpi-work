@@ -445,9 +445,11 @@ enum SwatchSource {
 
 impl ImageSwatch {
     pub(super) fn encoded(mime: &str, data: &str, palette: Palette) -> Self {
-        let data = (data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4)
-            .then_some(data)
-            .unwrap_or_default();
+        let data = if data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+            data
+        } else {
+            Default::default()
+        };
         Self {
             source: SwatchSource::Encoded {
                 mime: mime.to_owned(),

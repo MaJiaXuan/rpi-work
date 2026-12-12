@@ -5974,13 +5974,13 @@ impl Shell {
                         "示例 · 草稿保存在当前窗口",
                         "Demo · Drafts stay in this window",
                     ))
-                } else if self.session.is_none() || self.local_node_unavailable() {
-                    None
-                } else if controls.online
-                    && self
-                        .frame
-                        .as_ref()
-                        .is_some_and(|frame| !frame.dialogs.is_empty())
+                } else if self.session.is_none()
+                    || self.local_node_unavailable()
+                    || controls.online
+                        && self
+                            .frame
+                            .as_ref()
+                            .is_some_and(|frame| !frame.dialogs.is_empty())
                 {
                     None
                 } else {
