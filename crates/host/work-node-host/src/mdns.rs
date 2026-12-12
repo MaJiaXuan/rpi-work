@@ -83,6 +83,34 @@ impl Drop for MdnsState {
     }
 }
 
+/// A saved direct address can belong to a VPN or a previous LAN. Keep it
+/// usable for sharing, but also permit the exact authority mDNS will publish.
+/// A proxy origin does not imply permission for direct LAN access.
+pub(super) fn allow_direct_lan(
+    config: &mut ServerConfig,
+    public_url: &str,
+    routed_ip: Option<Ipv4Addr>,
+) {
+    if config.bind.ip() != Ipv4Addr::UNSPECIFIED {
+        return;
+    }
+    let Ok(url) = url::Url::parse(public_url) else {
+        return;
+    };
+    if url.scheme() != "http"
+        || url.port_or_known_default() != Some(config.bind.port())
+        || !matches!(url.host(), Some(url::Host::Ipv4(ip)) if ip.is_private())
+    {
+        return;
+    }
+    if let Some(ip) = routed_ip.filter(Ipv4Addr::is_private) {
+        let host = SocketAddr::from((ip, config.bind.port())).to_string();
+        if !config.allowed_hosts.contains(&host) {
+            config.allowed_hosts.push(host);
+        }
+    }
+}
+
 fn endpoint(
     bound: SocketAddr,
     routed_ip: Option<Ipv4Addr>,
@@ -196,6 +224,58 @@ mod tests {
                 bound
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn saved_private_address_does_not_displace_the_lan_discovery_host() {
+        let route = Some(Ipv4Addr::new(192, 168, 1, 8));
+        let mut config = ServerConfig {
+            bind: "0.0.0.0:13031".parse().unwrap(),
+            allowed_hosts: vec!["10.0.0.2:13031".into()],
+            node_id: "node".into(),
+            password: String::new(),
+            assets: None,
+            web_proxy: false,
+            allow_sharing: true,
+        };
+        let saved = "http://10.0.0.2:13031/";
+        for url in [
+            "https://10.0.0.2:13031/",
+            "http://proxy.local:13031/",
+            "http://10.0.0.2:8090/",
+            "http://203.0.113.1:13031/",
+            "http://127.0.0.1:13031/",
+        ] {
+            allow_direct_lan(&mut config, url, route);
+        }
+        for ip in [
+            None,
+            Some(Ipv4Addr::LOCALHOST),
+            Some(Ipv4Addr::new(203, 0, 113, 8)),
+        ] {
+            allow_direct_lan(&mut config, saved, ip);
+        }
+        for bind in ["127.0.0.1:13031", "10.0.0.2:13031", "[::]:13031"] {
+            let mut specific = config.clone();
+            specific.bind = bind.parse().unwrap();
+            allow_direct_lan(&mut specific, saved, route);
+            assert_eq!(specific.allowed_hosts, config.allowed_hosts);
+        }
+        assert_eq!(config.allowed_hosts, ["10.0.0.2:13031"]);
+        assert_eq!(
+            endpoint(config.bind, route, 13031, &config.allowed_hosts),
+            None
+        );
+        allow_direct_lan(&mut config, saved, route);
+        allow_direct_lan(&mut config, saved, route);
+        assert_eq!(
+            config.allowed_hosts,
+            ["10.0.0.2:13031", "192.168.1.8:13031"]
+        );
+        assert_eq!(
+            endpoint(config.bind, route, 13031, &config.allowed_hosts),
+            Some("192.168.1.8:13031".parse().unwrap())
         );
     }
 
