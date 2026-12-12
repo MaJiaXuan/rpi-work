@@ -71,7 +71,7 @@ impl Shell {
             key,
             view,
             MarkdownStyle::Body,
-            self.navigation_keyboard_enabled() && self.overlay.is_none(),
+            self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
             LinkTarget::Inspector,
             Some(&code_outlet),
         )
@@ -100,7 +100,7 @@ impl Shell {
             key,
             &view,
             MarkdownStyle::Reasoning,
-            self.navigation_keyboard_enabled() && self.overlay.is_none(),
+            self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
             LinkTarget::Inspector,
             None,
         )
@@ -136,7 +136,7 @@ impl Shell {
                 code_size: self.preferences.code_size(),
                 code_numbers: self.preferences.code_numbers,
                 keyboard,
-                keyboard_focus: self.reading_keyboard_focus,
+                keyboard_focus: self.transcript.reading_keyboard_focus,
                 spacing,
                 fragments: fragments.with_link_target(link_target),
                 code_outlet,
@@ -239,8 +239,8 @@ impl Shell {
         let highlights = tool_highlights(&display, syntax, palette);
         ReadingScroll {
             id,
-            keyboard: self.navigation_keyboard_enabled() && self.overlay.is_none(),
-            focus: if self.reading_keyboard_focus {
+            keyboard: self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+            focus: if self.transcript.reading_keyboard_focus {
                 palette.info
             } else {
                 gpui::transparent_black()

@@ -236,7 +236,7 @@ impl Shell {
 
     pub(in crate::shell) fn set_sidebar_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.preferences.navigation.layout = layout;
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.navigation.clear_project_preview();
         self.save_device_preferences();
         cx.notify();

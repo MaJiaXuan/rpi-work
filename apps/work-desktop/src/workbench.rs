@@ -141,15 +141,15 @@ impl Workbench {
         }
         let (navigation_open, navigation_width) = current.update(cx, |shell, cx| {
             shell.deactivate_node_view(window, cx);
-            (shell.navigation_open, shell.navigation_width)
+            (shell.layout.navigation_open, shell.layout.navigation_width)
         });
         workbench.update(cx, |workbench, cx| {
             workbench.active = target.clone();
             cx.notify();
         });
         target.update(cx, |shell, cx| {
-            shell.navigation_open = navigation_open;
-            shell.navigation_width = navigation_width;
+            shell.layout.navigation_open = navigation_open;
+            shell.layout.navigation_width = navigation_width;
             shell.activate_node_view(window, cx);
         });
         true
@@ -179,13 +179,13 @@ impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_help(cx);
         self.window_active = false;
-        self.inputs.stop_blink();
+        self.composer.inputs.stop_blink();
         self.drafts.finish_composition(self.draft_key());
-        self.inputs.end_drag();
-        self.sidebar_resize = None;
+        self.composer.inputs.end_drag();
+        self.layout.resize = None;
         self.navigation.reopen();
-        self.project_menu = None;
-        self.session_menu = None;
+        self.navigation.project_menu = None;
+        self.navigation.session_menu = None;
         self.close_session_filter_menu();
         self.browser.hide_inactive(None, window, cx);
         #[cfg(target_os = "macos")]

@@ -255,7 +255,7 @@ pub(super) fn render(shell: &Shell, output: ToolOutput<'_>, cx: &Context<Shell>)
                     .justify_start()
                     .gap_1()
                     .min_w_0(),
-                shell.overlay.is_none(),
+                shell.layout.overlay.is_none(),
             );
             shell
                 .navigation_tooltip(button, url.clone())

@@ -178,7 +178,7 @@ impl Shell {
 
     pub(super) fn tool_diff_preview(&self, diff: &ToolDiff) -> Div {
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let gutter = px((diff.digits as f32 * 7.0 + 8.0).max(24.0));
         let rows = diff.rows.iter().map(|row| {
             let (marker, background, accent) = match row.kind {

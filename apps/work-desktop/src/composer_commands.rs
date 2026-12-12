@@ -109,10 +109,12 @@ fn split_command(text: &str) -> Option<(&str, &str)> {
 
 impl Shell {
     pub(super) fn observe_slash_commands(&mut self, cx: &mut Context<Self>) {
-        let Some((node, frame)) = self.node.as_ref().zip(self.frame.as_ref()) else {
+        let Some((node, frame)) = self.node.as_ref().zip(self.runtime.frame.as_ref()) else {
             return;
         };
-        if self.slash_catalog.read.is_some() || self.slash_catalog.result.is_some() {
+        if self.composer.slash_catalog.read.is_some()
+            || self.composer.slash_catalog.result.is_some()
+        {
             return;
         }
         let id = frame.session_id.clone();
@@ -129,21 +131,23 @@ impl Shell {
                 });
             let _ = this.update(cx, |shell, cx| {
                 if shell
+                    .runtime
                     .frame
                     .as_ref()
                     .is_some_and(|frame| frame.session_id == id)
                 {
-                    shell.slash_catalog.read = None;
-                    shell.slash_catalog.result = Some(result);
+                    shell.composer.slash_catalog.read = None;
+                    shell.composer.slash_catalog.result = Some(result);
                     cx.notify();
                 }
             });
         });
-        self.slash_catalog.read = Some((task, abort));
+        self.composer.slash_catalog.read = Some((task, abort));
     }
 
     fn supports_slash_rpc(&self, kind: &str) -> bool {
-        self.frame
+        self.runtime
+            .frame
             .as_ref()
             .and_then(|frame| frame.access.as_ref())
             .is_some_and(|access| access.supports_command(kind))
@@ -176,22 +180,29 @@ impl Shell {
     }
 
     pub(super) fn has_btw_command(&self) -> bool {
-        self.slash_catalog.result.as_ref().is_some_and(|catalog| {
-            catalog
-                .commands
-                .iter()
-                .any(|command| command.name == "btw" && command.kind == SlashCommandKind::Extension)
-        })
+        self.composer
+            .slash_catalog
+            .result
+            .as_ref()
+            .is_some_and(|catalog| {
+                catalog.commands.iter().any(|command| {
+                    command.name == "btw" && command.kind == SlashCommandKind::Extension
+                })
+            })
     }
 
     fn has_skill(&self, name: &str) -> bool {
-        self.slash_catalog.result.as_ref().is_some_and(|catalog| {
-            catalog.commands.iter().any(|command| {
-                command.kind == SlashCommandKind::Skill
-                    && command.name.strip_prefix("skill:") == Some(name)
-            }) || !catalog.skills_complete
-                && catalog.skill_suggestions.iter().any(|skill| skill == name)
-        })
+        self.composer
+            .slash_catalog
+            .result
+            .as_ref()
+            .is_some_and(|catalog| {
+                catalog.commands.iter().any(|command| {
+                    command.kind == SlashCommandKind::Skill
+                        && command.name.strip_prefix("skill:") == Some(name)
+                }) || !catalog.skills_complete
+                    && catalog.skill_suggestions.iter().any(|skill| skill == name)
+            })
     }
 
     fn open_skill_directory(&mut self, cx: &mut Context<Self>) {
@@ -200,13 +211,13 @@ impl Shell {
         draft.notice = None;
         let end = draft.input.text.len();
         self.replace_command(0..end, "/skills ");
-        self.composer_commands.dismissed = false;
+        self.composer.commands.dismissed = false;
         if self.session.is_none() {
             if self.can_create_session() {
                 self.create_session(super::SessionCreation::New, cx);
             }
         } else {
-            self.slash_catalog.result = None;
+            self.composer.slash_catalog.result = None;
             self.observe_slash_commands(cx);
         }
         cx.notify();
@@ -235,6 +246,7 @@ impl Shell {
             }
             let invocation = skill_invocation(args);
             let error = if self
+                .runtime
                 .frame
                 .as_ref()
                 .and_then(|frame| frame.access.as_ref())
@@ -250,6 +262,7 @@ impl Shell {
                     "Usage: /skills name [instructions]",
                 ))
             } else if self
+                .composer
                 .slash_catalog
                 .result
                 .as_ref()
@@ -281,6 +294,7 @@ impl Shell {
             return false;
         };
         let command = self
+            .composer
             .slash_catalog
             .result
             .as_ref()
@@ -348,7 +362,7 @@ impl Shell {
     }
 
     fn command_draft(&self) -> Option<(DraftKey, u64, Range<usize>, &str)> {
-        if !self.navigation_keyboard_enabled() || self.overlay.is_some() {
+        if !self.navigation_keyboard_enabled() || self.layout.overlay.is_some() {
             return None;
         }
         let key = self.draft_key();
@@ -360,22 +374,23 @@ impl Shell {
 
     pub(super) fn sync_composer_commands(&mut self, window: &Window) {
         let draft = self
+            .composer
             .inputs
             .focus
             .is_focused(window)
             .then(|| self.command_draft())
             .flatten()
             .map(|(key, rev, _, _)| (key, rev));
-        if draft != self.composer_commands.draft {
-            self.composer_commands.draft = draft;
-            self.composer_commands.selected = 0;
-            self.composer_commands.scroll = ScrollHandle::new();
-            self.composer_commands.dismissed = false;
+        if draft != self.composer.commands.draft {
+            self.composer.commands.draft = draft;
+            self.composer.commands.selected = 0;
+            self.composer.commands.scroll = ScrollHandle::new();
+            self.composer.commands.dismissed = false;
         }
-        if !self.inputs.focus.is_focused(window)
-            || self.composer_commands.add != Some(self.composer_revision())
+        if !self.composer.inputs.focus.is_focused(window)
+            || self.composer.commands.add != Some(self.composer_revision())
         {
-            self.composer_commands.add = None;
+            self.composer.commands.add = None;
         }
     }
 
@@ -410,19 +425,20 @@ impl Shell {
         self.navigation_tooltip(
             self.navigation_control(
                 self.icon_button("composer-add", "plus", 28.0),
-                available && self.overlay.is_none(),
+                available && self.layout.overlay.is_none(),
             )
             .when(!available, |button| button.opacity(0.4).cursor_default())
             .when(available, |button| {
                 button.on_click(cx.listener(|shell, _, window, cx| {
-                    shell.composer_config.close_menu();
+                    shell.composer.config.close_menu();
                     shell.focus_composer(window);
-                    shell.composer_commands.add = shell
-                        .composer_commands
+                    shell.composer.commands.add = shell
+                        .composer
+                        .commands
                         .add
                         .is_none()
                         .then(|| shell.composer_revision());
-                    shell.composer_commands.selected = 0;
+                    shell.composer.commands.selected = 0;
                     cx.notify();
                 }))
             }),
@@ -431,7 +447,7 @@ impl Shell {
     }
 
     fn run_add_action(&mut self, action: Add, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer_commands.add = None;
+        self.composer.commands.add = None;
         match action {
             Add::Attachment => self.pick_attachments(cx),
             Add::FileReference => {
@@ -452,9 +468,9 @@ impl Shell {
 
     fn command_options(&self) -> Option<(Range<usize>, Vec<CommandOption>)> {
         let (key, rev, range, name) = self.command_draft()?;
-        if self.composer_commands.add.is_some()
-            || self.composer_commands.draft != Some((key, rev))
-            || self.composer_commands.dismissed
+        if self.composer.commands.add.is_some()
+            || self.composer.commands.draft != Some((key, rev))
+            || self.composer.commands.dismissed
         {
             return None;
         }
@@ -475,6 +491,7 @@ impl Shell {
             }
         }
         let natives = self
+            .composer
             .slash_catalog
             .result
             .as_ref()
@@ -516,7 +533,7 @@ impl Shell {
             }
         }
         if skill_filter.is_some()
-            && let Some(catalog) = &self.slash_catalog.result
+            && let Some(catalog) = &self.composer.slash_catalog.result
         {
             options.extend(
                 catalog
@@ -600,6 +617,7 @@ impl Shell {
             }
             Command::Native(index) => {
                 let Some(entry) = self
+                    .composer
                     .slash_catalog
                     .result
                     .as_ref()
@@ -644,7 +662,7 @@ impl Shell {
         let key = self.draft_key();
         let input = &mut self.drafts.edit(key).input;
         input.replace_completion(range, replacement);
-        self.composer_commands = Menu {
+        self.composer.commands = Menu {
             draft: Some((key, input.revision)),
             dismissed: true,
             ..Menu::default()
@@ -657,15 +675,15 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.composer_commands.add.is_some() {
+        if self.composer.commands.add.is_some() {
             let options = self.add_options();
             let len = options.len();
-            let index = self.composer_commands.selected.min(len.saturating_sub(1));
+            let index = self.composer.commands.selected.min(len.saturating_sub(1));
             match key {
-                "up" if len > 0 => self.composer_commands.selected = (index + len - 1) % len,
-                "down" if len > 0 => self.composer_commands.selected = (index + 1) % len,
+                "up" if len > 0 => self.composer.commands.selected = (index + len - 1) % len,
+                "down" if len > 0 => self.composer.commands.selected = (index + 1) % len,
                 "tab" | "enter" if len > 0 => self.run_add_action(options[index].0, window, cx),
-                "escape" => self.composer_commands.add = None,
+                "escape" => self.composer.commands.add = None,
                 _ => return false,
             }
             cx.notify();
@@ -685,7 +703,7 @@ impl Shell {
         let len = options.len();
         if len == 0 {
             match key {
-                "escape" => self.composer_commands.dismissed = true,
+                "escape" => self.composer.commands.dismissed = true,
                 "tab" => {
                     let Some((_, _, range, name)) = self.command_draft() else {
                         return false;
@@ -703,16 +721,16 @@ impl Shell {
             cx.notify();
             return true;
         }
-        let index = self.composer_commands.selected.min(len - 1);
+        let index = self.composer.commands.selected.min(len - 1);
         match key {
             "up" | "down" => {
                 let step = if key == "up" { len - 1 } else { 1 };
                 let selected = (index + step) % len;
-                self.composer_commands.selected = selected;
-                self.composer_commands.scroll.scroll_to_item(selected);
+                self.composer.commands.selected = selected;
+                self.composer.commands.scroll.scroll_to_item(selected);
             }
             "tab" | "enter" => self.run_composer_command(options[index].0.clone(), window, cx),
-            "escape" => self.composer_commands.dismissed = true,
+            "escape" => self.composer.commands.dismissed = true,
             _ => return false,
         }
         cx.notify();
@@ -721,12 +739,12 @@ impl Shell {
 
     pub(super) fn composer_command_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let palette = self.palette;
-        if self.composer_commands.add.is_some() {
+        if self.composer.commands.add.is_some() {
             let options = self.add_options();
             if options.is_empty() {
                 return None;
             }
-            let selected = self.composer_commands.selected.min(options.len() - 1);
+            let selected = self.composer.commands.selected.min(options.len() - 1);
             return Some(
                 div()
                     .flex()
@@ -756,7 +774,7 @@ impl Shell {
         let (_, _, _, query) = self.command_draft()?;
         let listing_skills = skill_query(query).is_some();
         let notice = if listing_skills {
-            if self.creation.in_flight() || self.slash_catalog.read.is_some() {
+            if self.creation.in_flight() || self.composer.slash_catalog.read.is_some() {
                 Some(self.tr("正在读取技能…", "Loading skills…"))
             } else if self.session.is_none() {
                 Some(self.tr(
@@ -764,6 +782,7 @@ impl Shell {
                     "Open a conversation to view its skills.",
                 ))
             } else if self
+                .composer
                 .slash_catalog
                 .result
                 .as_ref()
@@ -785,9 +804,10 @@ impl Shell {
             } else {
                 None
             }
-        } else if self.slash_catalog.read.is_some() {
+        } else if self.composer.slash_catalog.read.is_some() {
             Some(self.tr("正在读取会话命令…", "Loading session commands…"))
         } else if self
+            .composer
             .slash_catalog
             .result
             .as_ref()
@@ -804,7 +824,8 @@ impl Shell {
             return None;
         }
         let selected = self
-            .composer_commands
+            .composer
+            .commands
             .selected
             .min(options.len().saturating_sub(1));
         Some(
@@ -815,7 +836,7 @@ impl Shell {
                 .flex_none()
                 .max_h(px(152.0))
                 .overflow_y_scroll()
-                .track_scroll(&self.composer_commands.scroll)
+                .track_scroll(&self.composer.commands.scroll)
                 .my_1()
                 .rounded(px(8.0))
                 .border_1()

@@ -197,7 +197,7 @@ impl Shell {
             .when(active, |button| button.bg(palette.hover))
             .track_focus(&self.session_filter.trigger)
             .on_click(cx.listener(|shell, _, _, cx| {
-                shell.project_menu = None;
+                shell.navigation.project_menu = None;
                 shell.session_filter.menu_open = !shell.session_filter.menu_open;
                 cx.notify();
             })),
@@ -685,7 +685,7 @@ impl Shell {
         let live = self.live_session_activity(index);
         let question = live
             .filter(|activity| *activity == SessionActivity::AwaitingApproval)
-            .and_then(|_| self.frame.as_ref()?.dialogs.first())
+            .and_then(|_| self.runtime.frame.as_ref()?.dialogs.first())
             .map(|dialog| super::question::Question::preview(dialog).is_some());
         let unread = self
             .session_filter

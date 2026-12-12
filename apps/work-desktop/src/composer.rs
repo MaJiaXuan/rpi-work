@@ -296,7 +296,7 @@ impl InputField {
 
     fn focus(self, shell: &Shell) -> &gpui::FocusHandle {
         match self {
-            Self::Composer => &shell.inputs.focus,
+            Self::Composer => &shell.composer.inputs.focus,
             Self::Search => &shell.search.focus,
             Self::ResourceSearch => &shell.resource_search.focus,
             Self::NodeCredential => &shell.node_connection.credential.focus,
@@ -310,7 +310,7 @@ impl InputField {
             Self::ProviderDefinition(field) => {
                 &shell.provider_settings.definition_input(field).focus
             }
-            Self::TranscriptFind => &shell.transcript_search.input.focus,
+            Self::TranscriptFind => &shell.transcript.search.input.focus,
             Self::SettingsJson => &shell.settings.json_focus,
             Self::UpdateNetwork(field) => {
                 &shell
@@ -353,14 +353,15 @@ impl Shell {
         cx: &Context<Self>,
     ) -> bool {
         if self
+            .composer
             .inputs
             .caret
             .as_ref()
             .is_some_and(|caret| caret.field != field)
         {
-            self.inputs.stop_blink();
+            self.composer.inputs.stop_blink();
         }
-        let caret = self.inputs.caret.get_or_insert(CaretBlink {
+        let caret = self.composer.inputs.caret.get_or_insert(CaretBlink {
             field,
             visible: true,
             tick: None,
@@ -373,10 +374,11 @@ impl Shell {
                 let _ = cx.update(|window, cx| {
                     let _ = shell.update(cx, |shell, cx| {
                         if !window.is_window_active() || !focus.is_focused(window) {
-                            shell.inputs.reset_caret(field);
+                            shell.composer.inputs.reset_caret(field);
                             return;
                         }
                         if let Some(caret) = shell
+                            .composer
                             .inputs
                             .caret
                             .as_mut()
@@ -384,7 +386,7 @@ impl Shell {
                         {
                             caret.tick = None;
                             caret.visible = !caret.visible;
-                            App::notify(cx, shell.inputs.repaint.entity_id());
+                            App::notify(cx, shell.composer.inputs.repaint.entity_id());
                         }
                     });
                 });
@@ -394,7 +396,7 @@ impl Shell {
     }
 
     fn repaint_input(&mut self, field: InputField, cx: &mut Context<Self>) {
-        self.inputs.reset_caret(field);
+        self.composer.inputs.reset_caret(field);
         match field {
             InputField::Composer => {
                 if let Some(question) = &mut self.question {
@@ -409,10 +411,10 @@ impl Shell {
         }
         if field == InputField::Composer
             && self.navigation_keyboard_enabled()
-            && self.overlay.is_none()
+            && self.layout.overlay.is_none()
         {
             self.persist_active_draft(cx.background_executor());
-            App::notify(cx, self.inputs.repaint.entity_id());
+            App::notify(cx, self.composer.inputs.repaint.entity_id());
         } else {
             cx.notify();
         }
@@ -427,7 +429,7 @@ impl Shell {
     }
 
     fn focused_input_field(&self, window: &Window) -> InputField {
-        let find = &self.transcript_search;
+        let find = &self.transcript.search;
         if let Some(field) = self.focused_update_network_field(window) {
             InputField::UpdateNetwork(field)
         } else if let Some(field) = self.provider_settings.focused_definition_field(window) {
@@ -467,7 +469,7 @@ impl Shell {
             InputField::ProviderDefinition(field) => {
                 Some(&self.provider_settings.definition_input(field).buffer)
             }
-            InputField::TranscriptFind => Some(&self.transcript_search.input.buffer),
+            InputField::TranscriptFind => Some(&self.transcript.search.input.buffer),
             InputField::SettingsJson => Some(&self.settings.json_input),
             InputField::UpdateNetwork(field) => Some(
                 &self
@@ -518,7 +520,7 @@ impl Shell {
             InputField::ProviderDefinition(field) => {
                 return &mut self.provider_settings.definition_input_mut(field).buffer;
             }
-            InputField::TranscriptFind => return &mut self.transcript_search.input.buffer,
+            InputField::TranscriptFind => return &mut self.transcript.search.input.buffer,
             InputField::SettingsJson => return &mut self.settings.json_input,
             InputField::UpdateNetwork(field) => {
                 return &mut self
@@ -633,9 +635,9 @@ impl Shell {
                     || self.question.is_some()
                     || self.session_management.editing() =>
             {
-                self.inputs.focus.clone().tab_stop(true)
+                self.composer.inputs.focus.clone().tab_stop(true)
             }
-            InputField::Composer => self.inputs.focus.clone(),
+            InputField::Composer => self.composer.inputs.focus.clone(),
         };
         let provider = matches!(field, InputField::ProviderDefinition(_));
         let palette = self.palette;
@@ -740,11 +742,11 @@ impl Shell {
             )
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|shell, _, _, _| shell.inputs.end_drag()),
+                cx.listener(|shell, _, _, _| shell.composer.inputs.end_drag()),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|shell, _, _, _| shell.inputs.end_drag()),
+                cx.listener(|shell, _, _, _| shell.composer.inputs.end_drag()),
             )
             .on_scroll_wheel(
                 cx.listener(move |shell, event: &gpui::ScrollWheelEvent, _, cx| {
@@ -797,7 +799,7 @@ impl Shell {
 
     fn input_layout(&self, field: InputField) -> Option<&Layout> {
         match field {
-            InputField::Composer => self.inputs.layout.as_ref(),
+            InputField::Composer => self.composer.inputs.layout.as_ref(),
             InputField::Search => self.search.layout.as_ref(),
             InputField::ResourceSearch => self.resource_search.layout.as_ref(),
             InputField::NodeCredential => self.node_connection.credential.layout.as_ref(),
@@ -810,7 +812,7 @@ impl Shell {
                 .definition_input(field)
                 .layout
                 .as_ref(),
-            InputField::TranscriptFind => self.transcript_search.input.layout.as_ref(),
+            InputField::TranscriptFind => self.transcript.search.input.layout.as_ref(),
             InputField::SettingsJson => self.settings.json_layout.as_ref(),
             InputField::UpdateNetwork(field) => self
                 .settings
@@ -825,7 +827,7 @@ impl Shell {
 
     fn input_layout_mut(&mut self, field: InputField) -> &mut Option<Layout> {
         match field {
-            InputField::Composer => &mut self.inputs.layout,
+            InputField::Composer => &mut self.composer.inputs.layout,
             InputField::Search => &mut self.search.layout,
             InputField::ResourceSearch => &mut self.resource_search.layout,
             InputField::NodeCredential => &mut self.node_connection.credential.layout,
@@ -839,7 +841,7 @@ impl Shell {
             InputField::ProviderDefinition(field) => {
                 &mut self.provider_settings.definition_input_mut(field).layout
             }
-            InputField::TranscriptFind => &mut self.transcript_search.input.layout,
+            InputField::TranscriptFind => &mut self.transcript.search.input.layout,
             InputField::SettingsJson => &mut self.settings.json_layout,
             InputField::UpdateNetwork(field) => {
                 &mut self
@@ -866,7 +868,7 @@ impl Shell {
             && click_count >= 2
             && field == InputField::Composer
             && self.navigation_keyboard_enabled();
-        self.inputs.dragging = !select_entire_draft;
+        self.composer.inputs.dragging = !select_entire_draft;
         let Some(layout) = self.input_layout(field) else {
             return;
         };
@@ -877,7 +879,7 @@ impl Shell {
             position
         };
         let offset = layout.index_at(position);
-        let caret_reset = self.inputs.reset_caret(field);
+        let caret_reset = self.composer.inputs.reset_caret(field);
         let buffer = self.buffer_mut(field);
         let offset = char_boundary(&buffer.text, offset);
         let previous = (buffer.anchor, buffer.head, buffer.marked.take());
@@ -1020,7 +1022,7 @@ impl Shell {
             if key == "v"
                 && field == InputField::Composer
                 && self.navigation_keyboard_enabled()
-                && self.overlay.is_none()
+                && self.layout.overlay.is_none()
                 && self.paste_attachments(cx)
             {
                 window.prevent_default();
@@ -1711,7 +1713,7 @@ impl Element for InputElement {
         });
         let caret_visible = self.shell.update(cx, |shell, cx| {
             if !caret || composing || moved {
-                shell.inputs.reset_caret(field);
+                shell.composer.inputs.reset_caret(field);
             }
             caret && (composing || shell.blinking_caret_visible(field, focus.clone(), window, cx))
         });
@@ -1722,7 +1724,7 @@ impl Element for InputElement {
             if phase == gpui::DispatchPhase::Capture
                 && event.dragging()
                 && drag_focus.is_focused(window)
-                && entity.read(cx).inputs.dragging
+                && entity.read(cx).composer.inputs.dragging
             {
                 entity.update(cx, |shell, cx| {
                     shell.select_at(field, event.position, true, 1, cx);

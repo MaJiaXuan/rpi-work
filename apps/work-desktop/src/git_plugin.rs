@@ -295,7 +295,7 @@ impl Shell {
             return false;
         }
         self.git_plugin.close_form();
-        self.inspector_focus.focus(window);
+        self.layout.inspector_focus.focus(window);
         cx.notify();
         true
     }
@@ -396,7 +396,7 @@ impl Shell {
 
     fn git_draft_model(&self) -> Option<(String, String)> {
         self.preferences.git_panel.commit_model.clone().or_else(|| {
-            let runtime = &self.composer_config.observed.as_ref()?.runtime;
+            let runtime = &self.composer.config.observed.as_ref()?.runtime;
             runtime.provider.clone().zip(runtime.model_id.clone())
         })
     }

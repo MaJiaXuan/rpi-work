@@ -246,7 +246,7 @@ impl Shell {
         if let Some(selector) = &mut self.project_form.node_selector {
             selector.expanded = false;
         }
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         true
     }
 
@@ -288,7 +288,7 @@ impl Shell {
     fn select_project_field(&mut self, field: Field, cx: &mut Context<Self>) {
         self.project_form.buffer_mut().finish_composition();
         self.project_form.field = field;
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         cx.notify();
     }
 
@@ -575,8 +575,8 @@ impl Shell {
             self.reveal_project_navigation(index);
             self.select_project(index, cx);
             self.create_session(super::SessionCreation::New, cx);
-            if self.overlay == Some(Overlay::Navigation) {
-                self.overlay = None;
+            if self.layout.overlay == Some(Overlay::Navigation) {
+                self.layout.overlay = None;
             }
         }
         cx.notify();
@@ -712,8 +712,8 @@ impl Shell {
         }
         self.session_catalog_revision = self.session_catalog_revision.wrapping_add(1);
         self.creation.forget_project(index);
-        self.project_menu = None;
-        self.session_menu = None;
+        self.navigation.project_menu = None;
+        self.navigation.session_menu = None;
         self.navigation.clear_project_preview();
         if self.project == Some(index)
             || self
@@ -726,7 +726,7 @@ impl Shell {
                 .registered_projects()
                 .find(|(_, project)| !self.preferences.navigation.archived(&node, &project.id))
                 .map(|(index, _)| index);
-            self.welcome_project_picker = false;
+            self.composer.welcome_project_picker = false;
             self.set_project(next, cx);
             self.navigate_session(None, cx);
         }
@@ -974,23 +974,23 @@ impl Shell {
 
     pub(super) fn prepare_add_dialog(&mut self, window: &mut Window) {
         self.close_resource_catalog();
-        if self.overlay == Some(Overlay::Navigation) {
+        if self.layout.overlay == Some(Overlay::Navigation) {
             self.dismiss_drawer(window);
         }
         self.close_sidebar_display();
         self.dismiss_session_menu(window);
-        self.project_menu = None;
+        self.navigation.project_menu = None;
         self.close_session_filter_menu();
         self.cancel_comment();
         self.drafts.finish_composition(self.draft_key());
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
     }
 
     fn open_project_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_add_dialog(window);
         self.project_form.open = true;
         self.focus_composer(window);
-        self.inputs.clear_layout();
+        self.composer.inputs.clear_layout();
         cx.notify();
     }
 

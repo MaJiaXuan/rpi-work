@@ -142,7 +142,7 @@ impl Shell {
                         )
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.show_project_tab(Tab::Changes, cx);
-                            shell.inspector_focus.focus(window);
+                            shell.layout.inspector_focus.focus(window);
                             cx.notify();
                         })),
                     )

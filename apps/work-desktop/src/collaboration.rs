@@ -250,7 +250,7 @@ impl Shell {
         self.collaboration.health_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(interval) = this.read_with(cx, |shell, _| {
-                    let seconds = match (shell.remote_online(), shell.frame.as_ref()) {
+                    let seconds = match (shell.remote_online(), shell.runtime.frame.as_ref()) {
                         (false, _) => 2,
                         (true, Some(frame))
                             if frame.projection.connection

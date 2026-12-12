@@ -19,6 +19,93 @@ use work_viewmodel::conversation::markdown::MarkdownView;
 
 use super::{Shell, session_storage};
 
+use super::{Row, present_rows, transcript_history, transcript_search, user_history};
+use crate::data::{SessionFrame, Snapshot};
+use work_viewmodel::{session_controls::PendingRequests, transcript::TranscriptOrder};
+
+/// Rows and their history, geometry and focus must follow the same session.
+pub(super) struct State {
+    pub(super) rows: Vec<Row>,
+    pub(super) history: Arc<Vec<Value>>,
+    pub(super) earlier: transcript_history::History,
+    pub(super) session: Option<usize>,
+    pub(super) scroll: ScrollHandle,
+    pub(super) focus: gpui::FocusHandle,
+    pub(super) search: transcript_search::Find,
+    pub(super) user_history: user_history::History,
+    pub(super) reading_keyboard_focus: bool,
+    pub(super) reading: Reading,
+    pub(super) view: gpui::Entity<View>,
+    order: TranscriptOrder,
+}
+
+impl State {
+    pub(super) fn new(
+        snapshot: &Snapshot,
+        session: Option<usize>,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let mut order = TranscriptOrder::default();
+        let rows = present_rows(
+            &mut order,
+            "fixture",
+            &snapshot.history,
+            &snapshot.blocks,
+            None,
+            PendingRequests::default(),
+            &[],
+        );
+        let shell = cx.weak_entity();
+        Self {
+            rows,
+            history: snapshot.history.clone(),
+            earlier: Default::default(),
+            session,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            search: transcript_search::Find::new(cx),
+            user_history: user_history::History::new(cx),
+            reading_keyboard_focus: false,
+            reading: Reading::default(),
+            view: cx.new(|_| View {
+                shell,
+                geometry: (0.0, 0.0),
+            }),
+            order,
+        }
+    }
+
+    pub(super) fn reset_search(&mut self) {
+        self.search.reset();
+        self.earlier = Default::default();
+        self.user_history.reset();
+    }
+
+    pub(super) fn switch(&mut self, previous: Option<usize>, next: Option<usize>, live: bool) {
+        self.reading.switch(previous, next, &self.scroll, live);
+        self.scroll = ScrollHandle::new();
+        if live {
+            self.session = None;
+            self.rows.clear();
+            self.history = Arc::default();
+        }
+    }
+
+    /// New frames and older pages must use exactly the same ordering and row identity rules.
+    pub(super) fn refresh(&mut self, frame: &SessionFrame, pending: PendingRequests) {
+        self.history = self.earlier.merge(frame, &self.history);
+        self.rows = present_rows(
+            &mut self.order,
+            &frame.session_id,
+            &self.history,
+            &frame.projection.blocks,
+            Some(&frame.projection),
+            pending,
+            &self.rows,
+        );
+    }
+}
+
 pub(super) struct View {
     pub(super) shell: WeakEntity<Shell>,
     pub(super) geometry: (f32, f32),
@@ -196,7 +283,7 @@ impl ScrollbarHandle for ReadingScrollbar {
         self.app
             .spawn(async move |cx| {
                 let _ = shell.update(cx, |shell, cx| {
-                    if viewport.ptr_eq(&Rc::downgrade(&shell.reading.viewport)) {
+                    if viewport.ptr_eq(&Rc::downgrade(&shell.transcript.reading.viewport)) {
                         shell.load_earlier_near_top(scroll.offset().y, cx);
                     }
                     cx.notify();
@@ -674,7 +761,7 @@ impl Reading {
                 window.defer(cx, move |_, cx| {
                     let _ =
                         view.update(cx, |shell, cx| {
-                            if Rc::ptr_eq(&shell.reading.viewport, &viewport) {
+                            if Rc::ptr_eq(&shell.transcript.reading.viewport, &viewport) {
                                 if position_changed {
                                     shell.schedule_reading_save(cx);
                                 }
@@ -682,9 +769,9 @@ impl Reading {
                                     cx.notify();
                                 }
                             } else if user_changed
-                                && shell.user_history.context.as_ref().is_some_and(|page| {
-                                    Rc::ptr_eq(&page.reading.viewport, &viewport)
-                                })
+                                && shell.transcript.user_history.context.as_ref().is_some_and(
+                                    |page| Rc::ptr_eq(&page.reading.viewport, &viewport),
+                                )
                             {
                                 cx.notify();
                             }
@@ -724,31 +811,32 @@ impl Shell {
         };
         let session = &self.snapshot.sessions[index];
         let path = session_storage::file(&directory, &node, &session.project_id, Some(&session.id));
-        self.reading.load(index, path);
+        self.transcript.reading.load(index, path);
     }
 
     pub(super) fn save_reading_state(&mut self, executor: &BackgroundExecutor) {
         if let Some((writer, value)) = self
+            .transcript
             .reading
-            .checkpoint(self.session, &self.transcript_scroll)
+            .checkpoint(self.session, &self.transcript.scroll)
         {
             writer.enqueue(value, executor);
         }
     }
 
     pub(super) fn schedule_reading_save(&mut self, cx: &mut Context<Self>) {
-        if self.reading.save_task.is_some()
+        if self.transcript.reading.save_task.is_some()
             || !self
                 .session
-                .is_some_and(|session| self.reading.checkpoints.contains_key(&session))
+                .is_some_and(|session| self.transcript.reading.checkpoints.contains_key(&session))
         {
             return;
         }
         let timer = cx.background_executor().timer(Duration::from_millis(300));
-        self.reading.save_task = Some(cx.spawn(async move |this, cx| {
+        self.transcript.reading.save_task = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |shell, cx| {
-                shell.reading.save_task.take();
+                shell.transcript.reading.save_task.take();
                 shell.save_reading_state(cx.background_executor());
             });
         }));

@@ -239,10 +239,10 @@ impl Shell {
         self.dismiss_project_menu(window);
         self.dismiss_session_filter_menu(window);
         if self.plugin_ui.close_message_menu() {
-            self.transcript_focus.focus(window);
+            self.transcript.focus.focus(window);
         }
-        self.composer_config.close_menu();
-        self.welcome_project_picker = false;
+        self.composer.config.close_menu();
+        self.composer.welcome_project_picker = false;
     }
 
     pub(super) fn open_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,11 +251,11 @@ impl Shell {
         }
         self.dismiss_menus_for_search(window);
         self.close_resource_catalog();
-        if self.overlay == Some(super::Overlay::Navigation) {
+        if self.layout.overlay == Some(super::Overlay::Navigation) {
             self.dismiss_drawer(window);
         }
         self.browser.restore_composer_focus();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.search.clear();
         self.workbench_search
             .scroll
@@ -267,7 +267,7 @@ impl Shell {
 
     fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench_search.open = false;
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.search.clear();
         self.focus_composer(window);
         cx.notify();

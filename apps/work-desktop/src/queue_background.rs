@@ -90,7 +90,7 @@ impl Shell {
                             let node = shell.node.as_ref()?;
                             let controls = shell.controls_for(Some(index), Some(&frame), None);
                             let pending = shell.pending_for(Some(index));
-                            let config = (shell.composer_config.has_pending_choices(Some(index))
+                            let config = (shell.composer.config.has_pending_choices(Some(index))
                                 && controls.online
                                 && !controls.busy
                                 && !pending.configuring
@@ -129,7 +129,7 @@ impl Shell {
                                     Some(&frame),
                                     observed.as_ref(),
                                 );
-                                if shell.composer_config.has_pending_choices(Some(index)) {
+                                if shell.composer.config.has_pending_choices(Some(index)) {
                                     if let Some(observed) = observed {
                                         shell.apply_config_for(index, &observed, &controls, cx);
                                     }

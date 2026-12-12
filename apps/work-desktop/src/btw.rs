@@ -56,13 +56,13 @@ impl Panel {
 
 impl Shell {
     pub(super) fn btw_command_pending(&self) -> bool {
-        self.btw.command.is_some()
+        self.composer.btw.command.is_some()
     }
 
     fn btw_available(&self) -> bool {
         !self.local_node_unavailable()
             && self.node.is_some()
-            && self.frame.as_ref().is_some_and(|frame| {
+            && self.runtime.frame.as_ref().is_some_and(|frame| {
                 frame.projection.connection == ConnectionState::Online
                     && frame
                         .access
@@ -102,12 +102,12 @@ impl Shell {
     }
 
     fn run_btw(&mut self, args: String, draft_key: Option<DraftKey>, cx: &mut Context<Self>) {
-        if self.btw.command.is_some() {
+        if self.composer.btw.command.is_some() {
             return;
         }
-        self.btw.open = true;
+        self.composer.btw.open = true;
         if !self.btw_available() {
-            self.btw.error = Some(self.tr(
+            self.composer.btw.error = Some(self.tr(
                 "当前会话未提供 /btw。请确认节点已加载 rpi-btw，且连接已恢复。",
                 "This conversation has no /btw command. Check that the node has loaded rpi-btw and is connected.",
             ).into());
@@ -117,7 +117,7 @@ impl Shell {
         let Some((node, frame, session)) = self
             .node
             .as_ref()
-            .zip(self.frame.as_ref())
+            .zip(self.runtime.frame.as_ref())
             .zip(self.session)
             .map(|((node, frame), session)| (node, frame, session))
         else {
@@ -128,15 +128,15 @@ impl Shell {
         let revision = self.navigation_revision;
         let request = node.btw(frame.session_id.clone(), args.clone());
         let abort = AbortRead(request.abort_handle());
-        self.btw.polling = None;
-        self.btw.error = None;
+        self.composer.btw.polling = None;
+        self.composer.btw.error = None;
         let task = cx.spawn(async move |this, cx| {
             let result = request.await.unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update(cx, |shell, cx| {
                 if shell.session != Some(session) || shell.navigation_revision != revision {
                     return;
                 }
-                shell.btw.command = None;
+                shell.composer.btw.command = None;
                 match result {
                     Ok(text) => {
                         if let Some((key, submitted)) = submitted
@@ -146,33 +146,33 @@ impl Shell {
                             draft.notice = None;
                         }
                         if matches!(args.as_str(), "hide" | "clear") {
-                            shell.btw.open = false;
+                            shell.composer.btw.open = false;
                             if args == "clear" {
-                                shell.btw.answer = None;
+                                shell.composer.btw.answer = None;
                             }
                         } else if args == "help" || args == "status" || args == "cancel" {
                             let active = status_is_active(&text);
-                            shell.btw.show(text);
+                            shell.composer.btw.show(text);
                             if active {
                                 shell.poll_btw(cx);
                             }
                         } else {
                             if matches!(args.as_str(), "" | "show") {
-                                if shell.btw.answer.is_none() {
-                                    shell.btw.show(shell.tr("在输入框键入 `/btw 问题` 开始旁问。", "Type `/btw your question` in the composer to start.").into());
+                                if shell.composer.btw.answer.is_none() {
+                                    shell.composer.btw.show(shell.tr("在输入框键入 `/btw 问题` 开始旁问。", "Type `/btw your question` in the composer to start.").into());
                                 }
                             } else {
-                                shell.btw.show(shell.tr("旁问已提交，正在读取回答…", "Question submitted. Waiting for the answer…").into());
+                                shell.composer.btw.show(shell.tr("旁问已提交，正在读取回答…", "Question submitted. Waiting for the answer…").into());
                             }
                             shell.poll_btw(cx);
                         }
                     }
-                    Err(error) => shell.btw.error = Some(error),
+                    Err(error) => shell.composer.btw.error = Some(error),
                 }
                 cx.notify();
             });
         });
-        self.btw.command = Some((task, abort));
+        self.composer.btw.command = Some((task, abort));
         cx.notify();
     }
 
@@ -180,7 +180,7 @@ impl Shell {
         let executor = cx.background_executor().clone();
         let revision = self.navigation_revision;
         let Some(session) = self.session else { return };
-        self.btw.polling = Some(cx.spawn(async move |this, cx| {
+        self.composer.btw.polling = Some(cx.spawn(async move |this, cx| {
             let mut unavailable = 0;
             loop {
                 executor.timer(Duration::from_millis(900)).await;
@@ -190,7 +190,7 @@ impl Shell {
                     }
                     Ok(shell.btw_available().then(|| {
                         let node = shell.node.as_ref().expect("BTW node checked");
-                        let frame = shell.frame.as_ref().expect("BTW session checked");
+                        let frame = shell.runtime.frame.as_ref().expect("BTW session checked");
                         node.btw(frame.session_id.clone(), "status".into())
                     }))
                 });
@@ -213,11 +213,11 @@ impl Shell {
                         let active = match result {
                             Ok(text) => {
                                 let active = status_is_active(&text);
-                                shell.btw.show(text);
+                                shell.composer.btw.show(text);
                                 active
                             }
                             Err(error) => {
-                                shell.btw.error = Some(error);
+                                shell.composer.btw.error = Some(error);
                                 false
                             }
                         };
@@ -231,7 +231,7 @@ impl Shell {
             }
             let _ = this.update(cx, |shell, cx| {
                 if shell.session == Some(session) && shell.navigation_revision == revision {
-                    shell.btw.polling = None;
+                    shell.composer.btw.polling = None;
                     cx.notify();
                 }
             });
@@ -239,12 +239,12 @@ impl Shell {
     }
 
     pub(super) fn btw_panel(&self, cx: &Context<Self>) -> Option<Div> {
-        let panel = &self.btw;
+        let panel = &self.composer.btw;
         if !panel.open {
             return None;
         }
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let ready = panel.command.is_none() && self.btw_available();
         let can_follow_up = ready
             && self
@@ -353,7 +353,7 @@ impl Shell {
                                 )
                                 .on_click(cx.listener(
                                     |shell, _, _, cx| {
-                                        shell.btw.open = false;
+                                        shell.composer.btw.open = false;
                                         cx.notify();
                                     },
                                 )),

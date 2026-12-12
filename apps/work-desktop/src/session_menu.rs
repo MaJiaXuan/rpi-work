@@ -168,7 +168,7 @@ impl Shell {
         {
             focus.focus(window);
         }
-        self.session_menu = Some(Menu {
+        self.navigation.session_menu = Some(Menu {
             index,
             session_id: self.snapshot.sessions[index].id.clone(),
             nested,
@@ -181,7 +181,7 @@ impl Shell {
     }
 
     pub(super) fn dismiss_session_menu(&mut self, window: &mut Window) -> bool {
-        let Some(menu) = self.session_menu.take() else {
+        let Some(menu) = self.navigation.session_menu.take() else {
             return false;
         };
         menu.trigger.focus(window);
@@ -233,7 +233,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(menu) = &self.session_menu else {
+        let Some(menu) = &self.navigation.session_menu else {
             return;
         };
         let index = menu.index;
@@ -289,7 +289,7 @@ impl Shell {
             Action::Fork | Action::Stop => {
                 if self.session != Some(index) {
                     self.select_session(index, cx);
-                    self.session_shortcut = Some((action, std::time::Instant::now()));
+                    self.navigation.session_shortcut = Some((action, std::time::Instant::now()));
                     self.focus_composer(window);
                 } else {
                     self.run_bound_session_shortcut(action, cx);
@@ -363,17 +363,19 @@ impl Shell {
 
     pub(super) fn complete_session_shortcut(&mut self, cx: &mut Context<Self>) {
         if self
+            .runtime
             .frame
             .as_ref()
             .is_none_or(|frame| frame.access.is_none())
             || (self
+                .navigation
                 .session_shortcut
                 .is_some_and(|(action, _)| action == Action::Fork)
                 && self.session_capabilities_pending())
         {
             return;
         }
-        if let Some((action, started)) = self.session_shortcut.take()
+        if let Some((action, started)) = self.navigation.session_shortcut.take()
             && started.elapsed() < std::time::Duration::from_secs(10)
         {
             self.run_bound_session_shortcut(action, cx);
@@ -509,7 +511,7 @@ impl Shell {
     }
 
     pub(super) fn session_menu_overlay(&self, cx: &Context<Self>) -> Option<gpui::Anchored> {
-        let menu = self.session_menu.as_ref()?;
+        let menu = self.navigation.session_menu.as_ref()?;
         let session = self
             .snapshot
             .sessions
@@ -553,7 +555,7 @@ impl Shell {
                             cx.notify();
                         }
                         "up" | "down" => {
-                            if let Some(menu) = &shell.session_menu {
+                            if let Some(menu) = &shell.navigation.session_menu {
                                 let enabled: Vec<_> = menu
                                     .items
                                     .iter()

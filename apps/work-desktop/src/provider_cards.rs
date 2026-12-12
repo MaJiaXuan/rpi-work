@@ -738,7 +738,8 @@ impl Shell {
         let name = quick_setup::entry_name(&provider.id, Some(provider));
         let current = self.session.is_some()
             && self
-                .composer_config
+                .composer
+                .config
                 .observed
                 .as_ref()
                 .is_some_and(|observed| {
@@ -1152,7 +1153,8 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let current_model = self
-            .composer_config
+            .composer
+            .config
             .observed
             .as_ref()
             .filter(|observed| {

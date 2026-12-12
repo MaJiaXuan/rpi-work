@@ -374,7 +374,7 @@ impl Panel {
 
 impl Shell {
     pub(super) fn project_keyboard_enabled(&self) -> bool {
-        self.navigation_keyboard_enabled() && self.overlay != Some(Overlay::Navigation)
+        self.navigation_keyboard_enabled() && self.layout.overlay != Some(Overlay::Navigation)
     }
 
     fn can_write_project_file(&self, action: &str) -> bool {
@@ -643,7 +643,7 @@ impl Shell {
         if documents.is_empty() {
             return;
         }
-        self.inspector_focus.focus(window);
+        self.layout.inspector_focus.focus(window);
         let project = target.project.clone();
         self.discard_source_edits(documents, window, cx, move |shell, documents, cx| {
             let Some(tabs) = shell.files.source_tabs.get_mut(&project) else {
@@ -811,7 +811,7 @@ impl Shell {
                     })
                     .focus(|style| style.border_color(palette.muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.auto_hide_empty_changes = false;
+                        this.layout.auto_hide_empty_changes = false;
                         this.show_project_tab(tab, cx);
                         cx.notify();
                     }))
@@ -849,6 +849,7 @@ impl Shell {
         let split = (width >= SPLIT_VIEW_WIDTH).then(|| {
             let limits = MIN_FILE_TREE_WIDTH..=width - MIN_SOURCE_PANE_WIDTH;
             let tree_width = self
+                .layout
                 .file_tree_width
                 .unwrap_or(DEFAULT_FILE_TREE_WIDTH)
                 .clamp(*limits.start(), *limits.end());
@@ -1213,7 +1214,7 @@ impl Shell {
                     )
                     .ml_4()
                     .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.inspector_focus.focus(window);
+                        shell.layout.inspector_focus.focus(window);
                         shell.retry_project_read(cx);
                     })),
                 )
@@ -1603,7 +1604,7 @@ impl Shell {
         }
         let palette = self.palette;
         let view = diff_view::present(&diff.patch, &diff.path);
-        let observed = (self.frame.is_some() && view.feedback_revision.is_some())
+        let observed = (self.runtime.frame.is_some() && view.feedback_revision.is_some())
             .then(|| Rc::new(diff.clone()));
         let feedback = self
             .drafts
@@ -1754,7 +1755,7 @@ impl Shell {
                                             .tab_index(0)
                                             .tab_stop(
                                                 self.navigation_keyboard_enabled()
-                                                    && self.overlay.is_none(),
+                                                    && self.layout.overlay.is_none(),
                                             )
                                             .focus(|button| button.bg(palette.hover))
                                             .on_click(cx.listener(move |shell, _, window, cx| {

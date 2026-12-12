@@ -108,7 +108,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
-        if self.files.tab != Tab::Attachment || !self.inspector_focus.contains_focused(window, cx) {
+        if self.files.tab != Tab::Attachment
+            || !self.layout.inspector_focus.contains_focused(window, cx)
+        {
             self.attachment_panel.return_to.focus =
                 window.focused(cx).map(|focus| focus.downgrade());
         }
@@ -118,10 +120,10 @@ impl Shell {
     }
 
     fn select_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let overlay = if self.immersive {
-            self.immersive_overlay
+        let overlay = if self.layout.immersive {
+            self.layout.immersive_overlay
         } else {
-            self.overlay
+            self.layout.overlay
         };
         let visible = self.desktop_inspector_open() || overlay == Some(Overlay::Inspector);
         let switching = self.files.tab != Tab::Attachment || self.plugin_ui.inspector.is_some();
@@ -136,10 +138,10 @@ impl Shell {
                 .clone()
                 .map(|surface| (surface, self.plugin_ui.pinned));
         }
-        if switching || self.immersive || !visible {
+        if switching || self.layout.immersive || !visible {
             origin.visible = visible;
-            origin.immersive = self.immersive;
-            origin.immersive_overlay = self.immersive_overlay;
+            origin.immersive = self.layout.immersive;
+            origin.immersive_overlay = self.layout.immersive_overlay;
         }
         self.reveal_inspector(window);
         self.show_project_tab(Tab::Attachment, cx);
@@ -154,8 +156,8 @@ impl Shell {
         if self.files.tab != Tab::Attachment
             || self.attachment_panel.current.is_none()
             || self.plugin_ui.inspector.is_some()
-            || !(self.desktop_inspector_open() || self.overlay == Some(Overlay::Inspector))
-            || !self.inspector_focus.contains_focused(window, cx)
+            || !(self.desktop_inspector_open() || self.layout.overlay == Some(Overlay::Inspector))
+            || !self.layout.inspector_focus.contains_focused(window, cx)
         {
             return false;
         }
@@ -176,17 +178,17 @@ impl Shell {
             self.plugin_ui.pinned = pinned;
         }
         if origin.visible {
-            self.inspector_focus.focus(window);
+            self.layout.inspector_focus.focus(window);
         } else {
             self.close_inspector_panel(window);
         }
         if origin.immersive {
             self.toggle_immersive(window, cx);
-            self.immersive_overlay = origin.immersive_overlay;
+            self.layout.immersive_overlay = origin.immersive_overlay;
         }
         if let Some(focus) = origin.focus.and_then(|focus| focus.upgrade())
-            && (self.overlay != Some(Overlay::Inspector)
-                || self.inspector_focus.contains(&focus, window))
+            && (self.layout.overlay != Some(Overlay::Inspector)
+                || self.layout.inspector_focus.contains(&focus, window))
         {
             focus.focus(window);
         }

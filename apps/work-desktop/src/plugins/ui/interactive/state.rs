@@ -80,8 +80,8 @@ impl StateField {
                     .map(|project| json!({"id": project.id, "name": bounded_text(&project.name, 512)}));
                 json!({"connected": shell.node.is_some(), "nodeId": shell.snapshot.node_id, "project": project})
             }
-            Self::Chat if shell.session.is_some() && shell.transcript_session == shell.session => {
-                let rows = shell.rows.iter().rev().filter_map(|row| match row {
+            Self::Chat if shell.session.is_some() && shell.transcript.session == shell.session => {
+                let rows = shell.transcript.rows.iter().rev().filter_map(|row| match row {
                     Row::User { key, text, .. } => Some((key, text, "user")),
                     Row::Assistant { key, source, .. } => Some((key, source, "assistant")),
                     _ => None,

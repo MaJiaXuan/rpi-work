@@ -98,12 +98,12 @@ impl Shell {
         };
         let work = node.read_provider_catalog();
         let revision = self.navigation_revision;
-        self.composer_config.menu = Some(Menu {
+        self.composer.config.menu = Some(Menu {
             field,
             choices: None,
             dragging_level: None,
         });
-        self.composer_config.catalog = Some(cx.spawn(async move |this, cx| {
+        self.composer.config.catalog = Some(cx.spawn(async move |this, cx| {
             let result = work
                 .await
                 .map_err(|error| error.to_string())
@@ -115,7 +115,7 @@ impl Shell {
                 {
                     return;
                 }
-                let panel = &mut shell.composer_config;
+                let panel = &mut shell.composer.config;
                 if let Some(menu) = panel.menu.as_mut().filter(|menu| menu.field == field) {
                     menu.choices =
                         Some(result.map(|catalog| panel.welcome.options(project, &catalog, field)));
@@ -128,9 +128,9 @@ impl Shell {
 
     pub(super) fn composer_choice(&self, field: ConfigField) -> Option<&Choice> {
         if self.session.is_none() {
-            self.composer_config.welcome.choice(self.project, field)
+            self.composer.config.welcome.choice(self.project, field)
         } else {
-            self.composer_config.pending_choice(self.session, field)
+            self.composer.config.pending_choice(self.session, field)
         }
     }
 }

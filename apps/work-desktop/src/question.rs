@@ -6,7 +6,10 @@ use gpui::{
     ClipboardItem, Context, Div, FocusHandle, FontWeight, ScrollHandle, Window, div, prelude::*, px,
 };
 use work_core::api::{PendingDialog, UiDialogOption, UiDialogPayload};
-use work_viewmodel::conversation::markdown::{self, MarkdownView};
+use work_viewmodel::conversation::{
+    markdown::{self, MarkdownView},
+    tool_display,
+};
 
 use super::{
     Shell,
@@ -280,7 +283,7 @@ impl Question {
 
 pub(super) fn is_answer_result(block: &super::ToolView) -> bool {
     (block.status == "completed" || block.status == "unknown" && block.result_message.is_some())
-        && super::tool_display::icon(&block.name) == "ask"
+        && tool_display::icon(&block.name) == "ask"
 }
 
 // Read the node's result, never the selection draft. A question may have
@@ -349,9 +352,11 @@ impl Shell {
             };
         let palette = self.palette;
         let key = format!("question/{key}");
-        let open = self
-            .reading
-            .is_open(self.session, &key, self.preferences.expand_tool_activity);
+        let open = self.transcript.reading.is_open(
+            self.session,
+            &key,
+            self.preferences.expand_tool_activity,
+        );
         let mut card = div()
             .id(gpui::SharedString::from(key.clone()))
             .flex()
@@ -385,7 +390,7 @@ impl Shell {
                                         .tab_index(0)
                                         .tab_stop(
                                             self.navigation_keyboard_enabled()
-                                                && self.overlay.is_none(),
+                                                && self.layout.overlay.is_none(),
                                         )
                                         .hover(|b| b.bg(palette.hover))
                                         .focus(|b| b.bg(palette.hover))
@@ -437,7 +442,8 @@ impl Shell {
 
 impl Shell {
     pub(super) fn pending_text_question(&self) -> Option<&PendingDialog> {
-        self.frame
+        self.runtime
+            .frame
             .as_ref()?
             .dialogs
             .iter()
@@ -450,15 +456,16 @@ impl Shell {
         if let Some((session, scope)) = self.settled_question_focus.take()
             && self.session == Some(session)
             && self.navigation_keyboard_enabled()
-            && self.overlay.is_none()
+            && self.layout.overlay.is_none()
             && scope.contains_focused(window, cx)
         {
             self.focus_composer(window);
         }
         if !self.navigation_keyboard_enabled()
-            || self.overlay.is_some()
+            || self.layout.overlay.is_some()
             || self.composer_is_marked()
             || self
+                .runtime
                 .frame
                 .as_ref()
                 .is_none_or(|frame| frame.dialogs.len() != 1)
@@ -485,6 +492,7 @@ impl Shell {
         if !(self.session_controls().reply
             && self.action_available()
             && self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.dialogs.contains(&dialog)))
@@ -519,13 +527,13 @@ impl Shell {
             question.reading.focus(window);
         }
         self.question = Some(question);
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         cx.notify();
     }
 
     fn take_question(&mut self) -> Option<Question> {
         let question = self.question.take()?;
-        self.inputs.reset_layout();
+        self.composer.inputs.reset_layout();
         Some(question)
     }
 
@@ -566,6 +574,7 @@ impl Shell {
             return;
         };
         if !self
+            .runtime
             .frame
             .as_ref()
             .zip(self.session)
@@ -596,6 +605,7 @@ impl Shell {
             || !self.action_available()
             || self.question.is_some()
             || !self
+                .runtime
                 .frame
                 .as_ref()
                 .is_some_and(|frame| frame.dialogs.contains(dialog))
@@ -626,7 +636,7 @@ impl Shell {
         let session = self.session?;
         let spec = Spec::from_dialog(dialog)?;
         let palette = self.palette;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let draft = self
             .question_drafts
             .position(session, dialog)
@@ -672,6 +682,7 @@ impl Shell {
                     move |shell, _, _, cx| {
                         if shell.question.is_none()
                             && shell
+                                .runtime
                                 .frame
                                 .as_ref()
                                 .is_some_and(|frame| frame.dialogs.contains(&requested))
@@ -822,7 +833,7 @@ impl Shell {
         }
         let palette = self.palette;
         let editable = self.session_controls().reply && self.action_available();
-        let request = self.actions.get(&question.session);
+        let request = self.runtime.actions.get(&question.session);
         let can_submit = editable && spec.answer(&question.answer).is_some();
         let copy = match &spec.context {
             Some(context) => format!("{}\n\n{context}", spec.title),
@@ -851,7 +862,7 @@ impl Shell {
                     .tab_group()
                     .map(|dialog| {
                         let scope = if self.composer_is_marked() {
-                            &self.inputs.focus
+                            &self.composer.inputs.focus
                         } else {
                             &question.scope
                         };
@@ -1044,7 +1055,7 @@ impl Shell {
                                         .py_1()
                                         .when(editable, |input| input.child(self.input_element(cx)))
                                         .when(!editable, |input| {
-                                            input.track_focus(&self.inputs.focus)
+                                            input.track_focus(&self.composer.inputs.focus)
                                         })
                                         .when(
                                             !editable && !question.answer.input.text.is_empty(),
@@ -1132,7 +1143,7 @@ impl Shell {
     ) {
         let modifiers = event.keystroke.modifiers;
         let direct_reply = !modifiers.modified()
-            && self.inputs.focus.is_focused(window)
+            && self.composer.inputs.focus.is_focused(window)
             && self
                 .question
                 .as_ref()

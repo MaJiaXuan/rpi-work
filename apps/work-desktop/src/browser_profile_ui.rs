@@ -63,7 +63,7 @@ impl Shell {
 
     fn cancel_browser_profile_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browser.profile_form = None;
-        self.inspector_focus.focus(window);
+        self.layout.inspector_focus.focus(window);
         cx.notify();
     }
 

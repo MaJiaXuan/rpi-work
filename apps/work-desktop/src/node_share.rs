@@ -316,7 +316,7 @@ impl Shell {
             previous_focus: window.focused(cx).map(|focus| focus.downgrade()),
             waiting_for_status: self.is_local_workbench() && !self.local_node_unavailable(),
         });
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.node_share.scope.focus(window);
         self.refresh_local_sharing(None, cx);
         cx.notify();
@@ -414,7 +414,7 @@ impl Shell {
         #[cfg(target_os = "macos")]
         if let Some(entry) = self.node_share.background.take() {
             self.reset_node_share();
-            self.inputs.end_drag();
+            self.composer.inputs.end_drag();
             if let Some(focus) = entry.previous_focus.and_then(|focus| focus.upgrade()) {
                 focus.focus(window);
             } else {
@@ -427,7 +427,7 @@ impl Shell {
             self.refresh_relay_devices(cx)
         }
         self.reset_node_share();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         self.node_share.trigger.focus(window);
         cx.notify();
     }

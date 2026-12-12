@@ -319,7 +319,7 @@ impl Shell {
         let Some(index) = self.session else {
             return false;
         };
-        let panel = &self.composer_config;
+        let panel = &self.composer.config;
         panel
             .displayed_observation()
             .is_some_and(|observed| field_supported(field, observed))
@@ -335,11 +335,11 @@ impl Shell {
 
     pub(super) fn apply_pending_config(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.session else { return };
-        if !self.composer_config.has_pending_choices(Some(index)) {
+        if !self.composer.config.has_pending_choices(Some(index)) {
             return;
         }
         let controls = self.session_controls();
-        let Some(observed) = self.composer_config.observed.clone() else {
+        let Some(observed) = self.composer.config.observed.clone() else {
             return;
         };
         self.apply_config_for(index, &observed, &controls, cx);
@@ -356,7 +356,8 @@ impl Shell {
             return;
         }
         let update = self
-            .composer_config
+            .composer
+            .config
             .updates
             .get_mut(&index)
             .expect("pending choices exist");
@@ -387,10 +388,11 @@ impl Shell {
         if self.local_node_unavailable() {
             return None;
         }
-        let (node, frame) = self.node.as_ref().zip(self.frame.as_ref())?;
+        let (node, frame) = self.node.as_ref().zip(self.runtime.frame.as_ref())?;
         let index = self.session?;
         let writing = self
-            .composer_config
+            .composer
+            .config
             .updates
             .get(&index)
             .is_some_and(|update| update.task.is_some());
@@ -401,28 +403,28 @@ impl Shell {
     }
 
     pub(super) fn observe_config(&mut self, cx: &mut Context<Self>) {
-        self.composer_config.reset_observation();
+        self.composer.config.reset_observation();
         let Some((node, id)) = self.config_observation_target() else {
             return;
         };
         let work = node.observe_config(id.to_owned());
-        self.composer_config.observation = Some(cx.spawn(async move |this, cx| {
+        self.composer.config.observation = Some(cx.spawn(async move |this, cx| {
             let observed = work.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |shell, cx| {
-                shell.composer_config.observation = None;
+                shell.composer.config.observation = None;
                 if let Some(observed) = observed.as_ref() {
-                    shell.composer_config.last_observed = Some(observed.clone());
+                    shell.composer.config.last_observed = Some(observed.clone());
                 }
-                shell.composer_config.observed = observed;
+                shell.composer.config.observed = observed;
                 if shell.model_settings_open() {
                     shell.load_settings_levels(cx);
                 }
-                if shell.composer_config.observed.is_none()
+                if shell.composer.config.observed.is_none()
                     && let Some(index) = shell.session
-                    && shell.composer_config.has_pending_choices(Some(index))
+                    && shell.composer.config.has_pending_choices(Some(index))
                 {
                     shell.creation.cancel_first_prompt(index);
-                    let update = shell.composer_config.updates.entry(index).or_default();
+                    let update = shell.composer.config.updates.entry(index).or_default();
                     update.notice = Some("未能核对会话配置，草稿已保留。".into());
                 }
                 shell.send_deferred_prompt(cx);
@@ -433,12 +435,13 @@ impl Shell {
 
     pub(super) fn toggle_config(&mut self, field: ConfigField, cx: &mut Context<Self>) {
         if self
-            .composer_config
+            .composer
+            .config
             .menu
             .as_ref()
             .is_some_and(|menu| menu.field == field)
         {
-            self.composer_config.close_menu();
+            self.composer.config.close_menu();
             cx.notify();
             return;
         }
@@ -452,10 +455,10 @@ impl Shell {
         let work = self
             .config_observation_target()
             .map(|(node, id)| node.config_choices(id.to_owned(), field));
-        self.composer_config.catalog = None;
-        self.composer_config.menu = Some(Menu {
+        self.composer.config.catalog = None;
+        self.composer.config.menu = Some(Menu {
             field,
-            choices: self.composer_config.cached_choices[field_index(field)]
+            choices: self.composer.config.cached_choices[field_index(field)]
                 .clone()
                 .map(Ok),
             dragging_level: None,
@@ -464,13 +467,13 @@ impl Shell {
             cx.notify();
             return;
         };
-        self.composer_config.catalog = Some(cx.spawn(async move |this, cx| {
+        self.composer.config.catalog = Some(cx.spawn(async move |this, cx| {
             let result = work
                 .await
                 .map_err(|error| error.to_string())
                 .and_then(|result| result.map_err(|error| error.to_string()));
             let _ = this.update(cx, |shell, cx| {
-                let panel = &mut shell.composer_config;
+                let panel = &mut shell.composer.config;
                 panel.catalog = None;
                 let cached = &mut panel.cached_choices[field_index(field)];
                 if let Ok(items) = &result {
@@ -504,7 +507,7 @@ impl Shell {
             return;
         }
         self.creation.cancel_first_prompt(index);
-        let panel = &mut self.composer_config;
+        let panel = &mut self.composer.config;
         panel.close_menu();
         let update = panel.updates.entry(index).or_default();
         update.notice = None;
@@ -521,7 +524,7 @@ impl Shell {
             return None;
         }
         self.session
-            .and_then(|index| self.composer_config.updates.get(&index))
+            .and_then(|index| self.composer.config.updates.get(&index))
             .filter(|update| update.task.is_none())
             .and_then(|update| update.recovery.as_ref())
             .filter(|(_, evidence)| !matches!(evidence, Evidence::Unknown))
@@ -557,16 +560,16 @@ impl Shell {
             evidence,
         );
         if self.session == Some(index) {
-            self.composer_config.reset_observation();
+            self.composer.config.reset_observation();
         }
-        let update = self.composer_config.updates.entry(index).or_default();
+        let update = self.composer.config.updates.entry(index).or_default();
         update.notice = None;
         update.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await.unwrap_or_else(|error| {
                 ResultState::Uncertain(Evidence::Unknown, error.to_string())
             });
             let _ = this.update(cx, |shell, cx| {
-                let update = shell.composer_config.updates.entry(index).or_default();
+                let update = shell.composer.config.updates.entry(index).or_default();
                 update.task = None;
                 update.recovery = None;
                 let verified = matches!(result, ResultState::Verified);
@@ -594,10 +597,10 @@ impl Shell {
                 }
                 if shell.session == Some(index) {
                     if field == ConfigField::Model {
-                        shell.composer_config.cached_choices[field_index(ConfigField::Thinking)] =
+                        shell.composer.config.cached_choices[field_index(ConfigField::Thinking)] =
                             None;
                     }
-                    if verified && !shell.composer_config.has_pending_choices(Some(index)) {
+                    if verified && !shell.composer.config.has_pending_choices(Some(index)) {
                         shell.complete_binding(index, true, cx);
                     }
                     shell.observe_config(cx);
@@ -610,7 +613,7 @@ impl Shell {
     }
 
     pub(super) fn config_notice(&self) -> Option<&str> {
-        let update = self.composer_config.updates.get(&self.session?)?;
+        let update = self.composer.config.updates.get(&self.session?)?;
         if update.task.is_some() {
             Some(self.tr(
                 "正在提交并核对会话配置…",
@@ -630,22 +633,22 @@ impl Shell {
 
     fn has_composer_choices(&self) -> bool {
         match self.session {
-            Some(index) => self.composer_config.has_pending_choices(Some(index)),
+            Some(index) => self.composer.config.has_pending_choices(Some(index)),
             None => self
                 .project
-                .is_some_and(|project| self.composer_config.welcome.has_choice(project)),
+                .is_some_and(|project| self.composer.config.welcome.has_choice(project)),
         }
     }
 
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let observed = self.composer_config.displayed_observation();
+        let observed = self.composer.config.displayed_observation();
         let loading = self.creation.in_flight()
-            || self.composer_config.observing()
+            || self.composer.config.observing()
             || (self.node.is_some()
                 && self.session.is_some()
-                && self.frame.is_none()
-                && self.load_error.is_none());
+                && self.runtime.frame.is_none()
+                && self.runtime.load_error.is_none());
         let pending_model = self.composer_choice(ConfigField::Model);
         let pending_thinking = self.composer_choice(ConfigField::Thinking);
         let model = pending_model
@@ -697,7 +700,7 @@ impl Shell {
             ConfigField::Model
         };
         let available = can_choose_model || can_choose_thinking || welcome;
-        let menu = self.composer_config.menu.as_ref().filter(|_| available);
+        let menu = self.composer.config.menu.as_ref().filter(|_| available);
         let button = self
             .button("select-model", "")
             .px_2()
@@ -725,7 +728,7 @@ impl Shell {
                     .focus(|button| button.bg(palette.hover))
                     .child(icon("chevron-down", 10.0, palette.muted))
                     .on_click(cx.listener(move |shell, _, _, cx| {
-                        if shell.composer_config.close_menu() {
+                        if shell.composer.config.close_menu() {
                             cx.notify();
                         } else {
                             shell.toggle_config(field, cx);
@@ -798,7 +801,7 @@ impl Shell {
             .on_key_down(
                 cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        shell.composer_config.close_menu();
+                        shell.composer.config.close_menu();
                         shell.focus_composer(window);
                         window.prevent_default();
                         cx.stop_propagation();
@@ -812,7 +815,7 @@ impl Shell {
                     if !trigger_bounds
                         .get()
                         .is_some_and(|bounds| bounds.contains(&event.position))
-                        && shell.composer_config.close_menu()
+                        && shell.composer.config.close_menu()
                     {
                         cx.notify();
                     }
@@ -861,16 +864,16 @@ impl Shell {
                         .on_click(cx.listener(|shell, _, window, cx| {
                             if let Some(update) = shell
                                 .session
-                                .and_then(|index| shell.composer_config.updates.get_mut(&index))
+                                .and_then(|index| shell.composer.config.updates.get_mut(&index))
                             {
                                 update.pending_choices = Default::default();
                                 if let Some(index) = shell.session {
                                     shell.creation.cancel_first_prompt(index);
                                 }
                             } else if let Some(project) = shell.project {
-                                shell.composer_config.welcome.discard(project);
+                                shell.composer.config.welcome.discard(project);
                             }
-                            shell.composer_config.close_menu();
+                            shell.composer.config.close_menu();
                             shell.focus_composer(window);
                             shell.send_deferred_prompt(cx);
                             cx.notify();
@@ -912,7 +915,7 @@ impl Shell {
             })
             .children(options.iter().enumerate().filter(|_| is_model_menu).map(
                 |(index, (choice, label))| {
-                    let panel = &self.composer_config;
+                    let panel = &self.composer.config;
                     let selected = self.composer_choice(ConfigField::Model).map_or_else(
                         || {
                             panel
@@ -985,17 +988,17 @@ impl Shell {
     }
     pub(super) fn load_settings_levels(&mut self, cx: &mut Context<Self>) {
         let field = ConfigField::Thinking;
-        if self.composer_config.levels_task.is_some() || !self.can_choose_config(field) {
+        if self.composer.config.levels_task.is_some() || !self.can_choose_config(field) {
             return;
         }
         let Some((node, id)) = self.config_observation_target() else {
             return;
         };
         let read = node.config_choices(id.to_owned(), field);
-        self.composer_config.levels_task = Some(cx.spawn(async move |this, cx| {
+        self.composer.config.levels_task = Some(cx.spawn(async move |this, cx| {
             let choices = read.await.ok().and_then(Result::ok);
             let _ = this.update(cx, |shell, cx| {
-                let panel = &mut shell.composer_config;
+                let panel = &mut shell.composer.config;
                 panel.levels_task = None;
                 panel.settings_levels = choices.filter(|v| !v.is_empty()).map(|items| Menu {
                     field,
@@ -1009,14 +1012,15 @@ impl Shell {
 
     fn thinking_menu(&mut self) -> Option<&mut Menu> {
         if self.model_settings_open() {
-            self.composer_config.settings_levels.as_mut()
+            self.composer.config.settings_levels.as_mut()
         } else {
-            self.composer_config.menu.as_mut()
+            self.composer.config.menu.as_mut()
         }
     }
 
     pub(super) fn settings_thinking_levels(&self) -> Vec<String> {
-        self.composer_config
+        self.composer
+            .config
             .settings_levels
             .as_ref()
             .and_then(|m| m.choices.as_ref()?.as_ref().ok())
@@ -1031,7 +1035,7 @@ impl Shell {
 
     pub(super) fn provider_session_model(&self, provider: &str) -> Option<&str> {
         self.session?;
-        let state = &self.composer_config.displayed_observation()?.runtime;
+        let state = &self.composer.config.displayed_observation()?.runtime;
         state
             .model_id
             .as_deref()
@@ -1074,7 +1078,7 @@ impl Shell {
     ) -> Div {
         let palette = self.palette;
         let selected = menu.dragging_level.or_else(|| {
-            let panel = &self.composer_config;
+            let panel = &self.composer.config;
             if let Some(pending) = self.composer_choice(ConfigField::Thinking) {
                 return options.iter().position(|(choice, _)| choice == pending);
             }
@@ -1351,14 +1355,14 @@ impl Shell {
             if self.can_start_welcome_session()
                 && let Some(project) = self.project
             {
-                self.composer_config.welcome.select(project, choice);
-                self.composer_config.close_menu();
+                self.composer.config.welcome.select(project, choice);
+                self.composer.config.close_menu();
                 cx.notify();
             }
         } else {
             self.change_config(choice, cx);
         }
-        if !self.model_settings_open() && self.composer_config.menu.is_none() {
+        if !self.model_settings_open() && self.composer.config.menu.is_none() {
             self.focus_composer(window);
         }
     }

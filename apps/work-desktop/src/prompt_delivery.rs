@@ -264,7 +264,12 @@ impl Shell {
         include_draft: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(frame) = self.frame.as_ref().filter(|_| self.session == Some(index)) else {
+        let Some(frame) = self
+            .runtime
+            .frame
+            .as_ref()
+            .filter(|_| self.session == Some(index))
+        else {
             return;
         };
         self.dispatch_prompt(
@@ -293,19 +298,20 @@ impl Shell {
         let draft = self.drafts.edit(key);
         let id = self.snapshot.sessions[index].id.clone();
         if self
+            .runtime
             .actions
             .get(&index)
             .is_some_and(|request| !request.locked())
         {
-            self.actions.remove(&index);
+            self.runtime.actions.remove(&index);
         }
         self.queue.clear_notice(index);
         let kind = input.kind();
-        if self.session == Some(index) && kind == "prompt" && self.rows.is_empty() {
-            self.reading.show_start(&self.transcript_scroll);
+        if self.session == Some(index) && kind == "prompt" && self.transcript.rows.is_empty() {
+            self.transcript.reading.show_start(&self.transcript.scroll);
         }
         if self.session == Some(index) {
-            self.conversation_error_view = None;
+            self.runtime.error_view = None;
         }
         draft.begin(include_draft, kind, cursor, settlement);
         if include_draft {

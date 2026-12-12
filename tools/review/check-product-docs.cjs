@@ -77,11 +77,15 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   const access = [...desktopGuides, connections, desktop];
   controls(rust('settings'), desktopGuides, '模型', '工作协同', '资源目录', '资源配置');
   controls(rust('help'), [...desktopGuides, desktop], '使用帮助');
-  controls(rust('shell'), desktopGuides, '新对话', '核对新会话');
+  controls(rust('sidebar/mod'), desktopGuides, '新对话', '核对新会话');
   controls(rust('transcript_search'), desktopGuides, '搜索全部历史', '包含工具输出');
   controls(rust('composer_config'), desktopGuides, '取消待应用设置');
-  controls(rust('message_queue'), [...desktopGuides, desktop, sessions], '立即发送', '节点已排队', '本机 · 待核对');
-  controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送', '停止运行');
+  controls(rust('message_queue'), [...desktopGuides, desktop, sessions], '节点已排队', '本机 · 待核对');
+  controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送');
+  controls(rust('transcript/render'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');
+  controls(rust('session_action'), [...desktopGuides, desktop], '停止运行（Esc）');
+  assert(/Self::SendNow\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(source(rust('message_queue'))),
+    'message_queue.rs: verify the immediate send action and its tooltip');
   controls(rust('composer_error'), [...desktopGuides, sessions], '核对发送结果');
   controls(dart('conversation/conversation'), [mobile, sessions], '加入消息队列', '保存在本机，空闲后发送', '返回核对', '仍然发送');
   controls(dart('conversation/message_queue'), [mobile, sessions], '立即发送', '下一轮优先', '本机已暂停，请核对');

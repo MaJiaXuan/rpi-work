@@ -883,12 +883,13 @@ impl Shell {
     fn plugin_keyboard_enabled(&self, slot: UiSlot) -> bool {
         match slot {
             UiSlot::SettingsMenuItems => self.settings_plugin_open(),
-            UiSlot::SessionRowMenu => self.session_menu.is_some(),
+            UiSlot::SessionRowMenu => self.navigation.session_menu.is_some(),
             UiSlot::InspectorTabs | UiSlot::InspectorMenu => self.project_keyboard_enabled(),
             UiSlot::SidebarEntries | UiSlot::SidebarRailActions | UiSlot::SidebarFooterActions => {
-                self.navigation_keyboard_enabled() && self.overlay != Some(Overlay::Inspector)
+                self.navigation_keyboard_enabled()
+                    && self.layout.overlay != Some(Overlay::Inspector)
             }
-            _ => self.navigation_keyboard_enabled() && self.overlay.is_none(),
+            _ => self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
         }
     }
 
@@ -1065,7 +1066,7 @@ impl Shell {
                 self.tr("插件操作", "Plugin Actions"),
             )
             .tab_index(0)
-            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+            .tab_stop(self.navigation_keyboard_enabled() && self.layout.overlay.is_none())
             .on_click(cx.listener(move |shell, _, _, cx| {
                 shell.plugin_ui.menu =
                     (shell.plugin_ui.menu.as_ref() != Some(&key)).then(|| key.clone());
@@ -1118,7 +1119,8 @@ impl Shell {
             || (slot == UiSlot::NestedComponents && message.is_some());
         let entry = if from_session_row {
             let Some(input) = message.filter(|input| {
-                self.session_menu
+                self.navigation
+                    .session_menu
                     .as_ref()
                     .is_some_and(|menu| menu.session_id == input.row)
             }) else {
@@ -1148,7 +1150,7 @@ impl Shell {
         self.plugin_ui.menu = None;
         self.plugin_ui.dismiss_header_menu(window);
         if from_session_row {
-            let Some(menu) = self.session_menu.as_ref() else {
+            let Some(menu) = self.navigation.session_menu.as_ref() else {
                 return;
             };
             let index = menu.index;

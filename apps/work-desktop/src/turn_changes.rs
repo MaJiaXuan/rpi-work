@@ -266,7 +266,10 @@ impl Shell {
     pub(super) fn turn_changes_panel(&self, summary: &Summary, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let n = summary.files.len();
-        let open = self.reading.is_open(self.session, &summary.key, n <= 3);
+        let open = self
+            .transcript
+            .reading
+            .is_open(self.session, &summary.key, n <= 3);
         let title = if self.preferences.locale == super::settings::Locale::ZhCn {
             format!("已更改 {n} 个文件")
         } else if n == 1 {
@@ -337,7 +340,9 @@ impl Shell {
                             .px_3()
                             .gap_2()
                             .tab_index(0)
-                            .tab_stop(self.navigation_keyboard_enabled() && self.overlay.is_none())
+                            .tab_stop(
+                                self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
+                            )
                             .focus(|row| row.bg(palette.hover))
                             .child(icon("file", 13.0, palette.muted))
                             .child(

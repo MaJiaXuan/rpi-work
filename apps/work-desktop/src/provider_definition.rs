@@ -1847,7 +1847,8 @@ impl Shell {
                     .filter(|name| !name.is_empty())
                     .unwrap_or(id);
                 let current = self
-                    .composer_config
+                    .composer
+                    .config
                     .observed
                     .as_ref()
                     .is_some_and(|observed| {
@@ -2167,7 +2168,7 @@ impl Shell {
         {
             return None;
         }
-        let current = self.composer_config.displayed_observation().filter(|o| {
+        let current = self.composer.config.displayed_observation().filter(|o| {
             o.runtime.provider.as_ref() == Some(&draft.value.id)
                 && o.runtime.model_id.as_ref() == Some(&model.id)
         });

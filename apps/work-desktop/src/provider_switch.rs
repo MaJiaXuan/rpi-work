@@ -348,7 +348,8 @@ impl Shell {
         let saved = catalog.defaults.as_ref();
         let allow_level = saved.is_some_and(|d| d.can_set_thinking);
         let active = self
-            .composer_config
+            .composer
+            .config
             .displayed_observation()
             .map(|o| &o.runtime)
             .filter(|r| self.session.is_some() && r.provider.as_ref() == Some(&draft.provider));

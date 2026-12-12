@@ -244,7 +244,7 @@ impl Shell {
             return false;
         }
         self.reset_resource_catalog();
-        self.inputs.end_drag();
+        self.composer.inputs.end_drag();
         true
     }
 

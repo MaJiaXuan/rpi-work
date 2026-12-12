@@ -665,7 +665,7 @@ impl Shell {
         if state.pending.is_none() {
             state.form = None;
             state.status = None;
-            self.inspector_focus.focus(window);
+            self.layout.inspector_focus.focus(window);
             cx.notify();
         }
     }

@@ -408,7 +408,7 @@ impl Shell {
         }
         self.select_session(index, cx);
         if move_draft && matches!(source, SessionCreation::Send(_)) {
-            self.composer_config.bind_welcome_choices(project, index);
+            self.composer.config.bind_welcome_choices(project, index);
         }
         match source {
             SessionCreation::New => {}
@@ -432,11 +432,12 @@ impl Shell {
             return;
         }
         let controls = self.session_controls();
-        if self.composer_config.preparing_first_prompt(index) {
+        if self.composer.config.preparing_first_prompt(index) {
             if !controls.online
                 || controls.busy
                 || (final_access
                     && self
+                        .runtime
                         .frame
                         .as_ref()
                         .is_none_or(|frame| frame.access.is_none() || !frame.dialogs.is_empty()))

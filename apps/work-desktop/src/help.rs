@@ -132,7 +132,7 @@ impl Shell {
         if self.help.take().is_none() {
             return;
         }
-        let (project, session) = self.session_history[self.history_position];
+        let (project, session) = self.history.current();
         let previous = session.filter(|&index| {
             self.project == project
                 && self

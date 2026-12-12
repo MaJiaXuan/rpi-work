@@ -173,14 +173,14 @@ fn classify(kind: ErrorKind, detail: &str) -> Recovery {
 impl Shell {
     fn conversation_error(&self) -> Option<(ErrorKind, &str)> {
         let index = self.session?;
-        if self.user_history.browsing() {
+        if self.transcript.user_history.browsing() {
             return None;
         }
-        if let Some(detail) = self.load_error.as_deref() {
+        if let Some(detail) = self.runtime.load_error.as_deref() {
             return Some((ErrorKind::Load, detail));
         }
-        let frame = self.frame.as_ref()?;
-        if self.transcript_session != self.session {
+        let frame = self.runtime.frame.as_ref()?;
+        if self.transcript.session != self.session {
             return None;
         }
         if frame.projection.connection == ConnectionState::Offline && !self.local_node_unavailable()
@@ -204,6 +204,7 @@ impl Shell {
             return None;
         }
         let detail = self
+            .transcript
             .rows
             .iter()
             .rev()
@@ -218,14 +219,15 @@ impl Shell {
     }
 
     fn error_view(&self, kind: ErrorKind, detail: &str) -> Option<&ErrorView> {
-        self.conversation_error_view
+        self.runtime
+            .error_view
             .as_ref()
             .filter(|view| view.id.kind == kind && view.id.detail == detail)
     }
 
     pub(super) fn clear_offline_error(&mut self) {
         if self.error_view(ErrorKind::Offline, "").is_some() {
-            self.conversation_error_view = None;
+            self.runtime.error_view = None;
         }
     }
 
@@ -267,7 +269,7 @@ impl Shell {
         match action {
             Recovery::Credentials => self.recover_provider_credentials(window, cx),
             Recovery::Model if self.can_choose_config(ConfigField::Model) => {
-                self.composer_config.close_menu();
+                self.composer.config.close_menu();
                 self.toggle_config(ConfigField::Model, cx);
             }
             Recovery::Model => self.open_provider_settings(window, cx),
@@ -406,7 +408,7 @@ impl Shell {
             (problem, label)
         };
         let color = self.palette.danger;
-        let keyboard = self.navigation_keyboard_enabled() && self.overlay.is_none();
+        let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let session = self.session?;
         let revision = self.navigation_revision;
         let id = ErrorId {
@@ -473,7 +475,7 @@ impl Shell {
                     .h(px(24.))
                     .on_click(cx.listener(move |shell, _, window, cx| {
                         if current(shell, &dismiss) {
-                            shell.conversation_error_view = Some(ErrorView {
+                            shell.runtime.error_view = Some(ErrorView {
                                 id: dismiss.clone(),
                                 dismissed: true,
                             });
@@ -499,7 +501,7 @@ impl Shell {
                         button.on_click(cx.listener(move |shell, _, window, cx| {
                             if current(shell, &recover)
                                 && shell.navigation_keyboard_enabled()
-                                && shell.overlay.is_none()
+                                && shell.layout.overlay.is_none()
                             {
                                 shell.recover_conversation(action, window, cx);
                             }
@@ -532,7 +534,7 @@ impl Shell {
                     ))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if current(shell, &id) {
-                            shell.conversation_error_view = (!expanded).then(|| ErrorView {
+                            shell.runtime.error_view = (!expanded).then(|| ErrorView {
                                 id: id.clone(),
                                 dismissed: false,
                             });

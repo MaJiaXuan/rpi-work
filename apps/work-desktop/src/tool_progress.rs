@@ -181,14 +181,15 @@ impl Shell {
         if name != "delegate_task" {
             return None;
         }
-        let context = self.user_history.context.as_deref();
-        let history = context.map_or(&self.transcript_history, |page| &page.messages);
+        let context = self.transcript.user_history.context.as_deref();
+        let history = context.map_or(&self.transcript.history, |page| &page.messages);
         let details = block
             .result_message
             .and_then(|index| history.get(index))
             .and_then(|message| message.get("details"));
         let projected = if context.is_none() && block.result_message.is_none() {
-            self.frame
+            self.runtime
+                .frame
                 .as_ref()
                 .and_then(|frame| frame.projection.delegate_progress(&block.id))
         } else {
