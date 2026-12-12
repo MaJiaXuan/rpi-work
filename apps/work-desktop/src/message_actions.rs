@@ -17,7 +17,7 @@ impl Shell {
                 .frame
                 .as_ref()
                 .is_some_and(|frame| !frame.pending_resume)
-            && !self.selecting_attachments.contains(&self.draft_key())
+            && !self.drafts.loading_attachments(self.draft_key())
             && self.comment.is_none()
             && self.question.is_none()
             && !self.project_form.open
@@ -124,10 +124,7 @@ impl Shell {
                     && files.len() < rpi_extcore::prompt::MAX_CONTENT_BLOCKS
                     && attachments::content_blocks(text.clone(), files).is_ok())
         }) else {
-            self.drafts
-                .entry(self.draft_key())
-                .or_default()
-                .attachment_notice = Some(
+            self.drafts.edit(self.draft_key()).attachment_notice = Some(
                 self.tr(
                     "原消息的附件无法放回输入框。",
                     "The original message's attachments could not be restored to the composer.",
@@ -139,11 +136,7 @@ impl Shell {
         };
         let key = self.draft_key();
         let apply = move |shell: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            shell
-                .drafts
-                .entry(key)
-                .or_default()
-                .load_sent_message(&text, files);
+            shell.drafts.edit(key).load_sent_message(&text, files);
             shell.user_history.clear_context();
             shell.focus_composer(window);
             shell.persist_drafts(cx.background_executor());

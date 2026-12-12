@@ -531,7 +531,7 @@ impl Shell {
         self.close_session_filter_menu();
         self.composer_config.close_menu();
         self.browser.restore_composer_focus();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.session_context.open = true;
         self.session_context.close.focus(window);
         self.refresh_session_usage(cx);

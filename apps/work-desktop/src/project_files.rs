@@ -1208,9 +1208,9 @@ impl Shell {
 
     pub(super) fn can_run_review(&self) -> bool {
         self.session_controls().send
-            && self.review_after_bind.is_none()
+            && !self.creation.awaiting_review()
             && (!self.preferences.detached_review
-                || (self.can_create_session() && self.creation_readback.is_none()))
+                || (self.can_create_session() && self.creation.readback_project().is_none()))
     }
 
     pub(super) fn run_review(&mut self, cx: &mut Context<Self>) {
@@ -1234,7 +1234,9 @@ impl Shell {
                     {
                         if shell.session_controls().send {
                             if detached {
-                                if shell.can_create_session() && shell.creation_readback.is_none() {
+                                if shell.can_create_session()
+                                    && shell.creation.readback_project().is_none()
+                                {
                                     shell.files.set_review_notice("正在创建独立审阅会话…");
                                     shell.create_session(super::SessionCreation::Review, cx);
                                 } else {
@@ -1261,8 +1263,7 @@ impl Shell {
                                 "This project has no Git working tree to review.",
                             )
                         };
-                        shell.drafts.entry(shell.draft_key()).or_default().notice =
-                            Some(notice.into());
+                        shell.drafts.edit(shell.draft_key()).notice = Some(notice.into());
                         if shell.files.tab == Tab::Changes {
                             shell.read_project(None, cx);
                         }
@@ -1275,8 +1276,7 @@ impl Shell {
                             "Could not read the working tree. Try again.",
                         );
                         shell.files.set_review_notice(notice);
-                        shell.drafts.entry(shell.draft_key()).or_default().notice =
-                            Some(notice.into());
+                        shell.drafts.edit(shell.draft_key()).notice = Some(notice.into());
                     }
                 }
                 cx.notify();
@@ -1366,8 +1366,8 @@ impl Shell {
                     .when(!status.files.is_empty(), |header| {
                         let checking = self.files.checking_review();
                         let can_switch = !checking
-                            && self.creating_session.is_none()
-                            && self.review_after_bind.is_none();
+                            && !self.creation.in_flight()
+                            && !self.creation.awaiting_review();
                         let can_review = self.can_run_review();
                         let (delivery_icon, delivery_hint) = if self.preferences.detached_review {
                             (

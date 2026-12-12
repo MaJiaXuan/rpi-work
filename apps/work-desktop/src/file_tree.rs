@@ -342,11 +342,7 @@ impl Shell {
                             if shell.draft_key() == draft
                                 && shell.tree_scope().as_ref() == Some(&scope)
                             {
-                                shell
-                                    .drafts
-                                    .entry(draft)
-                                    .or_default()
-                                    .add_file_reference(&path);
+                                shell.drafts.edit(draft).add_file_reference(&path);
                                 shell.track_reference(&path, cx);
                                 if shell.overlay.is_none() {
                                     shell.focus_composer(window);

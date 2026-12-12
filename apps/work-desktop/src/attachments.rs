@@ -375,7 +375,7 @@ fn stage_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
 impl Shell {
     pub(super) fn pick_attachments(&mut self, cx: &mut Context<Self>) {
         let key = self.draft_key();
-        if !self.supports_attachments() || !self.selecting_attachments.insert(key) {
+        if !self.supports_attachments() || !self.drafts.begin_attachments(key) {
             return;
         }
         let selection = cx.prompt_for_paths(PathPromptOptions {
@@ -456,10 +456,9 @@ impl Shell {
     fn queue_attachments(&mut self, source: AttachmentSource, cx: &mut Context<Self>) {
         let key = self.draft_key();
         if !self.supports_attachments() {
-            self.drafts.entry(key).or_default().attachment_notice =
-                Some("当前会话尚未确认支持附件。".into());
+            self.drafts.edit(key).attachment_notice = Some("当前会话尚未确认支持附件。".into());
             cx.notify();
-        } else if self.selecting_attachments.insert(key) {
+        } else if self.drafts.begin_attachments(key) {
             self.load_attachments(key, async move { Ok(Some(source)) }, cx);
         }
     }
@@ -492,10 +491,10 @@ impl Shell {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |shell, cx| {
-                if !shell.selecting_attachments.remove(&key) {
+                if !shell.drafts.finish_attachments(key) {
                     return;
                 }
-                let draft = shell.drafts.entry(key).or_default();
+                let draft = shell.drafts.edit(key);
                 match result {
                     Ok(Some(items)) if !items.is_empty() => draft.add_attachments(items),
                     Ok(_) => {}
@@ -512,7 +511,7 @@ impl Shell {
         if self.session.is_none() {
             return self.node.as_ref().is_some_and(crate::data::Node::is_local)
                 && self.project.is_some()
-                && self.creating_session.is_none();
+                && !self.creation.in_flight();
         }
         self.frame
             .as_ref()

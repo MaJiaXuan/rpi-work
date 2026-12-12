@@ -255,7 +255,7 @@ impl Shell {
             self.dismiss_drawer(window);
         }
         self.browser.restore_composer_focus();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.search.clear();
         self.workbench_search
             .scroll
@@ -267,7 +267,7 @@ impl Shell {
 
     fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench_search.open = false;
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.search.clear();
         self.focus_composer(window);
         cx.notify();

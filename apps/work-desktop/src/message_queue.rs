@@ -969,7 +969,7 @@ impl Shell {
         self.queue_available(controls)
             && self.pending_text_question().is_none()
             && self.queue_active()
-            && !self.selecting_attachments.contains(&self.draft_key())
+            && !self.drafts.loading_attachments(self.draft_key())
             && self.drafts.get(&self.draft_key()).is_some_and(|draft| {
                 draft.can_send() && (draft.attachments.is_empty() || self.supports_attachments())
             })
@@ -1085,7 +1085,7 @@ impl Shell {
             self.attachment_prompt(index, message.clone(), &draft.attachments)
         };
         if let Err(error) = result {
-            self.drafts.entry(key).or_default().attachment_notice = Some(error);
+            self.drafts.edit(key).attachment_notice = Some(error);
             cx.notify();
             return;
         }
@@ -1106,13 +1106,11 @@ impl Shell {
             DeferredStage::Waiting,
             Some(record),
         );
-        let draft = self.drafts.entry(key).or_default();
+        let draft = self.drafts.edit(key);
         draft.clear_submitted(submitted);
         draft.attachment_notice = None;
         self.queue.notices.remove(&index);
-        if let Some(storage) = &mut self.draft_storage {
-            storage.persist(key, &self.drafts, &self.queue);
-        }
+        self.drafts.persist(key, &self.queue);
         cx.notify();
     }
 
@@ -1219,16 +1217,14 @@ impl Shell {
         };
         if matches!(action, RowAction::Edit) {
             let key = DraftKey::Session(index);
-            let draft = self.drafts.entry(key).or_default();
+            let draft = self.drafts.edit(key);
             if let Err(error) = entries[position].message.restore(draft) {
                 self.queue.notices.insert(index, error);
                 cx.notify();
                 return;
             }
             self.focus_composer(window);
-            if let Some(storage) = &mut self.draft_storage {
-                storage.persist(key, &self.drafts, &self.queue);
-            }
+            self.drafts.persist(key, &self.queue);
         }
         self.queue.clear_notice(index);
         self.queue.take_deferred(index, position);
@@ -1326,7 +1322,7 @@ impl Shell {
             && self.session.is_some_and(|index| {
                 !self.queue.operation_pending(index) && !self.queue.skipped_resume.contains(&index)
             })
-            && !self.selecting_attachments.contains(&key)
+            && !self.drafts.loading_attachments(key)
             && self
                 .drafts
                 .get(&key)
@@ -1391,8 +1387,9 @@ impl Shell {
                 checking: false,
             },
         );
-        if enqueue && let Some(storage) = &mut self.draft_storage {
-            storage.persist(super::DraftKey::Session(index), &self.drafts, &self.queue);
+        if enqueue {
+            self.drafts
+                .persist(super::DraftKey::Session(index), &self.queue);
         }
         let task = start(node, session.id.clone());
         cx.spawn(async move |this, cx| {
@@ -1441,8 +1438,7 @@ impl Shell {
                     }
                     Action::SendNow(SendSource::Draft(submitted)) | Action::Enqueue(submitted) => {
                         self.drafts
-                            .entry(super::DraftKey::Session(index))
-                            .or_default()
+                            .edit(super::DraftKey::Session(index))
                             .clear_submitted(submitted);
                     }
                     Action::Cancel { entry, purpose } => {
@@ -1459,11 +1455,9 @@ impl Shell {
                         match purpose {
                             Cancellation::Restore(mut message) => {
                                 let key = DraftKey::Session(index);
-                                match message.restore(self.drafts.entry(key).or_default()) {
+                                match message.restore(self.drafts.edit(key)) {
                                     Ok(()) => {
-                                        if let Some(storage) = &mut self.draft_storage {
-                                            storage.persist(key, &self.drafts, &self.queue);
-                                        }
+                                        self.drafts.persist(key, &self.queue);
                                     }
                                     Err(error) => {
                                         let label = self.queued_label(&message.text);

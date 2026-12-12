@@ -2382,7 +2382,7 @@ impl Shell {
                                 {
                                     return;
                                 }
-                                let input = &mut shell.drafts.entry(draft_key).or_default().input;
+                                let input = &mut shell.drafts.edit(draft_key).input;
                                 let end = input.text.len();
                                 if end == 0 {
                                     input.replace_completion(end..end, text);
@@ -2413,16 +2413,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.creating_session.is_some() {
+        if self.creation.in_flight() {
             if self.project == Some(index) && self.session.is_none() {
                 self.focus_composer(window);
             }
             return;
         }
         if self
-            .creation_readback
-            .as_ref()
-            .is_some_and(|(project, _)| *project != index)
+            .creation
+            .readback_project()
+            .is_some_and(|project| project != index)
         {
             return;
         }

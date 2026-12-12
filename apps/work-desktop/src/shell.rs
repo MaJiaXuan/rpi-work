@@ -65,6 +65,8 @@ mod node_share;
 pub(crate) mod project_files;
 #[path = "project_management.rs"]
 pub(crate) mod project_management;
+#[path = "prompt_delivery.rs"]
+mod prompt_delivery;
 #[path = "provider_settings.rs"]
 mod provider_settings;
 #[path = "question.rs"]
@@ -81,6 +83,8 @@ mod rpi_hosts;
 pub(crate) mod session_action;
 #[path = "session_context.rs"]
 mod session_context;
+#[path = "session_creation.rs"]
+mod session_creation;
 #[path = "session_filter.rs"]
 mod session_filter;
 #[path = "session_fork.rs"]
@@ -134,14 +138,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use desktop_plugins::Input as PluginInput;
+use draft_storage::DraftKey;
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, ClipboardItem, Context, CursorStyle, Div, Entity,
     FocusHandle, FontWeight, Hsla, MouseButton, MouseMoveEvent, ScrollHandle, SharedString, Task,
     Window, WindowControlArea, div, img, prelude::*, px, relative,
 };
-use rpi_extcore::reply::ReplyKind;
 use serde_json::Value;
-use work_client::{ClientError, LocalError, NoticePhase};
+use session_creation::{CreationError, SessionCreation};
+use work_client::{ClientError, NoticePhase};
 use work_core::{
     ConnectionState, MessageBlock, RunPhase, RunProjection, SettlementOutcome, ToolStatus,
 };
@@ -154,15 +159,12 @@ use work_viewmodel::observability::metrics::{grouped, percent, tokens};
 use work_viewmodel::session_controls::{
     PendingRequests, SessionControls, SessionObservation, UNSETTLED_REASON, controls,
 };
-use work_viewmodel::session_receipts::{command_admission, interpret_receipt};
 use work_viewmodel::transcript::TranscriptOrder;
 
-use crate::data::{Creation, Node, Prompt, SessionFrame, Snapshot};
+use crate::data::{Node, SessionFrame, Snapshot};
 use crate::icons::icon;
 use crate::prompt::Draft;
 use crate::theme::Palette;
-
-const NO_DELIVERY_RECEIPT: &str = "暂无可验证的发送回执，草稿已保留";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InstallFeedback {
@@ -257,64 +259,6 @@ fn navigation_width_limit(window_width: f32, keep_inspector: bool) -> f32 {
         available - MIN_INSPECTOR_WIDTH
     } else {
         available.max(NAVIGATION_WIDTH)
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum DraftKey {
-    Session(usize),
-    NewConversation(Option<usize>),
-}
-
-impl DraftKey {
-    fn composer_id(self) -> gpui::ElementId {
-        match self {
-            Self::Session(index) => ("session-composer", index).into(),
-            Self::NewConversation(Some(index)) => ("project-composer", index).into(),
-            Self::NewConversation(None) => "welcome-composer".into(),
-        }
-    }
-}
-
-struct WelcomeSend {
-    revision: u64,
-    message: String,
-    last_attachment: Option<u64>,
-    attachment_count: usize,
-}
-
-impl WelcomeSend {
-    fn matches(&self, draft: &Draft) -> bool {
-        draft.can_send()
-            && draft.input.revision == self.revision
-            && draft.message() == self.message
-            && draft.last_attachment() == self.last_attachment
-            && draft.attachments.len() == self.attachment_count
-    }
-}
-
-enum SessionCreation {
-    New,
-    Configure(work_viewmodel::config_requests::ConfigField),
-    Send(WelcomeSend),
-    Review,
-}
-
-enum CreationError {
-    HostStartupTimeout,
-    HostUnavailable,
-    Failed(String),
-    Unknown,
-}
-
-impl CreationError {
-    fn message(&self) -> &str {
-        match self {
-            Self::HostStartupTimeout => "rpi 宿主启动超时，节点未创建会话。草稿已保留，可以重试。",
-            Self::HostUnavailable => "rpi 未能启动新会话。请检查默认模型及供应商凭据，然后重试。",
-            Self::Failed(message) => message,
-            Self::Unknown => "新建结果未知。重新连接后可查看节点会话列表。",
-        }
     }
 }
 
@@ -464,7 +408,7 @@ pub struct Shell {
     frame: Option<SessionFrame>,
     actions: HashMap<usize, session_action::Request>,
     next_action: u64,
-    checking_receipts: HashSet<usize>,
+    delivery: prompt_delivery::Delivery,
     load_error: Option<String>,
     conversation_error_view: Option<composer_error::ErrorView>,
     run_timing: session_context::RunTiming,
@@ -536,11 +480,7 @@ pub struct Shell {
     desktop_plugins: desktop_plugins::Catalog,
     plugin_ui: desktop_plugins::State,
     file_references: file_reference::Panel,
-    creating_session: Option<Task<()>>,
-    review_after_bind: Option<usize>,
-    send_after_bind: Option<(usize, WelcomeSend)>,
-    creation_error: Option<CreationError>,
-    creation_readback: Option<(usize, String)>,
+    creation: session_creation::State,
     navigation_revision: u64,
     rows: Vec<Row>,
     transcript_history: Arc<Vec<Value>>,
@@ -554,18 +494,12 @@ pub struct Shell {
     user_history: user_history::History,
     reading_keyboard_focus: bool,
     reading: transcript::Reading,
-    drafts: HashMap<DraftKey, Draft>,
-    draft_storage: Option<draft_storage::Storage>,
-    composer_repaint: Entity<()>,
+    drafts: draft_storage::Drafts,
+    inputs: editor::Inputs,
     transcript_view: Entity<transcript::View>,
     _draft_observer: gpui::Subscription,
     _save_on_release: gpui::Subscription,
     _save_on_quit: gpui::Subscription,
-    selecting_attachments: HashSet<DraftKey>,
-    focus: FocusHandle,
-    input_layout: Option<editor::Layout>,
-    input_caret: Option<editor::CaretBlink>,
-    input_dragging: bool,
     order: TranscriptOrder,
     /// One-shot diagnostic so a headless launch can prove the first frame ran.
     traced: bool,
@@ -636,7 +570,7 @@ impl Shell {
             frame: None,
             actions: HashMap::new(),
             next_action: 0,
-            checking_receipts: HashSet::new(),
+            delivery: prompt_delivery::Delivery::default(),
             load_error: None,
             conversation_error_view: None,
             run_timing: session_context::RunTiming::default(),
@@ -716,17 +650,12 @@ impl Shell {
                 desktop_plugins::Catalog::default()
             },
             file_references: file_reference::Panel::default(),
-            creating_session: None,
-            review_after_bind: None,
-            send_after_bind: None,
-            creation_error: None,
-            creation_readback: None,
+            creation: session_creation::State::default(),
             navigation_revision: 0,
             rows,
             reading: transcript::Reading::default(),
-            drafts: HashMap::new(),
-            draft_storage: (!fixture).then(draft_storage::Storage::new).flatten(),
-            composer_repaint: cx.new(|_| ()),
+            drafts: draft_storage::Drafts::new(!fixture),
+            inputs: editor::Inputs::new(cx),
             transcript_view: {
                 let shell = cx.weak_entity();
                 cx.new(|_| transcript::View {
@@ -747,11 +676,7 @@ impl Shell {
                 let executor = cx.background_executor();
                 shell.persist_drafts(executor);
                 shell.save_reading_state(executor);
-                let drafts: Vec<_> = shell
-                    .draft_storage
-                    .iter()
-                    .flat_map(|storage| storage.writers())
-                    .collect();
+                let drafts: Vec<_> = shell.drafts.writers().collect();
                 let reading: Vec<_> = shell.reading.writers().collect();
                 executor.spawn(async move {
                     for writer in drafts {
@@ -762,11 +687,6 @@ impl Shell {
                     }
                 })
             }),
-            selecting_attachments: HashSet::new(),
-            focus: cx.focus_handle(),
-            input_layout: None,
-            input_caret: None,
-            input_dragging: false,
             order,
             traced: false,
         };
@@ -798,7 +718,7 @@ impl Shell {
 
     pub fn focus_composer(&self, window: &mut Window) {
         self.browser.restore_composer_focus();
-        self.focus.focus(window);
+        self.inputs.focus.focus(window);
     }
 
     fn draft_key(&self) -> DraftKey {
@@ -816,11 +736,8 @@ impl Shell {
         if self.project != project {
             self.cancel_comment();
             if self.session.is_none() {
-                if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-                    draft.input.finish_composition();
-                }
-                self.input_layout = None;
-                self.input_dragging = false;
+                self.drafts.finish_composition(self.draft_key());
+                self.inputs.reset_layout();
             }
             self.close_session_filter_menu();
             self.clear_attachment_preview();
@@ -888,169 +805,6 @@ impl Shell {
         self.change_session(session, cx);
     }
 
-    fn can_create_session(&self) -> bool {
-        self.node.is_some()
-            && !self.local_node_unavailable()
-            && self.project.is_some()
-            && !self.project_form.registering()
-            && self.creating_session.is_none()
-            && self
-                .creation_readback
-                .as_ref()
-                .is_none_or(|(project, _)| self.project == Some(*project))
-            && !self.selecting_attachments.contains(&self.draft_key())
-            && !self.session_fork.in_flight()
-            && !matches!(self.creation_error, Some(CreationError::Unknown))
-    }
-
-    fn create_session(&mut self, source: SessionCreation, cx: &mut Context<Self>) {
-        let detached_review = matches!(source, SessionCreation::Review);
-        if !self.can_create_session() {
-            return;
-        }
-        let (Some(node), Some(project)) = (self.node.as_ref(), self.project) else {
-            return;
-        };
-        if detached_review && self.creation_readback.is_some() {
-            return;
-        }
-        let retry = self.creation_readback.take();
-        let (project, id) = retry.map_or((project, None), |(project, id)| (project, Some(id)));
-        let work = node.create_session(
-            self.snapshot.projects[project].id.clone(),
-            id,
-            detached_review,
-            self.preferences.agent_backend.clone(),
-        );
-        let revision = self.navigation_revision;
-        let welcome = self.session.is_none();
-        self.creation_error = None;
-        self.creating_session = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |shell, cx| {
-                shell.creating_session = None;
-                match result {
-                    Ok(Creation::Created(session)) => {
-                        let existing = shell
-                            .snapshot
-                            .sessions
-                            .iter()
-                            .position(|item| item.id == session.id);
-                        if detached_review && (existing.is_some() || session.archived) {
-                            shell
-                                .files
-                                .set_review_notice("节点未确认一个新的可用审阅会话。");
-                            cx.notify();
-                            return;
-                        }
-                        shell.session_catalog_revision += 1;
-                        let index = match existing {
-                            Some(index) => {
-                                shell.snapshot.sessions[index] = session;
-                                index
-                            }
-                            None => {
-                                shell.snapshot.sessions.push(session);
-                                shell.snapshot.sessions.len() - 1
-                            }
-                        };
-                        if shell.project == Some(project) && shell.navigation_revision == revision {
-                            let welcome_key = DraftKey::NewConversation(Some(project));
-                            if welcome
-                                && !detached_review
-                                && existing.is_none()
-                                && !shell.snapshot.sessions[index].archived
-                            {
-                                shell.move_draft(welcome_key, DraftKey::Session(index), cx);
-                            }
-                            shell.select_session(index, cx);
-                            if !shell.snapshot.sessions[index].archived {
-                                match source {
-                                    SessionCreation::Configure(field) => {
-                                        shell.composer_config.open_after_bind = Some(field);
-                                    }
-                                    SessionCreation::Send(send) if existing.is_none() => {
-                                        shell.send_after_bind = Some((index, send));
-                                    }
-                                    _ => (),
-                                }
-                            }
-                            if detached_review {
-                                shell.review_after_bind = Some(index);
-                                shell.files.set_review_notice("正在绑定独立审阅会话…");
-                            }
-                        }
-                    }
-                    Ok(Creation::ReadFailed { id, error }) => {
-                        shell.creation_readback = Some((project, id));
-                        shell.creation_error = Some(CreationError::Failed(format!(
-                            "节点已创建会话，读取详情失败：{error}"
-                        )));
-                        if detached_review && shell.navigation_revision == revision {
-                            shell
-                                .files
-                                .set_review_notice("独立审阅未提交。可从左栏核对已创建的会话。");
-                        }
-                    }
-                    Ok(Creation::WriteFailed(error)) if error.is_host_startup_timeout() => {
-                        let failure = CreationError::HostStartupTimeout;
-                        if detached_review && shell.navigation_revision == revision {
-                            shell.files.set_review_notice(failure.message());
-                        }
-                        shell.creation_error = Some(failure);
-                    }
-                    Ok(Creation::WriteFailed(ClientError::Local(LocalError::Service {
-                        kind: ReplyKind::HostUnavailable,
-                        ..
-                    }))) => {
-                        shell.creation_error = Some(CreationError::HostUnavailable);
-                        if detached_review && shell.navigation_revision == revision {
-                            shell
-                                .files
-                                .set_review_notice(CreationError::HostUnavailable.message());
-                        }
-                    }
-                    Ok(Creation::WriteFailed(error))
-                        if rejected(&error)
-                            || matches!(
-                                error,
-                                ClientError::Acp(_)
-                                    | ClientError::Process(_)
-                                    | ClientError::ChildExited(_)
-                                    | ClientError::ProtocolMismatch(_)
-                            ) =>
-                    {
-                        shell.creation_error =
-                            Some(CreationError::Failed(format!("新建对话失败：{error}")));
-                        if detached_review && shell.navigation_revision == revision {
-                            shell
-                                .files
-                                .set_review_notice(format!("创建独立审阅会话失败：{error}"));
-                        }
-                    }
-                    _ => {
-                        shell.creation_error = Some(CreationError::Unknown);
-                        if detached_review && shell.navigation_revision == revision {
-                            shell
-                                .files
-                                .set_review_notice("独立审阅未提交。请核对节点会话列表。");
-                        }
-                    }
-                }
-                if !detached_review
-                    && shell.session.is_some()
-                    && shell.navigation_revision == revision
-                    && let Some(error) = &shell.creation_error
-                {
-                    let message = error.message().to_owned();
-                    shell.show_workbench_notice(message, Duration::from_secs(6), cx);
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
     fn change_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
         if let Some(index) = session {
             self.queue.restore_local(&self.snapshot, index);
@@ -1080,18 +834,14 @@ impl Shell {
             self.suspend_question();
             self.cancel_comment();
             self.close_session_management();
-            self.review_after_bind = None;
-            self.send_after_bind = None;
+            self.creation.cancel_binding();
             self.composer_config.close_menu();
             self.welcome_project_picker = false;
             self.files.cancel_review_check();
             self.plugin_ui.suspend_scoped_inspector(false);
             self.navigation_revision += 1;
-            if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-                draft.input.finish_composition();
-            }
-            self.input_layout = None;
-            self.input_dragging = false;
+            self.drafts.finish_composition(self.draft_key());
+            self.inputs.reset_layout();
             if let Some(index) = session {
                 self.load_reading_state(index);
             }
@@ -1203,8 +953,7 @@ impl Shell {
                                     shell.session_context.clear_observation();
                                     shell.load_error = Some(error.to_string());
                                     shell.session_fork.invalidate_follow();
-                                    shell.send_after_bind = None;
-                                    if shell.review_after_bind.take().is_some() {
+                                    if shell.creation.cancel_binding() {
                                         shell.files.set_review_notice(
                                             "独立审阅会话绑定失败，审阅尚未提交。",
                                         );
@@ -1229,7 +978,7 @@ impl Shell {
     pub(crate) fn update_window_activity(&mut self, window: &Window) {
         self.window_active = window.is_window_active();
         if !self.window_active {
-            self.input_caret = None;
+            self.inputs.stop_blink();
         }
         #[cfg(target_os = "windows")]
         if self.window_active {
@@ -1289,7 +1038,7 @@ impl Shell {
             self.actions.remove(&index);
         }
 
-        let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
+        let draft = self.drafts.edit(DraftKey::Session(index));
         if let Some((after, through)) =
             draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
             && let Some(node) = &self.node
@@ -1435,34 +1184,7 @@ impl Shell {
         if refresh_queue {
             self.refresh_queue(cx);
         }
-        if self.review_after_bind == Some(index) {
-            if self.session_controls().send {
-                self.review_after_bind = None;
-                self.files.clear_review_notice();
-                self.send_prompt(true, cx);
-            } else if final_access {
-                self.review_after_bind = None;
-                self.files
-                    .set_review_notice("独立会话未确认可发送，审阅尚未提交。");
-            }
-        }
-        if self
-            .send_after_bind
-            .as_ref()
-            .is_some_and(|(pending, _)| *pending == index)
-            && (final_access || self.session_controls().send)
-        {
-            let send = self.send_after_bind.take();
-            if self.session_controls().send
-                && send.is_some_and(|(_, send)| {
-                    self.drafts
-                        .get(&DraftKey::Session(index))
-                        .is_some_and(|draft| send.matches(draft))
-                })
-            {
-                self.send_prompt(false, cx);
-            }
-        }
+        self.complete_binding(index, final_access, cx);
         if final_access {
             self.complete_session_shortcut(cx);
         }
@@ -1532,281 +1254,6 @@ impl Shell {
             controls.resume_pending = controls.resume_pending.map(|_| false);
         }
         controls
-    }
-
-    fn can_start_welcome_session(&self) -> bool {
-        self.session.is_none() && self.can_create_session()
-    }
-
-    fn welcome_can_send(&self) -> bool {
-        self.can_start_welcome_session()
-            && self
-                .drafts
-                .get(&self.draft_key())
-                .is_some_and(Draft::can_send)
-    }
-
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.question.is_some() {
-            return;
-        }
-        if let Some(dialog) = self.pending_text_question().cloned() {
-            self.open_question(dialog, window, cx);
-            return;
-        }
-        if self.send_slash_command(cx) {
-            return;
-        }
-        if self.welcome_can_send() {
-            let draft = &self.drafts[&self.draft_key()];
-            self.create_session(
-                SessionCreation::Send(WelcomeSend {
-                    revision: draft.input.revision,
-                    message: draft.message(),
-                    last_attachment: draft.last_attachment(),
-                    attachment_count: draft.attachments.len(),
-                }),
-                cx,
-            );
-        } else if self.can_enqueue(&self.session_controls()) {
-            self.enqueue(cx);
-        } else {
-            self.send_prompt(false, cx);
-        }
-    }
-
-    fn attachment_prompt(
-        &self,
-        index: usize,
-        message: String,
-        items: &[attachments::Attachment],
-    ) -> Result<Prompt, String> {
-        self.attachment_prompt_for(index, message, items, self.supports_attachments())
-    }
-
-    fn attachment_prompt_for(
-        &self,
-        index: usize,
-        message: String,
-        items: &[attachments::Attachment],
-        supports_attachments: bool,
-    ) -> Result<Prompt, String> {
-        if items.is_empty() {
-            return Ok(Prompt::Text(message));
-        }
-        if !supports_attachments {
-            return Err("当前会话尚未确认支持附件。".into());
-        }
-        let content = attachments::content_blocks(message, items)?;
-        let project_files = if items.iter().any(|file| file.project_bytes() > 0) {
-            let project = self
-                .snapshot
-                .sessions
-                .get(index)
-                .filter(|_| self.node.as_ref().is_some_and(Node::is_local))
-                .and_then(|session| {
-                    self.snapshot
-                        .projects
-                        .iter()
-                        .find(|project| project.id == session.project_id)
-                })
-                .ok_or("二进制附件需要发送到它所属的本机项目。")?;
-            Some((project.path.clone().into(), items.to_vec()))
-        } else {
-            None
-        };
-        Ok(Prompt::Attachments {
-            content,
-            project_files,
-        })
-    }
-
-    fn send_prompt(&mut self, review: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.session.filter(|_| self.session_controls().send) else {
-            return;
-        };
-        let key = DraftKey::Session(index);
-        let input = if review {
-            Prompt::Text(work_viewmodel::diff_view::WORKTREE_REVIEW_PROMPT.into())
-        } else {
-            if self.queue.blocks_composer_send(index) || self.selecting_attachments.contains(&key) {
-                return;
-            }
-            let Some(draft) = self.drafts.get(&key).filter(|draft| draft.can_send()) else {
-                return;
-            };
-            match self.attachment_prompt(index, draft.message(), &draft.attachments) {
-                Ok(input) => input,
-                Err(error) => {
-                    self.drafts.entry(key).or_default().attachment_notice = Some(error);
-                    cx.notify();
-                    return;
-                }
-            }
-        };
-        self.submit_prompt(index, input, !review, cx);
-    }
-
-    fn submit_prompt(
-        &mut self,
-        index: usize,
-        input: Prompt,
-        include_draft: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(frame) = self.frame.as_ref().filter(|_| self.session == Some(index)) else {
-            return;
-        };
-        self.dispatch_prompt(
-            index,
-            input,
-            include_draft,
-            frame.projection.cursor,
-            frame.settlement.clone(),
-            cx,
-        );
-    }
-
-    fn dispatch_prompt(
-        &mut self,
-        index: usize,
-        input: Prompt,
-        include_draft: bool,
-        cursor: Option<u64>,
-        settlement: Option<Arc<work_client::SessionSettlement>>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(node) = self.node.as_ref() else {
-            return;
-        };
-        let key = DraftKey::Session(index);
-        let draft = self.drafts.entry(key).or_default();
-        let id = self.snapshot.sessions[index].id.clone();
-        if self
-            .actions
-            .get(&index)
-            .is_some_and(|request| !request.locked())
-        {
-            self.actions.remove(&index);
-        }
-        self.queue.clear_notice(index);
-        let kind = input.kind();
-        if self.session == Some(index) && kind == "prompt" && self.rows.is_empty() {
-            self.reading.show_start(&self.transcript_scroll);
-        }
-        if self.session == Some(index) {
-            self.conversation_error_view = None;
-        }
-        draft.begin(include_draft, kind, cursor, settlement);
-        if include_draft && let Some(storage) = &mut self.draft_storage {
-            storage.persist(key, &self.drafts, &self.queue);
-        }
-        let request = node.prompt(id, input);
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |shell, cx| {
-                let draft = shell.drafts.entry(DraftKey::Session(index)).or_default();
-                match result {
-                    Ok(Ok(Ok(reply))) => {
-                        let output =
-                            (kind == "execute_command").then(|| slash_output(reply.data.as_ref()));
-                        match command_admission(
-                            reply,
-                            Some(kind),
-                            matches!(kind, "compact" | "invoke_package_command"),
-                        ) {
-                            Some(Ok(())) => {
-                                shell.finish_prompt(index, Ok(()));
-                                shell
-                                    .drafts
-                                    .entry(DraftKey::Session(index))
-                                    .or_default()
-                                    .notice = output;
-                            }
-                            Some(Err(reason)) => shell.finish_prompt(index, Err(reason)),
-                            None => draft.unknown(None),
-                        }
-                    }
-                    Ok(Ok(Err(ClientError::OperationOutcomeUnknown { operation }))) => {
-                        draft.unknown(Some(operation))
-                    }
-                    Ok(Ok(Err(error))) => match session_action::rejection(&error) {
-                        Some(reason) => shell.finish_prompt(index, Err(reason)),
-                        None => draft.unknown(None),
-                    },
-                    Ok(Err(error)) => shell.finish_prompt(index, Err(error)),
-                    _ => draft.unknown(None),
-                }
-                let draft = &shell.drafts[&DraftKey::Session(index)];
-                if std::env::var_os("RPI_GPUI_TRACE").is_some() {
-                    eprintln!(
-                        "prompt acknowledgement: {}",
-                        if draft.pending().uncertain {
-                            "unknown"
-                        } else if draft.rejection.is_some() {
-                            "rejected"
-                        } else {
-                            "accepted"
-                        }
-                    );
-                }
-                shell.send_deferred_prompt(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn finish_prompt(&mut self, index: usize, outcome: Result<(), String>) {
-        self.queue.finish_deferred(index, outcome.is_ok());
-        let draft = self.drafts.entry(DraftKey::Session(index)).or_default();
-        match outcome {
-            Ok(()) => draft.accept(),
-            Err(reason) => draft.reject(reason),
-        }
-    }
-
-    fn check_receipt(&mut self, cx: &mut Context<Self>) {
-        let Some((node, index)) = self.node.as_ref().zip(self.session) else {
-            return;
-        };
-        if !self.session_controls().online || self.checking_receipts.contains(&index) {
-            return;
-        }
-        let Some((operation, kind)) = self
-            .drafts
-            .get(&DraftKey::Session(index))
-            .and_then(|draft| Some((draft.receipt()?.clone(), draft.request_kind()?)))
-        else {
-            return;
-        };
-        self.checking_receipts.insert(index);
-        let task = node.receipt(operation);
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |shell, cx| {
-                shell.checking_receipts.remove(&index);
-                let draft = shell.drafts.entry(DraftKey::Session(index)).or_default();
-                match result.ok().and_then(Result::ok).and_then(|status| {
-                    interpret_receipt(
-                        status,
-                        Some(kind),
-                        matches!(kind, "compact" | "invoke_package_command"),
-                    )
-                }) {
-                    Some(Ok(())) => shell.finish_prompt(index, Ok(())),
-                    Some(Err(reason)) => shell.finish_prompt(index, Err(reason)),
-                    None => draft.notice = Some(NO_DELIVERY_RECEIPT.into()),
-                }
-                shell.send_deferred_prompt(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
     }
 
     // ---- render helpers -------------------------------------------------
@@ -1959,9 +1406,9 @@ impl Shell {
 
     fn sidebar_conversation_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let checking = self.creation_readback.is_some();
-        let enabled = self.creating_session.is_none() && (!checking || self.can_create_session());
-        let label = if self.creating_session.is_some() {
+        let checking = self.creation.readback_project().is_some();
+        let enabled = !self.creation.in_flight() && (!checking || self.can_create_session());
+        let label = if self.creation.in_flight() {
             self.tr("正在读取…", "Loading…")
         } else if checking {
             self.tr("核对新会话", "Verify New Conversation")
@@ -1974,11 +1421,7 @@ impl Shell {
             .gap(px(4.0))
             .flex_none()
             .when(self.node.is_some() && self.project.is_some(), |row| {
-                let project = self
-                    .creation_readback
-                    .as_ref()
-                    .map(|(index, _)| *index)
-                    .or(self.project);
+                let project = self.creation.readback_project().or(self.project);
                 let hint = project
                     .and_then(|i| self.snapshot.projects.get(i))
                     .map_or_else(
@@ -2015,7 +1458,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.creation_readback.is_some() {
+        if self.creation.readback_project().is_some() {
             self.close_resource_catalog();
             self.dismiss_drawer(window);
             self.focus_composer(window);
@@ -3583,8 +3026,7 @@ impl Shell {
         self.session == self.transcript_session
             && self.rows.is_empty()
             && self.transcript_history.is_empty()
-            && self.send_after_bind.is_none()
-            && self.review_after_bind.is_none()
+            && !self.creation.awaiting_bind()
             && self.frame.as_ref().is_some_and(|frame| {
                 frame.projection.connection == ConnectionState::Online
                     && frame.projection.phase == RunPhase::Ready
@@ -5896,11 +5338,8 @@ impl Shell {
         let draft = self.drafts.get(&key);
         let controls = self.session_controls();
         let welcome = self.node.is_some() && self.project.is_some() && self.session.is_none();
-        let loading_attachments = self.selecting_attachments.contains(&key);
-        let draft_save_failed = self
-            .draft_storage
-            .as_ref()
-            .is_some_and(|storage| storage.save_failed(key));
+        let loading_attachments = self.drafts.loading_attachments(key);
+        let draft_save_failed = self.drafts.save_failed(key);
         let has_content = draft.is_some_and(Draft::has_content);
         let btw_draft =
             draft.is_some_and(|draft| composer_commands::btw_args(&draft.input.text).is_some());
@@ -5929,7 +5368,7 @@ impl Shell {
         };
         let checking = self
             .session
-            .is_some_and(|index| self.checking_receipts.contains(&index));
+            .is_some_and(|index| self.delivery.checking(index));
         let delivery_banner = self.delivery_banner_visible();
         let can_check = !delivery_banner
             && controls.online
@@ -5956,11 +5395,11 @@ impl Shell {
             })
             .or_else(|| draft.and_then(|draft| draft.attachment_notice.as_deref()))
             .or_else(|| match welcome {
-                true if self.creating_session.is_some() => Some(self.tr(
+                true if self.creation.in_flight() => Some(self.tr(
                     "正在创建并核对新会话…",
                     "Creating and verifying the new conversation…",
                 )),
-                true => self.creation_error.as_ref().map(CreationError::message),
+                true => self.creation.error().map(CreationError::message),
                 false => self.config_notice(),
             });
         let status = if checking {
@@ -6087,7 +5526,7 @@ impl Shell {
                             .when(
                                 welcome
                                     && matches!(
-                                        self.creation_error,
+                                        self.creation.error(),
                                         Some(CreationError::HostUnavailable)
                                     ),
                                 |composer| {
@@ -6138,7 +5577,7 @@ impl Shell {
                                     )
                                     .when(
                                         welcome
-                                            && self.creation_readback.is_some()
+                                            && self.creation.readback_project().is_some()
                                             && self.can_create_session(),
                                         |toolbar| {
                                             toolbar.child(
@@ -6241,7 +5680,7 @@ impl Render for Shell {
             }
         }
         // Register input-only redraws without invalidating the transcript view.
-        self.composer_repaint.read(cx);
+        self.inputs.repaint.read(cx);
         self.reconcile_plugin_surfaces();
         self.desktop_plugins.begin_frame();
         self.apply_appearance(window.appearance(), false);
@@ -6382,7 +5821,7 @@ impl Render for Shell {
             })
             .when(
                 self.empty_workbench() && self.navigation_keyboard_enabled(),
-                |body| body.track_focus(&self.focus),
+                |body| body.track_focus(&self.inputs.focus),
             )
             .relative()
             .capture_any_mouse_down(cx.listener(|shell, _, _, cx| {
@@ -6719,22 +6158,6 @@ impl Render for Shell {
         self.desktop_plugins.end_frame();
         workbench
     }
-}
-
-fn slash_output(data: Option<&Value>) -> String {
-    let Some(data) = data.filter(|value| !value.is_null()) else {
-        return "命令已完成。".into();
-    };
-    let text = data
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| data.to_string());
-    let mut chars = text.chars();
-    let mut preview = chars.by_ref().take(400).collect::<String>();
-    if chars.next().is_some() {
-        preview.push('…');
-    }
-    preview
 }
 
 fn rejected(error: &ClientError) -> bool {

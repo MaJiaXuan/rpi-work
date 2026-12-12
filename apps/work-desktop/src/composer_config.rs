@@ -633,7 +633,7 @@ impl Shell {
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let observed = self.composer_config.displayed_observation();
-        let loading = self.creating_session.is_some()
+        let loading = self.creation.in_flight()
             || self.composer_config.observing()
             || (self.node.is_some()
                 && self.session.is_some()

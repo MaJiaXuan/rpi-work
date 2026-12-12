@@ -78,11 +78,8 @@ impl Shell {
         {
             return;
         }
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.drafts.finish_composition(self.draft_key());
+        self.inputs.reset_layout();
         self.comment = Some(Comment {
             target,
             location,
@@ -98,8 +95,7 @@ impl Shell {
         if self.comment.take().is_none() {
             return false;
         }
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         true
     }
 
@@ -118,8 +114,7 @@ impl Shell {
         if matches!(comment.target, Target::Page) {
             if self
                 .drafts
-                .entry(key)
-                .or_default()
+                .edit(key)
                 .add_page_feedback(comment.location.clone(), &comment.input.text)
             {
                 self.finish_comment(cx);
@@ -170,7 +165,7 @@ impl Shell {
                         row,
                         &comment.input.text,
                     ) {
-                        if shell.drafts.entry(key).or_default().add_feedback(item) {
+                        if shell.drafts.edit(key).add_feedback(item) {
                             shell.finish_comment(cx);
                             return;
                         }

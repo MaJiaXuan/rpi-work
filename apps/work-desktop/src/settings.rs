@@ -1416,7 +1416,7 @@ impl Shell {
         self.settings.json_open = false;
         self.settings.json_input.finish_composition();
         self.settings.json_layout = None;
-        self.input_dragging = false;
+        self.inputs.end_drag();
     }
 
     pub(super) fn open_feature_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1570,11 +1570,9 @@ impl Shell {
         self.project_menu = None;
         self.close_session_filter_menu();
         self.welcome_project_picker = false;
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
+        self.drafts.finish_composition(self.draft_key());
         self.composer_config.close_menu();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.browser.restore_composer_focus();
         self.settings.open = true;
         self.settings
@@ -1641,7 +1639,7 @@ impl Shell {
             self.settings.save_status = SaveStatus::Idle;
         }
         self.search.clear();
-        self.input_dragging = false;
+        self.inputs.end_drag();
         self.focus_composer(window);
         cx.notify();
     }

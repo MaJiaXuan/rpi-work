@@ -328,11 +328,11 @@ impl Shell {
     pub(super) fn can_delete_session(&self, index: usize) -> bool {
         self.node.is_some()
             && !self.session_management.has_request()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight()
             && !self
-                .selecting_attachments
-                .contains(&super::DraftKey::Session(index))
+                .drafts
+                .loading_attachments(super::DraftKey::Session(index))
             && self.snapshot.sessions.get(index).is_some_and(|session| {
                 !session.deleted
                     && if self.session == Some(index) {
@@ -401,7 +401,7 @@ impl Shell {
                 .is_some_and(SessionItem::visible)
             && self.session_management.supports("session_organization")
             && !self.session_management.has_request()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight()
             && (self.session != Some(index) || self.session_controls().online)
     }
@@ -424,9 +424,7 @@ impl Shell {
         if !matches!(dialog, Dialog::Status(_) | Dialog::Delete(_)) {
             self.read_session_management_capabilities(cx);
         }
-        if let Some(draft) = self.drafts.get_mut(&self.draft_key()) {
-            draft.input.finish_composition();
-        }
+        self.drafts.finish_composition(self.draft_key());
         if !self.session_management.open() {
             self.session_management.scope = Some(cx.focus_handle());
             self.session_management.opener = window.focused(cx);
@@ -466,8 +464,7 @@ impl Shell {
         if let Dialog::Actions(index) | Dialog::Status(index) = dialog {
             self.poll_session_status(index, cx);
         }
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         self.focus_composer(window);
         cx.notify();
     }
@@ -574,8 +571,7 @@ impl Shell {
         self.session_management.scope = None;
         self.session_management.opener = None;
         self.session_management.status_poll = None;
-        self.input_layout = None;
-        self.input_dragging = false;
+        self.inputs.reset_layout();
         if self.session_management.request.is_none() {
             self.session_management.error = None;
         }
@@ -604,7 +600,7 @@ impl Shell {
             || !session.visible()
             || !panel.supports("session_metadata")
             || panel.has_request()
-            || self.creating_session.is_some()
+            || self.creation.in_flight()
             || self.session_fork.in_flight()
         {
             return false;
@@ -656,7 +652,7 @@ impl Shell {
         };
         if session.deleted
             || self.session_management.request.is_some()
-            || self.creating_session.is_some()
+            || self.creation.in_flight()
             || self.session_fork.in_flight()
         {
             return;
@@ -823,7 +819,7 @@ impl Shell {
         } else if renamed && matches!(dialog, Some(Dialog::Actions(target)) if target == index) {
             self.session_management.input = Buffer::default();
             self.session_management.input.replace(None, &session.title);
-            self.input_layout = None;
+            self.inputs.clear_layout();
         }
         super::session_filter::merge_catalog_metadata(&mut self.snapshot.sessions[index], session);
         self.session_catalog_revision += 1;
@@ -969,9 +965,8 @@ impl Shell {
         let panel = &self.session_management;
         let dialog = panel.dialog?;
         let palette = self.palette;
-        let enabled = panel.request.is_none()
-            && self.creating_session.is_none()
-            && !self.session_fork.in_flight();
+        let enabled =
+            panel.request.is_none() && !self.creation.in_flight() && !self.session_fork.in_flight();
         let metadata = enabled && panel.supports("session_metadata");
         let rename = enabled && panel.supports("session_organization");
         let title = match dialog {
@@ -999,7 +994,7 @@ impl Shell {
             .rounded(px(12.0))
             .shadow_lg()
             .when(!panel.editing() && !confirming_delete, |dialog| {
-                dialog.track_focus(&self.focus)
+                dialog.track_focus(&self.inputs.focus)
             })
             .child(
                 div()
@@ -1274,7 +1269,7 @@ impl Shell {
                 .track_focus(scope)
                 .map(|dialog| {
                     let scope = if panel.editing() && self.composer_is_marked() {
-                        &self.focus
+                        &self.inputs.focus
                     } else {
                         scope
                     };
@@ -1325,7 +1320,7 @@ impl Shell {
         let panel = &self.session_management;
         let metadata = panel.supports("session_metadata")
             && panel.request.is_none()
-            && self.creating_session.is_none()
+            && !self.creation.in_flight()
             && !self.session_fork.in_flight();
         let palette = self.palette;
         let mut archived = self
