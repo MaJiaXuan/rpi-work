@@ -8,7 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:rpi_node_network/rpi_node_network.dart';
+import 'package:rpi_node/rpi_node.dart';
 
 import 'easytier_link.dart';
 

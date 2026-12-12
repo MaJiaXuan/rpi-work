@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rpi_node_network/rpi_node_network.dart';
+import 'package:rpi_node/rpi_node.dart';
 import 'package:work_mobile/src/node/easytier_link.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
@@ -90,6 +90,42 @@ void main() {
       expect(
         () => PairingCode.parse(jsonEncode({...qr, 'easyTier': {}}), now: _now),
         throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'rpi-node resolves a private directory without Work-specific identifiers',
+    () {
+      expect(NodeNetwork.current, isNotNull);
+      final binding = DeviceBinding(
+        id: 'device-A',
+        network: 'private-mesh',
+        credential: '${'A' * 43}=',
+        port: 9443,
+        routes: [(mode: 'p2p', url: Uri.parse('wss://one.example'))],
+      );
+      final link = EasyTierLink(binding);
+      addTearDown(link.close);
+      expect(link.routes().single.name, 'p2p-1');
+      final old = binding.storedRoutes;
+      final next = [
+        {'url': 'tcp://two.example:1234', 'mode': 'relay'},
+      ];
+      expect(
+        binding.refreshRoutes({'id': 'device-B', 'routes': next}),
+        isFalse,
+      );
+      expect(binding.storedRoutes, old);
+      expect(binding.refreshRoutes({'id': 'device-A', 'routes': next}), isTrue);
+      expect(link.routes().single.name, 'relay-1');
+      expect(binding.network, 'private-mesh');
+      expect(binding.port, 9443);
+      binding.report('revoked');
+      expect(link.routes(), isEmpty);
+      expect(
+        binding.refreshRoutes({'id': 'device-A', 'routes': next}),
+        isFalse,
       );
     },
   );

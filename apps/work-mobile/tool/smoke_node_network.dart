@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:rpi_node_network/rpi_node_network.dart';
+import 'package:rpi_node/rpi_node.dart';
 import 'package:work_mobile/src/node/easytier_link.dart';
 
 Future<void> main(List<String> args) async {

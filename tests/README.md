@@ -40,9 +40,9 @@ python3 tools/review/smoke-easytier.py /path/to/easytier-core target/debug/examp
 python3 tools/review/smoke-easytier.py --p2p /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture /path/to/libeasytier_ffi.dylib
 
 # 同时测试移动端网络库。先在 apps/work-mobile 执行 flutter pub get，并将 dart 加入 PATH。
-cargo build --locked --manifest-path apps/work-mobile/vendor/Cargo.toml --features mobile --target-dir apps/work-mobile/build/node-network
+cargo build --locked --manifest-path apps/work-mobile/vendor/Cargo.toml --no-default-features --features mobile --target-dir apps/work-mobile/build/rpi-node
 # Linux 将 .dylib 换成 .so。加 --p2p 可复测直连对等节点。
-python3 tools/review/smoke-easytier.py --network-sdk apps/work-mobile/build/node-network/debug/librpi_node_network.dylib /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture /path/to/libeasytier_ffi.dylib
+python3 tools/review/smoke-easytier.py --network-sdk apps/work-mobile/build/rpi-node/debug/librpi_node.dylib /path/to/easytier-core target/debug/examples/desktop_fixture target/debug/rpc-fixture /path/to/libeasytier_ffi.dylib
 ```
 
 两种模式都检查两台手机可以同时访问电脑，不能互连，也不接受主动入站。允许入站的对照设备用于确认网络可达，并单独验证节点拒绝其他端口。默认模式还测试凭据撤销、重启恢复、中继停止和原地址直连。`--p2p` 使用回环上的直连对等节点，不涉及公网打洞。

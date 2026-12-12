@@ -1,0 +1,23 @@
+# Mobile-only source distribution of packages/rpi-node.
+[package]
+name = "rpi-node"
+version = "0.1.6"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/connection/mod.rs"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+mobile = ["rpi-node-discovery/remote"]
+
+[dependencies]
+rpi-node-discovery = { path = "../rpi-node-discovery", version = "0.1.2" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_code = "deny"

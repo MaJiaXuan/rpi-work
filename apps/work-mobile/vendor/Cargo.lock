@@ -178,11 +178,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpi-node-network"
-version = "0.1.0"
+name = "rpi-node"
+version = "0.1.6"
 dependencies = [
+ "rpi-node-discovery",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rpi-node-discovery"
+version = "0.1.2"
+dependencies = [
+ "serde",
  "url",
 ]
 

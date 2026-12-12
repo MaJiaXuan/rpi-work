@@ -653,13 +653,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.1"
-  rpi_node_network:
+  rpi_node:
     dependency: "direct main"
     description:
-      path: "vendor/rpi_node_network"
+      path: "vendor/rpi-node/dart"
       relative: true
     source: path
-    version: "0.1.0"
+    version: "0.1.6"
   sky_engine:
     dependency: transitive
     description: flutter

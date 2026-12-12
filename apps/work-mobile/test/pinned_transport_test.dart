@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:rpi_node_network/rpi_node_network.dart';
+import 'package:rpi_node/rpi_node.dart';
 
 import 'support/node_network.dart';
 
