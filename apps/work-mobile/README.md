@@ -81,6 +81,10 @@ flutter test
 flutter run -d DEVICE_ID
 ```
 
+网络测试会通过 Cargo 编译 `vendor/rpi_node_network` 的本机动态库，需要 Rust 1.88 或更新版本。Android ARM64 启用漫游时，在仓库根目录先执行 `bash scripts/ci/build-easytier-android.sh`，再构建 APK。脚本使用 Android NDK、Rust 的 `aarch64-linux-android` 目标、protoc 和 libclang，打包 `librpi_node_network.so` 与 `libeasytier_ffi.so`。未安装漫游库的本地调试包仍可直连。
+
+网络 SDK 来源为 `rpi-extension/packages/rpi-node-network`。在 Work 仓库根目录执行 `python3 scripts/ci/sync-node-network.py --source ../rpi-extension --update` 同步源码，再检查 `vendor/Cargo.lock` 和 `pubspec.lock`。省略 `--update` 会核对两个仓库，省略全部参数会离线验证快照。修改 SDK 时先更新上游，再同步到 Work。
+
 Android 调试 APK 可用 `flutter build apk --debug` 构建。用于分发的 Android 和 iOS 构建需要单独配置发布签名。
 
 ## iOS 签名安装包

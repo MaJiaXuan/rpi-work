@@ -1,0 +1,3 @@
+[workspace]
+members = ["rpi_node_network"]
+resolver = "2"

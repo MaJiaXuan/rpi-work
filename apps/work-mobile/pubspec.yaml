@@ -13,7 +13,8 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   crypto: ^3.0.7
-  ffi: ^2.2.0
+  rpi_node_network:
+    path: vendor/rpi_node_network
   file_selector: ^1.1.0
   flutter_markdown_plus: ^1.0.7
   image_picker: ^1.2.1

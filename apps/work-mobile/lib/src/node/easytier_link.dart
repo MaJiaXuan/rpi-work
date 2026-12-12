@@ -1,16 +1,7 @@
-import 'dart:convert';
-import 'dart:ffi';
-import 'dart:io';
-import 'dart:math';
-
-import 'package:ffi/ffi.dart';
-
-import 'pinned_transport.dart';
-
-typedef _Route = ({Uri url, String mode});
+import 'package:rpi_node_network/rpi_node_network.dart';
 
 /// A device credential returned after redeeming an owner-issued ticket.
-final class EasyTierProfile {
+final class EasyTierProfile implements MeshBinding {
   EasyTierProfile._(
     this._routes,
     this.network,
@@ -126,10 +117,10 @@ final class EasyTierProfile {
   }
 
   final int? expiresAt;
-  List<_Route> _routes;
+  List<PeerRoute> _routes;
   bool _legacy;
 
-  static List<_Route> _parseRoutes(Object? value) {
+  static List<PeerRoute> _parseRoutes(Object? value) {
     if (value is! List || value.isEmpty || value.length > 8) {
       throw const FormatException('Invalid EasyTier routes.');
     }
@@ -153,7 +144,7 @@ final class EasyTierProfile {
   }
 
   bool sameRoutes(EasyTierProfile other) => _sameRoutes(other._routes);
-  bool _sameRoutes(List<_Route> next) =>
+  bool _sameRoutes(List<PeerRoute> next) =>
       next.length == _routes.length &&
       next.indexed.every((pair) => _routes[pair.$1] == pair.$2);
 
@@ -185,50 +176,17 @@ final class EasyTierProfile {
     if (status == 'expired' || status == 'revoked') _problem = status as String;
   }
 
+  @override
   final String network;
+  @override
   final String credential;
   final String id;
+  @override
   final int port;
 
-  // The same policy applies to every P2P and relay stage. EasyTier tracks
-  // replies to permitted outbound connections, so no inbound rule is needed.
-  // Chain 1 = inbound, 2 = outbound, 3 = subnet forwarding. Action 2 = drop.
-  static const _desktop = '10.201.17.2';
-
-  String localForward(int localPort) =>
-      '''
-[[port_forward]]
-bind_addr = "127.0.0.1:$localPort"
-dst_addr = "$_desktop:$port"
-proto = "tcp"
-
-[[acl.acl_v1.chains]]
-name = "no_inbound"
-chain_type = 1
-enabled = true
-default_action = 2
-
-[[acl.acl_v1.chains]]
-name = "no_subnets"
-chain_type = 3
-enabled = true
-default_action = 2
-
-[[acl.acl_v1.chains]]
-name = "desktop_only"
-chain_type = 2
-enabled = true
-default_action = 2
-
-[[acl.acl_v1.chains.rules]]
-name = "allow_desktop_tls"
-priority = 1000
-protocol = 1
-destination_ips = ["$_desktop/32"]
-ports = ["$port"]
-action = 1
-enabled = true
-''';
+  @override
+  List<PeerRoute> get routes =>
+      bindingProblem == null ? List.unmodifiable(_routes) : const [];
 
   Map<String, Object> toJson() => {
     'relay': _routes.first.url.toString(),
@@ -247,171 +205,4 @@ enabled = true
       ],
     'bindingProblem': ?_problem,
   };
-}
-
-final class EasyTierLink {
-  EasyTierLink(this.profile);
-  final EasyTierProfile profile;
-  _Forward? _active;
-  bool _closed = false;
-
-  ForwardRoute _route(int index, _Route route) {
-    return ForwardRoute(
-      '${route.mode}-${index + 1}',
-      () async {
-        if (_closed ||
-            profile.bindingProblem != null ||
-            !profile._routes.contains(route)) {
-          return null;
-        }
-        if (_active?.route != route) {
-          _active?.close();
-          _active = _Forward(profile, route);
-        }
-        return _active!.localPort();
-      },
-      discard: () {
-        if (_active?.route == route) {
-          _active?.close();
-          _active = null;
-        }
-      },
-    );
-  }
-
-  List<ForwardRoute> routes() {
-    if (profile.bindingProblem != null) return const [];
-    return [
-      for (final (index, route) in profile._routes.indexed)
-        _route(index, route),
-    ];
-  }
-
-  void close() {
-    _closed = true;
-    _active?.close();
-  }
-}
-
-/// Owns one userspace EasyTier forward. Only the App's loopback port is bound.
-final class _Forward {
-  _Forward(this.profile, this.route);
-  final EasyTierProfile profile;
-  final _Route route;
-  Future<int>? _starting;
-  String? _instance;
-  bool _closed = false;
-
-  static final _instances = <String>{};
-  static _EasyTierLibrary? _library;
-
-  Future<int?> localPort() async {
-    if (_closed || !Platform.isAndroid) return null;
-    final starting = _starting ??= _start();
-    try {
-      return await starting;
-    } on Exception {
-      if (identical(_starting, starting)) _starting = null;
-      rethrow;
-    }
-  }
-
-  Future<int> _start() async {
-    final _EasyTierLibrary library;
-    try {
-      library = _library ??= _EasyTierLibrary();
-    } on ArgumentError {
-      throw const SocketException('EasyTier is unavailable in this build.');
-    }
-    final reservation = await ServerSocket.bind(
-      InternetAddress.loopbackIPv4,
-      0,
-    );
-    final local = reservation.port;
-    await reservation.close();
-    if (_closed) throw const SocketException('EasyTier connection closed.');
-    final random = Random.secure();
-    final name = 'work-app-${random.nextInt(1 << 32).toRadixString(16)}';
-    final config =
-        '''
-instance_name = "$name"
-dhcp = true
-listeners = []
-
-[network_identity]
-network_name = "${profile.network}"
-
-[secure_mode]
-enabled = true
-local_private_key = "${profile.credential}"
-
-[flags]
-no_tun = true
-bind_device = false
-enable_ipv6 = false
-disable_kcp_input = true
-disable_quic_input = true
-p2p_only = ${route.mode == 'p2p'}
-disable_p2p = ${route.mode == 'relay'}
-disable_relay_data = true
-
-[[peer]]
-uri = ${jsonEncode(route.url.toString())}
-
-${profile.localForward(local)}''';
-    final encoded = config.toNativeUtf8();
-    try {
-      if (library.run(encoded) != 0) {
-        throw const SocketException('Could not start the EasyTier connection.');
-      }
-    } finally {
-      malloc.free(encoded);
-    }
-    _instances.add(name);
-    _instance = name;
-    return local;
-  }
-
-  void close() {
-    _closed = true;
-    final name = _instance;
-    if (name == null || !_instances.contains(name)) return;
-    final remaining = _instances.where((instance) => instance != name).toList();
-    final names = remaining.isEmpty
-        ? nullptr.cast<Pointer<Utf8>>()
-        : calloc<Pointer<Utf8>>(remaining.length);
-    try {
-      for (var index = 0; index < remaining.length; index++) {
-        names[index] = remaining[index].toNativeUtf8();
-      }
-      if (_library!.retain(names, remaining.length) == 0) {
-        _instances.remove(name);
-        _instance = null;
-      }
-    } finally {
-      for (var index = 0; index < remaining.length; index++) {
-        malloc.free(names[index]);
-      }
-      if (remaining.isNotEmpty) calloc.free(names);
-    }
-  }
-}
-
-final class _EasyTierLibrary {
-  _EasyTierLibrary() {
-    final library = DynamicLibrary.open('libeasytier_ffi.so');
-    run = library
-        .lookupFunction<
-          Int32 Function(Pointer<Utf8>),
-          int Function(Pointer<Utf8>)
-        >('run_network_instance');
-    retain = library
-        .lookupFunction<
-          Int32 Function(Pointer<Pointer<Utf8>>, Size),
-          int Function(Pointer<Pointer<Utf8>>, int)
-        >('retain_network_instance');
-  }
-
-  late final int Function(Pointer<Utf8>) run;
-  late final int Function(Pointer<Pointer<Utf8>>, int) retain;
 }

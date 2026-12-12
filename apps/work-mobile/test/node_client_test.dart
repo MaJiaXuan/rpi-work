@@ -5,10 +5,11 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:work_mobile/src/node/pinned_transport.dart';
+import 'package:rpi_node_network/rpi_node_network.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
 
+import 'support/node_network.dart';
 import 'support/node_tls.dart';
 
 const _nodeId = 'node-fixture';
@@ -97,6 +98,7 @@ class _CannotSave extends Fake implements FlutterSecureStorage {
 }
 
 void main() {
+  setUpAll(loadNodeNetwork);
   test(
     'welcome lists configured providers and reads levels without a session',
     () async {

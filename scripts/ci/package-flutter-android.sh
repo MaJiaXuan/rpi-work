@@ -37,7 +37,7 @@ if ! grep -q "^package: name='com\.pirust\.rpiwork\.mobile' " <<< "$badging" ||
   exit 1
 fi
 native_files=$(unzip -Z1 "$scratch/$apk")
-for library in libapp.so libflutter.so; do
+for library in libapp.so libflutter.so libeasytier_ffi.so librpi_node_network.so; do
   grep -Fxq "lib/arm64-v8a/$library" <<< "$native_files"
 done
 if [[ "$GITHUB_REF_TYPE" == tag ]] &&
