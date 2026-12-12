@@ -29,10 +29,15 @@ export CARGO_NET_GIT_FETCH_WITH_CLI=true
 : "${PROTOC:=$(command -v protoc)}"
 export PROTOC
 
+python3 "$project_root/scripts/ci/sync-rpi-node.py"
+cargo +stable build --locked --release --no-default-features --features mobile \
+  --manifest-path "$project_root/apps/work-mobile/vendor/Cargo.toml" \
+  --target-dir "$build_dir/target" --target aarch64-linux-android -p rpi-node
 cargo +stable build --locked --release --manifest-path "$source_dir/Cargo.toml" \
   --target-dir "$build_dir/target" --target aarch64-linux-android -p easytier-ffi
 output="$project_root/apps/work-mobile/android/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$output"
+install -m 0644 "$build_dir/target/aarch64-linux-android/release/librpi_node.so" "$output/librpi_node.so"
 install -m 0644 "$build_dir/target/aarch64-linux-android/release/libeasytier_ffi.so" "$output/libeasytier_ffi.so"
 notice="$project_root/apps/work-mobile/android/app/src/main/assets/easytier"
 mkdir -p "$notice"

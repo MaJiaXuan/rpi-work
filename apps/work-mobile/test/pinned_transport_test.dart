@@ -3,11 +3,14 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:work_mobile/src/node/pinned_transport.dart';
+import 'package:rpi_node/rpi_node.dart';
+
+import 'support/node_network.dart';
 
 class _LiveHttp extends HttpOverrides {}
 
 void main() {
+  setUpAll(loadNodeNetwork);
   test(
     'keeps the HTTP authority when falling back to the local forward',
     () async {
@@ -142,6 +145,64 @@ void main() {
           throwsA(isA<HandshakeException>()),
         );
         expect(relayCalls, 1);
+      }, _LiveHttp());
+    },
+  );
+
+  test(
+    'serializes reconnects and forgets a replaced endpoint with the same label',
+    () async {
+      final server = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4,
+        0,
+        SecurityContext()
+          ..useCertificateChain('test/support/node_test_cert.pem')
+          ..usePrivateKey('test/support/node_test_key.pem'),
+      );
+      addTearDown(() => server.close(force: true));
+      server.listen((request) => request.response.close());
+      final pem = File('test/support/node_test_cert.pem').readAsLinesSync();
+      final pin = sha256
+          .convert(
+            base64Decode(pem.where((line) => !line.startsWith('-----')).join()),
+          )
+          .toString();
+      final unused = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final origin = Uri.parse('https://127.0.0.1:${unused.port}');
+      await unused.close();
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final attempts = <String>[];
+        var inFlight = 0;
+        var replacement = false;
+        final client = pinnedNodeClient(
+          origin,
+          pin,
+          routes: () => [
+            ForwardRoute('p2p-1', () async {
+              attempts.add('first');
+              return replacement ? server.port : null;
+            }),
+            ForwardRoute('relay-2', () async {
+              attempts.add('second');
+              expect(++inFlight, 1);
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              inFlight--;
+              return server.port;
+            }, identity: replacement ? 'new' : 'old'),
+          ],
+        );
+        addTearDown(() => client.close(force: true));
+        Future<void> read() async {
+          final request = await client.getUrl(origin);
+          request.persistentConnection = false;
+          await (await request.close()).drain<void>();
+        }
+
+        await Future.wait([read(), read()]);
+        expect(attempts, ['first', 'second', 'second']);
+        replacement = true;
+        await read();
+        expect(attempts.last, 'first');
       }, _LiveHttp());
     },
   );
