@@ -33,8 +33,22 @@ Work 节点保存项目、会话和历史。桌面端可以打开本机工作区
 
 完整流程和测试用例见[工作协同联网与验收](collaboration-network.md)。
 
-Android 初次扫码时需要能直接访问节点的 App HTTPS 地址，通常在同一局域网完成。节点核验一次性票据后建立会话。如果部署版已启用 EasyTier，签发二维码时可勾选「允许被该设备发现」。扫码成功后，App 将独立的 EasyTier 凭据和登录记录一起保存在系统安全存储中，以便离开局域网后找到并连接这台电脑。以后打开「最近连接」会优先直连。直连不可达时，App 尝试通过 EasyTier 访问同一节点，并继续校验原节点的 TLS 证书指纹。
+1. 启用本机协同和「允许 WorkrPi 连接」。第一次打开「扫码授权」时，可选择「支持漫游连接」和「允许已绑定设备从外网发现本机」。两项默认关闭，之后可在「设置 → 工作协同 → 其他设备访问本机」修改。
+2. 将 Android 手机和电脑连到同一 Wi-Fi。签发二维码并用手机扫码。桌面沿用已保存的选择，绑定成功后手机自动保存获授权的漫游凭据。首次启用漫游时按提示重启，再打开「扫码授权」。也可以当场签发局域网授权。
+3. 切换到 4G 或其他网络后，在手机的「最近连接」打开这台电脑。App 会优先直连，直连不可达时使用扫码保存的漫游凭据，并继续校验节点的 TLS 证书指纹。
 
-每个 WorkrPi 节点使用独立的 EasyTier 私网，管理密钥由 `rpi-node` 保管。桌面「设置 → 工作协同 → 查看异地设备」可撤销单个凭据。凭据有效期为 30 天。升级后，旧版二维码和最近记录仍可用于局域网直连。恢复异地连接时，重新签发带异地授权的二维码并扫码。局域网附近发现和密码连接继续使用原有流程。
+每个 WorkrPi 节点使用独立的 EasyTier 私网，管理密钥由 `rpi-node` 保管。已绑定且获得凭据的设备才能通过该私网回连。桌面「设置 → 工作协同 → 查看异地设备」可撤销单个凭据。漫游凭据有效期为 30 天，App 会话过期后需重新授权。早期仅局域网配对的手机需要重新扫码一次才能取得漫游凭据。桌面运行期间修改漫游权限或中继后，按提示重启 WorkrPi。
 
-部署方需在 EasyTier 中继上显式启用 `--secure-mode true`，并安装支持设备凭据的 `rpi-node` 扩展。WorkrPi 桌面启动本机协同节点时默认启用 EasyTier，可设置 `RPI_NODE_EASYTIER=0` 关闭。独立 `rpi-node` 可用 `--node=service --node-easytier` 显式启用。`RPI_NODE_EASYTIER_RELAY` 指向部署的 `tcp://主机:端口` 或 `udp://主机:端口`。扩展通过 EasyTier FFI 管理私网及设备凭据，Android 使用 App 内的用户态转发。
+桌面默认中继为 `wss://rpi-net.bigfisharc.cn`。需要换用自建中继时，在「设置 → 常规 → 高级编辑」打开 `settings.json`，在现有设置中添加或修改 `remoteAccess`。
+
+```json
+{
+  "remoteAccess": {
+    "enabled": true,
+    "discoverable": true,
+    "relay": "wss://relay.example.com/easytier"
+  }
+}
+```
+
+`relay` 支持 `wss://`，也支持带端口的 `tcp://` 和 `udp://`。桌面需要支持设备凭据的 `rpi-node` 扩展，中继服务需启用 `--secure-mode true` 并能从手机和电脑访问。使用自建 WSS 中继时，填入实际提供 EasyTier WebSocket 升级的完整地址。修改中继后，为原有设备重新签发带异地授权的二维码。独立运行的 `rpi-node` 仍可通过 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_RELAY` 启用异地连接。

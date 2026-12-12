@@ -69,6 +69,13 @@ pub fn bundle() -> Result<Bundle, String> {
                     },
                 ),
                 (
+                    "manage-roaming-devices".into(),
+                    Action {
+                        capability: "node.easytier.credentials".into(),
+                        local_only: true,
+                    },
+                ),
+                (
                     "set-web-port".into(),
                     Action {
                         capability: "node.web.port".into(),

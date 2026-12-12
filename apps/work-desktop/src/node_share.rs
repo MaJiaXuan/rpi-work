@@ -23,10 +23,15 @@ pub(super) struct Share {
     #[cfg(target_os = "macos")]
     background: Option<BackgroundEntry>,
     pending: Option<Task<()>>,
-    allow_relay: bool,
+    roaming: Option<RoamingChoice>,
     ready: Option<(String, Qr)>,
     expiry: Option<Task<()>>,
     error: Option<String>,
+}
+
+struct RoamingChoice {
+    enabled: bool,
+    discoverable: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -44,7 +49,7 @@ impl Share {
             #[cfg(target_os = "macos")]
             background: None,
             pending: None,
-            allow_relay: false,
+            roaming: None,
             ready: None,
             expiry: None,
             error: None,
@@ -362,6 +367,11 @@ impl Shell {
     pub(super) fn show_node_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_node_share();
         self.node_share.open = true;
+        let settings = &self.preferences.remote_access;
+        self.node_share.roaming = settings.discoverable.is_none().then_some(RoamingChoice {
+            enabled: settings.enabled,
+            discoverable: false,
+        });
         self.node_share.scope.focus(window);
         cx.notify();
     }
@@ -374,7 +384,7 @@ impl Shell {
             share.background = None;
         }
         share.pending = None;
-        share.allow_relay = false;
+        share.roaming = None;
         share.ready = None;
         share.expiry = None;
         share.error = None;
@@ -406,6 +416,26 @@ impl Shell {
     fn generate_node_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
         self.node_share.scope.focus(window);
+        if let Some(choice) = &self.node_share.roaming {
+            let enabled = choice.enabled;
+            if !self.save_roaming_choices(enabled, enabled && choice.discoverable) {
+                self.node_share.error = Some(
+                    self.tr(
+                        "无法保存漫游选择，请重试。",
+                        "Could not save the roaming settings. Try again.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.node_share.roaming = None;
+            self.node_share.error = None;
+            if self.preferences.remote_access.allows_roaming() && !self.roaming_available() {
+                cx.notify();
+                return;
+            }
+        }
         self.request_node_qr(cx);
     }
 
@@ -417,9 +447,9 @@ impl Shell {
         else {
             return;
         };
+        let allow_relay = self.roaming_available();
         let expected = expected.to_owned();
-        let issuance =
-            node.issue_mobile_authorization(address.clone(), self.node_share.allow_relay);
+        let issuance = node.issue_mobile_authorization(address.clone(), allow_relay);
         self.node_share.error = None;
         self.node_share.pending = Some(cx.spawn(async move |this, cx| {
             let result = issuance
@@ -477,6 +507,13 @@ impl Shell {
         let background = share.is_background();
         let target = self.app_authorization_target();
         let can_issue = target.is_some() && !busy;
+        let choosing_roaming = share.roaming.is_some();
+        let roaming_unavailable = !background
+            && !ready
+            && !choosing_roaming
+            && self.preferences.remote_access.allows_roaming()
+            && !self.roaming_available();
+        let restart_required = roaming_unavailable && self.remote_access_restart_required();
         let summary = if background {
             self.tr(
                 "隐藏工作窗口后，本机节点和当前任务会继续运行。可从系统菜单栏恢复桌面。",
@@ -528,15 +565,38 @@ impl Shell {
                     palette.muted,
                 )),
             })
-            .when(!ready && !background && self.relay_available(), |dialog| {
-                dialog.child(self.setting_choice(
-                    "authorize-easytier-device",
-                    self.tr("允许被该设备发现", "Allow This Device to Discover This Computer"),
-                    share.allow_relay,
-                ).when(!busy, |choice| choice.on_click(cx.listener(|shell, _, _, cx| {
-                    shell.node_share.allow_relay = !shell.node_share.allow_relay;
-                    cx.notify();
-                }))))
+            .when_some(share.roaming.as_ref(), |dialog, roaming| {
+                let enable = self.setting_switch("qr-roaming", roaming.enabled).on_click(
+                    cx.listener(|shell, _, _, cx| {
+                        if let Some(choice) = &mut shell.node_share.roaming {
+                            choice.enabled = !choice.enabled;
+                            cx.notify();
+                        }
+                    }),
+                );
+                let discover = self.setting_switch("qr-remote-discovery", roaming.discoverable).on_click(
+                    cx.listener(|shell, _, _, cx| {
+                        if let Some(choice) = &mut shell.node_share.roaming {
+                            choice.discoverable = !choice.discoverable;
+                            cx.notify();
+                        }
+                    }),
+                );
+                dialog.child(self.roaming_options(roaming.enabled, enable, discover))
+            })
+            .when(roaming_unavailable, |dialog| {
+                let message = if restart_required {
+                    self.tr(
+                        "重启 WorkrPi 后漫游设置生效。也可以先签发仅局域网可用的授权。",
+                        "Restart WorkrPi to apply the roaming settings, or issue a pairing code for the local network now.",
+                    )
+                } else {
+                    self.tr(
+                        "漫游暂未就绪，本次可签发局域网授权。",
+                        "Roaming is unavailable. You can issue a pairing code for the local network.",
+                    )
+                };
+                dialog.child(self.text(message, 13.0, palette.muted))
             })
             .when_some(share.error.as_ref(), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
@@ -545,46 +605,69 @@ impl Shell {
         let contents = contents.when(background, |contents| {
             contents.child(self.background_controls(cx))
         });
-        let actions =
-            (!background).then(|| {
-                div()
-                    .flex()
-                    .justify_end()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        self.dialog_button(
-                            "close-node-authorization",
-                            if ready {
-                                self.tr("完成", "Done")
-                            } else {
-                                self.tr("取消", "Cancel")
-                            },
-                            true,
-                            ready,
-                        )
-                        .tab_index(0)
-                        .on_click(
-                            cx.listener(|shell, _, window, cx| shell.close_node_share(window, cx)),
-                        ),
-                    )
-                    .when(!ready, |actions| {
-                        let label = if busy {
-                            self.tr("正在签发…", "Issuing…")
+        let actions = (!background).then(|| {
+            div()
+                .flex()
+                .justify_end()
+                .flex_none()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    self.dialog_button(
+                        "close-node-authorization",
+                        if ready {
+                            self.tr("完成", "Done")
                         } else {
-                            self.tr("签发授权", "Issue Code")
-                        };
-                        actions.child(
-                            self.dialog_button("issue-node-authorization", label, can_issue, true)
-                                .when(can_issue, |button| {
-                                    button.tab_index(0).on_click(cx.listener(
-                                        |shell, _, window, cx| shell.generate_node_qr(window, cx),
-                                    ))
-                                }),
+                            self.tr("取消", "Cancel")
+                        },
+                        true,
+                        ready,
+                    )
+                    .tab_index(0)
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.close_node_share(window, cx)),
+                    ),
+                )
+                .when(!ready, |actions| {
+                    let label = if busy {
+                        self.tr("正在签发…", "Issuing…")
+                    } else if roaming_unavailable {
+                        self.tr("签发局域网授权", "Issue Local Code")
+                    } else {
+                        self.tr("签发授权", "Issue Code")
+                    };
+                    actions.child(
+                        self.dialog_button(
+                            "issue-node-authorization",
+                            label,
+                            can_issue,
+                            !restart_required,
                         )
-                    })
-            });
+                        .when(can_issue, |button| {
+                            button
+                                .tab_index(0)
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.generate_node_qr(window, cx)
+                                }))
+                        }),
+                    )
+                })
+                .when(restart_required, |actions| {
+                    actions.child(
+                        self.dialog_button(
+                            "restart-for-roaming",
+                            self.tr("重启以启用漫游", "Restart to Apply Roaming"),
+                            !busy,
+                            true,
+                        )
+                        .when(!busy, |button| {
+                            button
+                                .tab_index(0)
+                                .on_click(cx.listener(|_, _, _, cx| cx.restart()))
+                        }),
+                    )
+                })
+        });
         let dialog = div()
             .id("node-share-dialog")
             .track_focus(&share.scope)

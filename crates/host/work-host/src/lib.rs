@@ -11,6 +11,8 @@ pub mod http;
 mod local_node;
 pub mod node_client;
 pub mod plugins;
+pub mod remote_access;
+pub use local_node::active_remote_access;
 pub mod setup;
 mod terminal;
 pub use terminal::open_project_terminal;

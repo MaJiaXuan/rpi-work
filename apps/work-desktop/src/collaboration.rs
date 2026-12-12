@@ -443,7 +443,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn relay_available(&self) -> bool {
+    pub(super) fn roaming_available(&self) -> bool {
+        self.preferences.remote_access.allows_roaming()
+            && !self.remote_access_restart_required()
+            && self.relay_available()
+    }
+
+    fn relay_available(&self) -> bool {
         self.local_access()
             .is_ok_and(|sharing| sharing.enabled && sharing.relay_available)
     }
@@ -742,13 +748,127 @@ impl Shell {
                 .when_some(panel.sharing_settings_notice, |group, notice| {
                     group.child(self.text(notice, 12.0, palette.muted))
                 }))
-            .when(self.relay_available(), |body| {
+            .when(local, |body| body.child(self.remote_access_settings(cx)))
+            .when(self.roaming_available(), |body| {
                 body.child(self.relay_device_settings(cx))
             })
     }
 
+    pub(super) fn remote_access_restart_required(&self) -> bool {
+        let settings = &self.preferences.remote_access;
+        work_host::active_remote_access().is_some_and(|active| {
+            let allowed = settings.allows_roaming();
+            active.allows_roaming() != allowed || allowed && active.relay != settings.relay
+        })
+    }
+
+    pub(super) fn save_roaming_choices(&mut self, enabled: bool, discoverable: bool) -> bool {
+        let previous = self.preferences.remote_access.clone();
+        self.preferences.remote_access.enabled = enabled;
+        self.preferences.remote_access.discoverable = Some(discoverable);
+        self.save_device_preferences();
+        if self.device_preferences_save_failed() {
+            self.preferences.remote_access = previous;
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn roaming_options(
+        &self,
+        enabled: bool,
+        enable: Stateful<Div>,
+        discover: Stateful<Div>,
+    ) -> Div {
+        let palette = self.palette;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div().flex().items_center().justify_between().gap_2()
+                    .child(self.collaboration_heading(self.tr("支持漫游连接", "Support Roaming")).flex_1().min_w_0())
+                    .child(enable.flex_none()),
+            )
+            .child(self.text(self.tr(
+                "漫游连接让与本机绑定的手机切换到移动网络或其他 Wi-Fi 后，仍可在 WorkrPi 中找到并连接这台电脑。",
+                "Roaming lets a phone paired with this computer find and reconnect to it in WorkrPi over mobile data or another Wi-Fi network.",
+            ), 12.0, palette.muted))
+            .when(enabled, |group| {
+                group.child(
+                    div().flex().items_center().justify_between().gap_2()
+                        .child(self.collaboration_heading(self.tr(
+                            "允许已绑定设备从外网发现本机",
+                            "Allow Paired Devices to Find This Computer Remotely",
+                        )).flex_1().min_w_0())
+                        .child(discover.flex_none()),
+                ).child(self.text(self.tr(
+                    "首次绑定请在同一 Wi-Fi 下扫码。绑定成功后，手机会自动保存自己的漫游凭据。",
+                    "Scan the pairing code on the same Wi-Fi network. After pairing, the phone automatically saves its own roaming credential.",
+                ), 12.0, palette.muted))
+            })
+    }
+
+    fn remote_access_settings(&self, cx: &Context<Self>) -> Div {
+        let settings = &self.preferences.remote_access;
+        let enabled = settings.enabled;
+        let discoverable = settings.discoverable == Some(true);
+        let allowed = settings.allows_roaming();
+        let restart_required = self.remote_access_restart_required();
+        let saved = !self.device_preferences_save_failed();
+        let palette = self.palette;
+        let enable = self.setting_switch("remote-access", enabled).on_click(cx.listener(
+            move |shell, _, _, cx| {
+                shell.save_roaming_choices(!enabled, discoverable);
+                cx.notify();
+            },
+        ));
+        let discover = self.setting_switch("remote-discovery", discoverable).on_click(cx.listener(
+            move |shell, _, _, cx| {
+                shell.save_roaming_choices(enabled, !discoverable);
+                cx.notify();
+            },
+        ));
+        self.divided_group()
+            .child(self.roaming_options(enabled, enable, discover))
+            .when(restart_required && saved, |group| {
+                group
+                    .child(self.text(
+                        self.tr("重启 WorkrPi 后生效。", "Restart WorkrPi to apply the change."),
+                        12.0,
+                        palette.muted,
+                    ))
+                    .child(div().flex().child(
+                        self.collaboration_button("restart-remote-access", self.tr("重启 WorkrPi", "Restart WorkrPi"))
+                            .tab_stop(true)
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if !shell.device_preferences_save_failed() {
+                                    cx.restart();
+                                }
+                            })),
+                    ))
+            })
+            .when(allowed && !restart_required, |group| {
+                let hint = if !self.local_collaboration_enabled() {
+                    Some(self.tr("请先启用本机协同。", "Enable local collaboration first."))
+                } else if self.sharing_status_pending() {
+                    None
+                } else if self.sharing_access() == Ok(false) {
+                    Some(self.tr("请先开启「允许 WorkrPi 连接」。", "Turn on Allow WorkrPi Connections first."))
+                } else if !self.relay_available() {
+                    Some(self.tr(
+                        "漫游连接暂未就绪，手机仍可在同一网络下扫码连接。",
+                        "Roaming is unavailable. Phones can still pair and connect on the same network.",
+                    ))
+                } else {
+                    None
+                };
+                group.when_some(hint, |group, hint| group.child(self.text(hint, 12.0, palette.muted)))
+            })
+    }
+
     fn update_relay_devices(&mut self, revoke: Option<String>, cx: &mut Context<Self>) {
-        if self.collaboration.relay_pending.is_some() {
+        if !self.roaming_available() || self.collaboration.relay_pending.is_some() {
             return;
         }
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {

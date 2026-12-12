@@ -58,6 +58,9 @@ impl work_http_component::RemoteAccessOwner for SharingOwner {
         *self.port.lock().unwrap() = port;
         Ok(())
     }
+    fn relay_credentials(&self, revoke: Option<&str>) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"revoke": revoke}))
+    }
 }
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -209,6 +212,24 @@ async fn components_share_the_owner_and_do_not_start_an_agent() {
                         .is_err()
                 );
                 local.component_capability(capability, args).await.unwrap();
+            }
+            for args in [
+                serde_json::json!({"revoke":null}),
+                serde_json::json!({"revoke":"device-id"}),
+            ] {
+                assert!(
+                    remote_workspace
+                        .component_capability("node.easytier.credentials", args.clone())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    local
+                        .component_capability("node.easytier.credentials", args.clone())
+                        .await
+                        .unwrap(),
+                    args
+                );
             }
             let sharing = local
                 .component_capability("node.sharing.read", serde_json::json!({}))

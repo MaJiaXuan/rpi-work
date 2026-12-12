@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:work_mobile/src/node/easytier_link.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
 const _ticket =
@@ -81,6 +82,41 @@ void main() {
         () => PairingCode.parse(jsonEncode({...qr, 'easyTier': {}}), now: _now),
         throwsFormatException,
       );
+    },
+  );
+
+  test(
+    'EasyTier profiles accept WSS and preserve legacy TCP and UDP relays',
+    () {
+      final profile = {
+        'network': 'work-${'a' * 32}',
+        'credential': '${'A' * 43}=',
+        'id': '00000000-0000-0000-0000-000000000000',
+        'port': 13033,
+      };
+      for (final relay in [
+        'wss://rpi-net.bigfisharc.cn',
+        'wss://relay.example:8443/easytier',
+        'tcp://relay.example:11010',
+        'udp://[2001:db8::1]:11010',
+      ]) {
+        final json = {...profile, 'relay': relay};
+        expect(EasyTierProfile.parse(json).toJson(), json);
+      }
+      for (final relay in [
+        'ws://relay.example',
+        'wss://user@relay.example',
+        'wss://relay.example:0',
+        'wss://relay.example?token=x',
+        'tcp://relay.example',
+        'udp://relay.example:11010/extra',
+      ]) {
+        expect(
+          () => EasyTierProfile.parse({...profile, 'relay': relay}),
+          throwsFormatException,
+          reason: relay,
+        );
+      }
     },
   );
 
