@@ -12,6 +12,17 @@ use gpui::{
 use std::time::Duration;
 use work_plugin_api::UiSlot;
 
+struct SessionEntry<'a> {
+    row: navigation::SessionRow<'a>,
+    nested: bool,
+    icon_inset: gpui::Pixels,
+    unread: bool,
+    running: bool,
+    status: Option<(&'static str, gpui::Hsla)>,
+    project_name: Option<&'a str>,
+    location: Option<String>,
+}
+
 impl Shell {
     fn sidebar_conversation_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
@@ -107,76 +118,7 @@ impl Shell {
             .bg(palette.side)
             .border_r_1()
             .border_color(palette.line)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(46.0))
-                    .pl(px(7.0))
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(img("branding/rpi-256.png").size(px(24.0)).flex_none())
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .child(
-                                        self.text(crate::PRODUCT_NAME, 16.0, palette.text)
-                                            .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .children(self.sidebar_update_button(cx).map(|button| {
-                                        button.absolute().left(relative(1.0)).bottom(px(-5.0))
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .child(
-                                self.navigation_tooltip(
-                                    self.navigation_control(
-                                        self.icon_button("workbench-search-button", "search", 25.0),
-                                        true,
-                                    )
-                                    .track_focus(&self.navigation.first)
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(
-                                        |shell, _, window, cx| {
-                                            shell.open_workbench_search(window, cx)
-                                        },
-                                    )),
-                                    self.tr("搜索项目和会话", "Search projects and sessions"),
-                                ),
-                            )
-                            .when(self.node.is_some(), |tools| {
-                                tools.child(self.session_filter_button(cx))
-                            })
-                            .child(
-                                self.navigation_tooltip(
-                                    self.navigation_control(
-                                        self.icon_button("fold-navigation", "panel-left", 25.0),
-                                        true,
-                                    )
-                                    .h(px(28.0))
-                                    .on_click(cx.listener(
-                                        |shell, _, window, cx| shell.close_navigation(window, cx),
-                                    )),
-                                    self.tr("收起侧栏", "Hide Sidebar"),
-                                ),
-                            )
-                            .children(
-                                self.session_filter_controls(cx)
-                                    .map(|menu| gpui::deferred(menu).with_priority(1)),
-                            ),
-                    ),
-            )
+            .child(self.sidebar_header(cx))
             .children(self.plugin_group("plugin-sidebar-entries", UiSlot::SidebarEntries, cx))
             .child(self.sidebar_conversation_actions(cx))
             .child(lists)
@@ -190,81 +132,7 @@ impl Shell {
             .children(self.plugin_group("plugin-sidebar-footer", UiSlot::SidebarFooterActions, cx))
             .when(
                 self.layout.overlay == Some(Overlay::Navigation),
-                |sidebar| {
-                    sidebar
-                        .child(
-                            self.navigation_control(self.button("mobile-resources", ""), true)
-                                .h(px(36.0))
-                                .gap_2()
-                                .justify_start()
-                                .child(icon("blocks", 16.0, palette.muted))
-                                .child(self.text(self.resource_entry_label(), 13.0, palette.text))
-                                .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.open_resource_downloads(window, cx);
-                                })),
-                        )
-                        .when(
-                            self.preferences.entries.shows(feature_entries::Entry::Goal),
-                            |sidebar| {
-                                sidebar.child(
-                                    self.navigation_control(self.button("mobile-goal", ""), true)
-                                        .h(px(36.0))
-                                        .gap_2()
-                                        .justify_start()
-                                        .child(icon("goal", 16.0, palette.muted))
-                                        .child(self.text(
-                                            self.tr("目标模式", "Goal Mode"),
-                                            13.0,
-                                            palette.text,
-                                        ))
-                                        .on_click(cx.listener(|shell, _, window, cx| {
-                                            shell.open_feature_settings(window, cx);
-                                        })),
-                                )
-                            },
-                        )
-                        .when(
-                            self.preferences
-                                .entries
-                                .shows(feature_entries::Entry::Collaboration),
-                            |sidebar| {
-                                sidebar.child(
-                                    self.navigation_control(
-                                        self.button("mobile-collaboration", ""),
-                                        true,
-                                    )
-                                    .h(px(36.0))
-                                    .gap_2()
-                                    .justify_start()
-                                    .child(icon("laptop-phone", 16.0, palette.muted))
-                                    .child(self.text(
-                                        self.tr("工作协同", "Collaboration"),
-                                        13.0,
-                                        palette.text,
-                                    ))
-                                    .on_click(cx.listener(
-                                        |shell, _, window, cx| {
-                                            shell.dismiss_drawer(window);
-                                            shell.open_collaboration_settings(window, cx);
-                                        },
-                                    )),
-                                )
-                            },
-                        )
-                        .child(
-                            self.navigation_control(self.button("mobile-settings", ""), true)
-                                .track_focus(&self.navigation.last)
-                                .h(px(36.0))
-                                .gap_2()
-                                .justify_start()
-                                .child(icon("settings", 16.0, palette.muted))
-                                .child(self.text(self.tr("设置", "Settings"), 13.0, palette.text))
-                                .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.layout.overlay = None;
-                                    shell.open_settings(window, cx);
-                                })),
-                        )
-                },
+                |sidebar| self.mobile_navigation_actions(sidebar, cx),
             )
             .when(self.node.is_none() && self.startup.is_none(), |sidebar| {
                 sidebar.child(
@@ -275,6 +143,148 @@ impl Shell {
             })
     }
 
+    fn sidebar_header(&self, cx: &mut Context<Self>) -> Div {
+        let palette = self.palette;
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(46.0))
+            .pl(px(7.0))
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .child(img("branding/rpi-256.png").size(px(24.0)).flex_none())
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                self.text(crate::PRODUCT_NAME, 16.0, palette.text)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .children(self.sidebar_update_button(cx).map(|button| {
+                                button.absolute().left(relative(1.0)).bottom(px(-5.0))
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("workbench-search-button", "search", 25.0),
+                                true,
+                            )
+                            .track_focus(&self.navigation.first)
+                            .h(px(28.0))
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| shell.open_workbench_search(window, cx),
+                            )),
+                            self.tr("搜索项目和会话", "Search projects and sessions"),
+                        ),
+                    )
+                    .when(self.node.is_some(), |tools| {
+                        tools.child(self.session_filter_button(cx))
+                    })
+                    .child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("fold-navigation", "panel-left", 25.0),
+                                true,
+                            )
+                            .h(px(28.0))
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| shell.close_navigation(window, cx),
+                            )),
+                            self.tr("收起侧栏", "Hide Sidebar"),
+                        ),
+                    )
+                    .children(
+                        self.session_filter_controls(cx)
+                            .map(|menu| gpui::deferred(menu).with_priority(1)),
+                    ),
+            )
+    }
+
+    fn mobile_navigation_actions(
+        &self,
+        sidebar: gpui::Stateful<Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let palette = self.palette;
+        sidebar
+            .child(
+                self.navigation_control(self.button("mobile-resources", ""), true)
+                    .h(px(36.0))
+                    .gap_2()
+                    .justify_start()
+                    .child(icon("blocks", 16.0, palette.muted))
+                    .child(self.text(self.resource_entry_label(), 13.0, palette.text))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.open_resource_downloads(window, cx);
+                    })),
+            )
+            .when(
+                self.preferences.entries.shows(feature_entries::Entry::Goal),
+                |sidebar| {
+                    sidebar.child(
+                        self.navigation_control(self.button("mobile-goal", ""), true)
+                            .h(px(36.0))
+                            .gap_2()
+                            .justify_start()
+                            .child(icon("goal", 16.0, palette.muted))
+                            .child(self.text(self.tr("目标模式", "Goal Mode"), 13.0, palette.text))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.open_feature_settings(window, cx);
+                            })),
+                    )
+                },
+            )
+            .when(
+                self.preferences
+                    .entries
+                    .shows(feature_entries::Entry::Collaboration),
+                |sidebar| {
+                    sidebar.child(
+                        self.navigation_control(self.button("mobile-collaboration", ""), true)
+                            .h(px(36.0))
+                            .gap_2()
+                            .justify_start()
+                            .child(icon("laptop-phone", 16.0, palette.muted))
+                            .child(self.text(
+                                self.tr("工作协同", "Collaboration"),
+                                13.0,
+                                palette.text,
+                            ))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.dismiss_drawer(window);
+                                shell.open_collaboration_settings(window, cx);
+                            })),
+                    )
+                },
+            )
+            .child(
+                self.navigation_control(self.button("mobile-settings", ""), true)
+                    .track_focus(&self.navigation.last)
+                    .h(px(36.0))
+                    .gap_2()
+                    .justify_start()
+                    .child(icon("settings", 16.0, palette.muted))
+                    .child(self.text(self.tr("设置", "Settings"), 13.0, palette.text))
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.layout.overlay = None;
+                        shell.open_settings(window, cx);
+                    })),
+            )
+    }
+
     pub(super) fn session_title<'a>(&self, session: &'a crate::data::SessionItem) -> &'a str {
         if session.title.is_empty() {
             self.tr("未命名会话", "Untitled conversation")
@@ -283,14 +293,13 @@ impl Shell {
         }
     }
 
-    pub(super) fn session_row(
-        &self,
-        row: navigation::SessionRow<'_>,
+    fn session_entry<'a>(
+        &'a self,
+        row: navigation::SessionRow<'a>,
         depth: usize,
         nested: bool,
-        selected: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
+        cx: &'a Context<Self>,
+    ) -> (SessionEntry<'a>, String) {
         let navigation::SessionRow {
             index,
             session,
@@ -317,18 +326,6 @@ impl Shell {
             None if running => None,
             None => target.session_result_label(session),
         };
-        let row_key = (index, nested);
-        let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
-        let menu_open = inactive.is_none()
-            && self
-                .navigation
-                .session_menu
-                .as_ref()
-                .is_some_and(|menu| menu.matches_row(index, nested));
-        let show_actions = hovered
-            && self.navigation.session_menu.is_none()
-            && self.node.is_some()
-            && self.navigation_keyboard_enabled();
         let project_name = target
             .snapshot
             .projects
@@ -355,96 +352,161 @@ impl Shell {
             tooltip.push_str(self.tr(" · 未读", " · Unread"));
         }
         let icon_inset = navigation::tree_inset(depth + usize::from(nested));
-        let button = self
-            .navigation_control(
-                self.button_frame((if nested { "project-session" } else { "session" }, index)),
-                true,
-            )
-            .focus(|button| button.border_color(palette.muted))
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl(icon_inset)
-            .pr(px(4.0))
-            .gap_1()
-            .justify_start()
-            .child(icon(target.session_icon(session), 13.0, palette.muted))
-            .child({
-                // Keep each line independent so GPUI can remeasure truncated text.
-                let title = self
-                    .text(title.to_owned(), 13.0, palette.text)
-                    .font_weight(if unread {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .min_w_0()
-                    .line_clamp(1)
-                    .truncate();
-                if let Some(location) = location {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .flex_1()
-                        .child(title.line_height(px(18.0)))
-                        .child(
-                            self.text(location, 11.0, palette.muted)
-                                .line_height(px(15.0))
-                                .min_w_0()
-                                .line_clamp(1)
-                                .truncate(),
-                        )
+        (
+            SessionEntry {
+                row,
+                nested,
+                icon_inset,
+                unread,
+                running,
+                status,
+                project_name,
+                location,
+            },
+            tooltip,
+        )
+    }
+
+    fn session_button(&self, entry: &SessionEntry<'_>, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let SessionEntry {
+            nested,
+            icon_inset,
+            unread,
+            project_name,
+            ..
+        } = *entry;
+        let location = entry.location.as_ref();
+        let show_location = location.is_some();
+        let navigation::SessionRow {
+            index,
+            session,
+            inactive,
+        } = entry.row;
+        let target = inactive.map_or(self, |view| view.read(cx));
+        let palette = self.palette;
+        let title = self.session_title(session);
+        self.navigation_control(
+            self.button_frame((if nested { "project-session" } else { "session" }, index)),
+            true,
+        )
+        .focus(|button| button.border_color(palette.muted))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .pl(icon_inset)
+        .pr(px(4.0))
+        .gap_1()
+        .justify_start()
+        .child(icon(target.session_icon(session), 13.0, palette.muted))
+        .child({
+            // Keep each line independent so GPUI can remeasure truncated text.
+            let title = self
+                .text(title.to_owned(), 13.0, palette.text)
+                .font_weight(if unread {
+                    FontWeight::MEDIUM
                 } else {
-                    title
-                }
-            })
-            .when_some(
-                project_name.filter(|_| {
-                    !show_location
-                        && self.preferences.navigation.layout == navigation::Layout::Merged
-                }),
-                |row, project| {
-                    row.child(
-                        self.text(project.to_owned(), 11.0, palette.muted)
-                            .flex_none()
-                            .max_w(px(74.0))
+                    FontWeight::NORMAL
+                })
+                .min_w_0()
+                .line_clamp(1)
+                .truncate();
+            if let Some(location) = location {
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(title.line_height(px(18.0)))
+                    .child(
+                        self.text(location.clone(), 11.0, palette.muted)
+                            .line_height(px(15.0))
+                            .min_w_0()
+                            .line_clamp(1)
                             .truncate(),
                     )
-                },
-            )
-            .on_click(cx.listener({
-                let inactive = inactive.map(|view| (view.clone(), session.id.clone()));
-                move |shell, event: &gpui::ClickEvent, window, cx| {
-                    if let Some((view, id)) = &inactive {
-                        let id = id.clone();
-                        workbench::Workbench::switch_to(
-                            view.clone(),
-                            window,
-                            cx,
-                            move |shell, window, cx| {
-                                if shell
-                                    .snapshot
-                                    .sessions
-                                    .get(index)
-                                    .is_some_and(|session| session.id == id && session.visible())
-                                {
-                                    shell.select_session(index, cx);
-                                    shell.navigation.selected_in_project = nested;
-                                    shell.focus_composer(window);
-                                }
-                            },
-                        );
-                    } else {
-                        let drawer = shell.layout.overlay == Some(Overlay::Navigation);
-                        shell.select_session(index, cx);
-                        shell.navigation.selected_in_project = nested;
-                        if drawer || event.mouse_position().is_some() {
-                            shell.focus_composer(window);
-                        }
+            } else {
+                title
+            }
+        })
+        .when_some(
+            project_name.filter(|_| {
+                !show_location && self.preferences.navigation.layout == navigation::Layout::Merged
+            }),
+            |row, project| {
+                row.child(
+                    self.text(project.to_owned(), 11.0, palette.muted)
+                        .flex_none()
+                        .max_w(px(74.0))
+                        .truncate(),
+                )
+            },
+        )
+        .on_click(cx.listener({
+            let inactive = inactive.map(|view| (view.clone(), session.id.clone()));
+            move |shell, event: &gpui::ClickEvent, window, cx| {
+                if let Some((view, id)) = &inactive {
+                    let id = id.clone();
+                    workbench::Workbench::switch_to(
+                        view.clone(),
+                        window,
+                        cx,
+                        move |shell, window, cx| {
+                            if shell
+                                .snapshot
+                                .sessions
+                                .get(index)
+                                .is_some_and(|session| session.id == id && session.visible())
+                            {
+                                shell.select_session(index, cx);
+                                shell.navigation.selected_in_project = nested;
+                                shell.focus_composer(window);
+                            }
+                        },
+                    );
+                } else {
+                    let drawer = shell.layout.overlay == Some(Overlay::Navigation);
+                    shell.select_session(index, cx);
+                    shell.navigation.selected_in_project = nested;
+                    if drawer || event.mouse_position().is_some() {
+                        shell.focus_composer(window);
                     }
                 }
-            }));
+            }
+        }))
+    }
+
+    pub(super) fn session_row(
+        &self,
+        row: navigation::SessionRow<'_>,
+        depth: usize,
+        nested: bool,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (entry, tooltip) = self.session_entry(row, depth, nested, cx);
+        let SessionEntry {
+            icon_inset, unread, ..
+        } = entry;
+        let show_location = entry.location.is_some();
+        let navigation::SessionRow {
+            index,
+            session,
+            inactive,
+        } = entry.row;
+        let palette = self.palette;
+        let row_key = (index, nested);
+        let hovered = inactive.is_none() && self.navigation.hovered_session_row == Some(row_key);
+        let menu_open = inactive.is_none()
+            && self
+                .navigation
+                .session_menu
+                .as_ref()
+                .is_some_and(|menu| menu.matches_row(index, nested));
+        let show_actions = hovered
+            && self.navigation.session_menu.is_none()
+            && self.node.is_some()
+            && self.navigation_keyboard_enabled();
+        let button = self.session_button(&entry, cx);
         let row = div()
             .id((
                 if nested {
@@ -510,67 +572,8 @@ impl Shell {
                 )
             } else {
                 button
-            })
-            .when(
-                !nested
-                    && !show_location
-                    && target.node.as_ref().is_some_and(|node| !node.is_local()),
-                |row| {
-                    let label = self.navigation_label_for(target);
-                    row.child(
-                        self.navigation_tooltip(
-                            div()
-                                .id("session-node")
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(22.0))
-                                .h_full()
-                                .child(target.navigation_node_icon(13.0)),
-                            target.navigation_node_status_tooltip(&label),
-                        ),
-                    )
-                },
-            )
-            .when(show_actions, |row| {
-                row.child(self.session_row_action(index, false, session.pinned, cx))
-                    .child(self.session_row_action(index, true, session.pinned, cx))
-            })
-            .when(!show_actions, |row| {
-                row.when_some(status, |row, (label, color)| {
-                    row.child(self.text(label, 11.0, color).flex_none())
-                })
-                .when(
-                    (!unread && !show_location)
-                        || running
-                        || (session.pinned && inactive.is_none()),
-                    |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(24.0))
-                                .flex_none()
-                                .when(running, |slot| {
-                                    slot.child(icon("spinner", 13.0, palette.muted).with_animation(
-                                        "session-spinner",
-                                        Animation::new(Duration::from_millis(900)).repeat(),
-                                        |ring, progress| {
-                                            ring.with_transformation(gpui::Transformation::rotate(
-                                                gpui::radians(progress * std::f32::consts::TAU),
-                                            ))
-                                        },
-                                    ))
-                                })
-                                .when(!running && session.pinned && inactive.is_none(), |slot| {
-                                    slot.child(icon("pin", 12.0, palette.muted))
-                                }),
-                        )
-                    },
-                )
             });
+        let row = self.session_indicators(row, &entry, show_actions, cx);
         if let Some(view) = inactive {
             self.inactive_session_actions(
                 row.group(session_menu::INACTIVE_SESSION_GROUP),
@@ -584,6 +587,86 @@ impl Shell {
             row.when(unread, |row| row.child(self.session_unread_dot()))
                 .into_any_element()
         }
+    }
+
+    fn session_indicators(
+        &self,
+        row: gpui::Stateful<Div>,
+        entry: &SessionEntry<'_>,
+        show_actions: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let SessionEntry {
+            nested,
+            unread,
+            running,
+            status,
+            ..
+        } = *entry;
+        let show_location = entry.location.is_some();
+        let navigation::SessionRow {
+            index,
+            session,
+            inactive,
+        } = entry.row;
+        let target = inactive.map_or(self, |view| view.read(cx));
+        let palette = self.palette;
+        row.when(
+            !nested && !show_location && target.node.as_ref().is_some_and(|node| !node.is_local()),
+            |row| {
+                let label = self.navigation_label_for(target);
+                row.child(
+                    self.navigation_tooltip(
+                        div()
+                            .id("session-node")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h_full()
+                            .child(target.navigation_node_icon(13.0)),
+                        target.navigation_node_status_tooltip(&label),
+                    ),
+                )
+            },
+        )
+        .when(show_actions, |row| {
+            row.child(self.session_row_action(index, false, session.pinned, cx))
+                .child(self.session_row_action(index, true, session.pinned, cx))
+        })
+        .when(!show_actions, |row| {
+            row.when_some(status, |row, (label, color)| {
+                row.child(self.text(label, 11.0, color).flex_none())
+            })
+            .when(
+                (!unread && !show_location) || running || (session.pinned && inactive.is_none()),
+                |row| {
+                    row.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(24.0))
+                            .flex_none()
+                            .when(running, |slot| {
+                                slot.child(icon("spinner", 13.0, palette.muted).with_animation(
+                                    "session-spinner",
+                                    Animation::new(Duration::from_millis(900)).repeat(),
+                                    |ring, progress| {
+                                        ring.with_transformation(gpui::Transformation::rotate(
+                                            gpui::radians(progress * std::f32::consts::TAU),
+                                        ))
+                                    },
+                                ))
+                            })
+                            .when(!running && session.pinned && inactive.is_none(), |slot| {
+                                slot.child(icon("pin", 12.0, palette.muted))
+                            }),
+                    )
+                },
+            )
+        })
     }
 
     fn session_row_action(

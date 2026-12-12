@@ -141,7 +141,8 @@ use gpui::{
 };
 use session_creation::{CreationError, SessionCreation};
 use work_client::ClientError;
-use work_plugin_api::UiSlot;
+#[path = "layout/workbench.rs"]
+mod workbench_layout;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 use work_viewmodel::observability::metrics::{percent, tokens};
 
@@ -268,9 +269,7 @@ pub struct Shell {
     project: Option<usize>,
     session: Option<usize>,
     drafts: draft_storage::Drafts,
-    _draft_observer: gpui::Subscription,
-    _save_on_release: gpui::Subscription,
-    _save_on_quit: gpui::Subscription,
+    _persistence: Persistence,
     /// One-shot diagnostic so a headless launch can prove the first frame ran.
     traced: bool,
 }
@@ -284,27 +283,7 @@ impl Shell {
     ) -> Self {
         let fixture = node.is_none();
         let load_plugins = !fixture || snapshot.node.is_empty();
-        let session = if fixture {
-            snapshot
-                .sessions
-                .iter()
-                .position(|session| session.id == "dark")
-        } else {
-            snapshot
-                .sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, session)| !session.archived)
-                .max_by_key(|(_, session)| session.updated_at)
-                .map(|(index, _)| index)
-        };
-        let project = match session {
-            Some(index) => snapshot
-                .projects
-                .iter()
-                .position(|project| project.id == snapshot.sessions[index].project_id),
-            None => (!snapshot.projects.is_empty()).then_some(0),
-        };
+        let (project, session) = initial_selection(&snapshot, fixture);
         let (settings, preferences) = settings::Panel::new(cx);
         let navigation = navigation::Panel::new(
             cx,
@@ -376,48 +355,12 @@ impl Shell {
             creation: session_creation::State::default(),
             navigation_revision: 0,
             drafts: draft_storage::Drafts::new(!fixture),
-            _draft_observer: cx.observe_self(|shell, cx| {
-                shell.sync_queue_workers(cx);
-                shell.persist_drafts(cx.background_executor());
-                gpui::App::notify(cx, shell.transcript.view.entity_id());
-            }),
-            _save_on_release: cx.on_release(|shell, cx| {
-                shell.persist_drafts(cx.background_executor());
-                shell.save_reading_state(cx.background_executor());
-            }),
-            _save_on_quit: cx.on_app_quit(|shell, cx| {
-                let executor = cx.background_executor();
-                shell.persist_drafts(executor);
-                shell.save_reading_state(executor);
-                let drafts: Vec<_> = shell.drafts.writers().collect();
-                let reading: Vec<_> = shell.transcript.reading.writers().collect();
-                executor.spawn(async move {
-                    for writer in drafts {
-                        writer.flush();
-                    }
-                    for writer in reading {
-                        writer.flush();
-                    }
-                })
-            }),
+            _persistence: Persistence::observe(cx),
             traced: false,
         };
         shell.apply_appearance(appearance, true);
         if load_plugins {
-            cx.observe_global::<desktop_plugins::Store>(|shell, cx| {
-                shell
-                    .desktop_plugins
-                    .set_archives(cx.global::<desktop_plugins::Store>().clone());
-                cx.notify();
-            })
-            .detach();
-            cx.observe_global::<desktop_plugins::DevicePreferences>(|shell, cx| {
-                shell
-                    .desktop_plugins
-                    .set_preferences(cx.global::<desktop_plugins::DevicePreferences>().0.clone());
-                cx.notify();
-            })
-            .detach();
+            Self::observe_plugins(cx);
         }
         if !fixture {
             shell.start_session_catalog(cx);
@@ -426,6 +369,23 @@ impl Shell {
             shell.show_project_tab(project_files::Tab::Changes, cx);
         }
         shell
+    }
+
+    fn observe_plugins(cx: &mut Context<Self>) {
+        cx.observe_global::<desktop_plugins::Store>(|shell, cx| {
+            shell
+                .desktop_plugins
+                .set_archives(cx.global::<desktop_plugins::Store>().clone());
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<desktop_plugins::DevicePreferences>(|shell, cx| {
+            shell
+                .desktop_plugins
+                .set_preferences(cx.global::<desktop_plugins::DevicePreferences>().0.clone());
+            cx.notify();
+        })
+        .detach();
     }
 
     pub fn focus_composer(&self, window: &mut Window) {
@@ -586,8 +546,71 @@ impl Shell {
             .child(label.to_owned())
     }
 }
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+
+struct Persistence {
+    _draft_observer: gpui::Subscription,
+    _save_on_release: gpui::Subscription,
+    _save_on_quit: gpui::Subscription,
+}
+
+impl Persistence {
+    fn observe(cx: &mut Context<Shell>) -> Self {
+        Self {
+            _draft_observer: cx.observe_self(|shell, cx| {
+                shell.sync_queue_workers(cx);
+                shell.persist_drafts(cx.background_executor());
+                gpui::App::notify(cx, shell.transcript.view.entity_id());
+            }),
+            _save_on_release: cx.on_release(|shell, cx| {
+                shell.persist_drafts(cx.background_executor());
+                shell.save_reading_state(cx.background_executor());
+            }),
+            _save_on_quit: cx.on_app_quit(|shell, cx| {
+                let executor = cx.background_executor();
+                shell.persist_drafts(executor);
+                shell.save_reading_state(executor);
+                let drafts: Vec<_> = shell.drafts.writers().collect();
+                let reading: Vec<_> = shell.transcript.reading.writers().collect();
+                executor.spawn(async move {
+                    for writer in drafts {
+                        writer.flush();
+                    }
+                    for writer in reading {
+                        writer.flush();
+                    }
+                })
+            }),
+        }
+    }
+}
+
+fn initial_selection(snapshot: &Snapshot, fixture: bool) -> (Option<usize>, Option<usize>) {
+    let session = if fixture {
+        snapshot
+            .sessions
+            .iter()
+            .position(|session| session.id == "dark")
+    } else {
+        snapshot
+            .sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| !session.archived)
+            .max_by_key(|(_, session)| session.updated_at)
+            .map(|(index, _)| index)
+    };
+    let project = match session {
+        Some(index) => snapshot
+            .projects
+            .iter()
+            .position(|project| project.id == snapshot.sessions[index].project_id),
+        None => (!snapshot.projects.is_empty()).then_some(0),
+    };
+    (project, session)
+}
+
+impl Shell {
+    fn trace_first_frame(&mut self) {
         if !self.traced {
             self.traced = true;
             if std::env::var_os("RPI_GPUI_TRACE").is_some() {
@@ -624,6 +647,12 @@ impl Render for Shell {
                 }
             }
         }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.trace_first_frame();
         // Register input-only redraws without invalidating the transcript view.
         self.composer.inputs.repaint.read(cx);
         self.reconcile_plugin_surfaces();
@@ -641,471 +670,7 @@ impl Render for Shell {
         self.sync_source_editor(window, cx);
         self.reveal_source_line(window, cx);
         self.sync_file_preview(cx);
-        let width = f32::from(window.viewport_size().width);
-        let height = f32::from(window.viewport_size().height);
-        let navigation_layout = NavigationLayout::for_width(width);
-        if self.layout.navigation != navigation_layout {
-            self.layout.navigation = navigation_layout;
-            let sidebar_display = self.dismiss_sidebar_display(window);
-            self.dismiss_session_menu(window);
-            self.dismiss_project_menu(window);
-            self.dismiss_session_filter_menu(window);
-            self.navigation.reopen();
-            if (sidebar_display || self.navigation.scope.contains_focused(window, cx))
-                && (navigation_layout == NavigationLayout::Drawer
-                    || !self.desktop_navigation_open())
-            {
-                self.navigation.toggle.focus(window);
-            }
-            if self.layout.overlay == Some(Overlay::Navigation) {
-                self.layout.overlay = None;
-            }
-        }
-        let compact = navigation_layout == NavigationLayout::Drawer;
-        let drawer = self.inspector_uses_drawer(width);
-        self.sync_inspector_layout(drawer);
-        let inspector_open = self.desktop_inspector_open();
-        self.layout.inspector_fullscreen &=
-            inspector_open || self.layout.overlay == Some(Overlay::Inspector);
-        let inspector_fullscreen = self.layout.inspector_fullscreen;
-        let rail = if compact || self.layout.immersive || inspector_fullscreen {
-            0.0
-        } else {
-            WORKBENCH_RAIL_WIDTH
-        };
-        let docked = inspector_open && !drawer && !self.layout.immersive && !inspector_fullscreen;
-        let navigation_limit = navigation_width_limit(width, docked);
-        let navigation = if inspector_fullscreen {
-            0.0
-        } else {
-            self.docked_navigation_width(width)
-        };
-        let remaining = width - rail - navigation;
-        self.restore_session_management_focus(window, cx);
-        self.sync_question_dialog(window, cx);
-        self.sync_composer_commands(window);
-        self.sync_file_references(window, cx);
-        let default_inspector_width = (width * 0.38)
-            .round()
-            .max(project_files::SPLIT_VIEW_WIDTH + 30.0);
-        let inspector_limit = (remaining - MIN_DOCKED_CHAT_WIDTH).max(MIN_INSPECTOR_WIDTH);
-        let dock_width = self
-            .layout
-            .inspector_width
-            .unwrap_or(default_inspector_width)
-            .clamp(MIN_INSPECTOR_WIDTH, inspector_limit);
-        let transcript_visible = self.transcript_search_visible();
-        self.sync_transcript_search(
-            transcript_visible && !self.transcript.user_history.browsing(),
-            window,
-            cx,
-        );
-        if self.changelog.is_some()
-            || self.search_input_open()
-            || self.session_context.open
-            || self.comment.is_some()
-            || self.project_form.open
-            || self.project_form.removal.is_some()
-            || self.question.is_some()
-            || self.session_management.open()
-            || self.layout.overlay.is_some()
-            || inspector_fullscreen
-        {
-            self.composer.config.close_menu();
-        }
-        let inspector_drawer =
-            drawer && self.layout.overlay == Some(Overlay::Inspector) && !inspector_fullscreen;
-        let inspector_visible = docked || inspector_drawer || inspector_fullscreen;
-        let drawer_width = (width - 20.0).min(default_inspector_width);
-        let inspector_width = if inspector_fullscreen {
-            width
-        } else if docked {
-            dock_width
-        } else {
-            drawer_width
-        };
-        self.sync_plugin_inspector(inspector_visible, self.plugin_panel_visible(window), cx);
-        if self.layout.resize.is_some_and(|drag| match drag.side {
-            Sidebar::Navigation => navigation == 0.0,
-            Sidebar::Inspector => !docked,
-            Sidebar::FileTree => {
-                !inspector_visible
-                    || inspector_width < project_files::SPLIT_VIEW_WIDTH
-                    || self.files.tab != project_files::Tab::Files
-                    || self.plugin_ui.inspector.is_some()
-            }
-        }) {
-            self.layout.resize = None;
-        }
-        #[cfg(target_os = "macos")]
-        if !inspector_visible
-            || self.files.tab != project_files::Tab::Attachment
-            || self.plugin_ui.inspector.is_some()
-            || !self.browser_surface_available()
-        {
-            self.attachment_panel.hide_native();
-        }
-        self.browser.hide_inactive(
-            self.selected_browser_tab()
-                .filter(|_| inspector_visible && self.browser_surface_available()),
-            window,
-            cx,
-        );
-        let inset = if compact { 14.0 } else { READING_INSET };
-        let available = remaining - if docked { dock_width } else { 0.0 } - inset * 2.0;
-        let composer_width = self.preferences.message_width(available);
-        let reading_width = if self.layout.immersive {
-            available.max(0.0)
-        } else {
-            composer_width
-        };
-        let palette = self.palette;
-        let welcome = self.conversation_is_empty();
-        let workbench = div()
-            .id("workbench")
-            .when(self.transcript.search.open, |body| {
-                body.track_focus(&self.transcript.search.workbench_scope)
-            })
-            .when(
-                self.empty_workbench() && self.navigation_keyboard_enabled(),
-                |body| body.track_focus(&self.composer.inputs.focus),
-            )
-            .relative()
-            .capture_any_mouse_down(cx.listener(|shell, _, _, cx| {
-                #[cfg(target_os = "linux")]
-                shell.focus_workbench_from_plugin_panel();
-                if std::mem::take(&mut shell.transcript.reading_keyboard_focus) {
-                    cx.notify();
-                }
-            }))
-            .on_key_down(
-                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    if shell.node_share.is_background() {
-                        return;
-                    }
-                    let key = &event.keystroke.key;
-                    let modifiers = event.keystroke.modifiers;
-                    if shell.handle_workbench_shortcut(event, window, cx) {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if key == "tab"
-                        && shell.navigation_keyboard_enabled()
-                        && !modifiers.platform
-                        && !modifiers.alt
-                        && !modifiers.control
-                    {
-                        if shell.layout.overlay == Some(Overlay::Navigation) {
-                            shell.navigation.tab(modifiers.shift, window, cx);
-                        } else if modifiers.shift {
-                            window.focus_prev();
-                        } else {
-                            window.focus_next();
-                        }
-                        shell.reveal_resource_focus(window);
-                        if !shell.transcript.reading_keyboard_focus {
-                            shell.transcript.reading_keyboard_focus = true;
-                            cx.notify();
-                        }
-                        cx.stop_propagation();
-                    }
-                    if key == "escape"
-                        && !event.is_held
-                        && !modifiers.modified()
-                        && !shell.focused_input_is_marked(window)
-                        && (shell.close_node_name(window, cx)
-                            || shell.dismiss_node_connection_dialog(window, cx)
-                            || shell.dismiss_project_removal(window)
-                            || shell.close_project_node_list(window)
-                            || shell.plugin_ui.dismiss_header_menu(window)
-                            || shell.close_transcript_search(window, cx)
-                            || (shell.plugin_ui.close_message_menu() && {
-                                shell.transcript.focus.focus(window);
-                                true
-                            })
-                            || (shell.layout.inspector_focus.contains_focused(window, cx)
-                                && shell.cancel_git_form(window, cx))
-                            || shell.dismiss_project_form()
-                            || shell.dismiss_session_management(window, cx)
-                            || shell.dismiss_question(window, cx)
-                            || shell.cancel_comment()
-                            || shell.composer.config.close_menu()
-                            || shell.dismiss_session_filter_menu(window)
-                            || shell.dismiss_sidebar_display(window)
-                            || shell.dismiss_navigation_icon_menu(window)
-                            || shell.dismiss_project_menu(window)
-                            || shell.dismiss_session_menu(window)
-                            || shell.dismiss_focused_history(window, cx)
-                            || shell.navigation.clear_project_preview()
-                            || std::mem::take(&mut shell.composer.welcome_project_picker)
-                            || shell.exit_inspector_fullscreen(window)
-                            || shell.dismiss_focused_attachment_preview(window, cx)
-                            || shell.dismiss_drawer(window)
-                            || shell.exit_immersive(window)
-                            || shell.stop_from_escape(window, cx))
-                    {
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            )
-            .flex()
-            .flex_col()
-            .size(relative(1.0))
-            .bg(palette.bg)
-            .child(self.header(window, width, inspector_visible, cx))
-            .child(
-                div()
-                    .id("workbench-body")
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .when(rail > 0.0, |body| body.child(self.rail(cx)))
-                    .when(navigation > 0.0, |body| {
-                        body.child(self.sidebar(navigation, window, cx))
-                    })
-                    .when(!inspector_fullscreen, |body| {
-                        body.children(self.help_conversation(composer_width, window, cx))
-                    })
-                    .children((!inspector_fullscreen && self.help.is_none()).then(|| {
-                        div()
-                            .id("conversation-body")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .when(welcome, |area| {
-                                area.overflow_y_scroll()
-                                    .py_4()
-                                    .child(div().flex_1().min_h_0())
-                                    .child(self.conversation_welcome(cx))
-                                    .when_some(
-                                        self.plugin_group(
-                                            "plugin-home-cards",
-                                            UiSlot::HomeCards,
-                                            cx,
-                                        ),
-                                        |area, cards| {
-                                            area.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_none()
-                                                    .justify_center()
-                                                    .px_4()
-                                                    .child(cards),
-                                            )
-                                        },
-                                    )
-                            })
-                            .when(!welcome, |area| {
-                                area.child(self.transcript_element(
-                                    inset,
-                                    reading_width,
-                                    window,
-                                    cx,
-                                ))
-                            })
-                            .when(
-                                navigation == 0.0
-                                    && self.layout.overlay != Some(Overlay::Navigation)
-                                    && self.startup.is_some(),
-                                |area| {
-                                    area.child(
-                                        div()
-                                            .w_full()
-                                            .max_w(px(READING_WIDTH))
-                                            .mx_auto()
-                                            .px_3()
-                                            .child(self.runtime_card(cx)),
-                                    )
-                                },
-                            )
-                            .when(!self.empty_workbench(), |area| {
-                                area.child(self.composer(inset, composer_width, cx))
-                            })
-                            .when(welcome, |area| area.child(div().flex_1().min_h_0()))
-                    }))
-                    .when(docked || inspector_fullscreen, |body| {
-                        body.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .h_full()
-                                .child(self.inspector_panel(inspector_width, height, window, cx)),
-                        )
-                    })
-                    .when(navigation > 0.0, |body| {
-                        body.child(self.sidebar_divider(
-                            Sidebar::Navigation,
-                            rail + navigation,
-                            navigation,
-                            MIN_NAVIGATION_WIDTH..=navigation_limit,
-                            cx,
-                        ))
-                    })
-                    .when(docked, |body| {
-                        body.child(self.sidebar_divider(
-                            Sidebar::Inspector,
-                            width - dock_width,
-                            dock_width,
-                            MIN_INSPECTOR_WIDTH..=inspector_limit,
-                            cx,
-                        ))
-                    })
-                    .when(
-                        (compact && self.layout.overlay == Some(Overlay::Navigation))
-                            || inspector_drawer,
-                        |body| {
-                            body.child(
-                                div()
-                                    .id("workbench-scrim")
-                                    .absolute()
-                                    .inset_0()
-                                    .bg(gpui::rgba(0x00000028))
-                                    .occlude()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_session_filter_menu();
-                                        this.dismiss_drawer(window);
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(self.layout.overlay == Some(Overlay::Navigation), |body| {
-                                body.child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .occlude()
-                                        .child(self.sidebar(NAVIGATION_WIDTH, window, cx)),
-                                )
-                            })
-                            .when(inspector_drawer, |body| {
-                                body.child(
-                                    div()
-                                        .absolute()
-                                        .right_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .occlude()
-                                        .child(self.inspector_panel(
-                                            drawer_width,
-                                            height,
-                                            window,
-                                            cx,
-                                        )),
-                                )
-                            })
-                        },
-                    ),
-            )
-            .when(
-                navigation > 0.0 || self.layout.overlay == Some(Overlay::Navigation),
-                |body| {
-                    body.when_some(self.project_preview_overlay(window, cx), |body, panel| {
-                        body.child(gpui::deferred(panel).with_priority(4))
-                    })
-                    .when_some(self.sidebar_display_overlay(cx), |body, menu| {
-                        body.child(gpui::deferred(menu).with_priority(5))
-                    })
-                },
-            )
-            .when_some(self.project_menu_overlay(cx), |body, menu| {
-                body.child(gpui::deferred(menu).with_priority(5))
-            })
-            .when_some(self.session_menu_overlay(cx), |body, menu| {
-                body.child(gpui::deferred(menu).with_priority(5))
-            })
-            .when_some(self.navigation_icon_menu(cx), |body, menu| {
-                body.child(gpui::deferred(menu).with_priority(5))
-            })
-            .when(self.runtime_dialog_open(), |body| {
-                body.child(gpui::deferred(self.runtime_dialog(width, cx)).with_priority(130))
-            })
-            .when_some(self.changelog_dialog(height, cx), |body, dialog| {
-                body.child(gpui::deferred(dialog).with_priority(140))
-            })
-            .when_some(self.session_management_dialog(cx), |body, dialog| {
-                body.child(
-                    gpui::deferred(dialog).with_priority(self.session_management.dialog_priority()),
-                )
-            })
-            .when_some(self.comment.as_ref(), |body, comment| {
-                body.child(gpui::deferred(self.comment_dialog(comment, cx)).with_priority(100))
-            })
-            .when(
-                self.project_form.open && !self.node_connection_dialog_open(),
-                |body| {
-                    body.child(
-                        gpui::deferred(self.render_project_form(window, cx)).with_priority(100),
-                    )
-                },
-            )
-            .when_some(self.project_removal_dialog(cx), |body, dialog| {
-                body.child(gpui::deferred(dialog).with_priority(100))
-            })
-            .when_some(self.node_name_dialog(cx), |body, dialog| {
-                body.child(gpui::deferred(dialog).with_priority(110))
-            })
-            .when_some(self.node_connection_dialog(cx), |body, dialog| {
-                body.child(gpui::deferred(dialog).with_priority(110))
-            })
-            .when_some(self.question.as_ref(), |body, question| {
-                body.child(
-                    gpui::deferred(self.question_dialog(question, window, height, cx))
-                        .with_priority(100),
-                )
-            })
-            .when(self.settings.open, |body| {
-                body.child(
-                    gpui::deferred(self.settings_dialog(width, height, window, cx))
-                        .with_priority(110),
-                )
-            })
-            .when(self.workbench_search.open, |body| {
-                body.child(
-                    gpui::deferred(self.workbench_search_dialog(window, cx)).with_priority(110),
-                )
-            })
-            .when(self.session_context.open, |body| {
-                body.child(
-                    gpui::deferred(self.session_context_dialog(window, cx)).with_priority(110),
-                )
-            })
-            .when_some(self.session_result_alert(cx), |body, alert| {
-                body.child(gpui::deferred(alert).with_priority(120))
-            })
-            .when_some(self.finish_notice.as_ref(), |body, (message, _)| {
-                body.child(
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .bottom(px(25.0))
-                            .left(px(14.0))
-                            .right(px(14.0))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                self.text(message.clone(), 13.0, self.palette.text)
-                                    .border_1()
-                                    .border_color(self.palette.strong_line)
-                                    .bg(self.palette.bg)
-                                    .rounded(px(8.0))
-                                    .shadow_md()
-                                    .px(px(14.0))
-                                    .py(px(9.0)),
-                            ),
-                    )
-                    .with_priority(120),
-                )
-            });
-        #[cfg(target_os = "macos")]
-        let workbench = workbench.when(self.node_share.is_background(), |body| {
-            body.child(gpui::deferred(self.node_share_dialog(width, height, cx)).with_priority(150))
-        });
+        let workbench = self.workbench_view(window, cx);
         self.desktop_plugins.end_frame();
         workbench
     }
