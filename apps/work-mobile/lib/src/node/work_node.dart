@@ -8,9 +8,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:rpi_node/rpi_node.dart';
 
 import 'easytier_link.dart';
-import 'pinned_transport.dart';
 
 part 'history_reads.dart';
 part 'node_models.dart';
@@ -45,7 +45,7 @@ class WorkNode {
   final Uri origin;
   final String nodeId;
   late HttpClient _http;
-  EasyTierLink? _relay;
+  EasyTierLink<EasyTierProfile>? _relay;
   String? _certificatePin;
   final String _cookieName;
   final bool usesPairing;
@@ -1002,6 +1002,10 @@ class WorkNode {
             cookie == _sessionCookie() &&
             (enrolling != null || identical(_relay?.profile, binding))) {
           binding.report(data['bindingStatus']);
+          if (binding.bindingProblem != null &&
+              identical(_relay?.profile, binding)) {
+            _relay?.close();
+          }
           final changed = binding.refreshRoutes(data['bindingRoutes']);
           if (enrolling == null && (changed || !_bindingSaved)) {
             await _recent?._saveRoutes(this, binding);
@@ -1073,8 +1077,12 @@ bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
 
 // Discovery probes stay short. A saved Android relay needs the full dial budget,
 // even when the first request on the recovered connection is a health check.
-Duration _nodeOpenTimeout(EasyTierLink? relay, Duration direct) =>
-    Platform.isAndroid && relay != null ? pairedConnectionTimeout : direct;
+Duration _nodeOpenTimeout(
+  EasyTierLink<EasyTierProfile>? relay,
+  Duration direct,
+) => Platform.isAndroid && relay != null
+    ? pairedConnectionTimeout ?? direct
+    : direct;
 
 List<String> _session(String id, [String? action]) {
   if (!_validRealtimeId(id) || id == '.' || id == '..') {

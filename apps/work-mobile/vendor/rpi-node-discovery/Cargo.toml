@@ -1,0 +1,21 @@
+# Only the private remote directory is used on mobile.
+[package]
+name = "rpi-node-discovery"
+version = "0.1.2"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/remote.rs"
+
+[features]
+remote = []
+
+[dependencies]
+serde.workspace = true
+url.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

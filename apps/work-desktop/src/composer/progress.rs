@@ -86,6 +86,13 @@ impl Shell {
             .rounded_full()
             .bg(palette.subtle);
         if !frame.dialogs.is_empty() {
+            if frame
+                .dialogs
+                .iter()
+                .all(|dialog| super::question::Question::preview(dialog).is_some())
+            {
+                return None;
+            }
             return Some(self.pending_dialog_badge(badge, cx));
         }
 

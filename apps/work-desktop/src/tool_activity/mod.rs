@@ -140,6 +140,12 @@ impl Shell {
                         .group_duration(section, history, live, now)
                 })
                 .flatten();
+            if let [ActivityItem::Tool { key, block }] = section
+                && let Some(card) = self.recorded_question(key, block, history, cx)
+            {
+                group = group.child(card);
+                continue;
+            }
             group = match &section[0] {
                 ActivityItem::Note { key, .. } => {
                     let key = if expanded {
@@ -485,8 +491,14 @@ pub(super) fn sole_running_tool<'a>(tools: &[&'a ToolView]) -> Option<&'a ToolVi
 }
 
 pub(super) fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
-    items.chunk_by(|a, b| {
-        matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
+    let question = |item: &ActivityItem| {
+        matches!(item, ActivityItem::Tool {block, ..}
+        if super::question::is_answer_result(block))
+    };
+    items.chunk_by(move |a, b| {
+        !question(a)
+            && !question(b)
+            && matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
     })
 }
 

@@ -335,6 +335,20 @@ impl Draft {
         self.last_edited.as_deref().filter(|id| self.has_model(id))
     }
 
+    fn select_switch_level(&mut self, key: String, current: Option<&str>) {
+        self.switch_level = (current != Some(key.as_str())
+            && self.switch_level.as_ref() != Some(&key))
+        .then_some(key);
+    }
+
+    // A session-level choice alone must never rewrite the provider definition.
+    fn level_only(&self) -> bool {
+        self.original.is_some()
+            && !self.changed()
+            && self.switch_level.is_some()
+            && self.switch_candidate().is_some()
+    }
+
     fn finish_discovery_selection(&mut self) {
         if self.selected.is_empty() && self.only_selected {
             self.only_selected = false;
@@ -354,6 +368,7 @@ impl Draft {
     }
 
     fn remove_model(&mut self, index: usize) {
+        self.switch_level = None;
         self.selected.remove(&self.value.models[index].id);
         self.finish_discovery_selection();
         let saved = index < self.saved_models;
@@ -727,7 +742,7 @@ impl Panel {
         let Some(Editor::Definition(draft)) = &self.definition else {
             return false;
         };
-        if draft.changed() {
+        if draft.changed() || draft.switch_level.is_some() {
             return true;
         }
         let Some(inputs) = &self.definition_inputs else {
@@ -1088,6 +1103,34 @@ impl Shell {
             cx.notify();
             return;
         }
+        if draft.level_only() {
+            use crate::shell::composer_config::Choice;
+            use work_viewmodel::config_requests::ConfigField;
+            let (Some(id), Some(level)) = (draft.switch_candidate(), draft.switch_level.clone())
+            else {
+                return;
+            };
+            let provider = draft.value.id.clone();
+            let id = id.to_owned();
+            if !self.can_choose_config(ConfigField::Model)
+                || !self.can_choose_config(ConfigField::Thinking)
+            {
+                return;
+            }
+            let current = self.provider_session_model(&provider) == Some(id.as_str());
+            self.provider_settings.leave();
+            self.search.clear();
+            self.focus_settings_title(window);
+            if current {
+                self.change_config(Choice::Thinking(level), cx);
+            } else {
+                self.queue_config(
+                    [Choice::Model { provider, id }, Choice::Thinking(level)],
+                    cx,
+                );
+            }
+            return;
+        }
         if draft.original.is_some() && !draft.changed() {
             return;
         }
@@ -1104,13 +1147,14 @@ impl Shell {
                 return;
             };
             let level = draft.switch_level.clone().filter(|level| {
-                definition.models.iter().any(|m| {
-                    m.id == id
-                        && m.reasoning != Some(false)
-                        && m.supported_thinking_levels
-                            .as_ref()
-                            .is_none_or(|levels| levels.contains(level))
-                })
+                draft.last_edited.as_deref() == Some(id)
+                    && definition.models.iter().any(|m| {
+                        m.id == id
+                            && m.reasoning != Some(false)
+                            && m.supported_thinking_levels
+                                .as_ref()
+                                .is_none_or(|levels| levels.contains(level))
+                    })
             });
             draft.switch_on_save = Some((draft.value.id.clone(), id.to_owned(), level));
         }
@@ -1586,13 +1630,15 @@ impl Shell {
         match editor {
             Editor::Manage(_) => None,
             Editor::Remove(_) => Some(self.tr("确认移除服务商", "Remove Provider")),
-            Editor::Definition(draft) if draft.model.is_none() => {
-                Some(if draft.switch_candidate().is_some() {
-                    self.tr("仅保存", "Save Only")
-                } else {
-                    self.tr("保存更改", "Save Changes")
-                })
-            }
+            Editor::Definition(draft) if draft.model.is_none() => Some(if draft.level_only() {
+                self.tr("应用到当前会话", "Apply to session")
+            } else if draft.switch_candidate().is_some()
+                && self.can_choose_config(work_viewmodel::config_requests::ConfigField::Model)
+            {
+                self.tr("仅保存", "Save Only")
+            } else {
+                self.tr("保存更改", "Save Changes")
+            }),
             Editor::Definition(_) => Some(self.tr("完成模型编辑", "Done Editing Model")),
         }
     }
@@ -1761,7 +1807,7 @@ impl Shell {
                         .child(self.provider_management_actions(entry, cx))
                     })
                     .when(!self.provider_settings.credentials_open, |body| {
-                        body.child(self.provider_session_controls(id, cx))
+                        body.children(self.provider_session_summary(id))
                             .child(self.provider_search(ProviderSearch::Configured, cx))
                             .child(
                                 self.provider_models(
@@ -1849,7 +1895,9 @@ impl Shell {
                 ))
             })
             .when(
-                draft.discovered.is_empty() && self.provider_settings.definition_dirty(),
+                draft.model.is_none()
+                    && draft.discovered.is_empty()
+                    && self.provider_settings.definition_dirty(),
                 |form| {
                     form.child(self.text(
                         self.tr("有未应用的更改", "Unapplied changes"),
@@ -1891,7 +1939,7 @@ impl Shell {
                         .child(self.provider_connection_fields(draft, cx))
                         .child(self.provider_management_actions(entry, cx));
                 }
-                body.child(self.provider_session_controls(&entry.id, cx))
+                body.children(self.provider_session_summary(&entry.id))
             } else {
                 body.child(
                     self.text(
@@ -1903,9 +1951,10 @@ impl Shell {
                 )
                 .child(self.provider_connection_fields(draft, cx))
             };
-            body.when(draft.changed(), |body| {
+            body.when(draft.changed() || draft.level_only(), |body| {
                 let candidate = draft
                     .switch_candidate()
+                    .filter(|id| self.provider_session_model(&draft.value.id) != Some(*id))
                     .and_then(|id| draft.value.models.iter().find(|m| m.id == id));
                 if let Some(model) = candidate {
                     body.child(
@@ -1916,7 +1965,6 @@ impl Shell {
                         )
                         .truncate(),
                     )
-                    .children(self.switch_level_selector(draft, model, cx))
                 } else {
                     body
                 }
@@ -2120,24 +2168,22 @@ impl Shell {
         {
             return None;
         }
-        let current = self
-            .composer
-            .config
-            .displayed_observation()
-            .is_some_and(|o| {
-                o.runtime.provider.as_ref() == Some(&draft.value.id)
-                    && o.runtime.model_id.as_ref() == Some(&model.id)
-            });
-        let levels = self.model_thinking_levels(Some(model), current);
+        let current = self.composer.config.displayed_observation().filter(|o| {
+            o.runtime.provider.as_ref() == Some(&draft.value.id)
+                && o.runtime.model_id.as_ref() == Some(&model.id)
+        });
+        let levels = self.model_thinking_levels(Some(model), current.is_some());
         if levels.is_empty() {
             return None;
         }
+        let active = current.and_then(|o| o.runtime.thinking_level.as_ref());
+        let initial = active.cloned();
         let bar = self.thinking_choices(
             &levels,
-            draft.switch_level.as_deref(),
-            |panel, key| {
+            draft.switch_level.as_ref().or(active).map(String::as_str),
+            move |panel, key| {
                 if let Some(draft) = panel.definition_draft() {
-                    draft.switch_level = (draft.switch_level.as_ref() != Some(&key)).then_some(key);
+                    draft.select_switch_level(key, initial.as_deref());
                 }
             },
             cx,
@@ -2150,10 +2196,7 @@ impl Shell {
                 .justify_between()
                 .gap_2()
                 .child(self.text(
-                    self.tr(
-                        "保存并切换时的思考等级",
-                        "Thinking when saving and switching",
-                    ),
+                    self.tr("思考等级", "Thinking level"),
                     13.,
                     self.palette.text,
                 ))
@@ -2186,9 +2229,7 @@ impl Shell {
         .child(div().flex().flex_wrap().gap_3()
             .child(self.provider_field(draft, Field::ContextWindow, true, cx).min_w(px(180.)).flex_1())
             .child(self.provider_field(draft, Field::MaxTokens, true, cx).min_w(px(180.)).flex_1()))
-        .when(self.provider_settings.definition_dirty(), |form| {
-            form.children(self.switch_level_selector(draft, model, cx))
-        })
+        .children(self.switch_level_selector(draft, model, cx))
         .child(self.text(
             self.tr("能力参数来自此配置，请按服务商文档填写；未知时可留空。", "These capabilities come from this configuration. Use values from the provider’s documentation, or leave unknown values blank."),
             12.0,
@@ -2294,7 +2335,7 @@ impl Shell {
             )
         })
         .child(self.text(
-            self.tr("完成后返回模型管理，确认保存才会写入节点。", "Finish editing to return to the provider, then save your changes."),
+            self.tr("完成编辑后返回模型管理。应用到当前会话时，也会更新全局默认值。", "Finish editing to return to model management. Applying to this session also updates global defaults."),
             12.0,
             palette.muted,
         ))
@@ -2425,12 +2466,11 @@ impl Shell {
                 ))
                 .child(buttons);
         }
+        use work_viewmodel::config_requests::ConfigField;
+        let level_only = matches!(&self.provider_settings.definition, Some(Editor::Definition(d)) if d.level_only());
+        let can_switch = self.can_choose_config(ConfigField::Model);
         let candidate = match &self.provider_settings.definition {
-            Some(Editor::Definition(d))
-                if self.can_choose_config(work_viewmodel::config_requests::ConfigField::Model) =>
-            {
-                d.switch_candidate()
-            }
+            Some(Editor::Definition(d)) if can_switch && !level_only => d.switch_candidate(),
             _ => None,
         };
         let removing = matches!(self.provider_settings.definition, Some(Editor::Remove(_)));
@@ -2438,11 +2478,7 @@ impl Shell {
             Some(Editor::Definition(d))
                 if d.model.is_none() && !d.connection_expanded && self.session.is_some() =>
             {
-                self.composer
-                    .config
-                    .displayed_observation()
-                    .filter(|o| o.runtime.provider.as_ref() == Some(&d.value.id))
-                    .and_then(|o| o.runtime.model_id.as_deref())
+                self.provider_session_model(&d.value.id)
                     .and_then(|id| d.value.models.iter().position(|model| model.id == id))
                     .map(|index| (d.value.id.clone(), index))
             }
@@ -2450,24 +2486,13 @@ impl Shell {
         };
         let show_apply = !matches!(&self.provider_settings.definition,
             Some(Editor::Definition(draft)) if draft.original.is_some() && draft.model.is_none() && !self.provider_settings.definition_dirty());
-        div()
+        let mut actions = div()
             .flex()
             .flex_wrap()
+            .items_center()
             .justify_end()
-            .gap_2()
-            .when_some(locate, |footer, (id, index)| {
-                footer.child(
-                    self.provider_button(
-                        "locate-current-model",
-                        self.tr("定位当前模型", "Find Current Model"),
-                    )
-                    .mr_auto()
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.provider_settings.locate_model(&id, index);
-                        cx.notify();
-                    })),
-                )
-            })
+            .max_w_full()
+            .gap(px(8.))
             .child(
                 self.provider_button(
                     "cancel-provider-definition",
@@ -2477,59 +2502,77 @@ impl Shell {
                         self.tr("关闭", "Close")
                     },
                 )
+                .px_3()
                 .on_click(
                     cx.listener(|shell, _, window, cx| shell.cancel_provider_edit(window, cx)),
                 ),
-            )
-            .when(show_apply, |footer| {
-                footer
-                    .when_some(candidate, |footer, id| {
-                        footer.child(
-                            self.navigation_tooltip(
-                                self.dialog_button(
-                                    "save-and-switch-model",
-                                    self.tr("保存并切换到当前会话", "Save and switch this session"),
-                                    true,
-                                    true,
-                                )
-                                .tab_index(0)
-                                .on_click(cx.listener(
-                                    |shell, _, window, cx| {
-                                        shell.save_provider_definition(true, window, cx)
-                                    },
-                                )),
-                                format!(
-                                    "{} · {id}",
-                                    self.tr(
-                                        "也会更新全局默认模型",
-                                        "Also updates the global default"
-                                    )
-                                ),
-                            ),
+            );
+        if show_apply {
+            let enabled =
+                !level_only || (can_switch && self.can_choose_config(ConfigField::Thinking));
+            let save = self
+                .dialog_button(
+                    "save-provider-definition",
+                    label,
+                    enabled,
+                    !removing && candidate.is_none(),
+                )
+                .h(px(32.))
+                .px_3()
+                .when(removing, |b| {
+                    b.border_color(self.palette.danger)
+                        .text_color(self.palette.danger)
+                })
+                .when(enabled, |b| {
+                    b.tab_index(0).on_click(cx.listener(|shell, _, window, cx| {
+                        shell.save_provider_definition(false, window, cx)
+                    }))
+                });
+            actions = actions.child(save);
+            if let Some(id) = candidate {
+                actions = actions.child(
+                    self.navigation_tooltip(
+                        self.dialog_button(
+                            "save-and-switch-model",
+                            self.tr("保存并切换到当前会话", "Save and switch this session"),
+                            true,
+                            true,
                         )
-                    })
-                    .child(
-                        self.provider_button("save-provider-definition", "")
-                            .when(removing, |button| button.border_color(self.palette.danger))
-                            .when(!removing, |button| {
-                                button
-                                    .bg(self.palette.subtle)
-                                    .border_color(self.palette.strong_line)
-                            })
-                            .child(self.text(
-                                label,
-                                12.0,
-                                if removing {
-                                    self.palette.danger
-                                } else {
-                                    self.palette.text
-                                },
-                            ))
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.save_provider_definition(false, window, cx)
-                            })),
+                        .h(px(32.))
+                        .px_3()
+                        .tab_index(0)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.save_provider_definition(true, window, cx)
+                        })),
+                        format!(
+                            "{} · {id}",
+                            self.tr("也会更新全局默认模型", "Also updates the global default")
+                        ),
+                    ),
+                );
+            }
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .when(locate.is_some(), |row| row.justify_between())
+            .when(locate.is_none(), |row| row.justify_end())
+            .when_some(locate, |row, (id, index)| {
+                row.child(
+                    self.provider_button(
+                        "locate-current-model",
+                        self.tr("定位当前模型", "Find Current Model"),
                     )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.provider_settings.locate_model(&id, index);
+                        cx.notify();
+                    })),
+                )
             })
+            .child(actions)
     }
 }
 
@@ -2556,6 +2599,39 @@ mod tests {
                 })
                 .to_vec(),
         }
+    }
+
+    #[test]
+    fn changing_only_the_session_level_does_not_require_a_provider_write() {
+        let mut definition = definition_with_models();
+        definition.models[0].reasoning = Some(true);
+        let mut draft = Draft::new(Some(definition.clone()));
+        draft.model = Some(0);
+        draft.select_switch_level("high".into(), Some("high"));
+        assert!(draft.switch_level.is_none());
+        draft.select_switch_level("medium".into(), Some("high"));
+        assert!(!draft.level_only());
+        assert_eq!(draft.switch_candidate(), None);
+        draft.model = None;
+        draft.last_edited = Some("first".into());
+        assert!(draft.level_only());
+        assert!(!draft.changed());
+        assert_eq!(draft.value, definition);
+        draft.value.models[0].context_window = Some(4096);
+        assert!(!draft.level_only());
+        assert!(draft.changed());
+        draft.select_switch_level("high".into(), Some("high"));
+        assert!(draft.switch_level.is_none());
+    }
+
+    #[test]
+    fn removing_the_edited_model_discards_its_session_level() {
+        let mut draft = Draft::new(Some(definition_with_models()));
+        draft.last_edited = Some("second".into());
+        draft.select_switch_level("medium".into(), None);
+        draft.remove_model(1);
+        assert!(draft.switch_level.is_none());
+        assert_eq!(draft.switch_candidate(), None);
     }
 
     #[test]

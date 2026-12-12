@@ -1195,7 +1195,7 @@ impl Shell {
             })
             .when(!self.provider_settings.editing(), |list| {
                 let id = provider.id.clone();
-                list.child(self.provider_session_controls(&id, cx)).child(
+                list.child(
                     div()
                         .flex()
                         .flex_wrap()

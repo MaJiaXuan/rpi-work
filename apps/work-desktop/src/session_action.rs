@@ -587,7 +587,7 @@ impl Shell {
                     .frame
                     .as_ref()
                     .is_some_and(|frame| !frame.dialogs.is_empty()),
-                |panel| panel.focus(|panel| panel.bg(palette.subtle)),
+                |panel| panel.focus(|panel| panel.border_l_2().border_color(palette.info)),
             )
             .max_h(px(158.0))
             .overflow_y_scroll()
@@ -607,8 +607,8 @@ impl Shell {
                             })
                     })
                     .map(|dialog| {
-                        if let Some(preview) = Question::preview(dialog) {
-                            return self.pending_question_card(dialog, preview, reply, cx);
+                        if let Some(card) = self.pending_question_card(dialog, reply, cx) {
+                            return card;
                         }
                         let ui = &dialog.ui;
                         let title = dialog_title(dialog)

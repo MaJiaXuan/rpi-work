@@ -201,10 +201,18 @@ def check_websocket(client, cookie, transport):
 def verify(args):
     with ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="work-easytier-smoke-")))
+        # Reserve ports without listening to keep the simulated offline
+        # origin and contact unavailable throughout the mobile SDK check.
+        def offline_port():
+            reserved = stack.enter_context(closing(socket.socket()))
+            reserved.bind(("127.0.0.1", 0))
+            return reserved.getsockname()[1]
+        unavailable, no_peer = offline_port(), offline_port()
         fixture = subprocess.Popen(
             [args.node, args.rpc, "--web-proxy", "--mobile-tls"],
             cwd=folder,
-            env={**os.environ, "WORK_FIXTURE_TLS_HOST": "127.0.0.1", "TMPDIR": str(folder)},
+            env={**os.environ, "WORK_FIXTURE_TLS_HOST": "127.0.0.1", "TMPDIR": str(folder),
+                 "WORK_FIXTURE_ALLOWED_HOST": f"127.0.0.1:{unavailable}"},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
         )
@@ -234,7 +242,7 @@ def verify(args):
             to_first, to_second, to_control, from_admin, control_port,
         ) = free_ports(11)
         relay = f"tcp://127.0.0.1:{relay_port}"
-        network, key = f"work-smoke-{secrets.token_hex(8)}", secrets.token_hex(32)
+        network, key = f"work-{secrets.token_hex(16)}", secrets.token_hex(32)
         # In P2P mode the desktop itself listens on loopback. There is no relay
         # process, and the clients cannot fall back to a relayed data path.
         mode = "p2p" if args.p2p else "relay"
@@ -281,13 +289,36 @@ default_action = 2
         sdk = SDK(args.sdk)
         stack.callback(sdk.retain)
         sdk.start("work-node", desktop_config)
+        if args.network_sdk:
+            # Exercise the mobile native ABI, real userspace SDK and pinned
+            # HTTPS+WS. The original port and the first P2P contact are down.
+            device = eventually(lambda: sdk.credentials("issue"))
+            data = {
+                "origin": f"https://127.0.0.1:{unavailable}",
+                "pin": pin, "cookie": cookie, "expected": f"{mode}-2",
+                "binding": {
+                    "id": device["id"], "credential": device["credential"],
+                    "network": network, "port": origin.port,
+                    "routes": [
+                        {"url": f"tcp://127.0.0.1:{no_peer}", "mode": "p2p"},
+                        {"url": relay, "mode": mode},
+                    ],
+                },
+            }
+            subprocess.run(
+                ["dart", "tool/smoke_node_network.dart", args.network_sdk, args.sdk],
+                cwd=Path(__file__).resolve().parents[2] / "apps/work-mobile",
+                input=json.dumps(data).encode(), check=True, timeout=70,
+            )
+            sdk.credentials("revoke", id=device["id"])
+            print(f"Verified rpi-node mobile SDK fallback to {mode}, HTTPS and WebSocket.", flush=True)
         first = eventually(lambda: sdk.credentials("issue"))
         second = sdk.credentials("issue")
         assert first["id"] != second["id"] and first["credential"] != second["credential"]
         assert len(sdk.credentials("list")) == 2
 
         def app_config(credential, port, address=None):
-            # Match EasyTierProfile.localForward including return traffic tracking.
+            # Use fixed IPs and extra test listeners for negative isolation probes.
             client = peer_config(address, [], network, None, relay, credential=credential, mode=mode)
             return client + forward(port, origin.port) + f'''
 [[acl.acl_v1.chains]]
@@ -406,6 +437,8 @@ enabled = true
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--p2p", action="store_true", help="Test isolation with direct loopback peers")
+    parser.add_argument("--network-sdk", type=lambda value: Path(value).resolve(strict=True),
+                        help="Host build of the rpi-node mobile library for Dart integration")
     parser.add_argument("easytier", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("node", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("rpc", type=lambda value: Path(value).resolve(strict=True))
