@@ -2,14 +2,6 @@
 #import "browser_mac.m"
 #import <objc/runtime.h>
 #include <assert.h>
-#include <fcntl.h>
-
-// Standalone native fixture has no Rust registry. Never open a user's lock file.
-static bool denyProfile;
-int work_browser_lock_profile(const char *uuid) {
-    return denyProfile ? -1 : open("/dev/null", O_RDONLY);
-}
-
 static NSURL *opened;
 static NSData *captured;
 static BOOL completed, succeeded;
@@ -202,7 +194,7 @@ static void removed(void *context, bool success) {
 
 static void removeFixture(NSString *identifier) {
     completed = NO;
-    work_browser_remove_profile(identifier.UTF8String, NULL, removed);
+    work_browser_clean_profile(identifier.UTF8String, true, NULL, removed);
     waitFor(^BOOL { return completed; });
     assert(succeeded);
 }
@@ -212,9 +204,17 @@ static void checkRemoval(NSView *host, const char *url, NSString *key) {
         // Only identifiers freshly allocated by this test are ever sent for removal.
         NSString *first = NSUUID.UUID.UUIDString;
         NSString *second = NSUUID.UUID.UUIDString;
-        denyProfile = true;
-        assert(!work_browser_create_profile(NULL, NULL, "", first.UTF8String));
-        denyProfile = false;
+        for (NSString *reserved in @[@"", @"invalid", workStoreUUID]) {
+            completed = NO;
+            work_browser_clean_profile(reserved.UTF8String, true, NULL, removed);
+            assert(completed && !succeeded);
+        }
+        completed = NO;
+        work_browser_clean_profile(NULL, true, NULL, removed);
+        assert(completed && !succeeded);
+        completed = NO;
+        work_browser_clean_profile("invalid", false, NULL, removed);
+        assert(completed && !succeeded);
         @autoreleasepool {
             WorkBrowser *tab = openProfileTab(host, url, first.UTF8String);
             setLogin(tab.page, key, @"delete");
@@ -224,6 +224,18 @@ static void checkRemoval(NSView *host, const char *url, NSString *key) {
         @autoreleasepool {
             WorkBrowser *other = openProfileTab(host, url, second.UTF8String);
             setLogin(other.page, key, @"keep");
+            completed = NO;
+            work_browser_clean_profile(first.UTF8String, false, NULL, removed);
+            waitFor(^BOOL { return completed; });
+            assert(succeeded);
+            @autoreleasepool {
+                WorkBrowser *cleared = openProfileTab(host, url, first.UTF8String);
+                expectLogin(cleared.page, key, @"");
+                expectLogin(other.page, key, @"keep");
+                setLogin(cleared.page, key, @"reused");
+                work_browser_destroy((__bridge void *)cleared);
+            }
+            NSLog(@"Passed in-place cookie and storage cleanup without affecting a sibling");
             removeFixture(first);
             WorkBrowser *fresh = openProfileTab(host, url, first.UTF8String);
             expectLogin(fresh.page, key, @"");
@@ -280,6 +292,7 @@ int main(int argc, const char **argv) {
         }
         uint32_t width = 0, height = 0;
         assert(!work_browser_page_size(view, &width, &height) && !work_browser_open_external(view));
+        assert(!work_browser_open_devtools(view));
         NSURL *url = [NSURL URLWithString:@(argv[2])];
         work_browser_navigate(view, argv[2]);
         waitFor(^BOOL { return browser.hasLoadedPage; });
@@ -302,7 +315,15 @@ int main(int argc, const char **argv) {
         assert(work_browser_annotation(view, false, 1) && !browser.annotationToken);
         work_browser_set_mobile(view, false);
         assert(work_browser_page_size(view, &width, &height) && width == 640);
+        assert(work_browser_open_devtools(view));
+        id inspector = [browser.page _inspector];
+        waitFor(^BOOL { return [inspector isVisible]; });
+        assert(work_browser_open_devtools(view) && [browser.page _inspector] == inspector);
+        [inspector close];
+        waitFor(^BOOL { return ![inspector isVisible]; });
+        NSLog(@"Passed native Web Inspector open, reuse and close");
         work_browser_hide(view);
+        assert(!work_browser_open_devtools(view));
         assert(!work_browser_page_size(view, &width, &height));
         work_browser_destroy(view);
         NSLog(@"Passed address editing, browser layout at four widths, external URL, mobile snapshot, gestures, annotation and hide");

@@ -199,7 +199,6 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
             Some("disabled") => "The element is disabled or inert",
             Some("covered") => "The element cannot receive pointer events at a visible point",
             Some("unsupported") => "This operation is unsupported for the selected element",
-            Some("password_text") => "Never pass a password as a tool argument. Call browser.fill with the selector and omit text so the user can type or paste directly into the webpage.",
             Some("text_required") => "Ordinary fields require text. Only omit text for a visible, editable input[type=password].",
             Some("option") => "Expected one enabled option matching the supplied value",
             Some("validation") => "Form submission was blocked by field validation",
@@ -251,7 +250,7 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
         }
         (Some("fill"), "awaiting_user_input") if args.get("text").is_none() => Ok(json!({
             "status":status, "id":id,
-            "message":"请在本机网页的密码框中直接输入或粘贴密码，并自行提交。请勿将密码发送到聊天或工具。"
+            "message":"密码框已聚焦。请核对网址，在本机网页输入或粘贴密码后自行提交。"
         })),
         (Some("fill"), "filled") if args["text"].is_string() => {
             Ok(json!({"status":status, "id":id}))
@@ -332,7 +331,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fill_distinguishes_manual_password_entry_from_clearing_text() {
+    fn fill_distinguishes_local_entry_from_writing_and_clearing() {
         let mut args = json!({"kind":"fill", "selector":"#field"});
         let waiting = br#"{"status":"awaiting_user_input","value":"PRIVATE"}"#;
         let filled = br#"{"status":"filled"}"#;
@@ -344,12 +343,16 @@ mod tests {
         assert!(!reply.to_string().contains("PRIVATE"));
         assert!(dom_reply(7, &args, filled).is_err());
 
-        args["text"] = json!("");
-        assert_eq!(dom_arguments(&args).unwrap(), args);
-        assert!(dom_reply(7, &args, waiting).is_err());
-        assert_eq!(dom_reply(7, &args, filled).unwrap()["status"], "filled");
-        let error = dom_reply(7, &args, br#"{"error":"password_text"}"#).unwrap_err();
-        assert!(error.contains("omit text"));
+        for text in ["PRIVATE", ""] {
+            args["text"] = json!(text);
+            assert_eq!(dom_arguments(&args).unwrap(), args);
+            assert!(dom_reply(7, &args, waiting).is_err());
+            let response = br#"{"status":"filled","value":"PRIVATE"}"#;
+            assert_eq!(
+                dom_reply(7, &args, response).unwrap(),
+                json!({"id":7,"status":"filled"})
+            );
+        }
         args["text"] = Value::Null;
         assert!(dom_arguments(&args).is_err());
     }

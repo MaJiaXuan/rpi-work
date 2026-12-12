@@ -60,7 +60,7 @@ impl Surface {
                 contexts
                     .borrow()
                     .get(&profile)
-                    .and_then(|entry| entry.store.clone())
+                    .map(|entry| entry.store.clone())
             }),
         }
     }
@@ -105,6 +105,29 @@ impl Surface {
 
     pub(super) fn current_url(&self) -> Option<String> {
         self.external_url(None)
+    }
+
+    pub(super) fn open_devtools(&self) -> bool {
+        let state = self.state.borrow();
+        let Some(native) = state.native.as_ref().filter(|view| view.visible) else {
+            return false;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows;
+            // The toolbar click runs on the same UI thread as the WebView2 controller.
+            unsafe { native.view.webview().OpenDevToolsWindow().is_ok() }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{WebInspectorExt, WebViewExt};
+            use wry::WebViewExtUnix;
+            let Some(inspector) = native.view.webview().inspector() else {
+                return false;
+            };
+            inspector.show();
+            true
+        }
     }
 
     pub(super) fn console(&self, tx: super::interaction::Sender) -> Result<(), String> {
@@ -412,6 +435,7 @@ fn create(
         let builder = WebViewBuilder::new_with_web_context(context)
             .with_bounds(bounds)
             .with_focused(false)
+            .with_devtools(true)
             .with_initialization_script(super::CONSOLE_SCRIPT)
             .with_document_title_changed_handler(move |value| {
                 *title.borrow_mut() = value.chars().take(512).collect();
@@ -543,7 +567,7 @@ fn verify_profile_storage(
 
 struct CachedContext {
     web: WebContext,
-    store: Option<Rc<std::fs::File>>,
+    store: Rc<std::fs::File>,
 }
 
 thread_local! {
@@ -556,11 +580,7 @@ pub(super) fn release_profile(profile: Profile) -> Result<(), String> {
             .try_borrow_mut()
             .map_err(|_| super::profiles::BUSY)?;
         if let Some(entry) = contexts.get(&profile) {
-            if entry
-                .store
-                .as_ref()
-                .is_none_or(|store| Rc::strong_count(store) != 1)
-            {
+            if Rc::strong_count(&entry.store) != 1 {
                 return Err(super::profiles::BUSY.into());
             }
             if entry.web.data_directory() != Some(browser_profile_path(profile)?.as_path()) {
@@ -574,8 +594,8 @@ pub(super) fn release_profile(profile: Profile) -> Result<(), String> {
     })
 }
 
-pub(super) fn remove_store(id: uuid::Uuid) -> Result<(), String> {
-    let path = browser_profile_path(Profile::Named(id))?;
+pub(super) fn remove_store(profile: Profile) -> Result<(), String> {
+    let path = browser_profile_path(profile)?;
     remove_directory(&path).map_err(|e| {
         format!(
             "Could not remove browser storage. {}: {e}",
@@ -623,10 +643,7 @@ fn with_browser_context<T>(
         let context = match contexts.entry(profile) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let store = match profile {
-                    Profile::Named(id) => Some(Rc::new(super::profiles::acquire_store(id)?)),
-                    _ => None,
-                };
+                let store = Rc::new(super::profiles::acquire_store(profile)?);
                 entry.insert(CachedContext {
                     web: WebContext::new(Some(browser_profile_directory(profile)?)),
                     store,

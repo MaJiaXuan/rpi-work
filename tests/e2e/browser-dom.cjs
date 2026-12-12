@@ -65,17 +65,17 @@ function exercise(run) {
     equal('value' in row, false, 'password value omitted');
     equal(JSON.stringify(row).includes('PRIVATE'), false, 'password metadata private');
     equal(dom('read_text', row.selector).text, '', 'password text private');
-    for (const text of ['', 'delta', null]) {
-        equal(dom('fill', row.selector, {text}).error, 'password_text', 'password text refused');
-    }
+    equal(dom('fill', row.selector, {text: null}).error, 'unsupported', 'null is not a string');
     equal(dom('fill', '#masked, #field').error, 'ambiguous', 'unique selector required');
     for (const [attribute, error] of [['readonly', 'unsupported'], ['aria-readonly', 'unsupported'], ['disabled', 'disabled'], ['inert', 'disabled'], ['hidden', 'visibility']]) {
         masked.setAttribute(attribute, 'true');
         equal(dom('fill', row.selector).error, error, 'protected password ' + attribute);
+        equal(dom('fill', row.selector, {text: unusual}).error, error, 'protected write ' + attribute);
         masked.removeAttribute(attribute);
     }
     masked.style.pointerEvents = 'none';
     equal(dom('fill', row.selector).error, 'covered', 'password must receive pointer events');
+    equal(dom('fill', row.selector, {text: unusual}).error, 'covered', 'covered write');
     masked.style.pointerEvents = '';
     equal(document.activeElement, $('#field'), 'invalid fill preserved focus');
     // Headless tabs can update activeElement without firing window-dependent focus events.
@@ -83,6 +83,7 @@ function exercise(run) {
     try {
         HTMLElement.prototype.focus = () => nativeFocus.call($('#field'));
         equal(dom('fill', row.selector).error, 'rejected', 'redirected focus rejected');
+        equal(dom('fill', row.selector, {text: unusual}).error, 'rejected', 'redirected write rejected');
         HTMLElement.prototype.focus = function () {
             nativeFocus.call(this);
             this.style.opacity = '0';
@@ -100,6 +101,30 @@ function exercise(run) {
     equal(localEvents.length, 0, 'no value access, clicks, input, changes or submission');
     delete masked.value;
     equal(masked.value, 'PRIVATE', 'existing value preserved');
+    masked.maxLength = 3;
+    equal(dom('fill', row.selector, {text: unusual}).error, 'rejected', 'length limit');
+    masked.removeAttribute('maxlength');
+    equal(dom('fill', row.selector, {text: 'a\nb'}).error, 'rejected', 'prevent newline stripping');
+    for (const code of ['one-time-code', 'cc-csc']) {
+        masked.autocomplete = code;
+        equal(dom('fill', row.selector, {text: unusual}).error, 'unsupported', 'protected code ' + code);
+    }
+    equal(masked.value, 'PRIVATE', 'refused writes preserved existing value');
+    for (const kind of ['current-password', 'new-password']) {
+        masked.autocomplete = kind;
+        localEvents.length = 0;
+        const text = '测试' + unusual;
+        const result = dom('fill', row.selector, {text});
+        equal(JSON.stringify(result), '{"status":"filled"}', 'write returns only status');
+        equal(masked.value, text, 'exact masked write');
+        equal(dom('read_text', row.selector).text, '', 'written value excluded from page text');
+        equal(JSON.stringify(dom('elements', row.selector)).includes('测试'), false, 'written value excluded from metadata');
+        equal(dom('fill', row.selector).status, 'awaiting_user_input', 'manual focus after write');
+        equal(masked.value, text, 'manual focus preserved written value');
+        equal(dom('fill', row.selector, {text: ''}).status, 'filled', 'clear masked field');
+        equal(masked.value, '', 'masked field cleared');
+        equal(localEvents.join(','), 'input,change,input,change', 'notify changes without submitting');
+    }
     const choice = dom('elements', '#choice').elements[0];
     equal(choice.options.length, 2, 'only offered choices listed');
     equal(choice.options_truncated, false, 'complete option list');

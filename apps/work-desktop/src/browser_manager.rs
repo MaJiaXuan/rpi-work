@@ -3,6 +3,11 @@ use super::{Profile, Shell, Tab, Tabs, profiles};
 use crate::icons::icon;
 use gpui::{AnyElement, Context, Corner, Div, Window, anchored, deferred, div, prelude::*, px};
 
+#[path = "browser_cleanup.rs"]
+mod cleanup;
+use cleanup::Confirmation;
+use profiles::Operation;
+
 pub(in crate::shell) const MAX_TILES: usize = 9;
 
 pub(in crate::shell) fn tile_columns(count: usize) -> usize {
@@ -16,7 +21,8 @@ pub(in crate::shell) fn tile_columns(count: usize) -> usize {
 #[derive(Default)]
 pub(super) struct Manager {
     selected: Vec<Profile>,
-    confirm: Option<(Profile, String)>,
+    confirm: Option<Confirmation>,
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -149,7 +155,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Vec<u64>, String> {
-        if self.browser.removing.is_some() {
+        if !self.browser.cleaning.is_empty() {
             return Err(profiles::BUSY.into());
         }
         let active = self.selected_browser_tab();
@@ -177,67 +183,9 @@ impl Shell {
         self.browser.tiles.clear();
         if ids.len() > 1 {
             self.browser.tiles.extend_from_slice(&ids);
-            if !self.layout.inspector_fullscreen {
-                self.toggle_inspector_fullscreen(window, cx);
-            }
         }
         cx.notify();
         Ok(ids)
-    }
-
-    fn remove_container(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.browser.removing.is_some() {
-            return;
-        }
-        let Some((profile @ Profile::Named(_), name)) =
-            self.browser.manager.as_mut().and_then(|m| m.confirm.take())
-        else {
-            return;
-        };
-        self.browser.removing = Some(profile);
-        let tabs: Vec<_> = self
-            .browser
-            .items
-            .iter()
-            .filter(|(_, s)| s.profile() == profile)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in tabs {
-            self.close_browser_tab(id, window, cx);
-        }
-        self.browser.closed.retain(|(p, _)| *p != profile);
-        cx.notify();
-        // Views retained by the last frame are released after the window's deferred callbacks.
-        let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |this, cx| {
-            executor.timer(std::time::Duration::from_millis(200)).await;
-            let result = profiles::remove(profile, &name).await;
-            let _ = cx.update(|window, cx| {
-                let _ = this.update(cx, |shell, cx| {
-                    shell.browser.removing = None;
-                    let refreshed = shell.refresh_browser_profiles();
-                    if let Some(manager) = &mut shell.browser.manager {
-                        manager.selected.retain(|p| *p != profile);
-                    }
-                    if let Err(error) = result.and(refreshed) {
-                        let message = if error == profiles::BUSY {
-                            shell
-                                .tr("请关闭其他窗口中的该容器，稍后再试。", profiles::BUSY)
-                                .to_owned()
-                        } else {
-                            error
-                        };
-                        if let Some(manager) = &mut shell.browser.manager {
-                            manager.error = Some(message);
-                        } else {
-                            shell.browser_open_error(&message, window, cx);
-                        }
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
     }
 
     pub(in crate::shell) fn browser_manager_control(
@@ -316,77 +264,17 @@ impl Shell {
                             })),
                     ),
             );
-        if let Some((profile, name)) = &manager.confirm {
-            let count = self
-                .browser
-                .items
-                .iter()
-                .filter(|(_, s)| s.profile() == *profile)
-                .count();
-            let description = self.tr(
-                "删除后将清除该容器的网站登录状态和本地数据，无法撤销。其他容器不受影响。",
-                "Deleting this container permanently clears its logins and site data. Other containers are unaffected.",
-            );
-            return panel
-                .child(self.text(name.clone(), 14., p.danger).whitespace_normal())
-                .child(self.text(
-                    format!("{} {count}", self.tr("将关闭的标签数", "Tabs to close")),
-                    12.,
-                    p.muted,
-                ))
-                .child(self.text(description, 12., p.text).whitespace_normal())
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            self.dialog_button(
-                                "cancel-remove-profile",
-                                self.tr("取消", "Cancel"),
-                                true,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    if let Some(m) = &mut shell.browser.manager {
-                                        m.confirm = None;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            self.dialog_button(
-                                "confirm-remove-profile",
-                                self.tr("永久删除", "Delete Permanently"),
-                                true,
-                                true,
-                            )
-                            .bg(p.danger)
-                            .border_color(p.danger)
-                            .on_click(cx.listener(
-                                |shell, _, window, cx| shell.remove_container(window, cx),
-                            )),
-                        ),
-                );
-        }
-        if let Some(profile) = self.browser.removing {
+        if !self.browser.cleaning.is_empty() {
             return panel.child(self.text(
-                format!(
-                    "{} · {}",
-                    self.tr("正在删除…", "Deleting…"),
-                    self.browser_profile_name(profile)
-                ),
+                self.tr("正在清理网页数据…", "Clearing browsing data…"),
                 12.,
                 p.muted,
             ));
         }
-        let mut profiles = vec![Profile::Personal];
-        if Profile::Work.check().is_ok() {
-            profiles.push(Profile::Work);
+        if let Some(request) = &manager.confirm {
+            return panel.child(self.cleanup_confirmation(request, cx));
         }
-        profiles.extend(self.browser.named_profiles.iter().map(|(p, _)| *p));
+        let profiles = self.managed_profiles();
         let count = manager.selected.len();
         let list = div()
             .id("container-list")
@@ -428,33 +316,19 @@ impl Shell {
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(m) = &mut shell.browser.manager {
                             m.toggle(profile);
+                            m.notice = None;
                             m.error = None;
                         }
                         cx.notify();
                     }));
-                div().flex().items_center().child(row).when(
-                    matches!(profile, Profile::Named(_)),
-                    |row| {
-                        row.child(
-                            self.navigation_tooltip(
-                                self.button(("remove-profile", index), "")
-                                    .w(px(28.))
-                                    .px_0()
-                                    .child(icon("trash", 14., p.muted)),
-                                self.tr("删除容器…", "Delete Container…"),
-                            )
-                            .on_click(cx.listener(
-                                move |shell, _, _, cx| {
-                                    if let Some(m) = &mut shell.browser.manager {
-                                        m.confirm = Some((profile, name.clone()));
-                                        m.error = None;
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    },
-                )
+                div()
+                    .flex()
+                    .items_center()
+                    .child(row)
+                    .child(self.cleanup_button(index, profile, Operation::Clear, cx))
+                    .when(matches!(profile, Profile::Named(_)), |row| {
+                        row.child(self.cleanup_button(index, profile, Operation::Delete, cx))
+                    })
             }));
         let label = match count {
             0..=2 => self.tr("左右并排", "Side by Side"),
@@ -472,6 +346,13 @@ impl Shell {
                 p.muted,
             ))
             .child(list)
+            .child(self.cleanup_controls(cx))
+            .when_some(
+                manager.notice.as_ref().filter(|_| manager.error.is_none()),
+                |panel, message| {
+                    panel.child(self.text(message.clone(), 12., p.muted).whitespace_normal())
+                },
+            )
             .when_some(manager.error.as_ref(), |panel, error| {
                 panel.child(self.text(error.clone(), 12., p.danger).whitespace_normal())
             })
