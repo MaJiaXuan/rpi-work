@@ -252,6 +252,16 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
     {
         return Err(invalid("theme 必须是有效的主题 ID。"));
     }
+    if let Some(panel) = object.get("gitPanel") {
+        if !panel.is_object() {
+            return Err(invalid("gitPanel 必须是 JSON 对象。"));
+        }
+        for key in ["treeView", "showDirectory"] {
+            if panel.get(key).is_some_and(|value| !value.is_boolean()) {
+                return Err(invalid(format!("gitPanel.{key} 必须是 true 或 false。")));
+            }
+        }
+    }
     if let Some(navigation) = value.get("navigation") {
         if !navigation.is_object() {
             return Err(invalid("navigation 必须是 JSON 对象。"));
@@ -474,6 +484,33 @@ mod tests {
         assert!(!restored.remote_access.allows_roaming());
         assert_eq!(restored.remote_access.discoverable, Some(true));
         assert_eq!(restored.remote_access.relay, relay);
+    }
+
+    #[test]
+    fn git_panel_defaults_to_a_flat_list_with_directories_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(&path, b"{}").unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        assert!(!preferences.git_panel.tree_view);
+        assert!(preferences.git_panel.show_directory);
+
+        preferences.git_panel.tree_view = true;
+        file.save(&mut preferences).unwrap();
+        let (_, reloaded) = SettingsFile::load(Some(path.clone()));
+        assert!(reloaded.git_panel.tree_view);
+        assert!(reloaded.git_panel.show_directory);
+
+        preferences.git_panel.show_directory = false;
+        file.save(&mut preferences).unwrap();
+        let document = parse(SettingsFile::read(&path).unwrap().as_deref()).unwrap();
+        assert_eq!(
+            document["gitPanel"],
+            json!({"treeView": true, "showDirectory": false})
+        );
+        let (_, reloaded) = SettingsFile::load(Some(path));
+        assert!(reloaded.git_panel.tree_view);
+        assert!(!reloaded.git_panel.show_directory);
     }
 
     #[test]
@@ -787,6 +824,12 @@ mod tests {
             (r#"{"theme":"missing"}"#, "theme"),
             (r#"{"compact":"true"}"#, "compact"),
             (r#"{"expandToolActivity":"true"}"#, "expandToolActivity"),
+            (r#"{"gitPanel":false}"#, "gitPanel"),
+            (r#"{"gitPanel":{"treeView":1}}"#, "gitPanel.treeView"),
+            (
+                r#"{"gitPanel":{"showDirectory":null}}"#,
+                "gitPanel.showDirectory",
+            ),
             (r#"{"navigation":{"layout":"list"}}"#, "layout"),
             (
                 r#"{"navigation":{"pinnedProjects":{"node":[1]}}}"#,

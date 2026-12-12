@@ -20,6 +20,8 @@ use super::rich_text::ReadingScroll;
 use super::{Overlay, Shell, Sidebar};
 use crate::icons::icon;
 
+#[path = "project_changes_list.rs"]
+mod changes_list;
 #[path = "project_changes_menu.rs"]
 mod changes_menu;
 #[path = "file_preview.rs"]
@@ -317,6 +319,7 @@ pub(super) struct Panel {
     result: Option<Result<Contents, String>>,
     changes: Option<GitStatus>,
     change_target: Option<(String, Option<bool>)>,
+    collapsed_change_folders: HashMap<String, HashSet<String>>,
     changes_scroll: ScrollHandle,
     git_file_write: Option<Task<()>>,
     git_file_notice: Option<(String, bool)>,
@@ -1378,6 +1381,8 @@ impl Shell {
                 div()
                     .flex()
                     .gap_1()
+                    .child(self.project_toolbar_button("git-layout-settings", "settings", self.tr("自定义 Git 面板", "Customize Git Panel"), true)
+                        .on_click(cx.listener(|shell, _, window, cx| shell.open_git_layout_settings(window, cx))))
                     .child(
                         self.project_toolbar_button(
                             "refresh-changes",
@@ -1447,37 +1452,7 @@ impl Shell {
                             )
                     }),
             );
-        let files = status.files.iter().enumerate().filter_map(|(index, file)| {
-            let staged = file.staged;
-            let status_label = if staged && file.unstaged {
-                self.tr("部分暂存", "Partial").to_owned()
-            } else if staged {
-                self.tr("已暂存", "Staged").to_owned()
-            } else {
-                file.status.clone()
-            };
-            let path = file.path.clone();
-            let target = changes_menu::change_route(file, None)?;
-            let menu_file = file.clone();
-            let shell = cx.entity().downgrade();
-            let keyboard = self.project_keyboard_enabled();
-            let selected = matches!(self.files.route.as_ref(), Some(Route::Diff { path: active, .. } | Route::Source(active)) if active == &path);
-            Some(div().id(("change", index)).flex().items_center().gap(px(7.0)).h(px(34.0)).px(px(7.0))
-                .rounded(px(7.0)).cursor_pointer().hover(|style| style.bg(palette.hover))
-                .when(selected, |row| row.bg(palette.subtle))
-                .when(local_git, |row| row.child(self.stage_file_control(index, file, cx)))
-                .when(!local_git, |row| row.child(icon("file-diff", 14.0, palette.muted)))
-                .child(self.text(path, 12.0, palette.text).font_family("Menlo").flex_1().min_w(px(0.0)).truncate())
-                .when_some(self.files.line_counts.get(&file.path), |row, counts| row.child(self.git_line_counts(*counts)))
-                .when(!self.files.line_counts.contains_key(&file.path) || staged, |row| {
-                    row.child(self.text(status_label, 11.0, palette.muted).flex_none())
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)))
-                .context_menu(move |menu, _, cx| {
-                    let Some(shell) = shell.upgrade().filter(|_| keyboard) else { return menu };
-                    shell.read(cx).change_file_menu(menu, &menu_file, shell.downgrade())
-                }))
-        });
+        let files = self.changed_file_list(&status.files, local_git, cx);
         let preview = match (&self.files.route, &self.files.result) {
             (Some(Route::Diff { path, staged }), result) => {
                 let file = status.files.iter().find(|file| &file.path == path);
@@ -1590,18 +1565,21 @@ impl Shell {
         };
         div()
             .id("project-review")
-            .track_scroll(&self.files.changes_scroll)
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h(px(0.0))
-            .overflow_y_scroll()
+            .child(div().px_2().flex_none().child(summary).child(header))
             .child(
                 div()
-                    .px(px(15.0))
+                    .id("project-review-scroll")
+                    .track_scroll(&self.files.changes_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
                     .pt(px(8.0))
                     .pb(px(24.0))
-                    .child(summary)
-                    .children(commit)
-                    .child(header)
                     .when_some(
                         self.files.git_file_notice.as_ref(),
                         |body, (notice, error)| body.child(self.project_note(notice, *error)),
@@ -1615,6 +1593,7 @@ impl Shell {
                     .children(files)
                     .child(preview),
             )
+            .children(commit)
             .into_any_element()
     }
 

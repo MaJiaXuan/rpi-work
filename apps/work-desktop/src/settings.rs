@@ -179,6 +179,11 @@ impl MessageWidth {
 
 const DEFAULT_AGENT_BACKEND: &str = "rpi";
 
+pub(super) struct GitPanelPreferences {
+    pub(super) tree_view: bool,
+    pub(super) show_directory: bool,
+}
+
 pub(super) struct Preferences {
     pub(super) locale: Locale,
     pub(super) agent_backend: String,
@@ -198,6 +203,7 @@ pub(super) struct Preferences {
     pub(super) code_numbers: bool,
     pub(super) show_context: bool,
     pub(super) follow_source_in_tree: bool,
+    pub(super) git_panel: GitPanelPreferences,
     automatic_updates: bool,
     show_update_notices: bool,
     update_network: NetworkSettings,
@@ -229,6 +235,10 @@ impl Default for Preferences {
             code_numbers: true,
             show_context: true,
             follow_source_in_tree: true,
+            git_panel: GitPanelPreferences {
+                tree_view: false,
+                show_directory: true,
+            },
             automatic_updates: true,
             show_update_notices: true,
             update_network: NetworkSettings::default(),
@@ -291,6 +301,14 @@ impl Preferences {
             follow_source_in_tree: value["followSourceInTree"]
                 .as_bool()
                 .unwrap_or(default.follow_source_in_tree),
+            git_panel: GitPanelPreferences {
+                tree_view: value["gitPanel"]["treeView"]
+                    .as_bool()
+                    .unwrap_or(default.git_panel.tree_view),
+                show_directory: value["gitPanel"]["showDirectory"]
+                    .as_bool()
+                    .unwrap_or(default.git_panel.show_directory),
+            },
             show_context: value["showContext"]
                 .as_bool()
                 .unwrap_or(default.show_context),
@@ -333,6 +351,10 @@ impl Preferences {
             "codeNumbers": self.code_numbers,
             "showContext": self.show_context,
             "followSourceInTree": self.follow_source_in_tree,
+            "gitPanel": {
+                "treeView": self.git_panel.tree_view,
+                "showDirectory": self.git_panel.show_directory,
+            },
             "automaticUpdates": self.automatic_updates,
             "showUpdateNotices": self.show_update_notices,
             "updateNetwork": {
@@ -808,6 +830,26 @@ settings_fields! {
         ),
         terms: "思考 工具调用 分组摘要 全部展开 tool activity",
         control: ("settings-tool-activity", 0usize),
+    },
+    GitTreeView {
+        section: Appearance,
+        labels: ("使用树形视图", "Use tree view"),
+        description: (
+            "在 Git 面板中按目录展开更改的文件。关闭后显示平铺列表。",
+            "Group changed files by directory in the Git panel. Turn off for a flat list.",
+        ),
+        terms: "Git 更改 文件树 git panel tree view flat list",
+        control: "settings-git-tree-view",
+    },
+    GitShowDirectory {
+        section: Appearance,
+        labels: ("在平铺列表中显示目录", "Show directories in the flat list"),
+        description: (
+            "在 Git 面板的平铺列表中，在文件名旁显示目录路径。",
+            "Show the directory path beside each filename in the Git panel’s flat list.",
+        ),
+        terms: "Git 更改 目录路径 git panel show directory path",
+        control: "settings-git-show-directory",
     },
     CodeNumbers {
         section: Appearance,
@@ -1403,6 +1445,20 @@ impl Shell {
         self.settings.json_input.finish_composition();
         self.settings.json_layout = None;
         self.input_dragging = false;
+    }
+
+    pub(super) fn open_git_layout_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+        if self.settings.open {
+            self.select_settings_destination(
+                Destination {
+                    section: Section::Appearance,
+                    field: Some(Field::GitTreeView),
+                },
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn open_feature_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3943,6 +3999,32 @@ impl Shell {
                     cx.notify();
                 })),
             ),
+            self.settings_heading(self.tr("Git 面板", "Git Panel"), true),
+            self.settings_row(
+                Field::GitTreeView,
+                self.setting_switch(
+                    "settings-git-tree-view",
+                    self.preferences.git_panel.tree_view,
+                )
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.preferences.git_panel.tree_view = !shell.preferences.git_panel.tree_view;
+                    shell.save_device_preferences();
+                    cx.notify();
+                })),
+            ),
+            self.settings_row(
+                Field::GitShowDirectory,
+                self.setting_switch(
+                    "settings-git-show-directory",
+                    self.preferences.git_panel.show_directory,
+                )
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.preferences.git_panel.show_directory =
+                        !shell.preferences.git_panel.show_directory;
+                    shell.save_device_preferences();
+                    cx.notify();
+                })),
+            ),
             self.settings_heading(self.tr("字体与阅读", "Typography and Reading"), true),
         ]);
         rows.extend(
@@ -4229,6 +4311,8 @@ impl Shell {
             || (self.settings.compact
                 && field != Field::Context
                 && field != Field::CodeNumbers
+                && field != Field::GitTreeView
+                && field != Field::GitShowDirectory
                 && field != Field::CollaborationShortcut
                 && field != Field::NearbyDiscovery
                 && field != Field::NotifyFinish);
