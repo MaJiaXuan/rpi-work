@@ -810,6 +810,9 @@ fn prepare(
     let mut config = web_config.clone();
     config.assets = None;
     config.web_proxy = false;
+    if desktop && collaboration && saved_configuration.is_some() && !public_url.is_empty() {
+        mdns::allow_direct_lan(&mut config, &public_url, routed_ip);
+    }
     let password_digest = saved
         .as_ref()
         .and_then(|s| s.password_digest)
