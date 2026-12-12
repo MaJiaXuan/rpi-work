@@ -817,7 +817,6 @@ impl Shell {
                                 .overflow_y_scroll()
                                 .track_scroll(&panel.modal_scroll)
                                 .p_5()
-                                .when(choosing, |content| content.bg(palette.subtle))
                                 .child(form),
                         )
                         .when_some(

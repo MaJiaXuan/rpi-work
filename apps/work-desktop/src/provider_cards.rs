@@ -214,6 +214,7 @@ impl Shell {
             return div();
         }
         let page = page.min(pages - 1);
+        let discovery = matches!(list, ModelList::Discovery);
         let button = |key: &str, label: &str, target: Option<usize>, selected: bool| {
             let target_list = list.clone();
             self.setting_choice(
@@ -223,6 +224,14 @@ impl Shell {
             )
             .px_2()
             .h(px(30.))
+            .when(discovery, |b| {
+                b.min_w(px(32.))
+                    .h(px(32.))
+                    .when(key != "prev" && key != "next", |b| {
+                        b.border_color(gpui::transparent_black())
+                            .focus(|b| b.border_color(self.palette.strong_line))
+                    })
+            })
             .when(target.is_none() && !selected, |b| {
                 b.opacity(0.45).tab_stop(false)
             })
@@ -241,23 +250,21 @@ impl Shell {
             })
         };
         let start = page.saturating_sub(1).min(pages.saturating_sub(3));
+        let range = self.text(
+            format!(
+                "{}–{} / {total}",
+                page * MODEL_PAGE + 1,
+                ((page + 1) * MODEL_PAGE).min(total)
+            ),
+            12.,
+            self.palette.muted,
+        );
         let mut bar = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap_1()
-            .child(
-                self.text(
-                    format!(
-                        "{}–{} / {total}",
-                        page * MODEL_PAGE + 1,
-                        ((page + 1) * MODEL_PAGE).min(total)
-                    ),
-                    12.,
-                    self.palette.muted,
-                )
-                .mr_auto(),
-            )
+            .when(discovery, |bar| bar.gap_2())
             .child(button(
                 "prev",
                 self.tr("上一页", "Previous"),
@@ -274,12 +281,20 @@ impl Shell {
             bar = bar.child(button(&number, &number, Some(i), i == page));
             prev = Some(i);
         }
-        bar.child(button(
+        let buttons = bar.child(button(
             "next",
             self.tr("下一页", "Next"),
             (page + 1 < pages).then_some(page + 1),
             false,
-        ))
+        ));
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .justify_between()
+            .gap_2()
+            .child(range)
+            .child(buttons.max_w_full())
     }
 
     pub(super) fn model_switch_button(

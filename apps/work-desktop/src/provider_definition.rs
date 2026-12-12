@@ -1349,119 +1349,118 @@ impl Shell {
         let can_toggle = clear_matching || can_select_more;
         let pages = results.len().div_ceil(DISCOVERY_PAGE);
         let page = draft.discovered_page.min(pages.saturating_sub(1));
+        let filters = div()
+            .flex()
+            .items_center()
+            .max_w_full()
+            .flex_wrap()
+            .gap(px(3.))
+            .p(px(3.))
+            .rounded(px(8.))
+            .bg(palette.subtle)
+            .children(
+                [
+                    (false, false, self.tr("全部", "All")),
+                    (true, false, self.tr("未添加", "Not added")),
+                    (false, true, self.tr("已选", "Selected")),
+                ]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, (new_only, selected_only, label))| {
+                    if new_only && draft.value.models.is_empty() {
+                        return None;
+                    }
+                    let active = if selected_only {
+                        draft.only_selected
+                    } else {
+                        !draft.only_selected && draft.hide_configured == new_only
+                    };
+                    let enabled = !selected_only || !draft.selected.is_empty();
+                    Some(
+                        self.button(("discovery-filter", index), "")
+                            .px_3()
+                            .h(px(30.))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus(|b| b.border_color(palette.strong_line))
+                            .when(active, |b| b.bg(palette.bg).shadow_sm())
+                            .child(
+                                self.text(
+                                    label,
+                                    13.,
+                                    if active { palette.text } else { palette.muted },
+                                )
+                                .when(active, |t| t.font_weight(FontWeight::MEDIUM)),
+                            )
+                            .when(!enabled, |b| b.cursor_default().opacity(0.5))
+                            .when(enabled, |b| {
+                                b.tab_index(0).on_click(cx.listener(move |shell, _, _, cx| {
+                                    if let Some(d) = shell.provider_settings.definition_draft() {
+                                        d.hide_configured = new_only;
+                                        d.only_selected = selected_only;
+                                        d.discovered_page = 0;
+                                        cx.notify();
+                                    }
+                                }))
+                            }),
+                    )
+                }),
+            );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(self.text(
+                format!("{} {}", results.len(), self.tr("个结果", "results")),
+                12.,
+                palette.muted,
+            ))
+            .child(
+                self.provider_button(
+                    "toggle-matching-provider-models",
+                    if clear_matching {
+                        self.tr("取消全选", "Deselect results")
+                    } else {
+                        self.tr("全选结果", "Select results")
+                    },
+                )
+                .px_3()
+                .when(!can_toggle, |b| {
+                    b.opacity(0.55).tab_stop(false).cursor_default()
+                })
+                .when(can_toggle, |b| {
+                    b.on_click(cx.listener(|shell, _, _, cx| {
+                        let query = shell
+                            .provider_settings
+                            .search_query(ProviderSearch::Discovery);
+                        if let Some(d) = shell.provider_settings.definition_draft() {
+                            d.toggle_matching_models(&query);
+                            cx.notify();
+                        }
+                    }))
+                }),
+            );
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap_3()
+            .child(filters)
+            .child(actions);
         div()
             .id("discovered-provider-models")
             .flex()
             .flex_col()
             .gap_1()
-            .border_1()
-            .border_color(palette.line)
-            .rounded(px(8.0))
-            .p_2()
             .child(self.provider_search(ProviderSearch::Discovery, cx))
             .child(
-                self.provider_focus_region(
-                    "discovered-model-batch-region",
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .when(!draft.value.models.is_empty(), |bar| {
-                            bar.children(
-                                [
-                                    (false, self.tr("全部", "All")),
-                                    (true, self.tr("未添加", "Not added")),
-                                ]
-                                .into_iter()
-                                .map(|(new_only, label)| {
-                                    self.setting_choice(
-                                        ("discovery-filter", new_only as usize),
-                                        label,
-                                        !draft.only_selected && draft.hide_configured == new_only,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            if let Some(d) =
-                                                shell.provider_settings.definition_draft()
-                                            {
-                                                d.hide_configured = new_only;
-                                                d.only_selected = false;
-                                                d.discovered_page = 0;
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                }),
-                            )
-                        })
-                        .child(self.text(
-                            format!("{} {}", results.len(), self.tr("个结果", "results")),
-                            12.,
-                            palette.muted,
-                        ))
-                        .child(
-                            div()
-                                .ml_auto()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1()
-                                .when(!draft.selected.is_empty(), |bar| {
-                                    bar.child(
-                                        self.provider_button(
-                                            "show-selected-provider-models",
-                                            if draft.only_selected {
-                                                self.tr("查看全部", "Show all")
-                                            } else {
-                                                self.tr("仅看已选", "Show selected")
-                                            },
-                                        )
-                                        .on_click(
-                                            cx.listener(|shell, _, _, cx| {
-                                                if let Some(draft) =
-                                                    shell.provider_settings.definition_draft()
-                                                {
-                                                    draft.only_selected = !draft.only_selected;
-                                                    draft.discovered_page = 0;
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        ),
-                                    )
-                                })
-                                .child(
-                                    self.provider_button(
-                                        "toggle-matching-provider-models",
-                                        if clear_matching {
-                                            self.tr("取消全选", "Deselect results")
-                                        } else {
-                                            self.tr("全选结果", "Select results")
-                                        },
-                                    )
-                                    .when(!can_toggle, |button| {
-                                        button.opacity(0.55).tab_stop(false)
-                                    })
-                                    .when(
-                                        can_toggle,
-                                        |button| {
-                                            button.on_click(cx.listener(|shell, _, _, cx| {
-                                                let query = shell
-                                                    .provider_settings
-                                                    .search_query(ProviderSearch::Discovery);
-                                                if let Some(draft) =
-                                                    shell.provider_settings.definition_draft()
-                                                {
-                                                    draft.toggle_matching_models(&query);
-                                                    cx.notify();
-                                                }
-                                            }))
-                                        },
-                                    ),
-                                ),
-                        ),
-                    cx,
-                ),
+                self.provider_focus_region("discovered-model-batch-region", toolbar, cx)
+                    .pt_2()
+                    .pb_3()
+                    .mb_1()
+                    .border_b_1()
+                    .border_color(palette.line),
             )
             .when(!can_add, |list| {
                 list.child(self.text(
@@ -1496,7 +1495,7 @@ impl Shell {
                             .button(row_id.clone(), "")
                             .w_full()
                             .h_auto()
-                            .min_h(px(32.0))
+                            .min_h(px(40.0))
                             .py_1()
                             .justify_start()
                             .gap_2()
@@ -1573,7 +1572,13 @@ impl Shell {
                     page,
                     cx,
                 );
-                list.child(self.provider_focus_region("discovered-model-pages-region", buttons, cx))
+                list.child(
+                    self.provider_focus_region("discovered-model-pages-region", buttons, cx)
+                        .mt_1()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(palette.line),
+                )
             })
     }
 
@@ -2375,26 +2380,13 @@ impl Shell {
             && !d.discovered.is_empty()
         {
             let active = !d.selected.is_empty();
-            return div()
+            let buttons = div()
                 .flex()
-                .flex_wrap()
                 .items_center()
-                .gap_2()
-                .justify_end()
-                .child(
-                    self.text(
-                        format!(
-                            "{} {}",
-                            d.selected.len(),
-                            self.tr("个模型已选", "models selected")
-                        ),
-                        13.,
-                        self.palette.muted,
-                    )
-                    .mr_auto(),
-                )
+                .gap_3()
                 .child(
                     self.provider_button("cancel-provider-discovery", self.tr("返回", "Back"))
+                        .px_4()
                         .on_click(
                             cx.listener(|shell, _, window, cx| shell.leave_discovery(window, cx)),
                         ),
@@ -2406,12 +2398,30 @@ impl Shell {
                         active,
                         true,
                     )
+                    .h(px(32.))
+                    .px_4()
                     .when(active, |b| {
                         b.tab_index(0).on_click(cx.listener(|shell, _, window, cx| {
                             shell.stage_discovered_models(window, cx)
                         }))
                     }),
                 );
+            return div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .child(self.text(
+                    format!(
+                        "{} {}",
+                        d.selected.len(),
+                        self.tr("个模型已选", "models selected")
+                    ),
+                    13.,
+                    self.palette.muted,
+                ))
+                .child(buttons);
         }
         let candidate = match &self.provider_settings.definition {
             Some(Editor::Definition(d))
