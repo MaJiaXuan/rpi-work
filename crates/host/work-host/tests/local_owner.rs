@@ -27,6 +27,9 @@ async fn desktop_owns_the_workspace_without_a_node_extension() {
             ));
             assert!(work_host::start().is_none(), "Never create a second owner");
             assert!(client.is_local());
+            let initial = work_host::http::sharing().await;
+            assert!(initial.listening && !initial.enabled);
+            work_node_host::http::set_shared(true).unwrap();
             let sharing = work_host::http::sharing().await;
             assert!(sharing.listening && sharing.enabled);
             assert!(
