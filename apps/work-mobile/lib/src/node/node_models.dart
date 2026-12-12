@@ -19,7 +19,12 @@ class NodeCertificateException extends NodeException {
 }
 
 class WorkspaceCatalog {
-  const WorkspaceCatalog({required this.projects, required this.sessions});
+  const WorkspaceCatalog({
+    required this.projects,
+    required this.sessions,
+    this.syncedAt,
+  });
+  final DateTime? syncedAt;
 
   final List<WorkProject> projects;
   final List<SessionSummary> sessions;
@@ -140,6 +145,7 @@ class SessionAccess {
 class SessionSnapshot {
   const SessionSnapshot({
     required this.sessionId,
+    this.syncedAt,
     this.status,
     this.pendingResume = false,
     this.latestSettlement,
@@ -150,10 +156,11 @@ class SessionSnapshot {
     required this.hasMore,
   });
 
-  factory SessionSnapshot._fromJson(Json json) {
+  factory SessionSnapshot._fromJson(Json json, {DateTime? syncedAt}) {
     final dialogs = _array(json['pendingDialogs'] ?? const [], _object);
     final legacyDialog = json['pendingDialog'];
     return SessionSnapshot(
+      syncedAt: syncedAt,
       sessionId: _string(json['sessionId']),
       status: _optionalString(json['status']),
       pendingResume: json['pendingResume'] == true,
@@ -178,6 +185,7 @@ class SessionSnapshot {
     );
   }
 
+  final DateTime? syncedAt;
   final String sessionId;
   final String? status;
   final bool pendingResume;

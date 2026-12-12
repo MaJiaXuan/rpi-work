@@ -103,7 +103,7 @@ class SessionSubmission extends ChangeNotifier {
   String draft = '';
   int draftRevision = 0;
   int? _firstPromptRevision;
-  RuntimePicker? _configureOnEntry;
+  RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   final _attachments = <DraftAttachment>[];
   final _reclaimedImages = <ReclaimedQueueImage>[];
   bool _expandActivities = false;
@@ -187,14 +187,13 @@ class SessionSubmission extends ChangeNotifier {
     refresh();
   }
 
-  void prepareFirstPrompt(String value) {
+  void prepareFirstPrompt(
+    String value, {
+    RuntimeDefaults selection = const RuntimeDefaults(),
+  }) {
     changeDraft(value);
     _firstPromptRevision = draftRevision;
-  }
-
-  void prepareRuntimeSetup(String value, RuntimePicker picker) {
-    changeDraft(value);
-    _configureOnEntry = picker;
+    _welcomeSelection = selection;
   }
 
   void refresh() {
@@ -360,6 +359,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _canContinueRun = false;
   bool _runInterrupted = false;
   String? _runError;
+  DateTime? _lastSync;
   _ConversationText? _connectionError;
   _ConversationText? _actionError;
   String? _dialogRequest;
@@ -374,7 +374,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _composerFocused = false;
   bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
-  RuntimePicker? _configureOnEntry;
+  RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   int _generation = 0;
   int _failures = 0;
   int _limit = 80;
@@ -389,8 +389,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     WidgetsBinding.instance.addObserver(this);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
-    _configureOnEntry = _submission._configureOnEntry;
-    _submission._configureOnEntry = null;
+    _welcomeSelection = _submission._welcomeSelection;
+    _submission._welcomeSelection = const RuntimeDefaults();
     _draft.addListener(_draftUpdated);
     _stopReceipt = _submission._stopReceipt;
     _submission.addListener(_submissionChanged);
@@ -414,7 +414,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final snapshot = await widget.node.cachedSnapshot(_id);
     if (!mounted || _transcript != null || snapshot == null) return;
     final projection = Transcript.fromSnapshot(snapshot);
-    setState(() => _transcript = projection);
+    setState(() {
+      _transcript = projection;
+      _lastSync = snapshot.syncedAt;
+    });
     _trace.replace(snapshot, messages: projection.messages);
     widget.previewChanged?.call(projection.latestPreview);
   }
@@ -546,6 +549,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       final projection = Transcript.fromSnapshot(snapshot);
       setState(() {
         _transcript = projection;
+        _lastSync = snapshot.syncedAt ?? DateTime.now();
         _reconcilePrompts(projection);
         _runtimeStatus = snapshot.status;
         _pendingResume = snapshot.pendingResume;
@@ -682,6 +686,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     setState(() {
+      _lastSync = DateTime.now();
       if (event.data['message'] case final Json message
           when event.type.startsWith('message_') &&
               (message['role'] ?? message['kind']) == 'user') {
@@ -1144,6 +1149,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? widget.reauthorize
         : null;
     return WorkOfflineNotice(
+      syncedAt: _lastSync,
       label: reauthorize != null
           ? context.tr(
               '${widget.node.origin.authority} 的登录已失效',
@@ -1190,28 +1196,29 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _finishEntry() {
     if (!_caughtUp) return;
-    if (_configureOnEntry case final picker?) {
-      _configureOnEntry = null;
-      if (_hasRuntime && picker.supportedBy(_access?.commands)) {
-        unawaited(_showRuntime(picker));
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              context.tr(
-                '当前会话无法调整模型或思考等级。',
-                'Model and thinking settings are unavailable for this session.',
-              ),
-            ),
-          ),
-        );
-      }
-      return;
-    }
     final revision = _firstPromptRevision;
     _firstPromptRevision = null;
     if (revision != null && revision == _submission.draftRevision && _canSend) {
       unawaited(_sendFirstPrompt(revision));
+    }
+  }
+
+  Future<void> _syncConfirmedDefaults(
+    WorkNode node,
+    RuntimeSummary summary,
+    RuntimeDefaults selection, {
+    RuntimeDefaults? saved,
+  }) async {
+    if (selection.isEmpty) return;
+    final submission = _submission;
+    try {
+      final overrides = saved ?? await RuntimeDefaults.load(node);
+      await overrides.syncOverrides(node, summary, selection);
+    } on Exception {
+      submission._runtimeNotice = (
+        '会话设置已生效，本机默认设置未能同步。',
+        'Session settings applied. Could not sync the defaults on this device.',
+      );
     }
   }
 
@@ -1226,7 +1233,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     submission._writingRuntimeChoice = true;
     submission.refresh();
     try {
-      final defaults = await RuntimeDefaults.load(node);
+      final saved = await RuntimeDefaults.load(node);
+      final defaults = saved.overlay(_welcomeSelection);
       if (!_current(generation)) return;
       if (!defaults.isEmpty) {
         _runtimeRevision++;
@@ -1235,9 +1243,16 @@ class _ConversationScreenState extends State<ConversationScreen>
           _id,
           _access?.commands ?? const {},
           current,
+          selection: _welcomeSelection,
         );
         if (!current()) return;
         _runtimeSummary = summary;
+        await _syncConfirmedDefaults(
+          node,
+          summary,
+          _welcomeSelection,
+          saved: saved,
+        );
       }
     } on Exception catch (error) {
       submission._runtimeNotice = (
@@ -2362,7 +2377,16 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       final summary = await node.runtimeSummary(id);
       if (mounted) setState(() => _runtimeSummary = summary);
-      if (choice.matches(summary)) submission._unverifiedRuntimeChoice = null;
+      if (choice.matches(summary)) {
+        submission._unverifiedRuntimeChoice = null;
+        final selected = switch (choice) {
+          ModelChoice(:final model) => RuntimeDefaults(
+            model: (model.provider, model.id),
+          ),
+          ThinkingChoice(:final level) => RuntimeDefaults(thinking: level),
+        };
+        await _syncConfirmedDefaults(node, summary, selected);
+      }
     } on NodeException catch (error) {
       if (mounted && error.authorizationLost) widget.authorizationLost();
     } finally {

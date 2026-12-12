@@ -77,6 +77,88 @@ class _CannotSave extends Fake implements FlutterSecureStorage {
 }
 
 void main() {
+  test(
+    'welcome lists configured providers and reads levels without a session',
+    () async {
+      final fixture = await _Fixture.start(
+        reply: (uri, body) {
+          if (uri.path.endsWith('/commands')) {
+            return {
+              'type': 'response',
+              'command': (jsonDecode(body) as Json)['type'],
+              'success': true,
+              'data': <String, Object?>{},
+            };
+          }
+          if (uri.path != '/api/v1/providers') return null;
+          return {
+            'modelCapabilities': true,
+            'defaults': {
+              'provider': 'first',
+              'model': 'shared',
+              'thinkingLevel': 'high',
+            },
+            'providers': [
+              {
+                'id': 'first',
+                'definition': {
+                  'models': [
+                    {
+                      'id': 'shared',
+                      'name': 'First',
+                      'supportedThinkingLevels': ['low', 'high'],
+                    },
+                    {'id': 'chat', 'reasoning': false},
+                  ],
+                },
+              },
+              {'id': 'second', 'storedCredential': 'apiKey'},
+            ],
+            'availableModels': [
+              {'id': 'shared', 'provider': 'second'},
+              {'id': 'hidden', 'provider': 'other'},
+            ],
+          };
+        },
+      );
+      final node = await fixture.connect();
+      final options = await node.runtimeCatalog();
+      expect(options.model, ('first', 'shared'));
+      expect(options.thinking, 'high');
+      expect(options.models.map((m) => m.name), ['First', 'chat', 'shared']);
+      expect(options.levels[('first', 'shared')], ['low', 'high']);
+      expect(options.levels[('first', 'chat')], isEmpty);
+      expect(options.levels[('second', 'shared')], isNull);
+      final request = fixture.requests.skip(3).single;
+      expect(request.method, 'GET');
+      expect(request.path, '/api/v1/providers');
+      expect(request.query, 'modelCapabilities=1');
+      await node.setRuntimeModel(
+        'new',
+        options.models.first,
+        rememberDefault: true,
+      );
+      await node.setRuntimeThinking('new', 'high', rememberDefault: true);
+      await node.setRuntimeThinking('new', 'low');
+      final changes = fixture.requests
+          .skip(4)
+          .map((r) => jsonDecode(r.body) as Json)
+          .toList();
+      expect(changes.first, {
+        'type': 'set_model',
+        'modelId': 'shared',
+        'provider': 'first',
+        'rememberDefault': true,
+      });
+      expect(changes[1], {
+        'type': 'set_thinking_level',
+        'level': 'high',
+        'rememberDefault': true,
+      });
+      expect(changes[2].containsKey('rememberDefault'), isFalse);
+    },
+  );
+
   test("failed secure write does not report a saved binding", () async {
     final dir = await Directory.systemTemp.createTemp();
     addTearDown(() => dir.delete(recursive: true));
@@ -257,7 +339,13 @@ void main() {
         final other = await (await _Fixture.start(reply: _cacheReply))
             .connect();
         await store.remember(other);
-        await other.cacheRecentSessions(await other.catalog());
+        final otherCatalog = await other.catalog();
+        await other.cacheRecentSessions(otherCatalog);
+        expect(
+          (await other.cachedCatalog())!.syncedAt?.millisecondsSinceEpoch,
+          otherCatalog.syncedAt!.millisecondsSinceEpoch,
+        );
+        expect((await other.cachedSnapshot(_sessionId))!.syncedAt, isNotNull);
         await store.remember(node);
         final entry = node.recentNode;
         final second = store.open(entry);

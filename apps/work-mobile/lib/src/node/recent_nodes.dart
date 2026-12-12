@@ -408,6 +408,14 @@ T? _decode<T>(T Function() parse) {
 String _snapshotName(String id) =>
     '${sha256.convert(utf8.encode(id))}.snapshot.json';
 
+// Legacy cache files have no local sync time. The server's updatedAt
+// describes edits to a session, not the time this device read it.
+DateTime? _cachedSyncTime(Json data) {
+  final value = data['syncedAt'];
+  if (value is! int || value <= 0 || value > 8640000000000000) return null;
+  return DateTime.fromMillisecondsSinceEpoch(value);
+}
+
 extension WorkNodeHistoryCache on WorkNode {
   String _snapshotPath(String id) => '${recentNode.key}/${_snapshotName(id)}';
 
@@ -434,6 +442,7 @@ extension WorkNodeHistoryCache on WorkNode {
     }
     final catalog = _decode(
       () => WorkspaceCatalog(
+        syncedAt: _cachedSyncTime(data),
         projects: _array(
           data['projects'],
           (item) => WorkProject._fromJson(_object(item)),
@@ -466,7 +475,7 @@ extension WorkNodeHistoryCache on WorkNode {
         ...data,
         'pendingDialogs': const [],
         'pendingDialog': null,
-      }),
+      }, syncedAt: _cachedSyncTime(data)),
     );
     return snapshot?.sessionId == id ? snapshot : null;
   }
@@ -552,7 +561,10 @@ extension WorkNodeHistoryCache on WorkNode {
           oldMessages.length >= count &&
           jsonEncode(oldMessages.sublist(oldMessages.length - count)) ==
               jsonEncode(snapshot.messages);
-      final record = {...data};
+      final record = {
+        ...data,
+        'syncedAt': snapshot.syncedAt?.millisecondsSinceEpoch,
+      };
       if (sameTail && oldMessages.length > count) {
         record['messages'] = oldMessages;
         record['hasMore'] =

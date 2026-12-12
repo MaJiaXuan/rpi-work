@@ -65,11 +65,61 @@ class RuntimeDefaults {
         .timeout(_timeout);
   }
 
+  // Only selections made by the user are sent with rememberDefault.
+  // Following a node default must not write a stale preview back to it.
+  RuntimeDefaults overlay(RuntimeDefaults selection) => RuntimeDefaults(
+    model: selection.model ?? model,
+    thinking:
+        selection.thinking ??
+        (selection.model == null || selection.model == model ? thinking : null),
+  );
+
+  // Keep an existing phone override aligned with an explicit, confirmed
+  // change. Fields set to follow the node must continue to follow it.
+  Future<void> syncOverrides(
+    WorkNode node,
+    RuntimeSummary state,
+    RuntimeDefaults selection,
+  ) async {
+    if (isEmpty || selection.isEmpty) return;
+    final next = RuntimeDefaults(
+      model: model == null ? null : selection.model ?? model,
+      thinking: thinking == null
+          ? null
+          : selection.thinking ??
+                (selection.model == null ? thinking : state.thinkingLevel),
+    );
+    if (next.model != model || next.thinking != thinking) {
+      await next.save(node);
+    }
+  }
+
+  static Future<RuntimeCatalog> catalog(WorkNode node) async {
+    try {
+      return await node.runtimeCatalog();
+    } on NodeException catch (error) {
+      if (error.authorizationLost) rethrow;
+      // Older nodes and some non-native backends only offer session queries.
+      return const RuntimeCatalog();
+    }
+  }
+
   // Discovery is read-only. Never create or open a session for settings.
   static Future<List<RuntimeChoice>> available(
     WorkNode node,
-    RuntimePicker picker,
-  ) async {
+    RuntimePicker picker, {
+    RuntimeCatalog? catalog,
+    (String, String)? model,
+  }) async {
+    final options = catalog ?? await RuntimeDefaults.catalog(node);
+    final target = model ?? options.model;
+    if (picker == RuntimePicker.model && options.models.isNotEmpty) {
+      return options.models.map(ModelChoice.new).toList();
+    }
+    final levels = options.levels[target];
+    if (picker == RuntimePicker.thinking && levels != null) {
+      return levels.map(ThinkingChoice.new).toList();
+    }
     final sessions =
         (await node.catalog()).sessions.where((s) => !s.archived).toList()
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -79,6 +129,10 @@ class RuntimeDefaults {
         final commands = (await node.access(id)).commands;
         if (!commands.contains('get_state') || !picker.supportedBy(commands)) {
           continue;
+        }
+        if (picker == RuntimePicker.thinking && target != null) {
+          final state = await node.runtimeSummary(id);
+          if ((state.provider, state.modelId) != target) continue;
         }
         final choices = switch (picker) {
           RuntimePicker.model => (await node.runtimeModels(
@@ -100,8 +154,9 @@ class RuntimeDefaults {
     WorkNode node,
     String id,
     Set<String> commands,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    RuntimeDefaults selection = const RuntimeDefaults(),
+  }) async {
     void require(bool valid) {
       if (!valid || !current()) {
         throw const NodeException('Cannot verify runtime defaults');
@@ -123,8 +178,12 @@ class RuntimeDefaults {
           .where((m) => (m.provider, m.id) == model)
           .firstOrNull;
       require(target != null);
-      if (!matchesModel()) {
-        await node.setRuntimeModel(id, target!);
+      if (!matchesModel() || selection.model != null) {
+        await node.setRuntimeModel(
+          id,
+          target!,
+          rememberDefault: selection.model != null,
+        );
         summary = await node.runtimeSummary(id);
         require(!summary.busy && matchesModel());
       }
@@ -132,8 +191,12 @@ class RuntimeDefaults {
     // The available levels can change after switching models.
     if (thinking case final level?) {
       require((await node.runtimeThinkingLevels(id)).contains(level));
-      if (summary.thinkingLevel != level) {
-        await node.setRuntimeThinking(id, level);
+      if (summary.thinkingLevel != level || selection.thinking != null) {
+        await node.setRuntimeThinking(
+          id,
+          level,
+          rememberDefault: selection.thinking != null,
+        );
         summary = await node.runtimeSummary(id);
       }
     }
@@ -143,5 +206,35 @@ class RuntimeDefaults {
           (thinking == null || summary.thinkingLevel == thinking),
     );
     return summary;
+  }
+}
+
+/// Node defaults are hints for the focused welcome composer. The session
+/// itself is authoritative when sending the first message.
+class WelcomeOptions {
+  const WelcomeOptions(this.catalog, this.defaults);
+
+  final RuntimeCatalog catalog;
+  final RuntimeDefaults defaults;
+
+  static Future<WelcomeOptions> load(WorkNode node) async {
+    final saved = await RuntimeDefaults.load(node);
+    final catalog = await RuntimeDefaults.catalog(node);
+    return WelcomeOptions(
+      catalog,
+      RuntimeDefaults(
+        model: catalog.model,
+        thinking: catalog.thinking,
+      ).overlay(saved),
+    );
+  }
+
+  String? modelLabel((String, String)? model) {
+    if (model == null) return null;
+    return catalog.models
+            .where((m) => (m.provider, m.id) == model)
+            .firstOrNull
+            ?.name ??
+        model.$2;
   }
 }

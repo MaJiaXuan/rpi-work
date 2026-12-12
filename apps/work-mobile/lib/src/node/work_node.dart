@@ -54,6 +54,8 @@ class WorkNode {
   DateTime? _cookieExpiresAt;
   final _sockets = <WebSocket>{};
   bool _closed = false;
+  String? _deviceName;
+  String? get deviceName => _deviceName;
   String? _serviceVersion;
   String? _serviceProtocol;
   String? get serviceVersion => _serviceVersion;
@@ -148,6 +150,7 @@ class WorkNode {
       _certificatePin = authorized._certificatePin;
       _setRelay(easyTier);
     }
+    _deviceName = authorized.deviceName;
     _lastConnectionRoute = authorized.lastConnectionRoute;
     _cookie = authorized._cookie;
     _cookieExpiresAt = authorized._cookieExpiresAt;
@@ -236,6 +239,12 @@ class WorkNode {
       _serviceVersion = fact(health['version']);
       _serviceProtocol = fact(health['protocol']);
     }
+    final deviceName = _readDeviceName(health);
+    if (id == nodeId) _deviceName = deviceName;
+    return (nodeId: id, deviceName: deviceName);
+  }
+
+  static String? _readDeviceName(Json health) {
     final label = health['deviceName'];
     String? deviceName;
     if (label is String &&
@@ -245,7 +254,7 @@ class WorkNode {
       final name = label.trim();
       if (name.isNotEmpty && name.runes.length <= 64) deviceName = name;
     }
-    return (nodeId: id, deviceName: deviceName);
+    return deviceName;
   }
 
   static Future<WorkNode> connect(
@@ -282,6 +291,7 @@ class WorkNode {
           'The pairing code does not match a node with sharing enabled.',
         );
       }
+      node._deviceName = _readDeviceName(health);
       checkCode();
       final relay = await node._authorize(
         ['auth', 'qr', 'redeem'],
@@ -320,17 +330,16 @@ class WorkNode {
         'The node certificate could not be verified.',
       );
     }
-    final nodeId = (await _probe(
-      origin,
-      certificatePin: certificatePin,
-    )).nodeId;
+    final identity = await _probe(origin, certificatePin: certificatePin);
+    final nodeId = identity.nodeId;
     if (expectedNodeId != null && nodeId != expectedNodeId) {
       throw const NodeException('The address belongs to a different node.');
     }
     if (isCurrent?.call() == false) {
       throw const NodeException('登录已取消。');
     }
-    final node = WorkNode._(origin, nodeId, certificatePin: certificatePin);
+    final node = WorkNode._(origin, nodeId, certificatePin: certificatePin)
+      .._deviceName = identity.deviceName;
     try {
       await node._authorize(
         ['auth'],
@@ -415,12 +424,15 @@ class WorkNode {
     final deletedCount = _history?.deleted.length;
     final projectData = await _request('GET', ['projects'], decode: _object);
     final sessionData = await _request('GET', ['sessions'], decode: _object);
+    final syncedAt = DateTime.now();
     final data = {
+      'syncedAt': syncedAt.millisecondsSinceEpoch,
       'projects': projectData['projects'],
       'sessions': sessionData['sessions'],
     };
     final catalog = _decode(
       () => WorkspaceCatalog(
+        syncedAt: syncedAt,
         projects: _array(
           data['projects'],
           (item) => WorkProject._fromJson(_object(item)),
@@ -577,6 +589,14 @@ class WorkNode {
     },
   );
 
+  /// Read without opening a session, including on a new node.
+  Future<RuntimeCatalog> runtimeCatalog() => _request(
+    'GET',
+    ['providers'],
+    query: const {'modelCapabilities': '1'},
+    decode: (value) => RuntimeCatalog._fromJson(_object(value)),
+  );
+
   /// Call after session access has advertised `get_state`.
   Future<RuntimeSummary> runtimeSummary(String id) =>
       _runtimeCommand(id, 'get_state', const {}, decode: RuntimeSummary._);
@@ -607,19 +627,30 @@ class WorkNode {
     decode: (data) => _runtimeNames(data['levels']),
   );
 
-  Future<void> setRuntimeModel(String id, RuntimeModel model) =>
-      _runtimeCommand(
-        id,
-        'set_model',
-        {'modelId': model.id, 'provider': model.provider},
-        mutation: true,
-        decode: (_) {},
-      );
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) => _runtimeCommand(
+    id,
+    'set_model',
+    {
+      'modelId': model.id,
+      'provider': model.provider,
+      if (rememberDefault) 'rememberDefault': true,
+    },
+    mutation: true,
+    decode: (_) {},
+  );
 
-  Future<void> setRuntimeThinking(String id, String level) => _runtimeCommand(
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) => _runtimeCommand(
     id,
     'set_thinking_level',
-    {'level': level},
+    {'level': level, if (rememberDefault) 'rememberDefault': true},
     mutation: true,
     decode: (_) {},
   );
@@ -642,7 +673,10 @@ class WorkNode {
         query: limit == null ? null : {'limit': '$limit'},
         decode: (value) {
           final data = _object(value);
-          final snapshot = SessionSnapshot._fromJson(data);
+          final snapshot = SessionSnapshot._fromJson(
+            data,
+            syncedAt: DateTime.now(),
+          );
           if (snapshot.sessionId != id) throw const FormatException();
           if (!_closed &&
               generation != null &&

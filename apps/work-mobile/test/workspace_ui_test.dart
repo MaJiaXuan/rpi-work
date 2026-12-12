@@ -476,6 +476,7 @@ void main() {
     );
     File('$cache/$key/catalog.json').writeAsStringSync(
       jsonEncode({
+        'syncedAt': DateTime(2026, 2, 12, 11, 35).millisecondsSinceEpoch,
         'projects': [
           {'id': 'alpha', 'name': 'Alpha', 'path': '/work/alpha'},
         ],
@@ -493,6 +494,7 @@ void main() {
     );
     File('$cache/$key/$sessionKey.snapshot.json').writeAsStringSync(
       jsonEncode({
+        'syncedAt': DateTime(2026, 2, 12, 10, 12).millisecondsSinceEpoch,
         'sessionId': 'a',
         'status': 'idle',
         'lastSeq': 1,
@@ -526,11 +528,13 @@ void main() {
         greaterThan(tester.getBottomLeft(nodeHeading).dy),
       );
       expect(_drawerText('Cached work'), findsOneWidget);
+      expect(find.textContaining(RegExp('上次同步 .*11:35')), findsOneWidget);
       expect(find.text('附近节点'), findsNothing);
       await tester.tap(find.text('Cached work'));
       await _waitForWidget(tester, find.text('Cached reply'));
     });
     expect(find.text('Cached reply'), findsOneWidget);
+    expect(find.textContaining(RegExp('上次同步 .*10:12')), findsOneWidget);
     expect(find.byTooltip('离线'), findsOneWidget);
     expect(
       find
@@ -760,71 +764,137 @@ void main() {
     );
   }
 
-  testWidgets('welcome setup keeps the first message unsent until configured', (
-    tester,
-  ) async {
-    _setViewport(tester, const Size(390, 820));
-    final node = _RuntimeNode(_catalog(sessions: []));
-    final draft = TextEditingController(text: 'Keep this draft');
-    addTearDown(draft.dispose);
-    await tester.pumpWidget(
-      WorkMobileApp(
-        home: WorkspaceScreen(
-          node: node,
-          welcomeDraft: draft,
-          disconnect: (_) => fail('Unexpected disconnect'),
-          authorizationLost: () => fail('Unexpected authorization loss'),
+  testWidgets(
+    'welcome search keeps a result reachable above a small keyboard',
+    (t) async {
+      _setViewport(t, const Size(320, 568));
+      final node = _RuntimeNode(_catalog());
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final model = find.byTooltip('选择模型');
-    final thinking = find.byTooltip('选择思考等级');
-    final composer = find.byKey(const ValueKey('welcome-composer'));
-    expect(model, findsNothing);
-    expect(thinking, findsNothing);
-    await tester.tap(composer);
-    await tester.pumpAndSettle();
-    expect(model.hitTestable(), findsOneWidget);
-    expect(thinking.hitTestable(), findsOneWidget);
-    expect(node.sessionProjects, isEmpty);
+      );
+      await t.pumpAndSettle();
+      expect(node.providerReads, 0);
+      await t.tap(find.byKey(const ValueKey('welcome-composer')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('选择模型'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField).last, 'second');
+      t.view.viewInsets = const FakeViewPadding(bottom: 248);
+      addTearDown(t.view.resetViewInsets);
+      await t.pumpAndSettle();
+      final result = find.text('Second model');
+      expect(result.hitTestable(), findsOneWidget);
+      expect(t.getBottomRight(result).dy, lessThan(320));
+      await t.tap(result);
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
+      expect(find.text('低'), findsNothing);
+      await t.tap(find.byTooltip('选择模型'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('恢复默认'));
+      await t.pumpAndSettle();
+      expect(find.text('First model'), findsOneWidget);
+      expect(node.providerReads, 1);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.prompts, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 
-    await tester.tap(find.text('今天想做点什么？'));
-    await tester.pumpAndSettle();
-    expect(model, findsNothing);
-    expect(thinking, findsNothing);
-    expect(draft.text, 'Keep this draft');
+  testWidgets(
+    'welcome preview and cancellation create nothing until first send',
+    (tester) async {
+      _setViewport(tester, const Size(390, 820));
+      final node = _RuntimeNode(_catalog(sessions: []));
+      final draft = TextEditingController(text: 'Keep this draft');
+      addTearDown(draft.dispose);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) => fail('Unexpected disconnect'),
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final model = find.byTooltip('选择模型');
+      final thinking = find.byTooltip('选择思考等级');
+      final composer = find.byKey(const ValueKey('welcome-composer'));
+      expect(model, findsNothing);
+      expect(thinking, findsNothing);
+      expect(find.text('WorkrPi'), findsOneWidget);
+      expect(find.text('First model'), findsNothing);
+      await tester.tap(composer);
+      await tester.pumpAndSettle();
+      expect(model.hitTestable(), findsOneWidget);
+      expect(thinking.hitTestable(), findsOneWidget);
+      expect(find.text('WorkrPi · Office Mac'), findsOneWidget);
+      expect(find.text('First model'), findsOneWidget);
+      expect(find.text('低'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
 
-    await tester.tap(composer);
-    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
-    addTearDown(tester.view.resetViewInsets);
-    await tester.pumpAndSettle();
-    expect(model.hitTestable(), findsOneWidget);
-    expect(thinking.hitTestable(), findsOneWidget);
-    await tester.tap(model);
-    tester.view.resetViewInsets();
-    await tester.pumpAndSettle();
-    expect(find.text('选择模型'), findsOneWidget);
-    expect(node.sessionProjects, ['alpha']);
-    expect(node.prompts, isEmpty);
+      await tester.tap(find.text('今天想做点什么？'));
+      await tester.pumpAndSettle();
+      expect(model, findsNothing);
+      expect(thinking, findsNothing);
+      expect(draft.text, 'Keep this draft');
 
-    await tester.tap(find.text('Second model'));
-    await tester.pumpAndSettle();
-    expect(node.selectedModel.id, 'second');
-    expect(find.text('Keep this draft'), findsOneWidget);
-    expect(node.prompts, isEmpty);
+      await tester.tap(composer);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(model.hitTestable(), findsOneWidget);
+      expect(thinking.hitTestable(), findsOneWidget);
+      await tester.tap(model);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(find.text('选择模型'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.openedSessions, isEmpty);
+      expect(node.prompts, isEmpty);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(node.sessionProjects, isEmpty);
+      expect(draft.text, 'Keep this draft');
+      await tester.tap(model);
+      await tester.pumpAndSettle();
+      expect(find.text('fixture'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'second');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Second model'));
+      await tester.pumpAndSettle();
+      expect(node.selectedModel.id, 'first');
+      expect(find.text('Second model'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
+      expect(find.text('Keep this draft'), findsOneWidget);
+      expect(node.prompts, isEmpty);
 
-    await tester.tap(thinking);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('高'));
-    await tester.pumpAndSettle();
-    expect(node.selectedLevel, 'high');
-    expect(node.prompts, isEmpty);
-    await tester.tap(find.byTooltip('发送消息'));
-    await tester.pumpAndSettle();
-    expect(node.prompts, [('new', 'Keep this draft')]);
-    expect(node.settingsAtPrompt, ('second', 'high'));
-  });
+      await tester.tap(thinking);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('高'));
+      await tester.pumpAndSettle();
+      expect(node.selectedLevel, 'low');
+      expect(node.openedSessions, isEmpty);
+      expect(node.sessionProjects, isEmpty);
+      expect(node.prompts, isEmpty);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pumpAndSettle();
+      expect(node.sessionProjects, ['alpha']);
+      expect(node.prompts, [('new', 'Keep this draft')]);
+      expect(node.settingsAtPrompt, ('second', 'high'));
+    },
+  );
 
   testWidgets(
     'recent sessions and the directory tree share their expansion state',
@@ -2946,6 +3016,10 @@ class _Node extends Fake implements WorkNode {
 
   @override
   final nodeId = 'workstation-fixture';
+  @override
+  String? get deviceName => 'Office Mac';
+  @override
+  Future<RuntimeCatalog> runtimeCatalog() async => const RuntimeCatalog();
 
   _Node(this.data);
 
@@ -3150,6 +3224,21 @@ class _RuntimeNode extends _Node {
     };
   }
 
+  int providerReads = 0;
+  @override
+  Future<RuntimeCatalog> runtimeCatalog() async {
+    providerReads++;
+    return RuntimeCatalog(
+      models: [selectedModel, secondModel],
+      model: const ('fixture', 'first'),
+      thinking: 'low',
+      levels: const {
+        ('fixture', 'first'): ['low'],
+        ('fixture', 'second'): ['low', 'high'],
+      },
+    );
+  }
+
   final secondModel = _TestModel('second', 'Second model');
   RuntimeModel selectedModel = _TestModel('first', 'First model');
   String selectedLevel = 'low';
@@ -3176,12 +3265,22 @@ class _RuntimeNode extends _Node {
   ];
 
   @override
-  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     selectedModel = model;
   }
 
   @override
-  Future<void> setRuntimeThinking(String id, String level) async {
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     selectedLevel = level;
   }
 

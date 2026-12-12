@@ -116,7 +116,7 @@ class ModelChoice extends RuntimeChoice {
 
   @override
   Future<void> apply(WorkNode node, String id) =>
-      node.setRuntimeModel(id, model);
+      node.setRuntimeModel(id, model, rememberDefault: true);
 }
 
 class ThinkingChoice extends RuntimeChoice {
@@ -129,7 +129,7 @@ class ThinkingChoice extends RuntimeChoice {
 
   @override
   Future<void> apply(WorkNode node, String id) =>
-      node.setRuntimeThinking(id, level);
+      node.setRuntimeThinking(id, level, rememberDefault: true);
 }
 
 Future<void> showRuntimePanel(
@@ -167,23 +167,33 @@ Future<void> showRuntimePanel(
     );
     return;
   }
-  await showModalBottomSheet<void>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    constraints: const BoxConstraints(maxWidth: 560),
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: SafeArea(
-        top: false,
-        child: FractionallySizedBox(
-          heightFactor: picker == RuntimePicker.model ? 0.66 : 0.56,
-          child: panel,
-        ),
+  await showRuntimePickerSheet<void>(context, picker, panel);
+}
+
+Future<T?> showRuntimePickerSheet<T>(
+  BuildContext context,
+  RuntimePicker picker,
+  Widget panel,
+) => showModalBottomSheet<T>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  constraints: const BoxConstraints(maxWidth: 560),
+  builder: (context) => Padding(
+    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    child: SafeArea(
+      top: false,
+      child: FractionallySizedBox(
+        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0
+            ? 1.0
+            : picker == RuntimePicker.model
+            ? 0.66
+            : 0.56,
+        child: panel,
       ),
     ),
-  );
-}
+  ),
+);
 
 class _RuntimePanel extends StatefulWidget {
   const _RuntimePanel({
@@ -498,7 +508,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
         content: SizedBox(
           width: 420,
           height: 420,
-          child: _RuntimeChoices<T>(
+          child: RuntimeChoices<T>(
             options: options,
             label: label,
             detail: detail,
@@ -704,7 +714,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
                 )
               : switch (picker) {
                   RuntimePicker.model when _models?.isNotEmpty == true =>
-                    _RuntimeChoices<RuntimeModel>(
+                    RuntimeChoices<RuntimeModel>(
                       options: _models!,
                       label: (_, item) => item.name,
                       groupBy: (item) => item.provider,
@@ -715,7 +725,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
                           : null,
                     ),
                   RuntimePicker.thinking when _levels?.isNotEmpty == true =>
-                    _RuntimeChoices<String>(
+                    RuntimeChoices<String>(
                       options: _levels!,
                       label: (context, level) =>
                           runtimeThinkingLabel(level, context: context),
@@ -968,8 +978,9 @@ class _RuntimePanelState extends State<_RuntimePanel> {
   );
 }
 
-class _RuntimeChoices<T> extends StatefulWidget {
-  const _RuntimeChoices({
+class RuntimeChoices<T> extends StatefulWidget {
+  const RuntimeChoices({
+    super.key,
     required this.options,
     required this.label,
     required this.selected,
@@ -988,10 +999,10 @@ class _RuntimeChoices<T> extends StatefulWidget {
   final ValueChanged<T>? choose;
 
   @override
-  State<_RuntimeChoices<T>> createState() => _RuntimeChoicesState<T>();
+  State<RuntimeChoices<T>> createState() => _RuntimeChoicesState<T>();
 }
 
-class _RuntimeChoicesState<T> extends State<_RuntimeChoices<T>> {
+class _RuntimeChoicesState<T> extends State<RuntimeChoices<T>> {
   String _query = '';
 
   @override

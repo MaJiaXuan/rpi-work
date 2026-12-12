@@ -623,7 +623,11 @@ class _RuntimeDefaultTileState extends State<_RuntimeDefaultTile> {
     try {
       final saved = await RuntimeDefaults.load(node);
       if (!mounted) return;
-      late final available = RuntimeDefaults.available(node, picker);
+      late final available = RuntimeDefaults.available(
+        node,
+        picker,
+        model: saved.model,
+      );
       final result = await showWorkPanel<RuntimeDefaults>(
         context,
         title: title,
@@ -677,8 +681,8 @@ class _RuntimeDefaultTileState extends State<_RuntimeDefaultTile> {
                   if (choices.isEmpty) {
                     return Text(
                       tr(
-                        '请先在此节点打开支持该设置的对话。',
-                        'Open a conversation that supports this setting on this node first.',
+                        '节点未提供可选项，可在会话中查看可用设置。',
+                        'No options reported. Check available settings in a conversation.',
                       ),
                     );
                   }

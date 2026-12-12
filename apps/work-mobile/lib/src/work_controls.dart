@@ -195,14 +195,29 @@ class _WorkRunningDotState extends State<WorkRunningDot> {
   }
 }
 
+String _lastSync(BuildContext context, DateTime date) {
+  final local = date.toLocal();
+  final formats = MaterialLocalizations.of(context);
+  final time = formats.formatTimeOfDay(
+    TimeOfDay.fromDateTime(local),
+    alwaysUse24HourFormat: true,
+  );
+  final stamp = DateUtils.isSameDay(local, DateTime.now())
+      ? time
+      : '${formats.formatCompactDate(local)} $time';
+  return context.tr('上次同步 $stamp', 'Last synced $stamp');
+}
+
 class WorkOfflineNotice extends StatelessWidget {
   const WorkOfflineNotice({
     super.key,
+    this.syncedAt,
     required this.label,
     required this.actionLabel,
     required this.onPressed,
   });
 
+  final DateTime? syncedAt;
   final String label;
   final String actionLabel;
   final VoidCallback? onPressed;
@@ -225,7 +240,20 @@ class WorkOfflineNotice extends StatelessWidget {
             Expanded(
               child: Semantics(
                 liveRegion: true,
-                child: Text(label, style: theme.textTheme.bodySmall),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label, style: theme.textTheme.bodySmall),
+                    if (syncedAt case final date?)
+                      Text(
+                        _lastSync(context, date),
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             TextButton(onPressed: onPressed, child: Text(actionLabel)),

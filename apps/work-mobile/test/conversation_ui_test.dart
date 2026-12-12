@@ -2078,13 +2078,23 @@ class _Node extends Fake implements WorkNode {
   ];
 
   @override
-  Future<void> setRuntimeModel(String id, RuntimeModel model) async {
+  Future<void> setRuntimeModel(
+    String id,
+    RuntimeModel model, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     configWrites.add('${model.provider}/${model.id}');
     if (acceptModel) selectedModel = model;
   }
 
   @override
-  Future<void> setRuntimeThinking(String id, String level) async {
+  Future<void> setRuntimeThinking(
+    String id,
+    String level, {
+    bool rememberDefault = false,
+  }) async {
+    expect(rememberDefault, isTrue);
     configWrites.add(level);
     selectedLevel = level;
   }
