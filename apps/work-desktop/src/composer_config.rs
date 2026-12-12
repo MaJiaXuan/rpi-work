@@ -1029,81 +1029,39 @@ impl Shell {
             .collect()
     }
 
-    pub(super) fn provider_session_controls(&self, provider: &str, cx: &mut Context<Self>) -> Div {
-        let panel = &self.composer_config;
-        let Some(state) = panel
-            .displayed_observation()
-            .map(|o| &o.runtime)
-            .filter(|s| self.session.is_some() && s.provider.as_deref() == Some(provider))
-        else {
-            return div();
-        };
-        let Some(model) = state.model_id.as_ref() else {
-            return div();
-        };
-        let p = self.palette;
-        let mut row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .py_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(135.))
-                    .child(
-                        self.text(model.clone(), 13., p.text)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .truncate(),
-                    )
-                    .child(self.text(
-                        self.tr(
-                            "本会话使用中 · 更改同步至全局默认",
-                            "Current session · Changes also update defaults",
-                        ),
+    pub(super) fn provider_session_model(&self, provider: &str) -> Option<&str> {
+        self.session?;
+        let state = &self.composer_config.displayed_observation()?.runtime;
+        state
+            .model_id
+            .as_deref()
+            .filter(|_| state.provider.as_deref() == Some(provider))
+    }
+
+    pub(super) fn provider_session_summary(&self, provider: &str) -> Option<Div> {
+        let model = self.provider_session_model(provider)?;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .py_1()
+                .child(
+                    self.text(
+                        self.tr("本会话使用中", "Current session"),
                         12.,
-                        p.muted,
-                    )),
-            );
-        if self.can_choose_config(ConfigField::Thinking)
-            && !self.provider_settings.definition_dirty()
-            && let Some(menu) = &panel.settings_levels
-            && let Some(Ok(options)) = &menu.choices
-        {
-            let selected = menu.dragging_level.or_else(|| {
-                options.iter().position(|(choice, _)| {
-                    panel
-                        .pending_choice(self.session, ConfigField::Thinking)
-                        .map_or_else(|| choice.matches(state), |pending| choice == pending)
-                })
-            });
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .max_w_full()
-                    .flex_wrap()
-                    .child(self.text(self.tr("思考等级", "Thinking"), 12., p.muted))
-                    .child(
-                        self.thinking_track(options, selected, cx)
-                            .w(px((options.len() as f32 * 51.).clamp(126., 380.)))
-                            .max_w_full(),
-                    ),
-            );
-        } else if let Some(level) = state.thinking_level.as_deref() {
-            row = row.child(self.text(
-                format!(
-                    "{} · {}",
-                    self.tr("思考等级", "Thinking"),
-                    self.thinking_label(level)
+                        self.palette.muted,
+                    )
+                    .flex_none(),
+                )
+                .child(
+                    self.text(model.to_owned(), 13., self.palette.text)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .min_w_0()
+                        .truncate(),
                 ),
-                12.,
-                p.muted,
-            ));
-        }
-        row
+        )
     }
 
     fn thinking_slider(

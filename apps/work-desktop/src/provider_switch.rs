@@ -147,7 +147,7 @@ impl Shell {
         &self,
         levels: &[String],
         selected: Option<&str>,
-        change: fn(&mut super::Panel, String),
+        change: impl Fn(&mut super::Panel, String) + Clone + 'static,
         cx: &Context<Self>,
     ) -> Div {
         let p = self.palette;
@@ -160,6 +160,7 @@ impl Shell {
             .p_1()
             .children(levels.iter().enumerate().map(|(index, item)| {
                 let key = item.clone();
+                let change = change.clone();
                 self.button(("provider-thinking", index), self.thinking_label(item))
                     .tab_index(0)
                     .h(px(28.))
