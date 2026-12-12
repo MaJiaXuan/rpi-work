@@ -2540,7 +2540,7 @@ impl Shell {
             (true, _) => (
                 "row-archive",
                 "archive-box",
-                self.tr("归档会话", "Archive Conversation"),
+                self.preferences.locale.archive_session_label(),
             ),
             (false, true) => ("row-pin", "pin", self.tr("取消置顶", "Unpin")),
             (false, false) => ("row-pin", "pin", self.tr("置顶会话", "Pin Conversation")),

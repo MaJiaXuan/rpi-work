@@ -104,7 +104,6 @@ extension _SidebarActions on _WorkspaceScreenState {
         status == 'awaiting_input' || status == 'waiting_for_input';
     bool stoppable(String status) => status == 'running' || waiting(status);
     final unread = _sidebar.has('unread:$id');
-    final delete = context.tr('永久删除', 'Delete permanently');
     void openSession() {
       closeDrawer?.call();
       _openConversation(_catalogSession(id) ?? session);
@@ -147,8 +146,8 @@ extension _SidebarActions on _WorkspaceScreenState {
         remote: true,
       ),
       _item(
-        session.archived ? '恢复会话' : '归档',
-        session.archived ? 'Unarchive session' : 'Archive',
+        session.archived ? '恢复会话（所有设备）' : '归档会话（所有设备）',
+        session.archived ? 'Restore on all devices' : 'Archive on all devices',
         LucideIcons300.archive,
         () => preferences(archived: !session.archived),
         remote: true,
@@ -263,18 +262,21 @@ extension _SidebarActions on _WorkspaceScreenState {
         enabled: project != null,
       ),
       _item(
-        '永久删除',
-        'Delete permanently',
+        '永久删除会话',
+        'Delete session permanently',
         LucideIcons300.trash2,
         () async {
           if (!_canDelete(_catalogSession(id)!) ||
               !await _confirmSidebarAction(
-                delete,
-                session.title,
-                context.tr(
-                  '会话及其记录将从节点永久删除。',
-                  'The session and its history will be permanently deleted from the node.',
+                title: context.tr('永久删除会话？', 'Permanently delete session?'),
+                node: node.origin.authority,
+                project: _projectNames[project] ?? project,
+                session: session.title,
+                detail: context.tr(
+                  '会话记录将从节点永久删除，所有设备都将无法访问。此操作无法撤销。',
+                  'The session and its history will be permanently deleted from this node for all connected devices. This cannot be undone.',
                 ),
+                confirm: context.tr('永久删除', 'Delete permanently'),
               ) ||
               !current() ||
               !_canDelete(_catalogSession(id)!)) {
@@ -416,24 +418,26 @@ extension _SidebarActions on _WorkspaceScreenState {
         remote: true,
       ),
       _item(
-        archived ? '恢复项目' : '归档项目',
-        archived ? 'Unarchive project' : 'Archive project',
+        archived ? '在本设备重新显示' : '在本设备隐藏项目',
+        archived ? 'Show on this device' : 'Hide on this device',
         LucideIcons300.archive,
         () => _setSidebarPreference('archive:$id', archived ? null : '1'),
       ),
       _item(
-        '移除项目',
-        'Remove project',
+        '从节点移除项目',
+        'Remove project from node',
         LucideIcons300.trash2,
         () async {
           if (!canRemove() ||
               !await _confirmSidebarAction(
-                context.tr('移除项目', 'Remove project'),
-                project.name,
-                context.tr(
-                  '从节点取消注册此项目。项目目录及会话记录将保留。',
-                  'Unregister the project from this node. Its directory and session records are preserved.',
+                title: context.tr('从节点移除项目？', 'Remove project from node?'),
+                node: node.origin.authority,
+                project: project.name,
+                detail: context.tr(
+                  '连接此节点的所有设备都将看不到这个项目。\n项目目录、文件和会话历史都会保留。重新添加同一目录可恢复访问。',
+                  'This project will disappear from all devices connected to this node.\nThe folder, files and conversation history will be kept. Add the same folder to restore access.',
                 ),
+                confirm: context.tr('确认移除', 'Confirm removal'),
               ) ||
               !canRemove()) {
             return;
@@ -509,16 +513,32 @@ extension _SidebarActions on _WorkspaceScreenState {
     }
   }
 
-  Future<bool> _confirmSidebarAction(
-    String action,
-    String target,
-    String detail,
-  ) async =>
+  Future<bool> _confirmSidebarAction({
+    required String title,
+    required String node,
+    required String? project,
+    String? session,
+    required String detail,
+    required String confirm,
+  }) async =>
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: Text('$action · $target'),
-          content: Text(detail),
+          scrollable: true,
+          title: Text(title),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text("${context.tr('节点', 'Node')} · $node"),
+              if (project != null)
+                Text("${context.tr('项目', 'Project')} · $project"),
+              if (session != null)
+                Text("${context.tr('会话', 'Session')} · $session"),
+              const SizedBox(height: 12),
+              Text(detail),
+            ],
+          ),
           actions: [
             TextButton(
               autofocus: true,
@@ -530,7 +550,7 @@ extension _SidebarActions on _WorkspaceScreenState {
                 backgroundColor: Theme.of(context).colorScheme.error,
               ),
               onPressed: () => Navigator.pop(context, true),
-              child: Text(action),
+              child: Text(confirm),
             ),
           ],
         ),

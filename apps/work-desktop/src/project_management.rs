@@ -761,7 +761,7 @@ impl Shell {
                 }))
             });
         let label = if enabled {
-            self.tr("移除项目", "Remove Project")
+            self.tr("确认移除", "Confirm Removal")
         } else {
             self.tr("正在移除…", "Removing…")
         };
@@ -781,20 +781,26 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.text(self.project_target_label(&project.id), 14.0, palette.text))
-            .when(!project.path.is_empty(), |body| {
-                body.child(self.target_caption("remove-project-path", project.path.clone()))
-            })
+            .child(
+                self.confirmation_target(&project.id)
+                    .when(!project.path.is_empty(), |fields| {
+                        fields.child(self.confirmation_field(
+                            "remove-project-path",
+                            self.tr("目录", "Folder"),
+                            project.path.clone(),
+                        ))
+                    }),
+            )
             .child(
                 div().flex().flex_col().gap_1().children(
                     [
                         self.tr(
-                            "项目将从此节点注销。",
-                            "This will unregister the project from this node.",
+                            "连接此节点的所有设备都将看不到这个项目。",
+                            "This project will disappear from all devices connected to this node.",
                         ),
                         self.tr(
-                            "项目目录和会话历史会保留。",
-                            "The project folder and conversation history will be kept.",
+                            "项目目录、文件和会话历史都会保留。",
+                            "The project folder, files and conversation history will be kept.",
                         ),
                         self.tr(
                             "重新添加同一目录可恢复访问。",
@@ -822,7 +828,7 @@ impl Shell {
             );
         Some(self.add_dialog(
             "remove-project-dialog",
-            self.tr("移除项目？", "Remove Project?"),
+            self.tr("从节点移除项目？", "Remove Project from Node?"),
             &removal.focus,
             content,
         ))

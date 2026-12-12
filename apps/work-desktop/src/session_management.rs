@@ -919,7 +919,7 @@ impl Shell {
         self.button(("delete-session", index), "")
             .gap_1()
             .child(self.text(
-                self.tr("永久删除", "Delete Permanently"),
+                self.preferences.locale.delete_session_label(),
                 13.0,
                 self.palette.danger,
             ))
@@ -952,7 +952,11 @@ impl Shell {
             .gap_2()
             .mb_2()
             .child(icon("folder", 15.0, self.palette.muted))
-            .child(self.text(self.tr("已归档", "Archived"), 12.0, self.palette.muted))
+            .child(self.text(
+                self.tr("隐藏与归档", "Hidden & Archived"),
+                12.0,
+                self.palette.muted,
+            ))
             .on_click(cx.listener(|shell, _, window, cx| {
                 shell.open_session_management(Dialog::Archives, window, cx);
             }))
@@ -974,7 +978,7 @@ impl Shell {
             Dialog::Actions(_) => self.tr("会话操作", "Conversation Actions"),
             Dialog::Rename(_) => self.tr("重命名会话", "Rename Conversation"),
             Dialog::Status(_) => self.tr("会话状态", "Conversation Status"),
-            Dialog::Archives => self.tr("已归档", "Archived"),
+            Dialog::Archives => self.tr("隐藏与归档", "Hidden & Archived"),
             Dialog::Delete(_) => self.tr("永久删除会话？", "Permanently delete this conversation?"),
         };
         let confirming_delete = matches!(dialog, Dialog::Delete(_));
@@ -1163,7 +1167,7 @@ impl Shell {
                                         }),
                                 )
                                 .child(
-                                    self.button("archive-session", "归档会话")
+                                    self.button("archive-session", self.preferences.locale.archive_session_label())
                                         .when(
                                             !(metadata && self.session_idle_for_history_change()),
                                             |button| button.opacity(0.45).cursor_default(),
@@ -1193,12 +1197,14 @@ impl Shell {
                 let session = &self.snapshot.sessions[index];
                 let enabled = self.can_delete_session(index);
                 content = content
-                    .child(
-                        self.text(self.session_title(session).to_owned(), 14.0, palette.text)
-                            .truncate(),
-                    )
+                    .child(self.confirmation_target(&session.project_id).child(self.confirmation_field(
+                        "delete-session-title", self.tr("会话", "Session"), self.session_title(session).to_owned(),
+                    )))
                     .child(self.text(
-                        "将删除节点保存的会话记录。此操作无法撤销。",
+                        self.tr(
+                            "会话记录将从节点永久删除，所有设备都将无法访问。此操作无法撤销。",
+                            "The session and its history will be permanently deleted from this node for all connected devices. This cannot be undone.",
+                        ),
                         13.0,
                         palette.muted,
                     ))
@@ -1211,9 +1217,9 @@ impl Shell {
                                 self.button(
                                     "cancel-session-deletion",
                                     if panel.has_request() {
-                                        "关闭"
+                                        self.tr("关闭", "Close")
                                     } else {
-                                        "取消"
+                                        self.tr("取消", "Cancel")
                                     },
                                 )
                                 .when_some(panel.delete_focus.as_ref(), |button, focus| {
@@ -1255,7 +1261,7 @@ impl Shell {
                 content = content
                     .children(self.archived_project_rows(cx))
                     .child(self.text(
-                        self.tr("已归档会话", "Archived Conversations"),
+                        self.tr("已归档会话（所有设备）", "Archived Sessions (All Devices)"),
                         13.0,
                         palette.muted,
                     ))
@@ -1307,6 +1313,10 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
+            .child(self.text(self.tr(
+                "归档和恢复会话会同步到连接此节点的所有设备。",
+                "Archiving and restoring sessions syncs across all devices connected to this node.",
+            ), 13., self.palette.muted))
             .child(self.archived_sessions(Some(focus), cx))
             .child(self.session_management_feedback(Some(focus), cx))
     }

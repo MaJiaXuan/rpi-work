@@ -41,6 +41,54 @@ impl Shell {
         )
     }
 
+    pub(super) fn confirmation_target(&self, project_id: &str) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .child(self.confirmation_field(
+                "confirmation-node",
+                self.tr("节点", "Node"),
+                self.navigation_node_label(),
+            ))
+            .when(!project_id.is_empty(), |fields| {
+                fields.child(self.confirmation_field(
+                    "confirmation-project",
+                    self.tr("项目", "Project"),
+                    project_name(&self.snapshot, project_id).to_owned(),
+                ))
+            })
+    }
+
+    pub(super) fn confirmation_field(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: String,
+    ) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                self.text(label, 13., self.palette.muted)
+                    .w(px(56.))
+                    .flex_none(),
+            )
+            .child(
+                self.navigation_tooltip(
+                    self.text(value.clone(), 14., self.palette.text)
+                        .id(id)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    value,
+                ),
+            )
+    }
+
     pub(super) fn conversation_target_label(&self) -> String {
         match conversation_project(&self.snapshot, self.session, self.project) {
             Some(id) => self.project_target_label(id),

@@ -220,15 +220,15 @@ extension _TabletWorkspace on _WorkspaceScreenState {
         [];
     final chosen = await showWorkPanel<String>(
       context,
-      title: '已归档项目',
-      englishTitle: 'Archived projects',
+      title: '本设备隐藏的项目',
+      englishTitle: 'Projects hidden on this device',
       builder: (context) => Column(
         children: [
           for (final p in archived)
             WorkPanelAction(
               icon: LucideIcons300.archiveRestore,
               label: p.name,
-              description: context.tr('恢复项目', 'Restore project'),
+              description: context.tr('在本设备重新显示', 'Show on this device'),
               onPressed: () => Navigator.pop(context, p.id),
             ),
         ],

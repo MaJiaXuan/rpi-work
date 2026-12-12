@@ -755,7 +755,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
                 WorkPanelAction(
                   icon: LucideIcons300.archive,
-                  label: context.tr('包含归档', 'Include archived'),
+                  label: context.tr(
+                    '包含隐藏项目和归档会话',
+                    'Include hidden projects and archived sessions',
+                  ),
                   selected: _includeArchived,
                   onPressed: () =>
                       pick(_projectId, archived: !_includeArchived),
@@ -1860,7 +1863,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   context.tr('筛选会话', 'Filter sessions'),
                   ?projectNames[_projectId],
                   if (_onlyActive) context.tr('只看进行中', 'Active only'),
-                  if (_includeArchived) context.tr('包含归档', 'Include archived'),
+                  if (_includeArchived)
+                    context.tr(
+                      '包含隐藏项目和归档会话',
+                      'Include hidden projects and archived sessions',
+                    ),
                 ].join(' · '),
                 onPressed: catalog == null ? null : openFilters,
                 style: IconButton.styleFrom(
@@ -2074,7 +2081,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             if (projects.any((p) => _sidebar.has('archive:${p.id}')))
               WorkPanelAction(
                 icon: LucideIcons300.archive,
-                label: context.tr('已归档项目', 'Archived projects'),
+                label: context.tr('本设备隐藏的项目', 'Projects hidden on this device'),
                 onPressed: _archivedProjects,
               ),
             if (_nodeOpen && catalog != null) ...[
