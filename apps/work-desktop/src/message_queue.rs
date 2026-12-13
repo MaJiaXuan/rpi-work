@@ -866,6 +866,19 @@ impl Panel {
             || self.follow_ups().next().is_some()
     }
 
+    // Other clients can enqueue or withdraw messages without a run event.
+    // Keep watching nonempty node queues after settlement, but never poll
+    // just because this desktop has a local draft or deferred message.
+    fn should_poll(&self, controls: &SessionControls) -> bool {
+        controls.queue_read
+            && self.read.is_none()
+            && (controls.busy
+                || self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|queue| queue.count > 0 || !queue.items.is_empty()))
+    }
+
     fn shows_panel(&self, index: usize) -> bool {
         self.has_messages(index) || self.read_failed || self.notice(index).is_some()
     }
@@ -988,6 +1001,12 @@ impl Panel {
 }
 
 impl Shell {
+    pub(super) fn poll_selected_queue(&mut self, cx: &mut Context<Self>) {
+        if self.queue.should_poll(&self.session_controls()) {
+            self.refresh_queue(cx);
+        }
+    }
+
     pub(super) fn refresh_queue(&mut self, cx: &mut Context<Self>) {
         let (Some(node), Some(index), Some(frame)) =
             (&self.node, self.session, &self.runtime.frame)
@@ -1010,16 +1029,21 @@ impl Shell {
                 shell.queue.read = None;
                 shell.queue.read_failed = match result {
                     Ok(Ok(snapshot)) => {
+                        let busy = shell.session_controls().busy;
+                        // A running task with an unchanged queue needs neither a
+                        // redraw nor dispatch. Idle reads still reconcile steers.
+                        if busy
+                            && !shell.queue.read_failed
+                            && shell.queue.snapshot.as_ref() == Some(&snapshot)
+                        {
+                            return;
+                        }
                         let history = shell
                             .runtime
                             .frame
                             .as_ref()
                             .map_or(&[][..], |frame| frame.history.as_slice());
-                        shell.queue.replace_snapshot(
-                            snapshot,
-                            history,
-                            shell.session_controls().busy,
-                        );
+                        shell.queue.replace_snapshot(snapshot, history, busy);
                         false
                     }
                     _ => true,
@@ -2281,6 +2305,72 @@ mod tests {
         assert!(panel.shows_panel(0));
         panel.take_deferred(0, 0);
         assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn mobile_follow_up_appears_and_disappears_without_a_turn_event() {
+        let mut panel = Panel::default();
+        let mut controls = SessionControls {
+            online: true,
+            busy: true,
+            queue_read: true,
+            ..SessionControls::default()
+        };
+        let empty = QueueSnapshot {
+            count: 0,
+            items: vec![],
+        };
+        panel.replace_snapshot(empty.clone(), &[], true);
+        assert!(!panel.shows_panel(0));
+        assert!(panel.should_poll(&controls));
+
+        let queued: QueueSnapshot = serde_json::from_value(json!({
+            "count": 1,
+            "items": [{"entryId":"mobile-1", "queue":"followUp", "status":"queued",
+                       "text":"From phone", "message":{"role":"user", "content":"From phone"}}]
+        }))
+        .unwrap();
+        panel.replace_snapshot(queued.clone(), &[], true);
+        panel.replace_snapshot(queued, &[], true);
+        assert!(panel.shows_panel(0));
+        assert_eq!(panel.pending_count(), Some(1));
+        assert_eq!(
+            panel
+                .follow_ups()
+                .filter_map(node_item_preview)
+                .collect::<Vec<_>>(),
+            ["From phone"]
+        );
+        assert_eq!(panel.local_count(0), 0);
+
+        controls.busy = false;
+        assert!(panel.should_poll(&controls));
+        panel.replace_snapshot(empty, &[], false);
+        assert!(!panel.shows_panel(0));
+        assert!(!panel.should_poll(&controls));
+    }
+
+    #[test]
+    fn periodic_queue_reads_require_access_and_never_supersede_an_inflight_read() {
+        let mut panel = Panel::default();
+        let mut controls = SessionControls {
+            busy: true,
+            ..SessionControls::default()
+        };
+        assert!(!panel.should_poll(&controls));
+        controls.online = true;
+        controls.queue_read = true;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let read = runtime.spawn(std::future::pending::<()>());
+        panel.read = Some(read.abort_handle());
+        assert!(!panel.should_poll(&controls));
+        let revision = panel.read_revision;
+        panel.select();
+        assert_ne!(panel.read_revision, revision);
+        assert!(runtime.block_on(read).unwrap_err().is_cancelled());
+        assert!(panel.should_poll(&controls));
     }
 
     #[test]

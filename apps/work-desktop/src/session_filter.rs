@@ -381,6 +381,7 @@ impl Shell {
                     }
                     shell.set_session_catalog_refresh(Refresh::Ready, cx);
                     let (requests, pending) = shell.apply_session_catalog(listed, cx);
+                    shell.poll_selected_queue(cx);
                     Some(
                         shell
                             .node
