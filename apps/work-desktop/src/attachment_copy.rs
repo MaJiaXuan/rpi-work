@@ -45,6 +45,7 @@ impl Payload {
 
 #[derive(Clone)]
 enum Source {
+    Image(Arc<[u8]>),
     Attachment {
         block: Block,
         project: Option<Arc<Path>>,
@@ -58,6 +59,7 @@ impl Source {
     fn prepare(self) -> Result<Payload> {
         let (block, project, label, image) = match self {
             Self::Link(url) => return Ok(Payload::Link(url)),
+            Self::Image(bytes) => return image_payload(&bytes),
             Self::Attachment {
                 block,
                 project,
@@ -87,13 +89,7 @@ impl Source {
                     .and_then(|data| decode(data, MAX_FILE_BYTES))
                     .ok_or(ErrorKind::InvalidData)?
             };
-            let format = image::guess_format(&bytes)
-                .ok()
-                .filter(|&f| supports_raster(f))
-                .ok_or(ErrorKind::InvalidData)?;
-            return Ok(Payload::Image(
-                decode_raster(&bytes, format).ok_or(ErrorKind::InvalidData)?,
-            ));
+            return image_payload(&bytes);
         }
         if let Some(path) = path {
             return Ok(Payload::File(path, None));
@@ -116,6 +112,16 @@ impl Source {
     }
 }
 
+fn image_payload(bytes: &[u8]) -> Result<Payload> {
+    let format = image::guess_format(bytes)
+        .ok()
+        .filter(|&f| supports_raster(f))
+        .ok_or(ErrorKind::InvalidData)?;
+    Ok(Payload::Image(
+        decode_raster(bytes, format).ok_or(ErrorKind::InvalidData)?,
+    ))
+}
+
 #[derive(IntoElement)]
 pub(super) struct CopyButton {
     source: Source,
@@ -134,6 +140,14 @@ impl CopyButton {
             },
             palette: card.palette,
             keyboard: card.keyboard,
+        }
+    }
+
+    pub(super) fn image(bytes: Arc<[u8]>, palette: Palette, keyboard: bool) -> Self {
+        Self {
+            source: Source::Image(bytes),
+            palette,
+            keyboard,
         }
     }
 
@@ -158,11 +172,15 @@ impl RenderOnce for CopyButton {
                 "复制失败，请检查原文件是否可用",
             ),
             None => (
-                "copy",
+                if matches!(self.source, Source::Link(_)) {
+                    "link"
+                } else {
+                    "copy"
+                },
                 palette.muted,
                 match self.source {
                     Source::Link(_) => "复制链接",
-                    Source::Attachment { image: true, .. } => "复制图片",
+                    Source::Image(_) | Source::Attachment { image: true, .. } => "复制图片",
                     _ => "复制文件",
                 },
             ),
@@ -241,6 +259,14 @@ mod tests {
         image::RgbaImage::from_pixel(1400, 2, image::Rgba([230, 70, 9, 153]))
             .write_to(&mut data, ImageFormat::Png)
             .unwrap();
+        let Payload::Image(original) = Source::Image(data.get_ref().clone().into())
+            .prepare()
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(original.dimensions(), (1400, 2));
+        assert_eq!(original.get_pixel(0, 0).0, [230, 70, 9, 153]);
         let source = inline(
             json!({"type":"image","mimeType":"image/png",
             "data":STANDARD.encode(data.into_inner())}),

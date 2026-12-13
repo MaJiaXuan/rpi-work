@@ -19,6 +19,7 @@ mod quick_look;
 #[derive(Default)]
 pub(in crate::shell) struct Panel {
     current: Option<Item>,
+    pub(super) images: super::remote_image::Cache,
     revision: u64,
     return_to: ReturnTo,
     pub(super) preview_link_focus: Option<(String, FocusHandle)>,

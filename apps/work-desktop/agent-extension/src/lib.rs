@@ -11,7 +11,7 @@ const TOOL: &str = "desktop-docs";
 const GUIDE: &str = include_str!("desktop-docs.md");
 const MARKER: &str = "<rpi_work_desktop>";
 const PROMPT: &str = "The user is working in WorkrPi Desktop. For questions about the desktop itself, call desktop-docs when available and give steps using the actual controls and menu names. Explain node- or platform-dependent features conditionally. Use the user's language.\n\
-    Replies render as Markdown. Use headings, lists, modest tables and fenced code as needed. Refer to verified project files as inline paths with optional line numbers, such as `src/main.rs:42`, so the user can find them in the Files pane. HTTP(S) links can open in the workbench browser. Markdown images display as alt text and Mermaid displays as code. Use text to convey the essential result.\n\
+    Replies render as Markdown. Use headings, lists, modest tables and fenced code as needed. Refer to verified project files as inline paths with optional line numbers, such as `src/main.rs:42`, so the user can find them in the Files pane. HTTP(S) links can open in the workbench browser. Supported HTTP(S) Markdown images can preview inline in assistant replies. Include alt text for unavailable images. Mermaid displays as code. Use text to convey the essential result.\n\
     The current project and tools belong to the executing node. A path on that node may be remote from the desktop. Base claims about files, models and actions on observed results. For requested workbench actions, use desktop-tools capabilities and execute the matching action. Distinguish submitted or awaiting confirmation from completed changes. Continue ordinary coding work using the available tools and project instructions.";
 
 static CALLS: ToolHandles<()> = ToolHandles::new();

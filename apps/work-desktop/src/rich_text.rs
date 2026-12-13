@@ -29,6 +29,7 @@ pub(super) const CODE_FONT: &str = "Consolas";
 pub(super) const CODE_FONT: &str = "DejaVu Sans Mono";
 
 enum MarkdownStyle {
+    Answer,
     Body,
     Progress,
     Reasoning,
@@ -70,7 +71,7 @@ impl Shell {
         self.render_markdown_with_code(
             key,
             view,
-            MarkdownStyle::Body,
+            MarkdownStyle::Answer,
             self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
             LinkTarget::Inspector,
             Some(&code_outlet),
@@ -139,6 +140,7 @@ impl Shell {
                 keyboard_focus: self.transcript.reading_keyboard_focus,
                 spacing,
                 fragments: fragments.with_link_target(link_target),
+                preview_images: matches!(style, MarkdownStyle::Answer),
                 code_outlet,
                 code_index: &index,
             };
@@ -150,7 +152,7 @@ impl Shell {
             .id(SharedString::from(key.to_owned()))
             .min_w_0()
             .text_color(match style {
-                MarkdownStyle::Body => self.palette.text,
+                MarkdownStyle::Body | MarkdownStyle::Answer => self.palette.text,
                 MarkdownStyle::Progress | MarkdownStyle::Reasoning => self.palette.muted,
             })
             .text_size(px(font_size))
@@ -387,6 +389,7 @@ struct Markdown<'a> {
     code_numbers: bool,
     keyboard: bool,
     keyboard_focus: bool,
+    preview_images: bool,
     spacing: f32,
     fragments: SelectionFragments,
     code_outlet: Option<&'a CodeOutlet<'a>>,
@@ -396,9 +399,12 @@ struct Markdown<'a> {
 impl Markdown<'_> {
     fn blocks(&self, nodes: &[Node], gap: f32) -> Div {
         let mut column = div().flex().flex_col().min_w_0();
-        if let Some(card) =
-            super::message_attachments::markdown_link(nodes, self.palette, self.keyboard)
-        {
+        if let Some(card) = super::message_attachments::markdown_link(
+            nodes,
+            self.palette,
+            self.keyboard,
+            self.preview_images,
+        ) {
             return column.child(card);
         }
         let mut inline_start = 0;
@@ -433,6 +439,15 @@ impl Markdown<'_> {
 
     fn block(&self, node: &Node) -> Option<AnyElement> {
         let (tag, children, start) = match node {
+            Node::Image { href: Some(_), .. } if self.preview_images => {
+                return super::message_attachments::markdown_link(
+                    std::slice::from_ref(node),
+                    self.palette,
+                    self.keyboard,
+                    true,
+                )
+                .map(IntoElement::into_any_element);
+            }
             Node::CodeBlock {
                 code,
                 language,
@@ -456,10 +471,21 @@ impl Markdown<'_> {
         };
         let block = match tag {
             Tag::Div => self.blocks(children, self.spacing),
-            Tag::P => {
-                super::message_attachments::markdown_link(children, self.palette, self.keyboard)
-                    .unwrap_or_else(|| div().child(self.inline(children)))
+            Tag::P
+                if self.preview_images
+                    && children
+                        .iter()
+                        .any(|node| matches!(node, Node::Image { href: Some(_), .. })) =>
+            {
+                self.blocks(children, 4.0)
             }
+            Tag::P => super::message_attachments::markdown_link(
+                children,
+                self.palette,
+                self.keyboard,
+                self.preview_images,
+            )
+            .unwrap_or_else(|| div().child(self.inline(children))),
             Tag::H1 | Tag::H2 | Tag::H3 | Tag::H4 | Tag::H5 | Tag::H6 => {
                 let size = match tag {
                     Tag::H1 => self.font_size + 6.0,

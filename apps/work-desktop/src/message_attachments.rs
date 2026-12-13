@@ -30,6 +30,8 @@ use crate::{icons::icon, theme::Palette};
 
 #[path = "attachment_inspector.rs"]
 mod inspector;
+#[path = "remote_image.rs"]
+mod remote_image;
 pub(super) use inspector::Panel as AttachmentPanel;
 
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -1386,8 +1388,26 @@ fn link_card(kind: Kind, label: &str, url: String, palette: Palette, keyboard: b
         .child(copy)
 }
 
-/// Preserve ordinary links in prose and give standalone download links a card.
-pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool) -> Option<Div> {
+/// Preserve ordinary links in prose and give standalone downloads a card.
+pub(super) fn markdown_link(
+    children: &[Node],
+    palette: Palette,
+    keyboard: bool,
+    preview_images: bool,
+) -> Option<Div> {
+    let (kind, label, url) = markdown_attachment(children)?;
+    if preview_images && kind == Kind::Image {
+        return Some(div().min_w_0().child(remote_image::Card {
+            label: label.to_owned(),
+            url: url.to_owned(),
+            palette,
+            keyboard,
+        }));
+    }
+    Some(link_card(kind, label, url.to_owned(), palette, keyboard))
+}
+
+fn markdown_attachment(children: &[Node]) -> Option<(Kind, &str, &str)> {
     if let [
         Node::Image {
             alt,
@@ -1396,13 +1416,7 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
     ] = children
     {
         let label = if alt.trim().is_empty() { "图片" } else { alt };
-        return Some(link_card(
-            Kind::Image,
-            label,
-            url.clone(),
-            palette,
-            keyboard,
-        ));
+        return Some((Kind::Image, label, url));
     }
     let [
         Node::Link {
@@ -1413,6 +1427,9 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
     else {
         return None;
     };
+    let [Node::Text { text: label }] = children.as_slice() else {
+        return None;
+    };
     let path = url
         .split(['?', '#'])
         .next()?
@@ -1420,16 +1437,8 @@ pub(super) fn markdown_link(children: &[Node], palette: Palette, keyboard: bool)
         .1
         .split_once('/')?
         .1;
-    let filename = path.rsplit('/').next()?;
-    let kind = attachment_link_kind(filename)?;
-    let [Node::Text { text: label }] = children.as_slice() else {
-        // Leave formatted labels to the inline renderer.
-        return None;
-    };
-    if label.trim().is_empty() {
-        return None;
-    }
-    Some(link_card(kind, label, url.clone(), palette, keyboard))
+    let kind = attachment_link_kind(path.rsplit('/').next()?)?;
+    (!label.trim().is_empty()).then_some((kind, label, url))
 }
 
 fn attachment_link_kind(filename: &str) -> Option<Kind> {
