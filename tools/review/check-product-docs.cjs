@@ -79,7 +79,7 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   controls(rust('help'), [...desktopGuides, desktop], '使用帮助');
   controls(rust('sidebar/mod'), desktopGuides, '新对话', '核对新会话');
   controls(rust('transcript_search'), desktopGuides, '搜索全部历史', '包含工具输出');
-  controls(rust('composer_config'), desktopGuides, '取消待应用设置');
+  controls(rust('composer_picker'), desktopGuides, '取消待应用设置');
   controls(rust('message_queue'), [...desktopGuides, desktop, sessions], '节点已排队', '本机 · 待核对');
   controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送');
   controls(rust('transcript/render'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');

@@ -363,6 +363,23 @@ impl Shell {
     }
 
     pub(super) fn create_session(&mut self, source: SessionCreation, cx: &mut Context<Self>) {
+        self.create_session_with_agent(source, None, cx);
+    }
+
+    // A picker selection is for one new conversation. Never rebind an existing
+    // session, change the device default, or redirect a readback retry.
+    pub(super) fn start_agent_conversation(&mut self, backend: &str, cx: &mut Context<Self>) {
+        if self.creation.readback_project().is_none() {
+            self.create_session_with_agent(SessionCreation::New, Some(backend), cx);
+        }
+    }
+
+    fn create_session_with_agent(
+        &mut self,
+        source: SessionCreation,
+        selected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_create_session() {
             return;
         }
@@ -379,7 +396,9 @@ impl Shell {
         } else if matches!(source, SessionCreation::Help) {
             "rpi".to_owned()
         } else {
-            self.preferences.agent_backend.clone()
+            selected
+                .unwrap_or(&self.preferences.agent_backend)
+                .to_owned()
         };
         let work = node.create_session(
             self.snapshot.projects[project].id.clone(),

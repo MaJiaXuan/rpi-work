@@ -270,7 +270,7 @@ impl Shell {
             Recovery::Credentials => self.recover_provider_credentials(window, cx),
             Recovery::Model if self.can_choose_config(ConfigField::Model) => {
                 self.composer.config.close_menu();
-                self.toggle_config(ConfigField::Model, cx);
+                self.toggle_config(window, cx);
             }
             Recovery::Model => self.open_provider_settings(window, cx),
             Recovery::Compact => self.compact_for_recovery(cx),

@@ -776,6 +776,12 @@ mod tests {
         let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
         assert_eq!(preferences.agent_backend, "rpi");
 
+        fs::write(&path, br#"{"agentBackend":"  "}"#).unwrap();
+        assert_eq!(
+            SettingsFile::load(Some(path.clone())).1.agent_backend,
+            "rpi"
+        );
+        fs::write(&path, br#"{"color":"dark"}"#).unwrap();
         preferences.agent_backend = "pi".into();
         file.save(&mut preferences).unwrap();
         let (mut file, loaded) = SettingsFile::load(Some(path.clone()));

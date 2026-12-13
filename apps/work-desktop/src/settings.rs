@@ -2,7 +2,7 @@
 
 #[path = "settings/agent_cli.rs"]
 mod agent_cli;
-pub(super) use agent_cli::agent_name;
+pub(super) use agent_cli::{LOCAL_AGENTS, agent_name};
 #[path = "settings/avatars.rs"]
 mod avatars;
 #[path = "settings/file.rs"]
@@ -275,6 +275,7 @@ impl Preferences {
                 .unwrap_or_default(),
             agent_backend: value["agentBackend"]
                 .as_str()
+                .filter(|id| !id.trim().is_empty())
                 .unwrap_or(DEFAULT_AGENT_BACKEND)
                 .into(),
             favorite_models: serde_json::from_value(value["favoriteModels"].clone())

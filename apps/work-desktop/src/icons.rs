@@ -39,6 +39,10 @@ impl AssetSource for Icons {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         let shapes = match path {
+            "agent-pi" => r#"<path d="M3 8q0-3 4-3h14M9 5q0 10-3 15m10-15v12a3 3 0 0 0 5 2"/>"#,
+            "agent-opencode" => {
+                r#"<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M3 2h18v20H3zM8 6v12h8V6z"/><path stroke="none" fill="currentColor" fill-opacity=".4" d="M8 12h8v6H8z"/>"#
+            }
             "history-back" => r#"<path d="m11 5-7 7 7 7M4 12h16"/>"#,
             "history-forward" => r#"<path d="m13 5 7 7-7 7M20 12H4"/>"#,
             "panel-left" => {

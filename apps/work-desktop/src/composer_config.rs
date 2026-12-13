@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Corner, Div, FontWeight, MouseButton, Pixels, Task, Window, anchored,
-    deferred, div, prelude::*, px, relative,
+    Bounds, Context, Corner, Div, MouseButton, Pixels, Task, Window, anchored, deferred, div,
+    prelude::*, px, relative,
 };
 use work_client::{ClientError, RuntimeState, SessionConfiguration, WorkspaceClient};
 use work_core::api::realtime::OperationRef;
@@ -19,6 +19,8 @@ use work_viewmodel::session_receipts::interpret_receipt;
 use super::{Shell, session_action};
 #[path = "composer_acp.rs"]
 mod acp;
+#[path = "composer_picker.rs"]
+mod picker;
 #[path = "welcome_config.rs"]
 mod welcome;
 use crate::icons::icon;
@@ -259,10 +261,9 @@ pub(crate) struct Panel {
     cached_choices: [Option<Choices>; 2],
     welcome: welcome::Welcome,
     observation: Option<Task<()>>,
-    menu: Option<Menu>,
+    menu: Option<picker::Picker>,
     settings_levels: Option<Menu>,
     levels_task: Option<Task<()>>,
-    catalog: Option<Task<()>>,
     updates: HashMap<usize, Update>,
 }
 
@@ -325,7 +326,6 @@ impl Panel {
     }
 
     pub fn reset_observation(&mut self) {
-        self.catalog = None;
         self.menu = None;
         self.observed = None;
         self.settings_levels = None;
@@ -342,7 +342,6 @@ impl Panel {
     }
 
     pub fn close_menu(&mut self) -> bool {
-        self.catalog = None;
         self.menu.take().is_some()
     }
 
@@ -486,76 +485,6 @@ impl Shell {
                 cx.notify();
             });
         }));
-    }
-
-    pub(super) fn toggle_config(&mut self, field: ConfigField, cx: &mut Context<Self>) {
-        if self
-            .composer
-            .config
-            .menu
-            .as_ref()
-            .is_some_and(|menu| menu.field == field)
-        {
-            self.composer.config.close_menu();
-            cx.notify();
-            return;
-        }
-        if self.can_start_welcome_session() {
-            self.welcome_menu(field, cx);
-            return;
-        }
-        if !self.can_choose_config(field) {
-            return;
-        }
-        if let Some(observed) = self
-            .composer
-            .config
-            .displayed_observation()
-            .filter(|o| o.schema.protocol == "acp")
-        {
-            let choices = acp::options(&observed.schema, field);
-            self.composer.config.menu = Some(Menu {
-                field,
-                choices: Some(Ok(choices)),
-                dragging_level: None,
-            });
-            cx.notify();
-            return;
-        }
-        let work = self
-            .config_observation_target()
-            .map(|(node, id)| node.config_choices(id.to_owned(), field));
-        self.composer.config.catalog = None;
-        self.composer.config.menu = Some(Menu {
-            field,
-            choices: self.composer.config.cached_choices[field_index(field)]
-                .clone()
-                .map(Ok),
-            dragging_level: None,
-        });
-        let Some(work) = work else {
-            cx.notify();
-            return;
-        };
-        self.composer.config.catalog = Some(cx.spawn(async move |this, cx| {
-            let result = work
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map_err(|error| error.to_string()));
-            let _ = this.update(cx, |shell, cx| {
-                let panel = &mut shell.composer.config;
-                panel.catalog = None;
-                let cached = &mut panel.cached_choices[field_index(field)];
-                if let Ok(items) = &result {
-                    *cached = Some(items.clone());
-                }
-                if let Some(menu) = panel.menu.as_mut().filter(|menu| menu.field == field) {
-                    menu.choices = Some(result.or_else(|error| cached.clone().ok_or(error)));
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     pub(super) fn change_config(&mut self, choice: Choice, cx: &mut Context<Self>) {
@@ -709,44 +638,18 @@ impl Shell {
     fn has_composer_choices(&self) -> bool {
         match self.session {
             Some(index) => self.composer.config.has_pending_choices(Some(index)),
-            None => self
-                .project
-                .is_some_and(|project| self.composer.config.welcome.has_choice(project)),
+            None => {
+                self.preferences.agent_backend == "rpi"
+                    && self
+                        .project
+                        .is_some_and(|project| self.composer.config.welcome.has_choice(project))
+            }
         }
     }
 
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let observed = self.composer.config.displayed_observation();
-        let backend = if self.session.is_some() {
-            observed.map(|o| o.backend.as_str())
-        } else {
-            Some(self.preferences.agent_backend.as_str())
-        };
-        let name = backend.map(super::settings::agent_name).unwrap_or("…");
-        let badge = self.navigation_tooltip(
-            self.button("agent-settings", name)
-                .px_2()
-                .tab_index(0)
-                .on_click(
-                    cx.listener(|shell, _, window, cx| shell.open_agent_settings(window, cx)),
-                ),
-            self.tr("当前 Agent · 打开设置", "Current Agent · Open settings"),
-        );
-        let bar = div().flex().items_center().gap(px(2.)).child(badge);
-        if self.session.is_none() && self.preferences.agent_backend != "rpi" {
-            return bar.when(self.can_create_session(), |b| {
-                b.child(
-                    self.button(
-                        "create-agent-session",
-                        self.tr("连接并选择模型", "Connect to choose model"),
-                    )
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.create_session(super::SessionCreation::New, cx)
-                    })),
-                )
-            });
-        }
         let loading = self.creation.in_flight()
             || self.composer.config.observing()
             || (self.node.is_some()
@@ -787,7 +690,11 @@ impl Shell {
             .or_else(|| observed.and_then(|item| item.runtime.thinking_level.as_deref()))
             .filter(|value| !value.trim().is_empty())
             .map(|level| self.thinking_label(level));
-        bar.child(self.config_control(model, thinking, cx))
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(self.config_control(model, thinking, cx))
             .when(self.can_check_config(controls), |bar| {
                 bar.child(
                     self.button("verify-config", self.tr("核对配置", "Verify Settings"))
@@ -799,27 +706,20 @@ impl Shell {
 
     fn config_control(&self, model: &str, thinking: Option<&str>, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        let welcome = self.can_start_welcome_session();
-        let can_choose_model = self.can_choose_config(ConfigField::Model);
-        let can_choose_thinking = self.can_choose_config(ConfigField::Thinking);
-        let field = if can_choose_thinking
-            || (welcome && self.composer_choice(ConfigField::Model).is_some())
-        {
-            ConfigField::Thinking
-        } else {
-            ConfigField::Model
-        };
-        let available = can_choose_model || can_choose_thinking || welcome;
-        let menu = self.composer.config.menu.as_ref().filter(|_| available);
+        let backend = self.composer_backend();
+        let menu = self.composer.config.menu.as_ref();
         let button = self
             .button("select-model", "")
-            .px_2()
+            .debug_selector(|| "composer-picker".into())
+            .pl(px(5.))
+            .pr(px(8.))
             .gap(px(6.0))
             .rounded_full()
             .when(menu.is_some(), |button| button.bg(palette.hover))
+            .child(self.agent_icon(backend))
             .child(
                 self.text(model.to_owned(), 13.0, palette.text)
-                    .max_w(px(138.0))
+                    .max_w(px(156.0))
                     .truncate(),
             )
             .when(self.has_composer_choices(), |button| {
@@ -832,26 +732,25 @@ impl Shell {
                         .truncate(),
                 )
             })
-            .when(available, |button| {
-                button
-                    .tab_index(0)
-                    .focus(|button| button.bg(palette.hover))
-                    .child(icon("chevron-down", 10.0, palette.muted))
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if shell.composer.config.close_menu() {
-                            cx.notify();
-                        } else {
-                            shell.toggle_config(field, cx);
-                        }
-                    }))
-            })
-            .when(!available, |button| button.cursor_default());
+            .tab_index(0)
+            .focus(|button| button.bg(palette.hover))
+            .child(icon("chevron-down", 10.0, palette.muted))
+            .on_click(cx.listener(|shell, _, window, cx| shell.toggle_config(window, cx)));
+        let hint = format!(
+            "{} · {} · {}",
+            super::settings::agent_name(backend),
+            model,
+            self.tr(
+                "选择智能体、模型和思考等级",
+                "Choose Agent, model and thinking level"
+            )
+        );
         div()
             .relative()
             .flex_none()
             .child(self.navigation_tooltip(
                 button,
-                self.tr("模型与思考等级", "Model and Thinking Level"),
+                format!("{hint}\n{}", self.conversation_target_label()),
             ))
             .when_some(menu, |control, menu| {
                 let trigger_bounds = Rc::new(Cell::new(None));
@@ -865,239 +764,12 @@ impl Shell {
                             anchored()
                                 .anchor(Corner::BottomLeft)
                                 .snap_to_window_with_margin(px(8.0))
-                                .child(self.config_menu(menu, model, trigger_bounds, cx)),
+                                .child(self.config_menu(menu, trigger_bounds, cx)),
                         )),
                     )
             })
     }
 
-    fn config_menu(
-        &self,
-        menu: &Menu,
-        model: &str,
-        trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let palette = self.palette;
-        let is_model_menu = menu.field == ConfigField::Model;
-        let empty = match &menu.choices {
-            None => Some(self.tr("正在读取选项…", "Loading options…")),
-            Some(Ok(items)) if items.is_empty() && self.session.is_none() && !is_model_menu => {
-                Some(self.tr(
-                    "暂无可预选的等级，可在会话中查看。",
-                    "Check levels in the conversation.",
-                ))
-            }
-            Some(Ok(items)) if items.is_empty() => {
-                Some(self.tr("节点未返回可选项", "The node returned no options"))
-            }
-            Some(Err(error)) => Some(error.as_str()),
-            _ => None,
-        };
-        let options = menu
-            .choices
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .map_or(&[][..], Vec::as_slice);
-        div()
-            .id("config-menu")
-            .flex()
-            .flex_col()
-            .w(px(306.0))
-            .max_h(px(if is_model_menu { 270.0 } else { 252.0 }))
-            .gap(px(2.0))
-            .overflow_y_scroll()
-            .occlude()
-            .on_key_down(
-                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                        shell.composer.config.close_menu();
-                        shell.focus_composer(window);
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_down_out(
-                cx.listener(move |shell, event: &gpui::MouseDownEvent, _, cx| {
-                    // Leave the trigger's click to toggle the menu after this capture handler.
-                    if !trigger_bounds
-                        .get()
-                        .is_some_and(|bounds| bounds.contains(&event.position))
-                        && shell.composer.config.close_menu()
-                    {
-                        cx.notify();
-                    }
-                }),
-            )
-            .bg(palette.bg)
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(palette.line)
-            .shadow_md()
-            .p(px(5.0))
-            .when(is_model_menu, |menu| {
-                menu.child(
-                    self.target_caption("config-target", self.conversation_target_label())
-                        .flex_none()
-                        .px_2()
-                        .py_1(),
-                )
-                .child(
-                    self.text(
-                        if self.composer.config.displayed_observation().is_some_and(|o|o.schema.protocol=="acp"){
-                            self.tr("可选模型由当前 Agent 提供。","Models are provided by the current Agent.")
-                        } else if self.session.is_none() {
-                            self.tr("发送时应用并更新全局默认模型。", "Apply on send and update the global default.")
-                        } else {
-                            self.tr("切换后也会更新新会话的默认模型。", "The selected model also becomes the default for new conversations.")
-                        },
-                        12.0,
-                        palette.muted,
-                    )
-                    .px_2()
-                    .py_1(),
-                )
-            })
-            .when_some(empty, |menu, text| {
-                menu.child(self.text(text.to_owned(), 12.0, palette.muted).p_2())
-            })
-            .when(
-                self.has_composer_choices(),
-                |menu| {
-                    menu.child(
-                        self.button(
-                            "discard-pending-config",
-                            self.tr("取消待应用设置", "Discard Pending Settings"),
-                        )
-                        .justify_start()
-                        .tab_index(0)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            if let Some(update) = shell
-                                .session
-                                .and_then(|index| shell.composer.config.updates.get_mut(&index))
-                            {
-                                update.pending_choices = Default::default();
-                                if let Some(index) = shell.session {
-                                    shell.creation.cancel_first_prompt(index);
-                                }
-                            } else if let Some(project) = shell.project {
-                                shell.composer.config.welcome.discard(project);
-                            }
-                            shell.composer.config.close_menu();
-                            shell.focus_composer(window);
-                            shell.send_deferred_prompt(cx);
-                            cx.notify();
-                        })),
-                    )
-                },
-            )
-            .when(
-                is_model_menu
-                    && (self.can_start_welcome_session()
-                        || self.can_choose_config(ConfigField::Thinking)),
-                |body| {
-                    body.child(
-                        self.button("config-back-to-thinking", "")
-                            .justify_start()
-                            .gap_1()
-                            .tab_index(0)
-                            .focus(|button| button.bg(palette.hover))
-                            .child(icon("chevron-left", 12.0, palette.muted))
-                            .child(self.text(
-                                self.tr("思考等级", "Thinking Level"),
-                                12.0,
-                                palette.muted,
-                            ))
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.toggle_config(ConfigField::Thinking, cx)
-                            })),
-                    )
-                },
-            )
-            .when(!is_model_menu, |body| {
-                body.child(self.thinking_slider(
-                    menu,
-                    options,
-                    model,
-                    self.can_start_welcome_session() || self.can_choose_config(ConfigField::Model),
-                    cx,
-                ))
-            })
-            .children(options.iter().enumerate().filter(|_| is_model_menu).map(
-                |(index, (choice, label))| {
-                    let panel = &self.composer.config;
-                    let selected = self.composer_choice(ConfigField::Model).map_or_else(
-                        || {
-                            panel
-                                .displayed_observation()
-                                .is_some_and(|current| choice.matches(&current.runtime))
-                        },
-                        |pending| pending == choice,
-                    );
-                    let label = label.as_str();
-                    let provider = match choice {
-                        Choice::Model { provider, .. } => Some(provider.as_str()),
-                        Choice::Agent { .. } | Choice::Thinking(_) => None,
-                    };
-                    let choice = choice.clone();
-                    let row = div()
-                        .id(("config-option", index))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .rounded(px(6.0))
-                        .px_2()
-                        .h(px(36.0))
-                        .tab_index(0)
-                        .focus(|row| row.bg(palette.hover))
-                        .cursor_pointer()
-                        .when(selected, |row| row.bg(palette.subtle))
-                        .hover(move |style| style.bg(palette.hover))
-                        .child(
-                            self.text(label.to_owned(), 13.0, palette.text)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(selected, |name| name.font_weight(FontWeight::MEDIUM)),
-                        )
-                        .when_some(provider, |row, provider| {
-                            row.child(
-                                div()
-                                    .flex_none()
-                                    .max_w(px(78.0))
-                                    .rounded(px(4.0))
-                                    .bg(palette.bg)
-                                    .border_1()
-                                    .border_color(palette.line)
-                                    .px(px(5.0))
-                                    .child(
-                                        self.text(provider.to_owned(), 11.0, palette.muted)
-                                            .truncate(),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .w(px(16.0))
-                                .justify_center()
-                                .when(selected, |slot| {
-                                    slot.child(icon("check", 14.0, palette.text))
-                                }),
-                        )
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.choose_composer_config(choice.clone(), window, cx)
-                        }));
-                    row.when_some(provider, |row, provider| {
-                        self.navigation_tooltip(row, format!("{label} · {provider}"))
-                    })
-                },
-            ))
-    }
     pub(super) fn load_settings_levels(&mut self, cx: &mut Context<Self>) {
         let field = ConfigField::Thinking;
         if self
@@ -1134,7 +806,11 @@ impl Shell {
         if self.model_settings_open() {
             self.composer.config.settings_levels.as_mut()
         } else {
-            self.composer.config.menu.as_mut()
+            self.composer
+                .config
+                .menu
+                .as_mut()
+                .map(|picker| &mut picker.levels)
         }
     }
 
@@ -1188,84 +864,6 @@ impl Shell {
         )
     }
 
-    fn thinking_slider(
-        &self,
-        menu: &Menu,
-        options: &[(Choice, String)],
-        model: &str,
-        can_switch_model: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let palette = self.palette;
-        let selected = menu.dragging_level.or_else(|| {
-            let panel = &self.composer.config;
-            if let Some(pending) = self.composer_choice(ConfigField::Thinking) {
-                return options.iter().position(|(choice, _)| choice == pending);
-            }
-            let state = &panel.displayed_observation()?.runtime;
-            options.iter().position(|(choice, _)| choice.matches(state))
-        });
-        let label = selected
-            .and_then(|index| options.get(index))
-            .and_then(|(choice, _)| match choice {
-                Choice::Agent { value: level, .. } | Choice::Thinking(level) => {
-                    Some(self.thinking_label(level))
-                }
-                Choice::Model { .. } => None,
-            });
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        self.text(self.tr("思考等级", "Thinking Level"), 13.0, palette.text)
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .when_some(label, |row, label| {
-                        row.child(self.text(label.to_owned(), 13.0, palette.info))
-                    }),
-            )
-            .child(
-                self.button("config-switch-model", "")
-                    .justify_start()
-                    .gap_1()
-                    .px_0()
-                    .child(
-                        self.text(model.to_owned(), 12.0, palette.muted)
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .when(can_switch_model, |button| {
-                        button
-                            .tab_index(0)
-                            .focus(|button| button.bg(palette.hover))
-                            .child(icon("chevron-right", 12.0, palette.muted))
-                            .on_click(cx.listener(|shell, _, _, cx| {
-                                shell.toggle_config(ConfigField::Model, cx)
-                            }))
-                    }),
-            );
-        if options.is_empty() {
-            return body;
-        }
-        body.child(self.thinking_track(options, selected, cx))
-            .child(self.text(
-                self.tr(
-                    "切换后同时更新全局默认值",
-                    "Changes also update the global default",
-                ),
-                11.0,
-                palette.muted,
-            ))
-    }
-
     fn thinking_track(
         &self,
         options: &[(Choice, String)],
@@ -1278,6 +876,7 @@ impl Shell {
         let segmented = self.model_settings_open();
         let track = div()
             .id("thinking-track")
+            .debug_selector(|| "picker-track".into())
             .when(segmented, |track| {
                 track
                     .flex()
@@ -1287,7 +886,7 @@ impl Shell {
                     .bg(palette.subtle)
                     .h(px(34.0))
             })
-            .when(!segmented, |track| track.relative().flex_none().h(px(24.0)))
+            .when(!segmented, |track| track.relative().w_full().h(px(28.0)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1382,39 +981,42 @@ impl Shell {
         let track = track.child(
             div()
                 .absolute()
-                .left(px(10.0))
-                .right(px(10.0))
-                .top(px(10.0))
-                .h(px(4.0))
+                .left(px(10.))
+                .right(px(10.))
+                .top(px(7.))
+                .h(px(14.))
                 .rounded_full()
-                .bg(palette.line)
+                .bg(palette.strong_line)
                 .when_some(selected, |track, index| {
                     track.child(
                         div()
                             .h_full()
                             .rounded_full()
-                            .bg(palette.info)
+                            .bg(palette.text)
                             .w(relative(level_position(index, count))),
                     )
                 })
                 .children((0..count).map(|index| {
                     let active = selected == Some(index);
-                    let size = if active { 12.0 } else { 6.0 };
+                    let size = if active { 22. } else { 4. };
                     div()
                         .absolute()
                         .left(relative(level_position(index, count)))
-                        .top(px(2.0 - size / 2.0))
-                        .ml(px(-size / 2.0))
+                        .top(px(7. - size / 2.))
+                        .ml(px(-size / 2.))
                         .size(px(size))
                         .rounded_full()
-                        .bg(if active { palette.info } else { palette.muted })
+                        .bg(if selected.is_some_and(|s| index <= s) {
+                            palette.bg
+                        } else {
+                            palette.muted
+                        })
+                        .when(active, |dot| {
+                            dot.border_1().border_color(palette.muted).shadow_sm()
+                        })
                 })),
         );
-        body.flex()
-            .flex_col()
-            .gap_2()
-            .child(track)
-            .child(div().flex().flex_wrap().gap_1().children(labels))
+        body.flex_1().min_w_0().child(track)
     }
 
     fn preview_thinking_level(
