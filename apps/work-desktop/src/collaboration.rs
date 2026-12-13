@@ -462,7 +462,6 @@ impl Shell {
                 {
                     shell.update_relay_devices(None, cx);
                 }
-                #[cfg(target_os = "macos")]
                 shell.background_sharing_loaded(cx);
                 cx.notify();
             });

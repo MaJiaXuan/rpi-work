@@ -3,7 +3,7 @@ use std::{cell::OnceCell, ffi::c_void, time::Duration};
 use gpui::{App, AsyncApp, KeyBinding, Menu, MenuItem, Window, actions};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::{notifications::Delivery, shell::workbench::Workbench};
+use crate::notifications::Delivery;
 use tokio::sync::oneshot;
 
 const DOCK_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-macos-256.png");
@@ -155,34 +155,17 @@ pub(crate) fn install(window: &Window, cx: &App) {
 extern "C" fn open_background_mode() {
     APP.with(|app| {
         let Some(app) = app.get() else { return };
-        let _ = app.update(|cx| {
-            let target = cx.windows().into_iter().find_map(|window| {
-                let handle = window.downcast::<gpui_component::Root>()?;
-                let workbench = Workbench::from_root(handle.read(cx).ok()?)?;
-                Some((window, workbench))
-            });
-            if let Some((target, workbench)) = target {
-                let workbench = workbench.read(cx);
-                let view = workbench
-                    .nodes()
-                    .iter()
-                    .find(|view| view.read(cx).is_local_workbench())
-                    .cloned()
-                    .unwrap_or_else(|| workbench.active());
-                let _ = target.update(cx, |_, window, cx| {
-                    if let Ok(handle) = HasWindowHandle::window_handle(window)
-                        && let RawWindowHandle::AppKit(host) = handle.as_raw()
-                    {
-                        // SAFETY: The status menu dispatches on the AppKit main thread.
-                        unsafe { work_mac_show_window(host.ns_view.as_ptr()) };
-                    }
-                    if Workbench::activate(&view, window, cx) {
-                        view.update(cx, |shell, cx| shell.show_background_mode(window, cx));
-                    }
-                });
-            }
-        });
+        let _ = app.update(crate::background::open_panel);
     });
+}
+
+pub(crate) fn show_window(window: &Window) {
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(host) = handle.as_raw()
+    {
+        // SAFETY: The status menu dispatches on the AppKit main thread.
+        unsafe { work_mac_show_window(host.ns_view.as_ptr()) };
+    }
 }
 
 pub(crate) fn enter_background(window: &Window) -> bool {

@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, future, mem::size_of};
 
+use crate::background::Labels;
 use gpui::{App, AsyncApp, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
@@ -18,9 +19,9 @@ use windows::{
                 AppendMenuW, CreatePopupMenu, DestroyMenu, GCLP_HICON, GetClassLongPtrW,
                 GetForegroundWindow, HICON, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW,
                 MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED,
-                SW_HIDE, SW_RESTORE, SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-                TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP,
-                WM_NCDESTROY, WM_NULL, WM_SIZE,
+                SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, TPM_NONOTIFY,
+                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
+                WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE,
             },
         },
     },
@@ -33,6 +34,7 @@ const TRAY_MESSAGE: u32 = WM_APP + 0x200;
 const HIDE_MINIMIZED: u32 = WM_APP + 0x201;
 const OPEN: u32 = 1;
 const QUIT: u32 = 2;
+const BACKGROUND: u32 = 3;
 
 thread_local! {
     static TRAY: RefCell<Tray> = const { RefCell::new(Tray {
@@ -41,7 +43,7 @@ thread_local! {
         hidden: Vec::new(),
         icon: None,
         taskbar_created: 0,
-        labels: ("打开 WorkrPi", "退出 WorkrPi"),
+        labels: Labels::DEFAULT,
     }) };
 }
 
@@ -51,7 +53,7 @@ struct Tray {
     hidden: Vec<HWND>,
     icon: Option<HWND>,
     taskbar_created: u32,
-    labels: (&'static str, &'static str),
+    labels: Labels,
 }
 
 pub(crate) fn initialize(cx: &App) {
@@ -62,7 +64,10 @@ pub(crate) fn initialize(cx: &App) {
         tray.taskbar_created = taskbar_created;
     });
     cx.on_app_quit(|_| {
-        let icon = TRAY.with_borrow_mut(|tray| tray.icon.take());
+        let icon = TRAY.with_borrow_mut(|tray| {
+            tray.app = None;
+            tray.icon.take()
+        });
         if let Some(owner) = icon {
             delete_icon(owner);
         }
@@ -71,14 +76,24 @@ pub(crate) fn initialize(cx: &App) {
     .detach();
 }
 
-pub(crate) fn install(window: &Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
+fn window_handle(window: &Window) -> Option<HWND> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(HWND(handle.hwnd.get() as *mut _))
+}
+
+pub(crate) fn enter_background(window: &Window) -> bool {
+    window_handle(window).is_some_and(|hwnd| {
+        TRAY.with_borrow(|tray| tray.windows.contains(&hwnd)) && hide_to_tray(hwnd, true)
+    })
+}
+
+pub(crate) fn install(window: &Window) {
+    let Some(hwnd) = window_handle(window) else {
         return;
     };
-    let hwnd = HWND(handle.hwnd.get() as *mut _);
     if TRAY.with_borrow(|tray| tray.windows.contains(&hwnd)) {
         return;
     }
@@ -89,8 +104,8 @@ pub(crate) fn install(window: &Window) {
     }
 }
 
-pub(crate) fn set_menu_labels(open: &'static str, quit: &'static str) {
-    TRAY.with_borrow_mut(|tray| tray.labels = (open, quit));
+pub(crate) fn set_menu_labels(labels: Labels) {
+    TRAY.with_borrow_mut(|tray| tray.labels = labels);
 }
 
 pub(crate) fn notify(message: &str) -> bool {
@@ -123,8 +138,69 @@ fn copy_utf16(buffer: &mut [u16], text: &str) {
         .for_each(|(dst, src)| *dst = src);
 }
 
+fn tooltip(hidden: bool) -> String {
+    if hidden {
+        TRAY.with_borrow(|tray| format!("{} · {}", crate::PRODUCT_NAME, tray.labels.running))
+    } else {
+        crate::PRODUCT_NAME.to_owned()
+    }
+}
+
+fn set_tooltip(owner: HWND, hidden: bool) -> bool {
+    let mut data = icon_data(owner);
+    data.uFlags = NIF_TIP | NIF_SHOWTIP;
+    copy_utf16(&mut data.szTip, &tooltip(hidden));
+    // SAFETY: The Shell copies the NUL-terminated tooltip for our registered icon.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() }
+}
+
+fn hide_to_tray(hwnd: HWND, announce: bool) -> bool {
+    let Some(owner) = ensure_icon() else {
+        return false;
+    };
+    // Explorer can restart between registration and close. Confirm the icon
+    // still exists before taking the workbench off the taskbar.
+    if !set_tooltip(owner, true) {
+        return false;
+    }
+    let newly_hidden = TRAY.with_borrow_mut(|tray| {
+        if tray.hidden.contains(&hwnd) {
+            return false;
+        }
+        tray.hidden.push(hwnd);
+        true
+    });
+    if newly_hidden {
+        // SAFETY: The subclass is handling a live HWND on its owner thread.
+        // ShowWindow can dispatch more messages, so release the tray borrow first.
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        if announce {
+            notify(TRAY.with_borrow(|tray| tray.labels.running));
+        }
+    }
+    true
+}
+
+fn forget_hidden(hwnd: HWND) {
+    let reset = TRAY.with_borrow_mut(|tray| {
+        let was_hidden = tray.hidden.contains(&hwnd);
+        tray.hidden.retain(|&window| window != hwnd);
+        tray.icon.filter(|_| was_hidden && tray.hidden.is_empty())
+    });
+    if let Some(owner) = reset {
+        set_tooltip(owner, false);
+    }
+}
+
 fn ensure_icon() -> Option<HWND> {
-    let (icon, owner) = TRAY.with_borrow(|tray| (tray.icon, tray.windows.first().copied()));
+    let (icon, owner) = TRAY.with_borrow(|tray| {
+        (
+            tray.icon,
+            tray.app
+                .as_ref()
+                .and_then(|_| tray.windows.first().copied()),
+        )
+    });
     if icon.is_some() {
         return icon;
     }
@@ -132,7 +208,8 @@ fn ensure_icon() -> Option<HWND> {
     let mut data = icon_data(owner);
     data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = TRAY_MESSAGE;
-    copy_utf16(&mut data.szTip, crate::PRODUCT_NAME);
+    let hidden = TRAY.with_borrow(|tray| !tray.hidden.is_empty());
+    copy_utf16(&mut data.szTip, &tooltip(hidden));
     // SAFETY: The icon is shared with the workbench's window class, or loaded
     // from the system. Neither shared icon should be destroyed by the caller.
     unsafe {
@@ -170,10 +247,21 @@ pub(crate) fn restore_workbenches() {
         });
         (std::mem::take(&mut tray.hidden), target)
     });
+    if !hidden.is_empty()
+        && let Some(owner) = TRAY.with_borrow(|tray| tray.icon)
+    {
+        set_tooltip(owner, false);
+    }
     // SAFETY: WM_NCDESTROY removes HWNDs from this thread's tray state.
     unsafe {
         for &hwnd in &hidden {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            // A closed-to-tray window can still be maximized. Preserve its placement.
+            let show = if IsIconic(hwnd).as_bool() {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            let _ = ShowWindow(hwnd, show);
         }
         if let Some(hwnd) = target {
             if IsIconic(hwnd).as_bool() {
@@ -185,7 +273,7 @@ pub(crate) fn restore_workbenches() {
 }
 
 fn show_menu(hwnd: HWND, coordinates: WPARAM) {
-    let (open, quit) = TRAY.with_borrow(|tray| tray.labels);
+    let labels = TRAY.with_borrow(|tray| tray.labels);
     let x = coordinates.0 as i16 as i32;
     let y = (coordinates.0 >> 16) as i16 as i32;
     // SAFETY: This runs on the owner window's thread. The Shell supplied menu
@@ -194,9 +282,17 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let command = if AppendMenuW(menu, MF_STRING, OPEN as usize, &HSTRING::from(open)).is_ok()
+        let command = if AppendMenuW(menu, MF_STRING, OPEN as usize, &HSTRING::from(labels.open))
+            .is_ok()
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                BACKGROUND as usize,
+                &HSTRING::from(labels.enter),
+            )
+            .is_ok()
             && AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_ok()
-            && AppendMenuW(menu, MF_STRING, QUIT as usize, &HSTRING::from(quit)).is_ok()
+            && AppendMenuW(menu, MF_STRING, QUIT as usize, &HSTRING::from(labels.quit)).is_ok()
         {
             let _ = SetForegroundWindow(hwnd);
             let command = TrackPopupMenu(
@@ -218,10 +314,15 @@ fn show_menu(hwnd: HWND, coordinates: WPARAM) {
     };
     match command {
         OPEN => restore_workbenches(),
-        QUIT => {
+        BACKGROUND | QUIT => {
             let app = TRAY.with_borrow(|tray| tray.app.clone());
             if let Some(app) = app {
-                let _ = app.update(crate::shell::exit_guard::quit);
+                if command == BACKGROUND {
+                    restore_workbenches();
+                    let _ = app.update(crate::background::open_panel);
+                } else {
+                    let _ = app.update(crate::shell::exit_guard::quit);
+                }
             }
         }
         _ => {
@@ -243,20 +344,16 @@ unsafe extern "system" fn window_proc(
     // parameters. Keep the subclass chain intact, including during destruction.
     unsafe {
         match message {
+            // Explicit Quit uses exit_guard::quit and never comes through WM_CLOSE.
+            WM_CLOSE if hide_to_tray(hwnd, true) => return LRESULT(0),
+            WM_SHOWWINDOW if wparam.0 != 0 => forget_hidden(hwnd),
             WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
                 // Let GPUI process WM_SIZE before hiding the minimized window.
                 let _ = PostMessageW(Some(hwnd), HIDE_MINIMIZED, WPARAM(0), LPARAM(0));
             }
             HIDE_MINIMIZED => {
-                if IsWindowVisible(hwnd).as_bool()
-                    && IsIconic(hwnd).as_bool()
-                    && ensure_icon().is_some()
-                {
-                    TRAY.with_borrow_mut(|tray| {
-                        tray.hidden.retain(|&window| window != hwnd);
-                        tray.hidden.push(hwnd);
-                    });
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                if IsWindowVisible(hwnd).as_bool() && IsIconic(hwnd).as_bool() {
+                    hide_to_tray(hwnd, false);
                 }
                 return LRESULT(0);
             }
@@ -271,9 +368,9 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_NCDESTROY => {
+                forget_hidden(hwnd);
                 let owned_icon = TRAY.with_borrow_mut(|tray| {
                     tray.windows.retain(|&window| window != hwnd);
-                    tray.hidden.retain(|&window| window != hwnd);
                     let owned_icon = tray.icon == Some(hwnd);
                     if owned_icon {
                         tray.icon = None;

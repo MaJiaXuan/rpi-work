@@ -801,11 +801,9 @@ impl Shell {
                     .with_priority(120),
                 )
             });
-        #[cfg(target_os = "macos")]
-        let workbench = workbench.when(self.node_share.is_background(), |body| {
+        workbench.when(self.node_share.is_background(), |body| {
             body.child(gpui::deferred(self.node_share_dialog(width, height, cx)).with_priority(150))
-        });
-        workbench
+        })
     }
 }
 

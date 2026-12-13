@@ -6,10 +6,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agent;
+mod background;
 mod data;
 #[path = "rpi_hosts/control.rs"]
 mod host_mode;
 mod icons;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 #[cfg(target_os = "macos")]
 mod macos;
 mod notifications;
@@ -126,6 +129,8 @@ fn main() {
         macos::install_app_menu(cx);
         #[cfg(target_os = "windows")]
         windows_tray::initialize(cx);
+        #[cfg(target_os = "linux")]
+        linux_tray::initialize(cx);
         updates::Updates::initialize(arguments, cx);
         if let Some((snapshot, node)) = workspace {
             open_workbench(snapshot, node, cx).expect("open workbench window");

@@ -143,9 +143,11 @@ Pause connections to suspend client access. Turning local collaboration off also
 
 ## Background operation
 
-On macOS, open Settings → General → Background Mode or use the menu bar. With collaboration enabled, scan the sign-in code. If Web is enabled, open it before entering background mode. Tasks continue. Restore the workbench from the menu bar.
+Open **Settings → General → Background Mode** in the local workbench on macOS, Windows or Linux. If Allow WorkrPi Connections is on, scan the single-use code in WorkrPi on your phone. With Web access enabled, you can choose **Open Web and Go to Background**. **Go to Background** keeps the local node and tasks running even when remote access is off.
 
-On Windows, minimize to the notification area. Click the WorkrPi icon to restore the window or right-click to open or quit.
+- **macOS** — Use the menu bar to enter background mode or show the workbench.
+- **Windows** — Right-click the tray icon to enter background mode. Closing or minimizing also hides the window in the tray. Closing sends a background notification. Click the icon to restore the window or right-click and choose **Quit WorkrPi** to exit.
+- **Linux** — Background mode minimizes the window. Restore it from the taskbar or window switcher. Desktops with a compatible system tray also offer **Enter Background Mode…** in the WorkrPi menu.
 
 ## Composer and transcript
 

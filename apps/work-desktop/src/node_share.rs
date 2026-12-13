@@ -20,7 +20,6 @@ pub(super) struct Share {
     pub(super) open: bool,
     pub(super) trigger: FocusHandle,
     pub(super) scope: FocusHandle,
-    #[cfg(target_os = "macos")]
     background: Option<BackgroundEntry>,
     pending: Option<Task<()>>,
     allow_relay: bool,
@@ -40,7 +39,6 @@ struct RoamingChoice {
     discoverable: bool,
 }
 
-#[cfg(target_os = "macos")]
 struct BackgroundEntry {
     previous_focus: Option<gpui::WeakFocusHandle>,
     waiting_for_status: bool,
@@ -52,7 +50,6 @@ impl Share {
             open: false,
             trigger: cx.focus_handle(),
             scope: cx.focus_handle(),
-            #[cfg(target_os = "macos")]
             background: None,
             pending: None,
             roaming: None,
@@ -65,14 +62,7 @@ impl Share {
     }
 
     pub(super) fn is_background(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.background.is_some()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.background.is_some()
     }
 }
 
@@ -299,12 +289,10 @@ fn authorization_payload(
 }
 
 impl Shell {
-    #[cfg(target_os = "macos")]
     pub(crate) fn is_local_workbench(&self) -> bool {
         self.node.as_ref().is_some_and(crate::data::Node::is_local)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn show_background_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.node_share.is_background() {
             self.node_share.scope.focus(window);
@@ -322,7 +310,6 @@ impl Shell {
         cx.notify();
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn background_sharing_loaded(&mut self, cx: &mut Context<Self>) {
         if self
             .node_share
@@ -334,7 +321,6 @@ impl Shell {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn enter_background_mode(
         &mut self,
         open_web: bool,
@@ -355,7 +341,7 @@ impl Shell {
         } else {
             None
         };
-        if crate::macos::enter_background(window) {
+        if crate::background::enter(window) {
             self.close_node_share(window, cx);
             if let Some(url) = web {
                 cx.open_url(&url);
@@ -363,8 +349,8 @@ impl Shell {
         } else {
             self.node_share.error = Some(
                 self.tr(
-                    "系统菜单栏入口不可用，工作窗口仍保持打开。",
-                    "The menu bar item is unavailable. The workbench remains open.",
+                    "无法进入后台，工作窗口仍保持打开。",
+                    "Could not enter background mode. The workbench remains open.",
                 )
                 .into(),
             );
@@ -393,10 +379,7 @@ impl Shell {
     pub(super) fn reset_node_share(&mut self) {
         let share = &mut self.node_share;
         share.open = false;
-        #[cfg(target_os = "macos")]
-        {
-            share.background = None;
-        }
+        share.background = None;
         share.pending = None;
         share.roaming = None;
         share.allow_relay = false;
@@ -411,7 +394,6 @@ impl Shell {
     }
 
     pub(super) fn close_node_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let Some(entry) = self.node_share.background.take() {
             self.reset_node_share();
             self.composer.inputs.end_drag();
@@ -586,10 +568,22 @@ impl Shell {
         let summary = if share.redeemed.is_some() {
             self.tr("本次授权码已使用。", "This code has been redeemed.")
         } else if background {
-            self.tr(
-                "隐藏工作窗口后，本机节点和当前任务会继续运行。可从系统菜单栏恢复桌面。",
-                "The local node and current tasks continue while the window is hidden. Restore the desktop from the menu bar.",
-            )
+            if cfg!(target_os = "windows") {
+                self.tr(
+                    "本机节点和当前任务会继续运行。点击系统托盘中的 WorkrPi 图标恢复窗口。",
+                    "The local node and tasks keep running. Click WorkrPi in the system tray to restore the window.",
+                )
+            } else if cfg!(target_os = "macos") {
+                self.tr(
+                    "本机节点和当前任务会继续运行。可从系统菜单栏恢复工作窗口。",
+                    "The local node and tasks keep running. Restore the window from the menu bar.",
+                )
+            } else {
+                self.tr(
+                    "窗口最小化后，本机节点和当前任务会继续运行。可从任务栏或窗口切换器恢复窗口。",
+                    "The local node and tasks keep running while minimized. Restore the window from the taskbar or window switcher.",
+                )
+            }
         } else {
             self.tr(
             "用手机 WorkrPi 扫码，或在桌面 WorkrPi 导入二维码图片。授权仅可使用一次，最多有效两分钟。",
@@ -699,7 +693,6 @@ impl Shell {
             .when_some(share.error.as_ref().filter(|_| share.redeemed.is_none()), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
-        #[cfg(target_os = "macos")]
         let contents = contents.when(background, |contents| {
             contents.child(self.background_controls(cx))
         });
@@ -877,7 +870,6 @@ impl Shell {
             .child(dialog)
     }
 
-    #[cfg(target_os = "macos")]
     fn background_controls(&self, cx: &Context<Self>) -> gpui::Div {
         let palette = self.palette;
         let local = self.is_local_workbench() && !self.local_node_unavailable();

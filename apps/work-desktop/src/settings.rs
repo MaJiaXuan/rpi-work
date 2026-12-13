@@ -703,7 +703,6 @@ settings_fields! {
         terms: "项目 分组 平铺 project",
         control: "settings-projects-grouped",
     },
-    #[cfg(target_os = "macos")]
     BackgroundMode {
         section: General,
         labels: ("后台模式", "Background Mode"),
@@ -711,7 +710,7 @@ settings_fields! {
             "用手机或浏览器连接本机。隐藏桌面窗口后，当前任务继续运行。",
             "Connect from your phone or browser. Current tasks continue after the desktop is hidden.",
         ),
-        terms: "后台模式 无头 菜单栏 扫码 background headless menu bar",
+        terms: "后台模式 无头 菜单栏 系统托盘 扫码 background headless menu bar system tray",
         control: "settings-background-mode",
     },
     Color {
@@ -1424,7 +1423,7 @@ impl Shell {
         if self.preferences.forget_closed_webpages {
             self.browser.forget_closed_pages();
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         if self.window_active {
             self.update_tray_menu();
         }
@@ -3325,7 +3324,6 @@ impl Shell {
                         }))
                     })),
             ),
-            #[cfg(target_os = "macos")]
             self.settings_row(
                 Field::BackgroundMode,
                 self.setting_choice(
@@ -4786,10 +4784,10 @@ mod tests {
             ("语言", Section::General, Some(Field::Language)),
             ("LANGUAGE", Section::General, Some(Field::Language)),
             ("locale", Section::General, Some(Field::Language)),
-            #[cfg(target_os = "macos")]
             ("后台模式", Section::General, Some(Field::BackgroundMode)),
-            #[cfg(target_os = "macos")]
             ("headless", Section::General, Some(Field::BackgroundMode)),
+            ("系统托盘", Section::General, Some(Field::BackgroundMode)),
+            ("system tray", Section::General, Some(Field::BackgroundMode)),
             ("简体中文", Section::General, Some(Field::Language)),
             ("English", Section::General, Some(Field::Language)),
             ("通知", Section::Notifications, None),
