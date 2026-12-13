@@ -541,7 +541,7 @@ impl Shell {
         Some(
             self.catalog_action_button(
                 "project-resource-configuration",
-                self.tr("资源配置", "Resource Configuration"),
+                self.tr("资源配置", "Resource settings"),
                 "settings",
                 true,
             )

@@ -582,6 +582,19 @@ mod tests {
             path: "/srv/app".into(),
             package_appearance: None,
         }]));
+        let project = destination.portal_target(NativeScope::Project).unwrap();
+        assert_eq!(project.project, Some("remote-app"));
+        assert!(destination.portal_target(NativeScope::Global).is_none());
+        destination.scope = NativeScope::Global;
+        assert_eq!(
+            destination
+                .portal_target(NativeScope::Global)
+                .unwrap()
+                .project,
+            None
+        );
+        assert!(destination.portal_target(NativeScope::Project).is_none());
+        destination.scope = NativeScope::Project;
         for scope in [NativeScope::Project, NativeScope::Global] {
             let label = destination.display_label(scope, "节点全局").unwrap();
             assert_eq!(label, destination.selected().unwrap().label(scope));
