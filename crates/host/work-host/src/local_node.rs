@@ -299,13 +299,13 @@ impl Process {
             command
                 .arg("--node=service")
                 .env("RPI_NODE_SERVICE_EXECUTABLE", desktop);
-            remote_access.apply(&mut command);
             command
         } else {
             let mut command = Command::new(desktop);
             command.arg(work_node_host::LOCAL_SERVICE_FLAG);
             command
         };
+        remote_access.apply(&mut command);
         if let Some(path) = settings_path {
             command.env(work_downloads::DESKTOP_SETTINGS_ENV, path);
         }

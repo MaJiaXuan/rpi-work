@@ -5,8 +5,9 @@ const _realtimePath = '/api/v1/realtime';
 const _realtimeProtocol = 'rpi-work.realtime.v1';
 const _maxRealtimeBytes = 2 * 1024 * 1024;
 const _maxRealtimeEvents = 256;
-const _resyncRequired = NodeException(
+const _resyncRequired = TransportFailure(
   'Live events require a fresh session snapshot.',
+  LinkFailure.protocol,
 );
 const _realtimeDisconnected = NodeException(
   'The live connection to the node ended.',
@@ -23,9 +24,11 @@ Stream<WireEvent> _events(
   if (!_validRealtimeId(sessionId) || afterSeq < 0) {
     throw const NodeException('Invalid live subscription.');
   }
+  final revision = node.recovery.revision;
   final discovery = await node._request(
     'GET',
     ['transports'],
+    timeout: const Duration(seconds: 6),
     decode: (value) {
       final json = _object(value);
       if (json['path'] != _realtimePath ||
@@ -35,26 +38,28 @@ Stream<WireEvent> _events(
       return _realtimeIdentity(node, json);
     },
   );
+  if (revision != node.recovery.revision) throw _realtimeDisconnected;
   final socket = await _upgradeRealtime(node);
-  if (node._closed) {
-    await _closeSocket(socket);
-    node._sessionCookie();
+  if (node._closed || revision != node.recovery.revision) {
+    unawaited(_closeSocket(socket));
+    throw _realtimeDisconnected;
   }
   node._sockets.add(socket);
   try {
-    socket.pingInterval = _timeout;
+    socket.pingInterval = node.recovery.heartbeat;
     const requestId = 'subscribe';
     const subscriptionId = 'session-events';
     var phase = _SubscriptionPhase.hello;
     var cursor = afterSeq;
     yield* socket
         .timeout(
-          _timeout,
+          const Duration(seconds: 6),
           onTimeout: (sink) {
             if (phase != _SubscriptionPhase.events) {
               sink.addError(
-                const NodeException(
+                const TransportFailure(
                   'The node did not confirm the live subscription in time.',
+                  LinkFailure.timeout,
                 ),
               );
               sink.close();
@@ -64,6 +69,11 @@ Stream<WireEvent> _events(
         .transform(
           StreamTransformer<dynamic, WireEvent>.fromHandlers(
             handleData: (message, sink) {
+              if (revision != node.recovery.revision) {
+                sink.addError(_realtimeDisconnected);
+                sink.close();
+                return;
+              }
               try {
                 if (message is! String ||
                     utf8.encode(message).length > _maxRealtimeBytes) {
@@ -80,9 +90,10 @@ Stream<WireEvent> _events(
                     throw const FormatException();
                   }
                   final error = _object(frame['error']);
+                  if (error['code'] != 'accessDenied') throw _resyncRequired;
                   throw NodeException(
                     'The node rejected the live subscription.',
-                    status: error['code'] == 'accessDenied' ? 403 : null,
+                    status: 403,
                   );
                 }
                 if (phase == _SubscriptionPhase.hello) {
@@ -114,6 +125,7 @@ Stream<WireEvent> _events(
                     throw const FormatException();
                   }
                   phase = _SubscriptionPhase.events;
+                  node.recovery.ownerEpoch = discovery.ownerEpoch;
                   onSubscribed?.call();
                   return;
                 }
@@ -161,6 +173,15 @@ Stream<WireEvent> _events(
             },
             handleDone: (sink) {
               if (!node._closed) {
+                // Let recovery establish a fresh device session before resubscribing.
+                if (node._device != null &&
+                    socket.closeCode == 1008 &&
+                    socket.closeReason == 'authorization ended') {
+                  node._confirmed = false;
+                  sink.addError(_realtimeDisconnected);
+                  sink.close();
+                  return;
+                }
                 final error = switch (socket.closeCode) {
                   1008 when socket.closeReason == 'authorization ended' =>
                     const NodeException(
@@ -205,52 +226,84 @@ Stream<WireEvent> _events(
   return (ownerEpoch: ownerEpoch, commandQueries: commandQueries);
 }
 
-Future<WebSocket> _upgradeRealtime(WorkNode node) async {
+String _prepareUpgrade(HttpClientRequest request, {String? protocol}) {
+  final random = Random.secure();
+  final key = base64Encode(List.generate(16, (_) => random.nextInt(256)));
+  request
+    ..followRedirects = false
+    ..headers.set(HttpHeaders.connectionHeader, 'Upgrade')
+    ..headers.set(HttpHeaders.upgradeHeader, 'websocket')
+    ..headers.set('Sec-WebSocket-Key', key)
+    ..headers.set('Sec-WebSocket-Version', '13');
+  if (protocol != null) request.headers.set('Sec-WebSocket-Protocol', protocol);
+  return key;
+}
+
+WebSocket _finishUpgrade(
+  Socket raw,
+  HttpClientResponse response,
+  String key, {
+  String? protocol,
+}) {
+  final accept = base64Encode(
+    sha1
+        .convert(ascii.encode('${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11'))
+        .bytes,
+  );
+  if (response.headers.value(HttpHeaders.upgradeHeader)?.toLowerCase() !=
+          'websocket' ||
+      !(response.headers[HttpHeaders.connectionHeader] ?? const <String>[])
+          .expand((value) => value.split(','))
+          .any((value) => value.trim().toLowerCase() == 'upgrade') ||
+      response.headers.value('Sec-WebSocket-Accept') != accept ||
+      response.headers.value('Sec-WebSocket-Protocol') != protocol ||
+      response.headers['Sec-WebSocket-Extensions'] != null) {
+    throw const FormatException();
+  }
+  return WebSocket.fromUpgradedSocket(
+    raw,
+    protocol: protocol,
+    serverSide: false,
+    compression: CompressionOptions.compressionOff,
+    maxPayloadLength: _maxRealtimeBytes,
+  );
+}
+
+Future<WebSocket> _upgradeRealtime(
+  WorkNode node, {
+  bool recoverCookie = true,
+}) async {
   // WebSocket.connect follows HTTP redirects. Disable them before attaching the cookie.
   HttpClientRequest? pending;
   Socket? detached;
   try {
-    final request = await node._openRequest('GET', node._url(['realtime']));
+    const deadline = Duration(seconds: 6);
+    final request = await node._openRequest(
+      'GET',
+      node._url(['realtime']),
+      timeout: deadline,
+    );
     pending = request;
-    final random = Random.secure();
-    final key = base64Encode(List.generate(16, (_) => random.nextInt(256)));
-    request
-      ..followRedirects = false
-      ..headers.set(HttpHeaders.cookieHeader, node._sessionCookie())
-      ..headers.set('x-rpi-web', '1')
-      ..headers.set(HttpHeaders.connectionHeader, 'Upgrade')
-      ..headers.set(HttpHeaders.upgradeHeader, 'websocket')
-      ..headers.set('Sec-WebSocket-Key', key)
-      ..headers.set('Sec-WebSocket-Version', '13')
-      ..headers.set('Sec-WebSocket-Protocol', _realtimeProtocol);
-    final response = await request.close().timeout(_timeout);
+    final cookie = node._sessionCookie();
+    request.headers.set(HttpHeaders.cookieHeader, cookie);
+    request.headers.set('x-rpi-web', '1');
+    final key = _prepareUpgrade(request, protocol: _realtimeProtocol);
+    final response = await request.close().timeout(deadline);
     if (response.statusCode != HttpStatus.switchingProtocols) {
       unawaited(response.drain<void>().catchError((Object _) {}));
+      if (response.statusCode == 401 && node._device != null && recoverCookie) {
+        await node._recoverCookie(cookie);
+        return await _upgradeRealtime(node, recoverCookie: false);
+      }
       throw _httpError(response.statusCode);
     }
-    final raw = await response.detachSocket().timeout(_timeout);
+    final raw = await response.detachSocket().timeout(deadline);
     detached = raw;
-    final accept = base64Encode(
-      sha1
-          .convert(ascii.encode('${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11'))
-          .bytes,
-    );
-    if (response.headers.value(HttpHeaders.upgradeHeader)?.toLowerCase() !=
-            'websocket' ||
-        !(response.headers[HttpHeaders.connectionHeader] ?? const <String>[])
-            .expand((value) => value.split(','))
-            .any((value) => value.trim().toLowerCase() == 'upgrade') ||
-        response.headers.value('Sec-WebSocket-Accept') != accept ||
-        response.headers.value('Sec-WebSocket-Protocol') != _realtimeProtocol ||
-        response.headers['Sec-WebSocket-Extensions'] != null) {
-      throw const FormatException();
-    }
-    final socket = WebSocket.fromUpgradedSocket(
+    final socket = _finishUpgrade(
       raw,
+      response,
+      key,
       protocol: _realtimeProtocol,
-      serverSide: false,
-      compression: CompressionOptions.compressionOff,
-      maxPayloadLength: _maxRealtimeBytes,
     );
     detached = null;
     return socket;
@@ -258,13 +311,21 @@ Future<WebSocket> _upgradeRealtime(WorkNode node) async {
     rethrow;
   } on TimeoutException {
     pending?.abort();
-    throw const NodeException(
+    throw const TransportFailure(
       'The node did not open the live connection in time.',
+      LinkFailure.timeout,
     );
   } on FormatException {
     throw const NodeException(_invalidResponse);
+  } on HandshakeException {
+    throw const NodeCertificateException(
+      'The node certificate could not be verified.',
+    );
   } on IOException {
-    throw const NodeException('The live connection to the node failed.');
+    throw const TransportFailure(
+      'The live connection to the node failed.',
+      LinkFailure.stream,
+    );
   } finally {
     detached?.destroy();
   }
@@ -273,7 +334,9 @@ Future<WebSocket> _upgradeRealtime(WorkNode node) async {
 Future<void> _closeSocket(WebSocket socket) async {
   try {
     socket.pingInterval = null;
-    await socket.close(WebSocketStatus.normalClosure);
+    await socket
+        .close(WebSocketStatus.normalClosure)
+        .timeout(const Duration(seconds: 2));
   } on Exception {
     // A failed connection can already be closing.
   }

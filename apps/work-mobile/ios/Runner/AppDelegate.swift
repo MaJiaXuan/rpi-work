@@ -1,11 +1,13 @@
 import AVFoundation
 import Flutter
+import Network
 import UIKit
 import UserNotifications
 import UniformTypeIdentifiers
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  private let networkMonitor = WorkNetworkMonitor()
   private let attachmentDrop = AttachmentDrop()
   private let taskNotifications = TaskNotifications()
   private let replySpeech = ReplySpeech()
@@ -40,6 +42,8 @@ import UniformTypeIdentifiers
       guard call.method == "version" else { result(FlutterMethodNotImplemented); return }
       result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     }
+    FlutterEventChannel(name: "rpi_work/network", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+      .setStreamHandler(networkMonitor)
     let delivery = FlutterMethodChannel(name: "rpi_work/follow_up_delivery", binaryMessenger: engineBridge.applicationRegistrar.messenger())
     delivery.setMethodCallHandler { [weak self] call, result in
       guard let self = self, let token = call.arguments as? Int else { result(nil); return }
@@ -414,5 +418,47 @@ private final class TaskNotifications: NSObject, UNUserNotificationCenterDelegat
       DispatchQueue.main.async { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     }
     completionHandler(content.sound == nil ? [.list] : [.list, .sound])
+  }
+}
+
+private final class WorkNetworkMonitor: NSObject, FlutterStreamHandler {
+  private var monitor: NWPathMonitor?
+  private var last: String?
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    monitor?.cancel()
+    let current = NWPathMonitor()
+    monitor = current
+    last = nil
+    current.pathUpdateHandler = { [weak self, weak current] path in
+      guard let self, let current, self.monitor === current else { return }
+      let kind: String
+      if path.status == .unsatisfied {
+        kind = "offline"
+      } else if path.usesInterfaceType(.wifi) {
+        kind = "wifi"
+      } else if path.usesInterfaceType(.wiredEthernet) {
+        kind = "ethernet"
+      } else if path.usesInterfaceType(.cellular) {
+        kind = "mobile"
+      } else {
+        kind = "other"
+      }
+      let ids = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
+        .map { String($0.index) }.sorted().joined(separator: ",")
+      let value = kind == "offline" ? kind : "\(kind):\(ids)"
+      if self.last != value {
+        self.last = value
+        events(value)
+      }
+    }
+    current.start(queue: .main)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    monitor?.cancel()
+    monitor = nil
+    return nil
   }
 }

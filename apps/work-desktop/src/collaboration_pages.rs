@@ -135,8 +135,8 @@ impl Shell {
         if !self.preferences.remote_access.allows_roaming() {
             return self
                 .tr(
-                    "请启用漫游并允许已绑定设备从外网发现本机。",
-                    "Enable roaming and allow remote discovery first.",
+                    "请开启「允许跨网配对和自动重连」。",
+                    "Enable remote pairing and reconnection first.",
                 )
                 .into();
         }
@@ -153,8 +153,8 @@ impl Shell {
                 "{} {}",
                 devices.len(),
                 self.tr(
-                    "台已绑定 · 从 Android「最近连接」回连",
-                    "bound · Reconnect from Recent connections on Android"
+                    "台已绑定 · 从手机「最近连接」回连",
+                    "bound · Reconnect from Recent connections on your phone"
                 )
             ),
             Some(Err(_)) => self
@@ -165,11 +165,43 @@ impl Shell {
                 .into(),
             _ => self
                 .tr(
-                    "仅已绑定的 Android 手机可通过私网回连。",
-                    "Only paired Android phones can reconnect over the private network.",
+                    "扫码配对后，手机会自动重连。",
+                    "Paired phones reconnect automatically.",
                 )
                 .into(),
         }
+    }
+
+    pub(crate) fn quick_phone_login(&self, cx: &Context<Self>) -> Div {
+        let reason = self.authorization_unavailable();
+        let button = self.dialog_button(
+            "show-local-qr",
+            self.tr("显示本机二维码", "Show QR Code"),
+            true,
+            true,
+        );
+        let button = if let Some(reason) = reason {
+            self.unavailable_control(button, reason)
+        } else {
+            button
+                .tab_index(0)
+                .track_focus(&self.node_share.trigger.clone().tab_stop(true))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    if shell.authorization_unavailable().is_none() {
+                        shell.show_node_share(window, cx);
+                    }
+                }))
+        };
+        let detail = self.tr(
+            "用手机 WorkrPi 扫码登录本机。二维码仅限使用一次，两分钟内有效。",
+            "Scan with WorkrPi on your phone. The single-use code expires within two minutes.",
+        );
+        self.access_box().mt_3().child(self.access_row(
+            "qr-image",
+            self.tr("手机扫码登录", "Phone Sign-in"),
+            reason.unwrap_or(detail),
+            button,
+        ))
     }
 
     pub(crate) fn discovery_group(&self, cx: &Context<Self>) -> Div {
@@ -227,7 +259,7 @@ impl Shell {
                                         && shell.roaming_available()
                                         && shell.app_authorization_target().is_some()
                                     {
-                                        shell.show_node_share(true, window, cx);
+                                        shell.show_node_share(window, cx);
                                     } else {
                                         shell.focus_settings_title(window);
                                     }
@@ -375,7 +407,7 @@ impl Shell {
                 "smartphone",
                 self.tr("用手机连接这台电脑", "Connect a Phone"),
                 self.tr(
-                    "扫码授权、密码登录和下载 App",
+                    "扫码连接、密码登录和下载 App",
                     "QR authorization, password sign-in and app download",
                 ),
             ),
@@ -499,8 +531,8 @@ impl Shell {
     pub(crate) fn phone_page(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_4()
             .child(self.access_box()
-                .child(self.access_row("qr-image",self.tr("扫码授权","QR Authorization"),
-                    self.tr("用 WorkrPi 扫码登录。需要跨网重连时，请勾选「允许被该设备发现」。","Scan in WorkrPi to sign in. Allow device discovery to reconnect over other networks."),
+                .child(self.access_row("qr-image",self.tr("扫码连接","Scan to Connect"),
+                    self.tr("使用手机 WorkrPi 扫码，核对电脑信息后确认连接。","Scan in WorkrPi, verify the computer and confirm the connection."),
                     self.authorization_button(false,cx)).border_b_1().border_color(self.palette.line))
                 .child(self.access_row("keyboard",self.tr("密码登录","Password Sign-in"),
                     self.tr("使用账号 work 和共享密码。仅登录不会签发异地凭据。","Sign in as work with the shared password. This does not issue remote credentials."),
@@ -526,14 +558,13 @@ impl Shell {
                 }
                 body.child(self.text(steps.join(" → "), 12., self.palette.muted))
             })
-            .child(self.access_box().child(self.access_row("smartphone",self.tr("绑定 Android 设备","Bind an Android Device"),
+            .child(self.access_box().child(self.access_row("smartphone",self.tr("配对手机","Pair a Phone"),
                 &self.relay_summary(), self.authorization_button(true,cx))))
             .when(self.relay_available(),|body|body
                 .child(self.relay_device_settings(cx))
                 .child(self.text(self.tr("漫游仅开放本机 App 入口。请将手机更新到最新版以阻止设备互访。同一节点的项目和会话仍然共享。","Roaming exposes only this computer’s App endpoint. Update all phones to block connections between devices. Projects and sessions on this node remain shared."),13.,self.palette.muted)))
             .when(!self.relay_available(),|body|body.child(self.page_link("relay-requirements",self.tr("本机设置","Local Settings"),Page::Local,cx)))
-            .child(self.text(self.tr("首次扫码时，手机必须能访问本机 App HTTPS 地址。建议连接同一局域网。每台手机的独立凭据有效期为 30 天。","For initial pairing the phone must reach this computer’s App HTTPS address. Use the same LAN if possible. Each phone gets a separate 30-day credential."),13.,self.palette.muted))
-            .child(self.text(self.tr("切换网络后，从 Android「最近连接」打开电脑。会先尝试直连，再依次尝试已配置的漫游入口。凭据过期或撤销后，请重新扫码绑定。","After switching networks, open this computer in Recent connections. Android tries EasyTier if direct dialing fails. Scan again after expiry or revocation."),13.,self.palette.muted))
+            .child(self.text(self.tr("配对服务可用时，首次扫码可使用 Wi-Fi 或移动网络。设备会自动续签，撤销或丢失凭据后需重新扫码。","With the pairing service available, scan over Wi-Fi or mobile data. Credentials renew automatically. Scan again after revocation or credential loss."),13.,self.palette.muted))
     }
 
     pub(crate) fn browser_security(&self, cx: &Context<Self>) -> Div {

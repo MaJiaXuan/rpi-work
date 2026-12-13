@@ -668,8 +668,8 @@ class _ConnectScreenState extends State<ConnectScreen>
                   failure.error.detail != null)
                 _sectionNote(
                   context.tr(
-                    '请检查网络和电脑是否在线。若绑定已过期或被撤销，请在可直连的网络中扫描电脑「外网发现」的绑定码。',
-                    'Check the network and computer. For an expired or revoked binding, scan a new Remote Discovery code on a direct network.',
+                    '请检查网络和电脑是否在线。若绑定已过期或被撤销，请重新扫描电脑上的配对码。',
+                    'Check the network and computer. For an expired or revoked binding, scan a new pairing code on the computer.',
                   ),
                 ),
               Wrap(
@@ -780,15 +780,10 @@ class _ConnectScreenState extends State<ConnectScreen>
             ),
             const SizedBox(height: 10),
             Text(
-              widget.pairingLabel != null
-                  ? context.tr(
-                      '在目标电脑的「工作协同」中选择「用手机连接这台电脑」或「外网发现」，签发授权码。',
-                      'In Collaboration on the target computer, choose Connect a Phone or Remote Discovery to issue a code.',
-                    )
-                  : context.tr(
-                      '在电脑「工作协同」中签发授权码。需要跨网重连时，请在「外网发现」中绑定手机。',
-                      'Issue a code in Collaboration on your computer. To reconnect across networks, bind the phone under Remote Discovery.',
-                    ),
+              context.tr(
+                '在电脑「工作协同」首页点「显示本机二维码」，扫码后核对电脑信息。',
+                'In Collaboration on your computer, select Show QR Code. Scan it and verify the computer details.',
+              ),
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -827,7 +822,12 @@ class _ConnectScreenState extends State<ConnectScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                code.bindsDevice
+                code.longTerm
+                    ? context.tr(
+                        '请核对电脑地址。确认后，本机会安全保存设备密钥，允许跨网连接并自动续登，直到你在电脑上撤销配对。',
+                        'Check the computer address. This phone will securely save a device key for remote access and automatic sign-in until you revoke pairing on the computer.',
+                      )
+                    : code.bindsDevice
                     ? context.tr(
                         '请核对电脑地址。确认后，本机将申请 30 天外网发现凭据。换网后从「最近连接」打开这台电脑。',
                         'Verify the address. This phone will request a 30-day remote credential. Use Recent connections after switching networks.',

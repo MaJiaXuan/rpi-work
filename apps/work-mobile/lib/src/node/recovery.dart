@@ -1,0 +1,263 @@
+part of 'work_node.dart';
+
+/// One retry clock per node, shared by the catalog and the active conversation.
+/// A path hint never grants access or proves that a node is reachable.
+enum LinkEvent { offline, lost, retry, blocked, verified }
+
+enum LinkFailure {
+  network,
+  timeout,
+  stream,
+  protocol,
+  authorization,
+  certificate,
+}
+
+class TransportFailure extends NodeException {
+  const TransportFailure(super.message, this.reason, {super.outcomeUnknown});
+  final LinkFailure reason;
+}
+
+final _links = Expando<NodeRecovery>();
+
+extension WorkNodeRecovery on WorkNode {
+  NodeRecovery get recovery => _links[this] ??= NodeRecovery();
+}
+
+class NodeRecovery {
+  static final Stream<dynamic> _paths = const EventChannel('rpi_work/network')
+      .receiveBroadcastStream();
+  final _listeners = <void Function(LinkEvent)>{};
+  StreamSubscription<dynamic>? _monitor;
+  void Function()? _reset;
+  void Function(Duration)? _ping;
+  void Function()? _preferDirect;
+  String? _path;
+  String? route;
+  String? ownerEpoch;
+  bool _suspended = false;
+  bool _closed = false;
+  bool _running = false;
+  bool _viewing = false;
+  String? _liveSession;
+  Timer? _retry;
+  Timer? _idle;
+  Timer? _switchBack;
+  int _failures = 0;
+  final _random = Random();
+  Stopwatch? _interruption;
+  int attempts = 0;
+  int recoveries = 0;
+  int interruptions = 0;
+  int? lastRecoveryMs;
+  int? lastDirectMs;
+  int? lastRoamingMs;
+  LinkFailure? lastFailure;
+  LinkFailure? blocked;
+  int revision = 0;
+  bool get offline => _path == 'offline';
+  bool get available => !_closed && !_suspended && !offline;
+  bool get waiting => _retry != null;
+  bool get recovering => _interruption != null;
+  bool get wifi =>
+      _path?.startsWith('wifi:') == true ||
+      _path?.startsWith('ethernet:') == true;
+  Duration get heartbeat => Duration(
+    seconds: _running
+        ? 5
+        : _viewing
+        ? 10
+        : 20,
+  );
+
+  void listen(void Function(LinkEvent) listener) {
+    _listeners.add(listener);
+    if (_listeners.length == 1 &&
+        !_closed &&
+        (Platform.isAndroid || Platform.isIOS)) {
+      _monitor = _paths.listen((value) {
+        if (value is String) networkChanged(value);
+      }, onError: (_) => networkChanged('unknown'));
+    }
+  }
+
+  void remove(void Function(LinkEvent) listener) {
+    _listeners.remove(listener);
+    if (_listeners.isEmpty) {
+      _cancelTimers();
+      _monitor?.cancel().ignore();
+      _monitor = null;
+    }
+  }
+
+  void _emit(LinkEvent event) {
+    for (final listener in _listeners.toList()) {
+      if (_listeners.contains(listener)) listener(event);
+    }
+  }
+
+  void _cancelTimers() {
+    _retry?.cancel();
+    _retry = null;
+    _idle?.cancel();
+    _switchBack?.cancel();
+    _switchBack = null;
+  }
+
+  void _invalidate() {
+    revision++;
+    _cancelTimers();
+    _reset?.call();
+  }
+
+  void networkChanged(String value) {
+    if (_closed || value == _path) return;
+    final previous = _path;
+    _path = value;
+    if (_suspended || (previous == null && !offline && !recovering)) return;
+    if (value == 'unknown' && previous != 'offline') return;
+    if (blocked == null) _interrupt(LinkFailure.network);
+    _invalidate();
+    _failures = 0;
+    if (offline) {
+      _interruption?.stop();
+      _emit(LinkEvent.offline);
+    } else if (blocked == null) {
+      _interruption?.start();
+      _wake();
+    }
+  }
+
+  void suspend() {
+    if (_suspended || _closed) return;
+    _suspended = true;
+    _invalidate();
+    _interruption?.stop();
+  }
+
+  void resume() {
+    if (!_suspended) return;
+    _suspended = false;
+    _failures = 0;
+    if (!offline) _interruption?.start();
+  }
+
+  void _interrupt(LinkFailure reason) {
+    lastFailure = reason;
+    if (_interruption != null) return;
+    interruptions++;
+    _interruption = Stopwatch()..start();
+  }
+
+  void fail(Object? error) {
+    if (!available) return;
+    final reason = switch (error) {
+      NodeCertificateException() => LinkFailure.certificate,
+      NodeException(authorizationLost: true) => LinkFailure.authorization,
+      TransportFailure(:final reason) => reason,
+      _ => LinkFailure.stream,
+    };
+    if (reason == LinkFailure.authorization ||
+        reason == LinkFailure.certificate) {
+      if (blocked == reason) return;
+      blocked = reason;
+      _interrupt(reason);
+      _interruption?.stop();
+      _invalidate();
+      _emit(LinkEvent.blocked);
+      return;
+    }
+    if (waiting || blocked != null) return;
+    _interrupt(reason);
+    _invalidate();
+    const delays = [500, 1000, 2000, 4000, 8000, 15000];
+    final delay = delays[min(_failures++, delays.length - 1)];
+    // Back off further during prolonged outages to avoid waking the radio.
+    final base = _failures > 10 ? 60000 : delay;
+    _retry = Timer(
+      Duration(milliseconds: base - _random.nextInt(base ~/ 5)),
+      _wake,
+    );
+    _emit(LinkEvent.lost);
+  }
+
+  void _wake() {
+    _retry?.cancel();
+    _retry = null;
+    if (!available || blocked != null) return;
+    _interruption?.start();
+    attempts++;
+    _emit(LinkEvent.retry);
+  }
+
+  void manual() {
+    if (!available) return;
+    if (blocked == LinkFailure.certificate) {
+      blocked = null;
+      _wake();
+    } else if (waiting) {
+      _wake();
+    }
+  }
+
+  void _authorized() {
+    if (blocked == null) return;
+    blocked = null;
+    _interruption?.start();
+    _failures = 0;
+    _retry?.cancel();
+    _retry = null;
+  }
+
+  void verified({bool live = false}) {
+    if (!available ||
+        blocked != null ||
+        waiting ||
+        (_liveSession != null && !live)) {
+      return;
+    }
+    _failures = 0;
+    final elapsed = _interruption;
+    if (elapsed != null) {
+      lastRecoveryMs = elapsed.elapsedMilliseconds;
+      recoveries++;
+      _interruption = null;
+      _emit(LinkEvent.verified);
+    }
+    if (wifi && route != null && route != 'direct' && _switchBack == null) {
+      // One direct probe after Wi-Fi settles, never a repeating LAN scan.
+      _switchBack = Timer(const Duration(seconds: 10), () {
+        if (available && wifi && !recovering && route != 'direct') {
+          _preferDirect?.call();
+        }
+      });
+    }
+  }
+
+  void liveActivity(
+    String session, {
+    required bool running,
+    bool viewing = true,
+  }) {
+    if (!viewing && session != _liveSession) return;
+    _liveSession = viewing ? session : null;
+    _running = viewing && running;
+    _viewing = viewing;
+    _idle?.cancel();
+    if (!available) return;
+    _ping?.call(heartbeat);
+    if (viewing && !running) {
+      _idle = Timer(const Duration(seconds: 45), () {
+        _viewing = false;
+        _ping?.call(heartbeat);
+      });
+    }
+  }
+
+  void _close() {
+    _closed = true;
+    _cancelTimers();
+    _monitor?.cancel().ignore();
+    _listeners.clear();
+  }
+}

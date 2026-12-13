@@ -116,13 +116,12 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   route(access, '设置 → 工作协同 → 连接另一台电脑', 'Settings → Collaboration → Connect to Another Computer');
   route([...access, mobile], '设置 → 工作协同 → 外网发现', 'Settings → Collaboration → Remote Discovery');
   route([...access, http], '设置 → 工作协同 → 通过浏览器访问', 'Settings → Collaboration → Browser Access');
-  route([...desktopGuides, mobile, connections], '用手机连接这台电脑 → 扫码授权', 'Connect a Phone → QR Authorization');
+  controls(rust('collaboration_pages'), [...access, mobile], '显示本机二维码');
   controls(rust('collaboration_pages'), [...desktopGuides, connections, mobile], '查看条件', '管理绑定', '登录与安全', '共享密码');
   controls(rust('collaboration_pages'), access, '连接另一台电脑', '局域网发现', '通过浏览器访问', 'Web 信任域名');
   controls(rust('collaboration_pages'), [...access, mobile], '外网发现', '绑定设备', '设置密码', '更改密码', '两步验证（2FA）');
-  controls(rust('collaboration'), [...access, mobile], '允许 WorkrPi 连接', '支持漫游连接', '允许已绑定设备从外网发现本机');
-  controls(rust('node_share'), [...access, mobile], '允许被该设备发现', '签发绑定授权码');
-  controls(rust('node_share'), [...desktopGuides, connections, mobile], '签发授权');
+  controls(rust('collaboration'), [...access, mobile], '允许 WorkrPi 连接', '允许跨网配对和自动重连');
+  controls(rust('node_share'), [connections], '重新生成二维码');
   controls(dart('connect'), [connections, mobile, help], '最近连接', '连接诊断');
   controls(dart('connect'), [connections, mobile, ...desktopGuides], '确认绑定并登录', '授权并打开');
   assert(/Page::Web\b[^}]*\bself\.browser_security\(/.test(source(rust('settings'))),

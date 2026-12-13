@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
@@ -11,6 +12,72 @@ import 'support/node_tls.dart';
 void main() {
   final fixturePath = Platform.environment['WORK_MOBILE_NODE_FIXTURE'];
   final rpcPath = Platform.environment['WORK_MOBILE_RPC_FIXTURE'];
+  test(
+    'first scan, renewal and revocation through the Rust bridge without LAN access',
+    skip: fixturePath == null || rpcPath == null
+        ? 'Set WORK_MOBILE_NODE_FIXTURE and WORK_MOBILE_RPC_FIXTURE.'
+        : false,
+    () async {
+      final server = await Process.start(
+        fixturePath!,
+        [rpcPath!, '--web-proxy', '--mobile-tls'],
+        environment: {'WORK_FIXTURE_PAIR_BRIDGE': '1'},
+      );
+      server.stderr.drain<void>();
+      final replies = StreamIterator(
+        server.stdout.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      addTearDown(() async {
+        server.stdin.writeln('{"op":"shutdown"}');
+        await server.stdin.close();
+        await replies.cancel();
+        await server.exitCode.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () {
+            server.kill();
+            return server.exitCode;
+          },
+        );
+      });
+      expect(await replies.moveNext(), isTrue);
+      final ready = jsonDecode(replies.current) as Json;
+      final code = PairingCode.parse(
+        jsonEncode({
+          'v': 5,
+          'type': 'rpi-work-node-auth',
+          'address': 'https://workrpi.invalid:13033',
+          'nodeId': ready['nodeId'],
+          'ticket': ready['tlsTicket'],
+          'expiresAt': ready['tlsExpiresAt'],
+          'certSha256': ready['certSha256'],
+          'allowRelay': true,
+          'bridge': ready['bridge'],
+        }),
+      );
+      final node = await WorkNode.connect(code);
+      addTearDown(node.close);
+      expect(node.lastConnectionRoute, 'bridge');
+      final id = node.fullBindingId!;
+      final dir = await Directory.systemTemp.createTemp();
+      addTearDown(() => dir.delete(recursive: true));
+      FlutterSecureStorage.setMockInitialValues({});
+      final store = RecentNodes(directory: () async => dir);
+      await store.remember(node);
+      node.close();
+      final restored = store.open((await store.load()).single);
+      addTearDown(restored.close);
+      await restored.checkConnection();
+      expect((await restored.catalog()).projects.single.id, ready['projectId']);
+      server.stdin.writeln(jsonEncode({'op': 'revoke', 'deviceId': id}));
+      expect(await replies.moveNext(), isTrue);
+      expect(jsonDecode(replies.current)['result'], isEmpty);
+      await expectLater(
+        restored.checkConnection(),
+        throwsA(isA<NodeException>().having((e) => e.status, 'status', 401)),
+      );
+      expect((await store.load()).single.hasSavedBinding, isFalse);
+    },
+  );
   test(
     'pairs, reads saved history, and receives a settled reply from the Rust node',
     skip: fixturePath == null || rpcPath == null
@@ -137,6 +204,12 @@ void main() {
         } finally {
           await live.cancel();
         }
+        final epoch = node.recovery.ownerEpoch;
+        expect(epoch, isNotNull);
+        node.recovery.networkChanged('offline');
+        await expectLater(node.catalog(), throwsA(isA<TransportFailure>()));
+        node.recovery.networkChanged('wifi:local');
+        await node.checkConnection();
         final reopened = Transcript.fromSnapshot(await node.snapshot(id));
         expect(reopened.cursor, transcript.cursor);
         final replay = Transcript.fromSnapshot(snapshot);
@@ -147,6 +220,7 @@ void main() {
           replay.apply(event);
           if (event.type == 'agent_settled') break;
         }
+        expect(node.recovery.ownerEpoch, epoch);
         expect(
           replay.messages.map((message) => message.text),
           contains('fixture reply'),

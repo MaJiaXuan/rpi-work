@@ -1198,6 +1198,107 @@ void main() {
     expect(_enabled(t, _send), isTrue);
   });
 
+  testWidgets(
+    'a path change replays only missing events without sending the offline draft',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'one';
+      final submission = await _open(t, node);
+      node.emit('agent_start', 8);
+      await t.pump();
+      node.recovery.networkChanged('offline');
+      await t.pump();
+      expect(find.text('当前离线，网络恢复后自动连接'), findsOneWidget);
+      await t.enterText(_input, '接着写');
+      await t.pump(const Duration(minutes: 2));
+      expect(node.afterSequences, [7]);
+      node.summarySeq = 10;
+      node.recovery.networkChanged('mobile:2');
+      node.recovery.networkChanged('mobile:2');
+      await t.pump();
+      expect(node.afterSequences, [7, 8]);
+      expect(node.snapshotLimits, [80]);
+      expect(find.text('正在同步离线期间的消息…'), findsOneWidget);
+      node.emit('message_end', 9, {
+        'message': {'role': 'assistant', 'content': '断线时的回复'},
+      });
+      node.emit('agent_settled', 10);
+      await t.pump();
+      expect(find.text('已保存的消息'), findsOneWidget);
+      expect(find.text('断线时的回复'), findsOneWidget);
+      expect(node.recovery.recoveries, 1);
+      expect(node.prompts, isEmpty);
+      expect(submission.draft, '接着写');
+      expect(_enabled(t, _send), isTrue);
+    },
+  );
+
+  for (final reason in ['restart', 'gap', 'rollback']) {
+    testWidgets('incremental recovery falls back to a snapshot on $reason', (
+      t,
+    ) async {
+      final node = _Node();
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'one';
+      await _open(t, node, draft: '保留');
+      node.recovery.networkChanged('offline');
+      node.frame = _snapshot(
+        seq: reason == 'rollback' ? 3 : 10,
+        messages: [_saved],
+      );
+      if (reason == 'restart') node.recovery.ownerEpoch = 'two';
+      node.recovery.networkChanged('wifi:2');
+      await t.pump();
+      if (reason == 'gap') {
+        node.emit('agent_settled', 10);
+        await t.pump();
+      }
+      expect(node.snapshotLimits, [80, 80]);
+      expect(node.afterSequences, [7, 7, node.frame.lastSeq]);
+      expect(find.text('已保存的消息'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'resume ignores stale data and does not repeat an uncertain prompt',
+    (t) async {
+      final node = _Node()..promptRequest = Completer<void>();
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'one';
+      final submission = await _open(t, node, draft: '一次');
+      await t.tap(_send);
+      await t.pump();
+      node.recovery.networkChanged('offline');
+      node.promptRequest!.completeError(_unknown);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      node.recovery.networkChanged('wifi:3');
+      await t.pump(const Duration(minutes: 1));
+      expect(node.afterSequences, [7]);
+      node.frame = _snapshot(
+        seq: 9,
+        messages: [
+          {'role': 'user', 'content': '一次'},
+        ],
+      );
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await t.pump(const Duration(seconds: 3));
+      expect(node.prompts, ['一次']);
+      expect(submission.unknown, isFalse);
+      expect(node.snapshotLimits, [80, 80]);
+    },
+  );
+
   testWidgets('053 realtime loss retains the history and draft across retry', (
     t,
   ) async {

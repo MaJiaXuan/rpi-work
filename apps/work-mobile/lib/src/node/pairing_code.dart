@@ -8,6 +8,7 @@ final class PairingCode {
     this._ticket,
     this._certSha256,
     this._allowRelay,
+    this._bridge,
   );
 
   final Uri origin;
@@ -17,8 +18,11 @@ final class PairingCode {
   final String _certSha256;
   final bool _allowRelay;
 
+  final _Bridge? _bridge;
+  bool get longTerm => _bridge != null;
+
   /// Match the scope shown at confirmation to the actual redemption request.
-  bool get bindsDevice => _allowRelay && Platform.isAndroid;
+  bool get bindsDevice => longTerm || (_allowRelay && Platform.isAndroid);
   bool get offersRemoteDiscovery => _allowRelay;
 
   static PairingCode parse(String raw, {DateTime? now}) {
@@ -37,8 +41,8 @@ final class PairingCode {
               (version == 3 &&
                   payload.length == 8 &&
                   payload['easyTier'] is Map) ||
-              (version == 4 &&
-                  payload.length == 8 &&
+              ((version == 4 || version == 5) &&
+                  payload.length == (version == 5 ? 9 : 8) &&
                   payload['allowRelay'] == true)) ||
           payload['type'] != 'rpi-work-node-auth') {
         throw const FormatException();
@@ -62,7 +66,8 @@ final class PairingCode {
         DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true),
         ticket,
         certSha256,
-        version == 4,
+        version >= 4,
+        version == 5 ? _Bridge.parse(payload['bridge']) : null,
       );
     } on ExpiredPairingCode {
       rethrow;

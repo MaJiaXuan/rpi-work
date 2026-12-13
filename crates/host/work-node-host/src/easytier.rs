@@ -60,7 +60,7 @@ fn device_records_survive_restart_and_distinguish_revocation() {
 
 const ACTIVE: &str = "mobile-easytier-active";
 
-fn active_storage(data: &Path) -> Result<PathBuf, String> {
+pub(crate) fn active_storage(data: &Path) -> Result<PathBuf, String> {
     match std::fs::read_to_string(data.join(ACTIVE)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(data.join("mobile-easytier-v2")),
         Ok(name)

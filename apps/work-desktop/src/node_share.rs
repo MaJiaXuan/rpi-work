@@ -16,6 +16,8 @@ use work_viewmodel::connection::normalize_address;
 use super::Shell;
 use crate::data::NodeAuthorization;
 
+const LOGIN_QR_SIDE: u32 = 288;
+
 pub(super) struct Share {
     pub(super) open: bool,
     pub(super) trigger: FocusHandle,
@@ -24,7 +26,6 @@ pub(super) struct Share {
     pending: Option<Task<()>>,
     allow_relay: bool,
     ready: Option<(String, Qr, u64)>,
-    roaming: Option<RoamingChoice>,
     expiry: Option<Task<()>>,
     redeemed: Option<Redeemed>,
     error: Option<String>,
@@ -32,11 +33,6 @@ pub(super) struct Share {
 
 struct Redeemed {
     binding_id: Option<String>,
-}
-
-struct RoamingChoice {
-    enabled: bool,
-    discoverable: bool,
 }
 
 struct BackgroundEntry {
@@ -52,7 +48,6 @@ impl Share {
             scope: cx.focus_handle(),
             background: None,
             pending: None,
-            roaming: None,
             allow_relay: false,
             ready: None,
             expiry: None,
@@ -159,7 +154,15 @@ fn parse_node_code(raw: &str, now: u64) -> Result<NodeCode, String> {
         (Some(1), Some("rpi-work-node-address"), Some(3)) => Ok(NodeCode::Address(address)),
         (Some(1), Some("rpi-work-node-auth"), Some(6))
         | (Some(2), Some("rpi-work-node-auth"), Some(7))
-        | (Some(3 | 4), Some("rpi-work-node-auth"), Some(8)) => {
+        | (Some(3 | 4), Some("rpi-work-node-auth"), Some(8))
+        | (Some(5), Some("rpi-work-node-auth"), Some(9)) => {
+            if version == Some(5)
+                && (value["allowRelay"] != true
+                    || authorization_hex(&value["bridge"]["channel"]).is_none()
+                    || value["bridge"]["url"].as_str().is_none())
+            {
+                return Err("无效的跨网配对二维码。".into());
+            }
             let certificate_pin = if version != Some(1) {
                 if !address.starts_with("https://") {
                     return Err("授权二维码需要 HTTPS 节点地址。".into());
@@ -284,6 +287,10 @@ fn authorization_payload(
     if grant.allow_relay {
         authorization["v"] = serde_json::json!(4);
         authorization["allowRelay"] = serde_json::json!(true);
+        if let Some(bridge) = grant.bridge {
+            authorization["v"] = serde_json::json!(5);
+            authorization["bridge"] = serde_json::json!(bridge);
+        }
     }
     Ok(work_viewmodel::qr::seal(&authorization.to_string()))
 }
@@ -358,22 +365,11 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_node_share(
-        &mut self,
-        _remote: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn show_node_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_node_share();
-        self.node_share.allow_relay = self.roaming_available();
         self.node_share.open = true;
-        let settings = &self.preferences.remote_access;
-        self.node_share.roaming = settings.discoverable.is_none().then_some(RoamingChoice {
-            enabled: settings.enabled,
-            discoverable: false,
-        });
         self.node_share.scope.focus(window);
-        cx.notify();
+        self.request_node_qr(cx);
     }
 
     pub(super) fn reset_node_share(&mut self) {
@@ -381,7 +377,6 @@ impl Shell {
         share.open = false;
         share.background = None;
         share.pending = None;
-        share.roaming = None;
         share.allow_relay = false;
         share.ready = None;
         share.expiry = None;
@@ -417,27 +412,6 @@ impl Shell {
     fn generate_node_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.prevent_default();
         self.node_share.scope.focus(window);
-        if let Some(choice) = &self.node_share.roaming {
-            let enabled = choice.enabled;
-            if !self.save_roaming_choices(enabled, enabled && choice.discoverable) {
-                self.node_share.error = Some(
-                    self.tr(
-                        "无法保存漫游选择，请重试。",
-                        "Could not save the roaming settings. Try again.",
-                    )
-                    .into(),
-                );
-                cx.notify();
-                return;
-            }
-            self.node_share.roaming = None;
-            self.node_share.allow_relay = self.roaming_available();
-            self.node_share.error = None;
-            if self.preferences.remote_access.allows_roaming() && !self.roaming_available() {
-                cx.notify();
-                return;
-            }
-        }
         self.request_node_qr(cx);
     }
 
@@ -453,13 +427,10 @@ impl Shell {
         else {
             return;
         };
-        let remote = self.node_share.allow_relay;
-        if remote && !self.roaming_available() {
-            return;
-        }
+        let remote = self.roaming_available();
         let expected = expected.to_owned();
-        let issuance =
-            node.issue_mobile_authorization(address.clone(), self.node_share.allow_relay);
+        self.node_share.allow_relay = remote;
+        let issuance = node.issue_mobile_authorization(address.clone(), remote);
         self.node_share.error = None;
         self.node_share.pending = Some(cx.spawn(async move |this, cx| {
             let result = issuance
@@ -531,7 +502,7 @@ impl Shell {
                                 shell.tr("授权已撤销。", "Authorization revoked.")
                             } else {
                                 shell.tr(
-                                    "授权已过期，请重新签发。",
+                                    "二维码已过期，请重新生成。",
                                     "The code expired. Generate a new one.",
                                 )
                             }
@@ -558,15 +529,13 @@ impl Shell {
         let background = share.is_background();
         let target = self.app_authorization_target();
         let can_issue = target.is_some() && !busy;
-        let choosing_roaming = share.roaming.is_some();
-        let roaming_unavailable = !background
-            && !ready
-            && !choosing_roaming
-            && self.preferences.remote_access.allows_roaming()
-            && !self.roaming_available();
-        let restart_required = roaming_unavailable && self.remote_access_restart_required();
+        let qr_side = if background {
+            208.0
+        } else {
+            LOGIN_QR_SIDE as f32
+        };
         let summary = if share.redeemed.is_some() {
-            self.tr("本次授权码已使用。", "This code has been redeemed.")
+            self.tr("本次二维码已使用。", "This code has been redeemed.")
         } else if background {
             if cfg!(target_os = "windows") {
                 self.tr(
@@ -584,20 +553,19 @@ impl Shell {
                     "The local node and tasks keep running while minimized. Restore the window from the taskbar or window switcher.",
                 )
             }
+        } else if share.allow_relay {
+            self.tr("用手机 WorkrPi 扫码并确认配对。手机将保存设备凭据，之后自动连接。请勿分享二维码。",
+                "Scan with WorkrPi and confirm pairing. Your phone saves a device credential to reconnect automatically. Keep this code private.")
         } else {
-            self.tr(
-            "用手机 WorkrPi 扫码，或在桌面 WorkrPi 导入二维码图片。授权仅可使用一次，最多有效两分钟。",
-            "Scan in WorkrPi on your phone, or import a QR image in WorkrPi on desktop. The code can be used once and expires within two minutes.",
-        )
+            self.tr("用手机 WorkrPi 扫码登录。当前仅支持直连，跨网配对需在「外网发现」开启漫游并重启。",
+                "Scan with WorkrPi for direct sign-in. For remote pairing, enable roaming in Remote Discovery and restart.")
         };
         let width = (width - 32.0).clamp(0.0, 440.0);
         let max_height = (height - 32.0).max(0.0);
         let title = if background {
             self.tr("后台模式", "Background Mode")
-        } else if share.allow_relay {
-            self.tr("绑定设备 · 外网发现", "Pair Device · Remote Discovery")
         } else {
-            self.tr("扫码授权", "QR Authorization")
+            self.tr("扫码连接本机", "Connect to This Computer")
         };
         let contents = div()
             .flex()
@@ -621,7 +589,7 @@ impl Shell {
                         "用手机 WorkrPi 扫码连接。授权仅可使用一次，最多有效两分钟。",
                         "Scan in WorkrPi on your phone. This single-use code expires within two minutes.",
                     ), 13.0, palette.muted)))
-                    .child(div().flex_none().child(code.element(px(208.0))))
+                    .child(div().flex_none().child(code.element(px(qr_side))))
                     .child(self.text(address.clone(), 12.0, palette.muted))
                     .child(self.text(format!("{} {:02}:{:02}",self.tr("剩余有效时间","Expires in"),seconds/60,seconds%60),12.,palette.muted))
             })
@@ -642,54 +610,6 @@ impl Shell {
                     palette.muted,
                 )),
             })
-            .when_some(share.roaming.as_ref(), |dialog, roaming| {
-                let enable = self.setting_switch("qr-roaming", roaming.enabled).on_click(
-                    cx.listener(|shell, _, _, cx| {
-                        if let Some(choice) = &mut shell.node_share.roaming {
-                            choice.enabled = !choice.enabled;
-                            cx.notify();
-                        }
-                    }),
-                );
-                let discover = self.setting_switch("qr-remote-discovery", roaming.discoverable).on_click(
-                    cx.listener(|shell, _, _, cx| {
-                        if let Some(choice) = &mut shell.node_share.roaming {
-                            choice.discoverable = !choice.discoverable;
-                            cx.notify();
-                        }
-                    }),
-                );
-                dialog.child(self.roaming_options(roaming.enabled, enable, discover))
-            })
-            .when(roaming_unavailable, |dialog| {
-                let message = if restart_required {
-                    self.tr(
-                        "重启 WorkrPi 后漫游设置生效。也可以先签发仅局域网可用的授权。",
-                        "Restart WorkrPi to apply the roaming settings, or issue a pairing code for the local network now.",
-                    )
-                } else {
-                    self.tr(
-                        "漫游暂未就绪，本次可签发局域网授权。",
-                        "Roaming is unavailable. You can issue a pairing code for the local network.",
-                    )
-                };
-                dialog.child(self.text(message, 13.0, palette.muted))
-            })
-            .when(!ready && !background && share.redeemed.is_none() && !choosing_roaming && self.roaming_available(), |dialog| {
-                dialog.child(self.setting_choice(
-                    "authorize-easytier-device",
-                    self.tr("允许被该设备发现", "Allow This Device to Discover This Computer"),
-                    share.allow_relay,
-                ).when(!busy, |choice| choice.on_click(cx.listener(|shell, _, _, cx| {
-                    shell.node_share.allow_relay = !shell.node_share.allow_relay;
-                    cx.notify();
-                }))))
-            })
-            .when(!background && !choosing_roaming && share.redeemed.is_none(), |dialog|dialog.child(self.text(if share.allow_relay {
-                self.tr("首次扫码需能访问上述地址。Android 确认后获得 30 天独立凭据。切换网络后，从「最近连接」打开这台电脑。","The phone must reach this address. Confirm on Android to get a 30-day credential. Use Recent connections after switching networks.")
-            }else{
-                self.tr("仅授权登录，不签发外网发现凭据。","Sign-in only. No remote discovery credential will be issued.")
-            },12.,palette.muted)))
             .when_some(share.error.as_ref().filter(|_| share.redeemed.is_none()), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
@@ -746,13 +666,9 @@ impl Shell {
                 )
                 .when(!ready && share.redeemed.is_none(), |actions| {
                     let label = if busy {
-                        self.tr("正在签发…", "Issuing…")
+                        self.tr("正在生成…", "Generating…")
                     } else {
-                        if share.allow_relay {
-                            self.tr("签发绑定授权码", "Issue Pairing Code")
-                        } else {
-                            self.tr("签发授权", "Issue Code")
-                        }
+                        self.tr("重新生成二维码", "Generate New Code")
                     };
                     actions.child(
                         self.dialog_button("issue-node-authorization", label, can_issue, true)
@@ -763,21 +679,6 @@ impl Shell {
                                         shell.generate_node_qr(window, cx)
                                     }))
                             }),
-                    )
-                })
-                .when(restart_required, |actions| {
-                    actions.child(
-                        self.dialog_button(
-                            "restart-for-roaming",
-                            self.tr("重启以启用漫游", "Restart to Apply Roaming"),
-                            !busy,
-                            true,
-                        )
-                        .when(!busy, |button| {
-                            button
-                                .tab_index(0)
-                                .on_click(cx.listener(|_, _, _, cx| cx.restart()))
-                        }),
                     )
                 })
         });
@@ -1028,9 +929,13 @@ mod tests {
         let uri = format!(
             "otpauth://totp/WorkrPi:Device%20login?secret={key}&issuer=WorkrPi&algorithm=SHA1&digits=6&period=30"
         );
-        let code = Qr::encode(&uri).unwrap();
+        check_scannable(&uri, &[256, 320, 384, 512]);
+    }
+
+    fn check_scannable(uri: &str, sizes: &[u32]) {
+        let code = Qr::encode(uri).unwrap();
         let modules = code.0.size() as u32 + 8;
-        for pixels in [256, 320, 384, 512] {
+        for &pixels in sizes {
             let scale = pixels / modules;
             let side = modules * scale;
             let origin = (pixels - side) / 2;
@@ -1045,15 +950,9 @@ mod tests {
             });
             let mut png = std::io::Cursor::new(Vec::new());
             image.write_to(&mut png, image::ImageFormat::Png).unwrap();
-            assert_eq!(
-                super::decode_image_qr(png.get_ref()).as_deref(),
-                Some(uri.as_str())
-            );
+            assert_eq!(super::decode_image_qr(png.get_ref()).as_deref(), Some(uri));
             #[cfg(target_os = "macos")]
-            assert_eq!(
-                super::decode_qr(png.get_ref()).as_deref(),
-                Some(uri.as_str())
-            );
+            assert_eq!(super::decode_qr(png.get_ref()).as_deref(), Some(uri));
         }
     }
 
@@ -1065,6 +964,7 @@ mod tests {
             node_id: node.into(),
             cert_sha256: "b".repeat(64),
             allow_relay: false,
+            bridge: None,
         };
         let address = "https://work.example.invalid:13032";
         let payload = authorization_payload(address, "node-a", grant("node-a", 120), 60).unwrap();
@@ -1115,6 +1015,27 @@ mod tests {
             parse_node_code(&bound, 60),
             Ok(NodeCode::Authorization(..))
         ));
+        let node_id = "e".repeat(64);
+        let mut paired = grant(&node_id, 120);
+        paired.allow_relay = true;
+        paired.bridge = Some(
+            serde_json::from_value(serde_json::json!({
+                "url":"wss://rpi-net.bigfisharc.cn/workrpi/v1/bridge", "channel":"d".repeat(64)
+            }))
+            .unwrap(),
+        );
+        let v5 = authorization_payload(address, &node_id, paired, 60).unwrap();
+        let fields: serde_json::Value =
+            serde_json::from_str(&work_viewmodel::qr::open(&v5).unwrap()).unwrap();
+        assert_eq!(fields["v"], 5);
+        assert_eq!(fields.as_object().unwrap().len(), 9);
+        assert_eq!(fields["bridge"]["channel"], "d".repeat(64));
+        assert!(matches!(
+            parse_node_code(&v5, 60),
+            Ok(NodeCode::Authorization(..))
+        ));
+        assert!((Qr::encode(&v5).unwrap().0.size() as u32 + 8) * 2 <= super::LOGIN_QR_SIDE);
+        check_scannable(&v5, &[super::LOGIN_QR_SIDE, super::LOGIN_QR_SIDE * 2]);
         let mut invalid = value.clone();
         invalid["address"] = serde_json::json!("http://work.example.invalid:13032");
         assert!(parse_node_code(&invalid.to_string(), 60).is_err());
@@ -1122,25 +1043,28 @@ mod tests {
         invalid["certSha256"] = serde_json::json!("invalid");
         assert!(parse_node_code(&invalid.to_string(), 60).is_err());
 
-        let scale = 6;
         let size = u32::try_from(code.0.size()).unwrap();
-        let pixels = (size + 8) * scale;
-        let image = image::GrayImage::from_fn(pixels, pixels, |x, y| {
-            let dark = code
-                .0
-                .get_module((x / scale) as i32 - 4, (y / scale) as i32 - 4);
-            image::Luma([if dark { 0 } else { 255 }])
-        });
-        let mut png = std::io::Cursor::new(Vec::new());
-        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        assert_eq!(
-            super::decode_image_qr(png.get_ref()).as_deref(),
-            Some(payload.as_str())
-        );
-        assert_eq!(
-            super::decode_qr(png.get_ref()).as_deref(),
-            Some(payload.as_str())
-        );
+        for display_scale in [1, 2] {
+            let scale = super::LOGIN_QR_SIDE * display_scale / (size + 8);
+            assert!(scale >= 2);
+            let pixels = (size + 8) * scale;
+            let image = image::GrayImage::from_fn(pixels, pixels, |x, y| {
+                let dark = code
+                    .0
+                    .get_module((x / scale) as i32 - 4, (y / scale) as i32 - 4);
+                image::Luma([if dark { 0 } else { 255 }])
+            });
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+            assert_eq!(
+                super::decode_image_qr(png.get_ref()).as_deref(),
+                Some(payload.as_str())
+            );
+            assert_eq!(
+                super::decode_qr(png.get_ref()).as_deref(),
+                Some(payload.as_str())
+            );
+        }
         assert!(authorization_payload(address, "node-a", grant("node-b", 120), 60).is_err());
         assert!(authorization_payload(address, "node-a", grant("node-a", 60), 60).is_err());
         assert!(authorization_payload(address, "node-a", grant("node-a", 180), 60).is_ok());

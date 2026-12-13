@@ -87,6 +87,26 @@ class _Pairing {
 }
 
 void main() {
+  testWidgets('v5 needs one explicit confirmation for persistent access', (
+    tester,
+  ) async {
+    final flow = _Pairing(tester);
+    await flow.open();
+    final remote = jsonDecode(_code(90)) as Map<String, dynamic>;
+    remote.addAll({
+      'v': 5,
+      'allowRelay': true,
+      'bridge': {'url': 'wss://bridge.example/session', 'channel': 'ab' * 32},
+    });
+    await flow.select([jsonEncode(remote)]);
+    expect(find.textContaining('自动续登'), findsOneWidget);
+    expect(flow.connects, 0);
+    await tester.tap(find.text('确认绑定并登录'));
+    await tester.pump();
+    expect(flow.connects, 1);
+    expect(flow.submitted?.longTerm, isTrue);
+  });
+
   testWidgets('a remote grant shows the scope before redeeming', (
     tester,
   ) async {

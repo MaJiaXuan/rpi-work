@@ -12,7 +12,7 @@ pub const DEFAULT_RELAY: &str = "wss://rpi-net.bigfisharc.cn";
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub enabled: bool,
-    /// An absent choice prompts for consent when opening QR authorization.
+    /// Older installations without explicit consent remain local only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub discoverable: Option<bool>,
     pub routes: Vec<Route>,
@@ -112,7 +112,15 @@ impl Settings {
         ] {
             command.env_remove(key);
         }
+        // An explicit private deployment never silently contacts the public bridge.
+        let bridge = "RPI_WORK_PAIR_BRIDGE_URL";
+        command.env_remove(bridge);
         if roaming {
+            if let Some(url) = std::env::var_os(bridge) {
+                command.env(bridge, url);
+            } else if self.routes.iter().any(|r| r.url == DEFAULT_RELAY) {
+                command.env(bridge, format!("{DEFAULT_RELAY}/workrpi/v1/bridge"));
+            }
             let peers: Vec<_> = self.routes.iter().map(|r| &r.url).collect();
             let modes: Vec<_> = self.routes.iter().map(|r| r.mode).collect();
             command.env(

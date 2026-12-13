@@ -1,0 +1,141 @@
+//! Outbound bridge and owner-only device management for the App TLS listener.
+use crate::easytier::{Tunnel, active_storage};
+use serde_json::Value;
+use std::{collections::HashSet, io::Write, net::SocketAddr, path::Path, sync::Arc};
+use work_http_component::PairingBridge;
+use work_node_service::DeviceRegistry;
+use work_pair_bridge::Connector;
+
+pub(super) struct MobilePairing {
+    pub registry: Arc<DeviceRegistry>,
+    pub route: PairingBridge,
+    target: SocketAddr,
+    connector: Option<Connector>,
+}
+
+impl MobilePairing {
+    pub fn configured(data: &Path, target: SocketAddr) -> Result<Option<Self>, String> {
+        let Some(url) = std::env::var_os("RPI_WORK_PAIR_BRIDGE_URL").filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let url = url.to_str().ok_or("无效的配对服务地址")?;
+        work_pair_bridge::validate_endpoint(url)?;
+        Self::open(data, target, url).map(Some)
+    }
+
+    fn open(data: &Path, target: SocketAddr, url: &str) -> Result<Self, String> {
+        // Permanent shutdown rotates the generation even when roaming is currently off.
+        let generation = active_storage(data)?;
+        let directory = data
+            .join("pairing")
+            .join(generation.file_name().ok_or("无效的配对目录")?);
+        let registry = DeviceRegistry::open(&directory)?;
+        let file = directory.join("channel");
+        let channel = match std::fs::read_to_string(&file) {
+            Ok(id)
+                if id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                id
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let id = work_node_service::random_secret()?;
+                let mut temp =
+                    tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
+                temp.write_all(id.as_bytes())
+                    .and_then(|()| temp.as_file().sync_all())
+                    .map_err(|e| e.to_string())?;
+                temp.persist_noclobber(file).map_err(|e| e.to_string())?;
+                id
+            }
+            _ => return Err("无法读取配对通道".into()),
+        };
+        Ok(Self {
+            registry,
+            route: PairingBridge {
+                url: url.to_owned(),
+                channel,
+            },
+            target,
+            connector: None,
+        })
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            self.connector = None;
+        } else if self.connector.is_none() {
+            match Connector::start(&self.route.url, &self.route.channel, self.target) {
+                Ok(connector) => self.connector = Some(connector),
+                Err(error) => eprintln!("跨网配对连接失败：{error}"),
+            }
+        }
+    }
+}
+
+pub(super) fn devices(
+    registry: Option<&DeviceRegistry>,
+    tunnel: Option<&Tunnel>,
+    revoke: Option<&str>,
+) -> Result<Value, String> {
+    let Some(registry) = registry else {
+        return tunnel.ok_or("跨网连接未启用")?.devices(revoke);
+    };
+    let mut legacy = revoke;
+    if let Some(id) = revoke.filter(|id| id.len() == 64) {
+        let ids = registry.revoke_device(id)?;
+        if let Some(tunnel) = tunnel {
+            let mut failed = false;
+            for relay in ids {
+                failed |= tunnel.devices(Some(&relay)).is_err();
+            }
+            if failed {
+                return Err("已撤销设备登录，部分网络凭据未撤销，请刷新设备列表后重试。".into());
+            }
+        }
+        legacy = None;
+    }
+    let mut result = registry.devices(None)?;
+    let entries = result.as_array_mut().ok_or("无效的设备列表")?;
+    if let Some(tunnel) = tunnel {
+        let linked: HashSet<_> = entries
+            .iter()
+            .filter_map(|v| v["id"].as_str())
+            .flat_map(|id| registry.relay_ids(id))
+            .collect();
+        match tunnel.devices(legacy) {
+            Ok(Value::Array(list)) => entries.extend(
+                list.into_iter()
+                    .filter(|v| v["id"].as_str().is_some_and(|id| !linked.contains(id))),
+            ),
+            Err(error) if legacy.is_some() || entries.is_empty() => return Err(error),
+            _ => (),
+        }
+    } else if legacy.is_some() {
+        return Err("EasyTier 未启用".into());
+    }
+    Ok(result)
+}
+
+#[test]
+fn pairing_channel_survives_pause_and_restart_but_not_retirement() {
+    let data = tempfile::tempdir().unwrap();
+    let open = || {
+        MobilePairing::open(
+            data.path(),
+            "127.0.0.1:13033".parse().unwrap(),
+            "ws://127.0.0.1:1/test",
+        )
+        .unwrap()
+    };
+    let mut pairing = open();
+    pairing.set_enabled(true);
+    assert!(pairing.connector.is_some());
+    pairing.set_enabled(false);
+    assert!(pairing.connector.is_none());
+    let channel = pairing.route.channel.clone();
+    drop(pairing);
+    assert_eq!(open().route.channel, channel);
+    crate::easytier::retire_network(data.path()).unwrap();
+    assert_ne!(open().route.channel, channel);
+}

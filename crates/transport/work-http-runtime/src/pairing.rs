@@ -1,5 +1,5 @@
 //! Short-lived explicit bearer delegations. Raw tickets are never retained.
-use crate::{sharing::Access, SharingControl};
+use crate::{SharingControl, sharing::Access};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,6 +45,7 @@ pub enum DeviceStatus {
 pub type DeviceLookup = Arc<dyn Fn(&str) -> Option<DeviceStatus> + Send + Sync>;
 
 pub struct Pairing {
+    pub(crate) registry: OnceLock<Arc<crate::DeviceRegistry>>,
     device_issuer: OnceLock<DeviceIssuer>,
     lookup: OnceLock<DeviceLookup>,
     node_id: String,
@@ -55,12 +56,38 @@ impl Pairing {
     pub fn new(node_id: String) -> Self {
         Self {
             node_id,
+            registry: OnceLock::new(),
             records: Mutex::new(Records::default()),
             relay_issuer: OnceLock::new(),
             device_issuer: OnceLock::new(),
             lookup: OnceLock::new(),
         }
     }
+    pub fn set_device_registry(&self, registry: Arc<crate::DeviceRegistry>) {
+        let _ = self.registry.set(registry);
+    }
+
+    pub(crate) fn issue_relay(&self, model: Option<&str>) -> Option<serde_json::Value> {
+        if let Some(issue) = self.device_issuer.get() {
+            issue(model.unwrap_or("Android")).map(|mut profile| {
+                // Old clients require exactly five profile keys.
+                if model.is_none() {
+                    if let Some(map) = profile.as_object_mut() {
+                        map.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "id" | "network" | "credential" | "port" | "relay"
+                            )
+                        });
+                    }
+                }
+                profile
+            })
+        } else {
+            self.relay_issuer.get().and_then(|issue| issue())
+        }
+    }
+
     pub fn set_devices(&self, issue: DeviceIssuer, lookup: DeviceLookup) {
         let _ = self.device_issuer.set(issue);
         let _ = self.lookup.set(lookup);
@@ -173,6 +200,28 @@ impl Pairing {
         model: Option<&str>,
         commit: impl FnOnce() -> Result<T, axum::http::StatusCode>,
     ) -> Result<(T, Option<serde_json::Value>), axum::http::StatusCode> {
+        self.redeem_checked(sharing, access, ticket, |allow_relay| {
+            let result = commit()?;
+            let relay = if request_relay && allow_relay {
+                self.issue_relay(model)
+            } else {
+                None
+            };
+            let binding = relay
+                .as_ref()
+                .and_then(|p| p.get("id")?.as_str())
+                .map(str::to_owned);
+            Ok(((result, relay), binding))
+        })
+    }
+
+    pub(crate) fn redeem_checked<T>(
+        &self,
+        sharing: &SharingControl,
+        access: Access,
+        ticket: &str,
+        commit: impl FnOnce(bool) -> Result<(T, Option<String>), axum::http::StatusCode>,
+    ) -> Result<T, axum::http::StatusCode> {
         use axum::http::StatusCode;
         let mut records = self
             .records
@@ -208,40 +257,14 @@ impl Pairing {
                 }
                 let index = found.ok_or(StatusCode::UNAUTHORIZED)?;
                 // A failed session-capacity commit leaves the ticket usable.
-                let result = commit()?;
+                let (result, binding) = commit(records.tickets[index].allow_relay)?;
                 let record = records.tickets.swap_remove(index);
-                let relay = if request_relay && record.allow_relay {
-                    if let Some(issue) = self.device_issuer.get() {
-                        issue(model.unwrap_or("Android")).map(|mut profile| {
-                            // Old clients require exactly five profile keys.
-                            if model.is_none() {
-                                if let Some(map) = profile.as_object_mut() {
-                                    map.retain(|k, _| {
-                                        matches!(
-                                            k.as_str(),
-                                            "id" | "network" | "credential" | "port" | "relay"
-                                        )
-                                    });
-                                }
-                            }
-                            profile
-                        })
-                    } else {
-                        self.relay_issuer.get().and_then(|issue| issue())
-                    }
-                } else {
-                    None
-                };
-                let binding = relay
-                    .as_ref()
-                    .and_then(|p| p.get("id")?.as_str())
-                    .map(str::to_owned);
                 records.receipts.retain(|(r, _)| r.until + TTL > now);
                 if records.receipts.len() >= CAPACITY {
                     records.receipts.remove(0);
                 }
                 records.receipts.push((record, binding));
-                Ok((result, relay))
+                Ok(result)
             })
             .unwrap_or(Err(StatusCode::FORBIDDEN))
     }
@@ -252,8 +275,8 @@ mod tests {
     use super::*;
     use axum::http::StatusCode;
     use std::sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
     };
 
     #[test]

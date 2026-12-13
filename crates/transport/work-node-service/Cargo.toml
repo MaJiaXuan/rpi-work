@@ -39,6 +39,8 @@ tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+work-pair-bridge = { path = "../work-pair-bridge" }
+ed25519-dalek = "2.2"
 fs2 = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls", "stream"] }
 work-client = { path = "../../client/work-client" }

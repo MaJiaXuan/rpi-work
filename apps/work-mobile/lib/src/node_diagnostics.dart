@@ -68,9 +68,24 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
   Widget build(BuildContext context) {
     final tr = context.tr;
     final node = widget.node;
+    final link = node.recovery;
+    final failure = switch (link.lastFailure) {
+      LinkFailure.authorization => tr('登录已失效', 'Sign-in expired'),
+      LinkFailure.certificate => tr(
+        '节点证书验证失败',
+        'Certificate verification failed',
+      ),
+      LinkFailure.timeout => tr('连接超时', 'Connection timed out'),
+      LinkFailure.network => tr('网络中断或切换', 'Network interrupted or changed'),
+      LinkFailure.protocol => tr('会话记录需要重新同步', 'Session resync required'),
+      LinkFailure.stream => tr('实时连接中断', 'Live connection interrupted'),
+      null => null,
+    };
+    String elapsed(int ms) => tr('$ms 毫秒', '$ms ms');
     final route = switch (node.lastConnectionRoute) {
       'direct' => tr('直连', 'Direct'),
       'easytier' => 'EasyTier',
+      'bridge' => tr('加密桥接', 'Encrypted bridge'),
       final String name when name.startsWith('p2p-') =>
         'P2P · ${name.substring(4)}',
       final String name when name.startsWith('relay-') =>
@@ -87,6 +102,29 @@ class _NodeDiagnosticsState extends State<_NodeDiagnostics> {
         field(tr('地址', 'Address'), node.origin.origin),
         field(tr('节点 ID', 'Node ID'), node.nodeId),
         field(tr('最近连接路径', 'Last connection route'), route),
+        if (link.lastDirectMs case final ms?)
+          field(tr('最近直连握手', 'Last direct handshake'), elapsed(ms)),
+        if (link.lastRoamingMs case final ms?)
+          field(tr('最近漫游握手', 'Last roaming handshake'), elapsed(ms)),
+        if (link.interruptions > 0) ...[
+          field(
+            tr('中断 / 重连尝试 / 恢复', 'Interruptions / attempts / recoveries'),
+            '${link.interruptions} / ${link.attempts} / ${link.recoveries}',
+          ),
+          if (link.lastRecoveryMs case final ms?)
+            field(tr('最近恢复用时', 'Last recovery time'), elapsed(ms)),
+          if (failure != null)
+            field(tr('最近连接问题', 'Last connection issue'), failure),
+        ],
+        if (_latencyMs case final ms?)
+          field(
+            tr('连接质量（本次检查）', 'Connection quality (this check)'),
+            ms < 300
+                ? tr('良好', 'Good')
+                : ms < 1000
+                ? tr('一般', 'Fair')
+                : tr('较慢', 'Slow'),
+          ),
         if (node.bindingId case final id?) ...[
           field(tr('外网发现 · 绑定 ID', 'Remote discovery · Binding ID'), id),
           if (node.fullBindingId case final full? when full != id)

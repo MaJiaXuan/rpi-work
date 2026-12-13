@@ -64,29 +64,20 @@ async fn main() {
             "projectId": project.id,
             "webProxy": web_proxy,
         });
+        let mut connector = None;
+        let mut devices = None;
+        let bridge = if mobile_tls && std::env::var_os("WORK_FIXTURE_PAIR_BRIDGE").is_some() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/bridge", listener.local_addr().unwrap());
+            tokio::spawn(work_pair_bridge::serve(listener, "/bridge"));
+            Some(url)
+        } else { None };
         let mut tls_server = mobile_tls.then(|| {
-            let mut config = config;
-            config.assets = None;
-            config.web_proxy = false;
-            if let Ok(host) = std::env::var("WORK_FIXTURE_TLS_HOST") {
-                // Bind only the interface used by the Flutter integration test.
-                let ip: std::net::Ipv4Addr = host.parse().expect("invalid fixture TLS IPv4 address");
-                config.bind.set_ip(ip.into());
+            let (tls, link) = start_mobile(owner.clone(), config, root.path(), sharing.clone(), bridge, &mut ready);
+            if let Some((registry, worker)) = link {
+                devices = Some(registry);
+                connector = Some(worker);
             }
-            let identity = MobileTlsIdentity::load_or_create(root.path()).unwrap();
-            ready["certSha256"] = json!(identity.certificate_sha256());
-            let tls = HttpServer::start_mobile_tls(
-                owner.clone(),
-                config,
-                None,
-                sharing.clone(),
-                identity,
-            )
-            .unwrap();
-            let authorization = tls.issue_qr_authorization().unwrap();
-            ready["tlsUrl"] = json!(format!("https://{}/", tls.address()));
-            ready["tlsTicket"] = json!(authorization.ticket);
-            ready["tlsExpiresAt"] = json!(authorization.expires_at);
             tls
         });
         emit(ready);
@@ -96,6 +87,7 @@ async fn main() {
             let Ok(command)=serde_json::from_str::<Value>(&line)else{continue;};
             let result=match command["op"].as_str().unwrap_or(""){
                 "sharing"=>{sharing.set_enabled(command["enabled"].as_bool().unwrap());json!({"enabled":sharing.enabled()})},
+                "revoke"=>devices.as_ref().unwrap().devices(command["deviceId"].as_str()).unwrap(),
                 "catalog"=>json!({"sessions":owner.sessions().await.unwrap()}),
                 "rename"=>json!(owner.rename_session(&session,command["title"].as_str().unwrap()).await.unwrap()),
                 "shutdown"=>{break;},
@@ -103,6 +95,7 @@ async fn main() {
             };
             emit(json!({"id":command["id"],"result":result}));
         }
+        drop(connector);
         let (http_drained, tls_drained) = tokio::join!(server.drain(), async {
             match &mut tls_server {
                 Some(tls) => tls.drain().await,
@@ -115,4 +108,52 @@ async fn main() {
         drop(tls_server);
         drop(server);
     }).await;
+}
+
+type PairingLink = (
+    Arc<work_node_service::DeviceRegistry>,
+    work_pair_bridge::Connector,
+);
+
+fn start_mobile(
+    owner: Arc<LocalWorkspace>,
+    mut config: ServerConfig,
+    root: &std::path::Path,
+    sharing: work_node_service::SharingControl,
+    bridge: Option<String>,
+    ready: &mut Value,
+) -> (HttpServer, Option<PairingLink>) {
+    let mut link = None;
+
+    config.assets = None;
+    config.web_proxy = false;
+    if let Ok(host) = std::env::var("WORK_FIXTURE_TLS_HOST") {
+        // Bind only the interface used by the Flutter integration test.
+        let ip: std::net::Ipv4Addr = host.parse().expect("invalid fixture TLS IPv4 address");
+        config.bind.set_ip(ip.into());
+    }
+    if bridge.is_some() {
+        config.allowed_hosts.push("workrpi.invalid:13033".into());
+    }
+    let identity = MobileTlsIdentity::load_or_create(root).unwrap();
+    ready["certSha256"] = json!(identity.certificate_sha256());
+    let tls = HttpServer::start_mobile_tls(owner, config, None, sharing, identity).unwrap();
+    let authorization = if let Some(url) = bridge {
+        let registry = work_node_service::DeviceRegistry::open(root).unwrap();
+        tls.set_device_registry(registry.clone());
+
+        let channel = work_node_service::random_secret().unwrap();
+        link = Some((
+            registry,
+            work_pair_bridge::Connector::start(&url, &channel, tls.address()).unwrap(),
+        ));
+        ready["bridge"] = json!({"url":url,"channel":channel});
+        tls.qr_authorization_issuer_with_relay(true)().unwrap()
+    } else {
+        tls.issue_qr_authorization().unwrap()
+    };
+    ready["tlsUrl"] = json!(format!("https://{}/", tls.address()));
+    ready["tlsTicket"] = json!(authorization.ticket);
+    ready["tlsExpiresAt"] = json!(authorization.expires_at);
+    (tls, link)
 }

@@ -3609,7 +3609,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -6204,7 +6204,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -7926,6 +7926,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tungstenite 0.29.0",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -9105,6 +9106,15 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
+name = "webpki-roots"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
@@ -10030,6 +10040,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "data-encoding",
+ "ed25519-dalek",
+ "fs2",
  "getrandom 0.3.4",
  "hmac",
  "rpi-httpcore",
@@ -10038,6 +10050,7 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
  "tokio",
  "url",
 ]
@@ -10073,6 +10086,7 @@ dependencies = [
  "work-node-api",
  "work-node-runtime",
  "work-node-service",
+ "work-pair-bridge",
 ]
 
 [[package]]
@@ -10129,6 +10143,18 @@ dependencies = [
  "work-node-api",
  "work-node-runtime",
  "work-plugin-api",
+]
+
+[[package]]
+name = "work-pair-bridge"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rand 0.9.5",
+ "rustls",
+ "tokio",
+ "tokio-tungstenite 0.29.0",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

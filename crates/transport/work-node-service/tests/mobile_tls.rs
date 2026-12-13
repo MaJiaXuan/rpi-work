@@ -1,6 +1,7 @@
 #[path = "../../../../tests/support/legacy_fixture.rs"]
 mod legacy_fixture;
 
+use ed25519_dalek::{Signer, SigningKey};
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode};
 use rustls::{RootCertStore, pki_types::CertificateDer};
@@ -15,7 +16,7 @@ use tokio_tungstenite::{
 };
 use work_core::api::realtime::{SUBPROTOCOL, ServerFrame};
 use work_node_runtime::workspace::LocalWorkspace;
-use work_node_service::{HttpServer, MobileTlsIdentity, ServerConfig};
+use work_node_service::{DeviceRegistry, HttpServer, MobileTlsIdentity, ServerConfig};
 
 const TEST_PASSWORD: &str = "mobile-tls-fixture-only";
 const IDENTITY_FILE: &str = "mobile-tls-identity.json";
@@ -101,15 +102,14 @@ fn trusted_client(der: &[u8]) -> reqwest::ClientBuilder {
         .add_root_certificate(reqwest::Certificate::from_der(der).unwrap())
 }
 
-#[tokio::test]
-#[allow(clippy::too_many_lines)] // The two listeners share one owner throughout the revocation scenario.
-async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("data");
+fn test_node(
+    root: &tempfile::TempDir,
+    data: &std::path::Path,
+) -> (Arc<LocalWorkspace>, ServerConfig) {
     let owner = Arc::new(
         LocalWorkspace::with_session_dir(
             env!("CARGO_BIN_EXE_work-server-rpc-fixture").into(),
-            data.clone(),
+            data.to_owned(),
             Some(root.path().join("transcripts")),
         )
         .unwrap(),
@@ -123,6 +123,64 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
         web_proxy: false,
         allow_sharing: false,
     };
+    (owner, config)
+}
+
+async fn open_ws(
+    mobile: &HttpServer,
+    der: Vec<u8>,
+    cookie: &str,
+) -> tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(der)).unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let stream = TcpStream::connect(mobile.address()).await.unwrap();
+    let stream = TlsConnector::from(Arc::new(tls))
+        .connect(mobile.address().ip().into(), stream)
+        .await
+        .unwrap();
+    assert_eq!(
+        stream.get_ref().1.protocol_version(),
+        Some(rustls::ProtocolVersion::TLSv1_3)
+    );
+    let mut request = format!("wss://{}/api/v1/realtime", mobile.address())
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", SUBPROTOCOL.parse().unwrap());
+    let (mut ws, response) = client_async(request, stream).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let message = timeout(Duration::from_secs(3), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ServerFrame::Hello { hello, .. } =
+        ServerFrame::decode_text(message.to_text().unwrap()).unwrap()
+    else {
+        panic!("expected realtime hello over TLS");
+    };
+    assert_eq!(hello.node_id, "mobile-tls-test-node");
+
+    ws
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // The two listeners share one owner throughout the revocation scenario.
+async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (owner, config) = test_node(&root, &data);
     let mut main = HttpServer::start(owner.clone(), config.clone()).unwrap();
     let sharing = main.sharing_control();
     let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
@@ -368,46 +426,7 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
         json!({"ticket": fresh.ticket}),
     )
     .await;
-    let mut roots = RootCertStore::empty();
-    roots.add(CertificateDer::from(der)).unwrap();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let stream = TcpStream::connect(mobile.address()).await.unwrap();
-    let stream = TlsConnector::from(Arc::new(tls))
-        .connect(mobile.address().ip().into(), stream)
-        .await
-        .unwrap();
-    assert_eq!(
-        stream.get_ref().1.protocol_version(),
-        Some(rustls::ProtocolVersion::TLSv1_3)
-    );
-    let mut request = format!("wss://{}/api/v1/realtime", mobile.address())
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert("cookie", auth_cookie(&login, true).parse().unwrap());
-    request
-        .headers_mut()
-        .insert("sec-websocket-protocol", SUBPROTOCOL.parse().unwrap());
-    let (mut ws, response) = client_async(request, stream).await.unwrap();
-    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
-    let message = timeout(Duration::from_secs(3), ws.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let ServerFrame::Hello { hello, .. } =
-        ServerFrame::decode_text(message.to_text().unwrap()).unwrap()
-    else {
-        panic!("expected realtime hello over TLS");
-    };
-    assert_eq!(hello.node_id, "mobile-tls-test-node");
+    let mut ws = open_ws(&mobile, der, auth_cookie(&login, true)).await;
 
     let project = owner
         .create_project("desktop QR", None, false)
@@ -491,5 +510,237 @@ async fn tls_auth_is_isolated_and_both_entrances_revoke_together() {
     mobile.drain().await.unwrap();
     drop(stalled);
     main.drain().await.unwrap();
+    owner.shutdown().await;
+}
+
+const CHALLENGE: &str = "/api/v1/auth/device/challenge";
+const RENEW: &str = "/api/v1/auth/device/renew";
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").unwrap();
+        out
+    })
+}
+
+async fn signed_renewal(
+    client: &Client,
+    origin: &str,
+    id: &str,
+    key: &SigningKey,
+    easy: bool,
+) -> Value {
+    let response = post(client, origin, CHALLENGE, json!({"deviceId":id})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let body = response.json::<Value>().await.unwrap();
+    let nonce = body["challenge"].as_str().unwrap();
+    assert_eq!(nonce.len(), 64);
+    assert!(
+        nonce
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let message = format!(
+        "workrpi-device-v1\nmobile-tls-test-node\n{id}\n{nonce}\n{}",
+        u8::from(easy)
+    );
+    let signature = hex(&key.sign(message.as_bytes()).to_bytes());
+    json!({"deviceId":id,"challenge":nonce,"signature":signature,"easyTier":easy})
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn durable_device_requires_owner_ticket_and_revokes_all_related_tls_leases() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (owner, config) = test_node(&root, &data);
+    let sharing = work_node_service::SharingControl::new(true);
+    let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
+    let stored: Value =
+        serde_json::from_slice(&fs::read(data.join(IDENTITY_FILE)).unwrap()).unwrap();
+    let der: Vec<u8> = serde_json::from_value(stored["certificate_der"].clone()).unwrap();
+    let mut mobile = HttpServer::start_mobile_tls(
+        owner.clone(),
+        config,
+        Some(Sha256::digest(TEST_PASSWORD).into()),
+        sharing.clone(),
+        identity,
+    )
+    .unwrap();
+    let origin = format!("https://{}", mobile.address());
+    let client = trusted_client(&der).build().unwrap();
+    let key = SigningKey::from_bytes(&[42; 32]);
+    let raw = key.verifying_key().to_bytes();
+    let id = hex(&Sha256::digest(raw));
+    let ticket = mobile.qr_authorization_issuer_with_relay(true)()
+        .unwrap()
+        .ticket;
+    let enroll = json!({"ticket":ticket,"deviceKey":hex(&raw),"easyTier":true});
+    assert_eq!(
+        post(&client, &origin, REDEEM, enroll.clone())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let registry = DeviceRegistry::open(&data).unwrap();
+    mobile.set_device_registry(registry.clone());
+    let counter = AtomicUsize::new(0);
+    mobile.set_device_callbacks(
+        Arc::new(move |model| {
+            assert_eq!(model, "Test phone");
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            Some(json!({"id":format!("relay-{n}"),"credential":"ephemeral-only"}))
+        }),
+        Arc::new(|_| None),
+    );
+    let ordinary = mobile.issue_qr_authorization().unwrap();
+    let denied = json!({"ticket":ordinary.ticket,"deviceKey":hex(&raw)});
+    assert_eq!(
+        post(&client, &origin, REDEEM, denied).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let legacy = post(&client, &origin, REDEEM, json!({"ticket":ordinary.ticket})).await;
+    let legacy_cookie = auth_cookie(&legacy, true);
+    for invalid in [
+        Value::Null,
+        json!(hex(&raw).to_uppercase()),
+        json!("00".repeat(32)),
+    ] {
+        let body = json!({"ticket":ticket,"deviceKey":invalid});
+        assert_eq!(
+            post(&client, &origin, REDEEM, body).await.status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    assert_eq!(registry.devices(None).unwrap(), json!([]));
+    let response = client
+        .post(format!("{origin}{REDEEM}"))
+        .header("x-rpi-web", "1")
+        .header("x-work-device-model", "Test phone")
+        .json(&enroll)
+        .send()
+        .await
+        .unwrap();
+    let first = auth_cookie(&response, true).to_owned();
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["deviceId"], id);
+    assert_eq!(body["easyTier"]["id"], "relay-0");
+    let receipt = hex(&Sha256::digest(Sha256::digest(ticket.as_bytes())));
+    assert_eq!(mobile.qr_receipts()(&receipt).unwrap()["bindingId"], id);
+    let devices = registry.devices(None).unwrap();
+    let issued = devices[0]["issuedAt"].as_u64().unwrap();
+    assert_eq!(
+        devices,
+        json!([{"id":id,"deviceName":"Test phone","issuedAt":issued}])
+    );
+    let mut tampered = signed_renewal(&client, &origin, &id, &key, false).await;
+    let valid = tampered.clone();
+    tampered["easyTier"] = json!(true);
+    let wrong_key = signed_renewal(
+        &client,
+        &origin,
+        &id,
+        &SigningKey::from_bytes(&[18; 32]),
+        true,
+    )
+    .await;
+    for invalid in [tampered, valid, wrong_key] {
+        assert_eq!(
+            post(&client, &origin, RENEW, invalid).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let signed = signed_renewal(&client, &origin, &id, &key, true).await;
+    let (a, b) = tokio::join!(
+        post(&client, &origin, RENEW, signed.clone()),
+        post(&client, &origin, RENEW, signed)
+    );
+    let (ok, replay) = if a.status().is_success() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+    let renewed = auth_cookie(&ok, true).to_owned();
+    let body = ok.json::<Value>().await.unwrap();
+    assert_eq!(body["deviceId"], id);
+    assert_eq!(body["easyTier"]["id"], "relay-1");
+    assert_eq!(
+        projects(&client, &origin, &first).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let mut ws = open_ws(&mobile, der, &renewed).await;
+    let pending = signed_renewal(&client, &origin, &id, &key, false).await;
+    assert_eq!(registry.relay_ids(&id), ["relay-0", "relay-1"]);
+    assert_eq!(registry.revoke_device(&id).unwrap(), ["relay-0", "relay-1"]);
+    timeout(Duration::from_secs(3), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    for cookie in [&first, &renewed] {
+        assert_eq!(
+            projects(&client, &origin, cookie).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        projects(&client, &origin, legacy_cookie).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post(&client, &origin, CHALLENGE, json!({"deviceId":id}))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let again = mobile.qr_authorization_issuer_with_relay(true)().unwrap();
+    let enrolled = post(
+        &client,
+        &origin,
+        REDEEM,
+        json!({"ticket":again.ticket,"deviceKey":hex(&raw)}),
+    )
+    .await;
+    assert_eq!(enrolled.status(), StatusCode::OK);
+    assert_eq!(
+        post(&client, &origin, RENEW, pending).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let stale = signed_renewal(&client, &origin, &id, &key, false).await;
+    sharing.set_enabled(false);
+    assert_eq!(
+        post(&client, &origin, RENEW, stale.clone()).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    sharing.set_enabled(true);
+    assert_eq!(
+        post(&client, &origin, RENEW, stale).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let fresh = signed_renewal(&client, &origin, &id, &key, false).await;
+    let response = post(&client, &origin, RENEW, fresh).await;
+    let cookie = auth_cookie(&response, true).to_owned();
+    assert!(
+        response
+            .json::<Value>()
+            .await
+            .unwrap()
+            .get("easyTier")
+            .is_none()
+    );
+    registry.revoke_all().unwrap();
+    assert_eq!(
+        projects(&client, &origin, &cookie).await,
+        StatusCode::UNAUTHORIZED
+    );
+    mobile.drain().await.unwrap();
     owner.shutdown().await;
 }

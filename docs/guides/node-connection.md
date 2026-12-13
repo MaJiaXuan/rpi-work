@@ -13,8 +13,8 @@ Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)
 On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
 - **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
-- For a one-time login, use **Connect a Phone → QR Authorization → Issue Code**. Scan with WorkrPi, check the address and tap **Authorize and open**. Each code works once for up to two minutes. The phone page also offers the Android download.
-- For Android roaming, open **Settings → Collaboration → Remote Discovery**. Check **Requirements**, enable **Support Roaming** and **Allow Paired Devices to Find This Computer Remotely**, then restart if prompted. Choose **Manage Devices** if already paired, then **Bind Device**. Check **Allow This Device to Discover This Computer** and click **Issue Pairing Code**. Scan while the computer is reachable. Verify the address and tap **Bind and sign in**. Check the binding ID and saved status in **Connection diagnostics**. Reopen from **Recent connections** after changing networks. Credentials expire after 30 days or on revocation.
+- Click **Show QR Code** in Collaboration. Scan with WorkrPi, verify the computer and tap **Bind and sign in** for pairing or **Authorize and open** for direct login. Each code works once for up to two minutes. Select **Generate New Code** after expiry.
+- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, choose **Requirements** before setup, **Bind Device** to display the code or **Manage Devices** to review and revoke access.
 - Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
 - **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
 
@@ -22,7 +22,7 @@ Pause connections to suspend client access. Turning local collaboration off also
 
 ## One-time QR authorization
 
-Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Issue a fresh code per device or after expiry. Desktop image import requires direct access to the computer. A plain address QR only fills the address.
+Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Desktop image import requires direct access to the computer. A plain address QR only fills the address.
 
 Desktop authorization lasts for this node window. After closing it, scan again or use the normal collaboration address and password. [Mobile](../../apps/work-mobile/README.md) can reopen cached sessions and resync. HTTPS defaults to `13033`. Set `RPI_WORK_APP_TLS_PUBLIC_URL` to a reachable HTTPS origin for forwarding or multiple interfaces. [HTTP settings](desktop-http.md)
 
@@ -32,9 +32,11 @@ Use account `work` on mobile. Check the app certificate under addresses and cert
 
 ## Roaming between networks
 
-Pair on a reachable network such as the same Wi-Fi. Ordinary QR login, password login and iOS do not provision roaming. Android can use direct or configured roaming routes with the same pinned certificate. Revoke individual IDs on the computer. Forgetting on mobile only clears local data. If saving failed, revoke that ID before retrying. Renew expired app logins independently.
+The default route uses `wss://rpi-net.bigfisharc.cn/workrpi/v1/bridge`. Deploy the [bridge service](../../crates/transport/work-pair-bridge/README.md) behind HTTPS before testing off-LAN pairing. For private deployments, set `RPI_WORK_PAIR_BRIDGE_URL` to the full WSS URL before starting WorkrPi. Custom EasyTier routes without the default endpoint require an explicit bridge URL. Without a bridge, legacy Android pairing requires a reachable App TLS origin. Direct-only codes and shared passwords grant login only.
 
-Each node has an EasyTier private network managed by `rpi-node`. Isolation defaults on. Update desktop, extension and Android together, restart and reconnect. Isolation upgrades alone need no new pairing. Without extension isolation support, roaming is disabled and LAN login remains. The tunnel permits application traffic only to the paired computer's App TLS port. Phones reject inbound peers and the computer does not forward to peers or the LAN. Ordinary Wi-Fi, Web and project permissions remain unchanged. [Network checks](collaboration-network.md)
+The phone generates an Ed25519 key. The computer stores the public key and verifies one-time challenges for renewal. Android can refresh its 30-day EasyTier profile through the bridge. iOS uses direct TLS or the bridge. Scan again after revocation or key loss. Forgetting a node only clears local data.
+
+Each node has an EasyTier private network managed by `rpi-node`. Isolation defaults on. Update desktop, extension and Android together, restart and reconnect. Isolation upgrades alone need no new pairing. Without extension isolation support, EasyTier is disabled and direct access and the independent bridge remain available. The tunnel permits application traffic only to the paired computer's App TLS port. Phones reject inbound peers and the computer does not forward to peers or the LAN. Ordinary Wi-Fi, Web and project permissions remain unchanged. [Network checks](collaboration-network.md)
 
 ### Configure routes and change domains
 

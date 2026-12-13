@@ -16,6 +16,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private var networkMonitor: NetworkMonitor? = null
     private var deliveryChannel: MethodChannel? = null
     private var taskNotifications: TaskNotifications? = null
     private var replySpeech: ReplySpeech? = null
@@ -27,6 +28,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        networkMonitor = NetworkMonitor(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/app_info")
             .setMethodCallHandler { call, result ->
                 if (call.method == "version") result.success(BuildConfig.VERSION_NAME)
@@ -168,6 +170,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        networkMonitor?.close()
+        networkMonitor = null
         dropChannel?.setMethodCallHandler(null)
         dropChannel = null
         dropTarget = null

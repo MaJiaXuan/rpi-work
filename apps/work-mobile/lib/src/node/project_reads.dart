@@ -226,6 +226,7 @@ extension ProjectReads on WorkNode {
     required String accept,
     required int limit,
     Set<String>? mediaTypes,
+    bool recoverCookie = true,
     required T Function(Uint8List, String?) decode,
   }) async {
     if (!_validRealtimeId(projectId) ||
@@ -239,6 +240,7 @@ extension ProjectReads on WorkNode {
         !isProjectRelativePath(path)) {
       throw const NodeException('无效的项目路径。');
     }
+    if (keepsHistory || _device != null) await _ensureConnection();
     final cookie = _sessionCookie();
     final url = _url(
       ['projects', projectId, ...endpoint],
@@ -255,6 +257,22 @@ extension ProjectReads on WorkNode {
         ..headers.set(HttpHeaders.cookieHeader, cookie);
       final response = await request.close().timeout(_timeout);
       final status = response.statusCode;
+      if (status == 401 && _device != null && recoverCookie) {
+        await response.listen(null).cancel();
+        await _recoverCookie(cookie);
+        return await _projectGet(
+          projectId,
+          endpoint,
+          path: path,
+          allowRoot: allowRoot,
+          query: query,
+          accept: accept,
+          limit: limit,
+          mediaTypes: mediaTypes,
+          decode: decode,
+          recoverCookie: false,
+        );
+      }
       if (status == 403) {
         // A project path can be denied while the node session is still valid.
         await _checkProjectForbidden(response);

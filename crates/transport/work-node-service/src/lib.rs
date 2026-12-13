@@ -15,7 +15,9 @@ pub use work_http_runtime::pairing::DeviceStatus;
 pub(crate) use work_http_runtime::security;
 pub use work_http_runtime::security::PasswordVerifier;
 pub use work_http_runtime::totp::Totp;
-pub use work_http_runtime::{QrAuthorization, SharingControl, public_address, random_secret};
+pub use work_http_runtime::{
+    DeviceRegistry, QrAuthorization, SharingControl, public_address, random_secret,
+};
 
 #[derive(Clone)]
 pub struct ServerConfig {
@@ -495,6 +497,11 @@ impl HttpServer {
         }
         self.pairing.issue(&self.sharing, self.sharing.snapshot())
     }
+    /// Enable durable signing devices on the owner-selected roaming App TLS listener.
+    pub fn set_device_registry(&self, registry: Arc<DeviceRegistry>) {
+        self.pairing.set_device_registry(registry);
+    }
+
     /// Configure credential issuance on the dedicated App TLS entrance.
     pub fn set_device_callbacks(
         &self,

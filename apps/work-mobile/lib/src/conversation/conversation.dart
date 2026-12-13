@@ -435,7 +435,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _historyEnd = false;
   bool _historyUnavailable = false;
   StreamSubscription<WireEvent>? _live;
-  Timer? _retry;
+  Timer? _catchUpDeadline;
+  String? _epoch;
+  bool _incremental = false;
+  NodeRecovery get _link => widget.node.recovery;
   Timer? _receiptTimer;
   bool _readingQueueReceipt = false;
   int? _readbackGeneration;
@@ -453,6 +456,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _loading = true;
   bool _online = false;
   bool _opened = false;
+  bool _verifyOpen = false;
   bool _active = true;
   bool get _stopping => _submission._stopping;
   late int _stopReceipt;
@@ -463,7 +467,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   int? _firstPromptRevision;
   RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   int _generation = 0;
-  int _failures = 0;
   int _limit = 80;
   int _targetSeq = 0;
 
@@ -474,6 +477,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _link.listen(_linkChanged);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
     _welcomeSelection = _submission._welcomeSelection;
@@ -492,8 +496,15 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didUpdateWidget(covariant ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.node != oldWidget.node) {
+      oldWidget.node.recovery.remove(_linkChanged);
+      _link.listen(_linkChanged);
+      _epoch = null;
+      _opened = false;
+    }
     if (_active &&
-        oldWidget.authorizationRevision != widget.authorizationRevision) {
+        (widget.node != oldWidget.node ||
+            oldWidget.authorizationRevision != widget.authorizationRevision)) {
       unawaited(_sync());
     }
   }
@@ -514,6 +525,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _draftUpdated() {
     final composing = !_draft.value.composing.isCollapsed;
     if (composing != _composing) setState(() => _composing = composing);
+    if (_caughtUp && _link.heartbeat.inSeconds == 20) {
+      _link.liveActivity(_id, running: _transcript?.running == true);
+    }
     _submission.changeDraft(_draft.text);
   }
 
@@ -550,7 +564,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     _delivery.end();
     WidgetsBinding.instance.removeObserver(this);
-    _retry?.cancel();
+    _link.remove(_linkChanged);
+    _link.liveActivity(_id, running: false, viewing: false);
+    _catchUpDeadline?.cancel();
     _receiptTimer?.cancel();
     _cancelLive();
     _submission.removeListener(_submissionChanged);
@@ -583,7 +599,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       _delivery.end();
       if (_active) return;
       _active = true;
-      unawaited(_sync());
+      _link.resume();
+      unawaited(_sync(resume: true));
       return;
     }
     if (state == AppLifecycleState.detached) {
@@ -607,9 +624,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _pauseConversation() {
     if (!_active) return;
     _active = false;
+    _link.suspend();
     _trace.interrupt();
     _generation++;
-    _retry?.cancel();
+    _catchUpDeadline?.cancel();
     _receiptTimer?.cancel();
     _cancelLive();
     setState(() => _online = false);
@@ -626,27 +644,98 @@ class _ConversationScreenState extends State<ConversationScreen>
     live?.cancel().ignore();
   }
 
-  Future<void> _sync() async {
+  void _linkChanged(LinkEvent event) {
+    if (!mounted || !_active || event == LinkEvent.verified) return;
+    _firstPromptRevision = null;
+    if (event == LinkEvent.retry) {
+      unawaited(_sync(resume: true));
+      return;
+    }
+    _generation++;
+    _receiptTimer?.cancel();
+    _catchUpDeadline?.cancel();
+    _cancelLive();
+    setState(() {
+      _online = false;
+      _loading = false;
+      _connectionError ??= ('连接已断开', 'Connection lost');
+    });
+    _reportSessionStatus();
+  }
+
+  Future<void> _manualSync() async {
+    if (_link.waiting || _link.blocked == LinkFailure.certificate) {
+      _epoch = null;
+      _link.manual();
+      return;
+    }
+    _link.manual();
+    await _sync();
+  }
+
+  Future<void> _sync({bool resume = false}) async {
+    if (!_active) return;
+    if (!_link.available || _link.waiting || _link.blocked != null) {
+      _firstPromptRevision = null;
+      setState(() {
+        _loading = false;
+        _online = false;
+        _connectionError ??= ('连接已断开', 'Connection lost');
+      });
+      return;
+    }
     final generation = ++_generation;
     _receiptTimer?.cancel();
+    _catchUpDeadline?.cancel();
     _readbackGeneration = _submission.sending ? null : generation;
-    _retry?.cancel();
     _cancelLive();
+    final current = _transcript;
+    // A pending write needs the canonical message history for receipt checks.
+    _incremental =
+        resume &&
+        _epoch != null &&
+        current != null &&
+        _opened &&
+        !_submission.sending &&
+        !_waitingForReceipt &&
+        !_submission._awaitingStop;
+    _link.liveActivity(_id, running: current?.running == true);
     setState(() {
       _loading = true;
       _online = false;
-      _access = null;
-      _nodeSupportsFork = false;
+      if (resume && current != null) {
+        _connectionError ??= ('正在重连…', 'Reconnecting…');
+      }
+      if (!_incremental) _nodeSupportsFork = false;
     });
     try {
       NodeException? openError;
       if (!_opened) {
         try {
-          await widget.node.openSession(_id);
-          if (!_current(generation)) return;
-          _opened = true;
+          // A disconnect can lose the response to POST /open. Read the session
+          // before attempting another open on a replacement connection.
+          if (_verifyOpen) {
+            final summary = await widget.node.getSession(_id);
+            if (!_current(generation)) return;
+            _opened = !const {'offline', 'closed'}.contains(summary.status);
+          }
+          if (!_opened) {
+            _verifyOpen = true;
+            await widget.node.openSession(_id);
+            if (!_current(generation)) return;
+            _opened = true;
+          }
+          _verifyOpen = false;
         } on NodeException catch (error) {
-          if (error.authorizationLost) rethrow;
+          if (!_current(generation)) return;
+          if (!error.outcomeUnknown && error is! TransportFailure) {
+            _verifyOpen = false;
+          }
+          if (error.authorizationLost ||
+              error is TransportFailure ||
+              error is NodeCertificateException) {
+            rethrow;
+          }
           openError = error;
         }
       }
@@ -655,7 +744,11 @@ class _ConversationScreenState extends State<ConversationScreen>
         try {
           access = await widget.node.access(_id);
         } on NodeException catch (error) {
-          if (error.authorizationLost) rethrow;
+          if (error.authorizationLost ||
+              error is TransportFailure ||
+              error is NodeCertificateException) {
+            rethrow;
+          }
           openError = error;
         }
       }
@@ -666,6 +759,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         _liveFailed(generation, openError);
         return;
       }
+      if (_incremental && access != null && current != null) {
+        _access = access;
+        _targetSeq = current.cursor;
+        _subscribe(generation, current);
+        return;
+      }
+      _incremental = false;
+      _epoch = null;
       final snapshot = await widget.node.snapshot(
         _id,
         limit: access?.snapshotLimit == true ? _limit : null,
@@ -716,27 +817,47 @@ class _ConversationScreenState extends State<ConversationScreen>
       widget.previewChanged?.call(projection.latestPreview);
       if (openError != null) {
         _firstPromptRevision = null;
-        if (widget.node.keepsHistory) _liveFailed(generation, openError);
+        if (widget.node.keepsHistory) {
+          _liveFailed(generation, openError);
+        }
         return;
       }
-      _live = widget.node
-          .events(
-            _id,
-            afterSeq: projection.cursor,
-            onSubscribed: () => unawaited(_subscriptionReady(generation)),
-          )
-          .listen(
-            (event) => _onEvent(generation, projection, event),
-            onError: (Object error) => _liveFailed(generation, error),
-            onDone: () {
-              if (!_current(generation) || _retry?.isActive == true) return;
-              _liveFailed(generation, null);
-            },
-            cancelOnError: true,
-          );
+      _subscribe(generation, projection);
     } on NodeException catch (error) {
       _liveFailed(generation, error);
     }
+  }
+
+  void _subscribe(int generation, Transcript projection) {
+    _link.liveActivity(_id, running: projection.running);
+    final cursor = projection.cursor;
+    _live = widget.node
+        .events(
+          _id,
+          afterSeq: cursor,
+          onSubscribed: () => unawaited(_subscriptionReady(generation, cursor)),
+        )
+        .listen(
+          (event) => _onEvent(generation, projection, event),
+          onError: (Object error) => _liveFailed(generation, error),
+          onDone: () => _liveFailed(generation, null),
+          cancelOnError: true,
+        );
+  }
+
+  void _freshSnapshot({bool reopen = false}) {
+    _epoch = null;
+    if (reopen) _opened = false;
+    _trace.interrupt();
+    unawaited(_sync());
+  }
+
+  void _caughtUpNow() {
+    if (!_caughtUp) return;
+    _catchUpDeadline?.cancel();
+    _incremental = false;
+    _link.verified(live: true);
+    _finishEntry();
   }
 
   void _settledThrough(SessionSnapshot snapshot) {
@@ -918,7 +1039,12 @@ class _ConversationScreenState extends State<ConversationScreen>
         );
       }
     }
-    if (!wasCaughtUp && _caughtUp) _finishEntry();
+    if (event.type == 'agent_start' ||
+        event.type == 'operation_accepted' ||
+        event.type == 'agent_settled') {
+      _link.liveActivity(_id, running: projection.running);
+    }
+    if (!wasCaughtUp && _caughtUp) _caughtUpNow();
     if (event.type == 'agent_settled') {
       if (widget.node.keepsHistory) {
         widget.node
@@ -937,10 +1063,27 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!_hidden && nearEnd) _scrollToEnd();
   }
 
-  Future<void> _subscriptionReady(int generation) async {
+  Future<void> _subscriptionReady(int generation, int cursor) async {
+    if (!_current(generation)) return;
+    if (_incremental && _epoch != _link.ownerEpoch) {
+      _freshSnapshot(reopen: true);
+      return;
+    }
     try {
       final summary = await widget.node.getSession(_id);
       if (!_current(generation) || _live == null) return;
+      if (_incremental &&
+          (summary.lastSeq < cursor ||
+              (summary.lastSeq == cursor &&
+                  _transcript!.running !=
+                      (activeSessionStatusLabel(
+                            catalogSessionStatus(summary),
+                          ) !=
+                          null)))) {
+        _freshSnapshot();
+        return;
+      }
+      _epoch = _link.ownerEpoch;
       final restored = _connectionError != null;
       setState(() {
         if (summary.lastSeq > _targetSeq) _targetSeq = summary.lastSeq;
@@ -952,13 +1095,20 @@ class _ConversationScreenState extends State<ConversationScreen>
             _setSettlement(summary.latestSettlement);
           }
         }
-        _failures = 0;
+        _loading = false;
         _online = true;
         _connectionError = null;
       });
       unawaited(_readTurnTiming(generation));
       if (restored) _reportSessionStatus();
-      _finishEntry();
+      if (_incremental) unawaited(_refreshRuntimeSummary());
+      if (!_caughtUp) {
+        _catchUpDeadline = Timer(const Duration(seconds: 8), () {
+          if (!_current(generation) || _caughtUp) return;
+          _liveFailed(generation, const TranscriptResyncRequired(0));
+        });
+      }
+      _caughtUpNow();
       _checkReadback();
       _schedulePendingWork();
     } on NodeException catch (error) {
@@ -969,13 +1119,20 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _liveFailed(int generation, Object? error) {
     if (!_current(generation)) return;
     _firstPromptRevision = null;
-    if (error is NodeException && error.authorizationLost) {
-      widget.authorizationLost();
-      if (!widget.node.keepsHistory) return;
+    final gap =
+        error is TranscriptResyncRequired ||
+        (error is TransportFailure && error.reason == LinkFailure.protocol);
+    if (_incremental &&
+        (gap || (error is NodeException && error.status == 404))) {
+      _freshSnapshot(reopen: !gap);
+      return;
     }
     _cancelLive();
-    _trace.interrupt();
-    if (widget.node.keepsHistory) _opened = false;
+    _catchUpDeadline?.cancel();
+    if (gap || _epoch == null) {
+      _epoch = null;
+      _trace.interrupt();
+    }
     setState(() {
       _loading = false;
       _online = false;
@@ -986,13 +1143,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       };
     });
     _reportSessionStatus();
-    _retry?.cancel();
-    if (error is NodeException && error.status == 404) return;
-    final seconds = 1 << _failures.clamp(0, 4);
-    _failures++;
-    _retry = Timer(Duration(seconds: seconds), () {
-      if (_current(generation)) unawaited(_sync());
-    });
+    if (error is NodeException && error.status == 404) {
+      _link.liveActivity(_id, running: false, viewing: false);
+      return;
+    }
+    _link.fail(error);
+    if (error is NodeException && error.authorizationLost) {
+      widget.authorizationLost();
+    }
   }
 
   bool get _caughtUp => _online && (_transcript?.cursor ?? -1) >= _targetSeq;
@@ -1370,13 +1528,17 @@ class _ConversationScreenState extends State<ConversationScreen>
               '${widget.node.origin.authority} 的登录已失效',
               'Sign-in expired for ${widget.node.origin.authority}',
             )
+          : _link.offline
+          ? context.tr('当前离线，网络恢复后自动连接', 'Offline. Reconnects automatically.')
+          : _link.blocked == LinkFailure.certificate
+          ? context.tr('节点证书验证失败', 'Certificate verification failed')
           : _loading
           ? context.tr('正在重连…', 'Reconnecting…')
           : context.tr('连接已断开', 'Connection lost'),
       actionLabel: reauthorize != null
           ? context.tr('重新登录', 'Sign in again')
           : context.tr('重连', 'Reconnect'),
-      onPressed: _loading ? null : reauthorize ?? _sync,
+      onPressed: _loading || _link.offline ? null : reauthorize ?? _manualSync,
     );
   }
 
@@ -1512,6 +1674,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       await widget.node.prompt(_id, text);
     } else {
       final node = widget.node;
+      final generation = _generation;
       final id = _id;
       final List<Json> blocks;
       try {
@@ -1522,6 +1685,9 @@ class _ConversationScreenState extends State<ConversationScreen>
               ? context.tr(error.message, error.englishMessage)
               : error.message,
         );
+      }
+      if (!_current(generation) || !_caughtUp) {
+        throw const NodeException('Request cancelled.');
       }
       await node.promptWithImages(id, text, blocks);
     }
@@ -1543,13 +1709,14 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (text == null) return;
     final images = files.where((file) => file.mime != null);
     final revision = submission.draftRevision;
+    final generation = _generation;
     final pending = _showSentPrompt(text, images)
       ..consumeDraft = () => submission._consume(revision, files);
     try {
       if (!continueRun && submission._writer != null) {
         await submission._beforeDelivery();
         if (pending.accepted) return;
-        if (!mounted ||
+        if (!_current(generation) ||
             !_caughtUp ||
             _cancelling ||
             !_canReadState ||
@@ -1752,7 +1919,12 @@ class _ConversationScreenState extends State<ConversationScreen>
       (_transcript?.running != true || _submission.queueOutcomeUnknown);
 
   void _scheduleReadback() {
-    if (!_active || !_canReadReceipt || _receiptTimer?.isActive == true) return;
+    if (!_active ||
+        !_caughtUp ||
+        !_canReadReceipt ||
+        _receiptTimer?.isActive == true) {
+      return;
+    }
     _receiptTimer = Timer(const Duration(seconds: 1), () {
       if (mounted && _active && _canReadReceipt && _caughtUp) {
         unawaited(_sync());
@@ -1772,13 +1944,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       _scheduleReadback();
       return;
     }
-    final transcript = _transcript!;
     final idle = _idleForReadback;
     final start = _submission.cursor;
-    if (idle && start != null && transcript.cursor < start) {
-      _scheduleReadback();
-      return;
-    }
+    // The session may have restarted with a lower cursor. A fresh, idle
+    // snapshot cannot confirm the old prompt, so keep the draft for review.
     if (idle && start != null) {
       setState(() {
         final pending = _submission._activePrompt;
@@ -1797,7 +1966,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (queued == null || _readingQueueReceipt) return;
     if (_access?.commands.contains('get_queue') == true) {
       unawaited(_readQueueReceipt(queued, _generation));
-    } else if (idle && transcript.cursor >= queued.cursor) {
+    } else if (idle) {
       setState(() => _finishQueueReceipt(queued, confirmed: false));
     }
   }
@@ -1820,18 +1989,17 @@ class _ConversationScreenState extends State<ConversationScreen>
           );
       // A running node can consume an item between the snapshot and this read.
       // Wait for its turn to settle so a user-message echo can still confirm it.
-      if (confirmed ||
-          (_caughtUp &&
-              _idleForReadback &&
-              _transcript!.cursor >= queued.cursor)) {
+      if (confirmed || (_caughtUp && _idleForReadback)) {
         setState(() => _finishQueueReceipt(queued, confirmed: confirmed));
       }
     } on NodeException catch (error) {
       if (!_current(generation)) return;
-      if (error.authorizationLost) {
-        widget.authorizationLost();
+      if (error.authorizationLost ||
+          error is TransportFailure ||
+          error is NodeCertificateException) {
+        _liveFailed(generation, error);
       } else {
-        _scheduleReadback();
+        setState(() => _finishQueueReceipt(queued, confirmed: false));
       }
     } finally {
       _readingQueueReceipt = false;
@@ -1978,6 +2146,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _actionFailed(NodeException error) {
     if (!mounted) return;
     if (error.authorizationLost) {
+      _link.fail(error);
       widget.authorizationLost();
     } else {
       setState(
@@ -2186,6 +2355,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (notification.depth != 0 || _correctingToolExpansion) return false;
     if (notification is UserScrollNotification &&
         notification.direction != ScrollDirection.idle) {
+      _link.liveActivity(_id, running: _transcript?.running == true);
       _toolExpansion = null;
     }
     if (_earlierScheduled || !_canOpenEarlierMessages) {
@@ -3134,7 +3304,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         shortcut(
           LucideIcons300.refreshCw,
           context.tr('重新同步', 'Resync'),
-          _sync,
+          _manualSync,
           enabled: !_loading,
         ),
       shortcut(
@@ -3377,7 +3547,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                     ),
                   IconButton(
                     tooltip: context.tr('重新同步', 'Resync'),
-                    onPressed: _loading ? null : _sync,
+                    onPressed: _loading ? null : _manualSync,
                     icon: const Icon(LucideIcons300.refreshCw, size: 18),
                   ),
                 ],
@@ -3427,6 +3597,11 @@ class _ConversationScreenState extends State<ConversationScreen>
                   children: [
                     if (_connectionError != null && !tight)
                       _offlineNotice()
+                    else if (_online && !_caughtUp && !tight)
+                      Text(
+                        context.tr('正在同步离线期间的消息…', 'Syncing missed messages…'),
+                        style: theme.textTheme.labelMedium,
+                      )
                     else if (_loading && transcript != null)
                       const LinearProgressIndicator(),
                     Expanded(

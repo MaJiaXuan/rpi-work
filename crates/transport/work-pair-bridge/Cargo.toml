@@ -1,0 +1,16 @@
+[package]
+name = "work-pair-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+rust-version = "1.85"
+description = "WebSocket rendezvous for pinned WorkrPi App TLS streams"
+
+[dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+rand = "0.9"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+webpki-roots = "1"

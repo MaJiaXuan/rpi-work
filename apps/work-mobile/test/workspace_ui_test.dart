@@ -2849,6 +2849,38 @@ void main() {
     },
   );
 
+  testWidgets(
+    'idle catalogs slow down and a stale read cannot overwrite a new LAN',
+    (t) async {
+      final node = _Node(_catalog(sessions: [_session('a', 'Before')]));
+      node.recovery.networkChanged('wifi:1');
+      await _show(t, node);
+      for (var i = 0; i < 3; i++) {
+        await t.pump(const Duration(seconds: 5));
+      }
+      expect(node.catalogCalls, 4);
+      await t.pump(const Duration(seconds: 10));
+      expect(node.catalogCalls, 4);
+      final stale = Completer<WorkspaceCatalog>();
+      node.nextCatalog = () => stale.future;
+      await t.pump(const Duration(seconds: 5));
+      expect(node.catalogCalls, 5);
+      node.recovery.networkChanged('offline');
+      await t.pump(const Duration(minutes: 5));
+      expect(node.catalogCalls, 5);
+      final old = node.data;
+      node.data = _catalog(sessions: [_session('b', 'After')]);
+      node.recovery.networkChanged('wifi:2');
+      node.recovery.networkChanged('wifi:2');
+      await t.pump();
+      stale.complete(old);
+      await t.pump();
+      expect(node.catalogCalls, 6);
+      expect(find.text('After'), findsOneWidget);
+      expect(find.text('Before'), findsNothing);
+    },
+  );
+
   testWidgets('043 failed background refresh retains the list and recovers', (
     tester,
   ) async {

@@ -6,8 +6,8 @@
 
 Follow [connection and QR instructions](node-connection.md). Desktop and phone share the node's projects, sessions and history. Collaboration and browser access have independent switches. Pausing collaboration invalidates external sessions and subscriptions. Turning it off also revokes bindings and disables automatic startup. Local work continues.
 
-- Nearby discovery uses LAN mDNS, verifies `nodeId` and collaboration status, then requires login. First pairing needs a reachable App HTTPS endpoint (default `13033`). The client checks certificate and identity before redeeming a single-use 120-second ticket.
-- Enable roaming and remote discovery with a credential-capable `rpi-node` and secure EasyTier service. Allow discovery for that device and issue a pairing code. Verify Android saved the login and separate 30-day credential in secure storage. Revoke devices individually on desktop.
+- Nearby discovery uses LAN mDNS. Pairing tries direct App HTTPS first, then a configured bridge. The client verifies the certificate and node identity before exchanging a single-use 120-second ticket.
+- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Revoke individual devices on the computer by binding ID.
 - Android opens paired nodes from Recents. First connections try HTTPS directly for about two seconds and allow about 30 seconds for roaming if needed. Paths share fingerprint, address and identity. Password login as `work` may require the displayed fingerprint and six-digit TOTP after HTTP `428`. Ordinary logins provide no roaming credential.
 - Read cached data during outages. Revalidate identity and login before switching nodes. HTTPS carries reads and commands. WebSocket subscriptions resume using snapshots and event sequence numbers. Inspect uncertain sends before retrying.
 
@@ -19,7 +19,7 @@ Remaining stages share the time budget and release previous forwarding on transi
 
 ## Device isolation
 
-Forwarding listens only on loopback. Tunnel TCP targets the paired virtual address `10.201.17.2` and actual App TLS port. Replies pass while unsolicited inbound, peer traffic, other ports and subnet forwarding are blocked. Without `isolation = app-tls-only-v1` in the extension's private control directory, desktop disables roaming and issuance. LAN login remains. Update each phone. Rules cover the private tunnel and preserve normal networking and node permissions.
+Forwarding listens only on loopback. Tunnel TCP targets the paired virtual address `10.201.17.2` and actual App TLS port. Replies pass while unsolicited inbound, peer traffic, other ports and subnet forwarding are blocked. Without `isolation = app-tls-only-v1` in the extension's private control directory, desktop disables EasyTier and its credentials. LAN login remains. Update each phone. Rules cover the private tunnel and preserve normal networking and node permissions.
 
 ## Acceptance cases
 
@@ -28,7 +28,7 @@ Use two isolated nodes, two phones and independent networks or Android cellular 
 | ID | Exercise and expected result |
 | --- | --- |
 | C01 | Toggle discovery, connections and Web on wired and wireless networks. Expect one entry per node, known-address access without discovery and independent Web and local tasks. |
-| C02 | Try first pairing off LAN. Nearby stays empty. An unreachable LAN code fails. A reachable verified HTTPS address works. |
+| C02 | Pair on mobile data with direct access blocked. Verify success through the bridge and failure when it stops. Repeat with an invalid pin and verify rejection. |
 | C03 | Try camera, gallery and desktop import. Reject expired, reused, mismatched certificate and wrong identity codes before exchange as applicable. |
 | C04 | Test valid and invalid pins, leading-zero TOTP and Bitwarden. Check HTTP 428, a custom explicit port and nearby prefill of 13033. |
 | C05 | Pair on Wi-Fi, close and reopen over cellular. Verify HTTPS and WebSocket continuity. A login-only control has only cache if direct access fails. |
@@ -37,7 +37,7 @@ Use two isolated nodes, two phones and independent networks or Android cellular 
 | C08 | Keep B online while A fails, expires or changes identity. Cancel switching and verify late results cannot displace B. |
 | C09 | Isolate direct, each of two P2P entries and one relay. Check connection types and forwarding counters. Rendezvous entries forward no application traffic. Total outage leaves cache readable. |
 | C10 | Check simultaneous phones over direct and relayed connections. Both reach App TLS and WebSocket. Peer access, inbound and other ports fail. A reachable control stays available. |
-| C11 | An older extension without isolation retains App TLS and Web only. Upgrade and restart to restore roaming. |
+| C11 | An older extension without isolation disables EasyTier. Direct access and the separate bridge remain available. |
 | C12 | Refresh a domain via the original verified route. Retire it and restart. Keep the binding ID, ignore mismatches and retry failed storage writes without dropping login. |
 
 ## Automation

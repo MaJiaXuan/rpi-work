@@ -218,6 +218,14 @@ pub struct MobileAuthorization {
     pub cert_sha256: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_relay: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<PairingBridge>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PairingBridge {
+    pub url: String,
+    pub channel: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

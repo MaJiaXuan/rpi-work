@@ -1,5 +1,8 @@
 //! Configuration for the HTTP entrance to the existing desktop owner.
 use crate::attached_web;
+#[path = "mobile_pairing.rs"]
+mod mobile_pairing;
+use mobile_pairing::MobilePairing;
 use std::{
     io::Write,
     net::{IpAddr, SocketAddr},
@@ -77,6 +80,7 @@ struct MobileIssuer {
     issue_relay: Option<QrIssuer>,
     cert_sha256: String,
     tunnel: Option<Arc<crate::easytier::Tunnel>>,
+    pairing: Option<MobilePairing>,
 }
 
 struct PreparedSharing {
@@ -315,6 +319,11 @@ fn change_sharing(enabled: bool, retire: bool) -> Result<Sharing, String> {
         // set_enabled holds the same epoch barrier as ticket redemption.
         // No in-flight issuer can populate the replacement private network.
         state.closed = true;
+        if let Ok(issuer) = &state.mobile_issuer
+            && let Some(pairing) = &issuer.pairing
+        {
+            pairing.registry.revoke_all()?;
+        }
         crate::easytier::retire_network(&state.data)
             .map_err(|e| format!("连接已暂停，永久撤销未完成。请重试。{e}"))?;
     }
@@ -445,6 +454,11 @@ pub fn issue_mobile_authorization_with_relay(
         node_id: grant.node_id,
         cert_sha256: issuer.cert_sha256.clone(),
         allow_relay,
+        bridge: issuer
+            .pairing
+            .as_ref()
+            .filter(|_| allow_relay)
+            .map(|pairing| pairing.route.clone()),
     })
 }
 
@@ -458,18 +472,26 @@ pub(crate) fn qr_receipt(id: &str) -> Result<serde_json::Value, String> {
 }
 
 pub(crate) fn relay_credentials(revoke: Option<&str>) -> Result<serde_json::Value, String> {
-    let tunnel = SHARING
+    let (registry, tunnel) = SHARING
         .get()
         .and_then(|s| s.lock().ok())
-        .and_then(|state| state.mobile_issuer.as_ref().ok()?.tunnel.clone())
-        .ok_or("EasyTier 异地连接未启用")?;
-    tunnel.devices(revoke)
+        .and_then(|state| {
+            let issuer = state.mobile_issuer.as_ref().ok()?;
+            Some((
+                issuer.pairing.as_ref().map(|p| p.registry.clone()),
+                issuer.tunnel.clone(),
+            ))
+        })
+        .ok_or("App TLS 未就绪")?;
+    mobile_pairing::devices(registry.as_deref(), tunnel.as_deref(), revoke)
 }
 
 fn update_mobile_tunnel(issuer: &mut Result<MobileIssuer, String>, enabled: bool) {
-    if let Ok(issuer) = issuer
-        && let Some(tunnel) = issuer.tunnel.as_mut()
-    {
+    let Ok(issuer) = issuer else { return };
+    if let Some(pairing) = &mut issuer.pairing {
+        pairing.set_enabled(enabled);
+    }
+    if let Some(tunnel) = &issuer.tunnel {
         if enabled {
             if let Err(error) = tunnel.start() {
                 eprintln!("{error}");
@@ -520,7 +542,7 @@ pub(crate) fn start(
             update_mobile_tunnel(&mut mobile_issuer, info.enabled);
             info.relay_available = mobile_issuer
                 .as_ref()
-                .is_ok_and(|issuer| issuer.tunnel.is_some());
+                .is_ok_and(|issuer| issuer.issue_relay.is_some());
             let control = sharing_control(servers.first(), info.listening);
             let web_control = sharing_control(servers.last(), info.web.listening);
             if collaboration {
@@ -1014,6 +1036,19 @@ fn prepare_mobile(
         None
     };
     let origin = address::suggest_mobile_tls(public_url.as_deref(), config.bind, routed_ip)?;
+    let pairing = match MobilePairing::configured(data, config.bind) {
+        Ok(pairing) => pairing,
+        Err(error) => {
+            eprintln!("跨网配对不可用：{error}");
+            None
+        }
+    };
+    let origin = origin.or_else(|| {
+        pairing.as_ref().map(|_| {
+            let authority = format!("workrpi.invalid:{port}");
+            (format!("https://{authority}"), authority)
+        })
+    });
     let (url, allowed_hosts) = origin.map_or_else(
         || (String::new(), Vec::new()),
         |(url, authority)| (url, vec![authority]),
@@ -1028,6 +1063,9 @@ fn prepare_mobile(
         main,
         identity,
     )?;
+    if let Some(pairing) = &pairing {
+        server.set_device_registry(pairing.registry.clone());
+    }
     let tunnel = tunnel.map(Arc::new);
     if let Some(tunnel) = &tunnel {
         let issuer = tunnel.clone();
@@ -1040,9 +1078,9 @@ fn prepare_mobile(
     let issuer = MobileIssuer {
         receipts: Arc::new(server.qr_receipts()),
         issue: server.qr_authorization_issuer(),
-        issue_relay: tunnel
-            .as_ref()
-            .map(|_| server.qr_authorization_issuer_with_relay(true)),
+        issue_relay: (pairing.is_some() || tunnel.is_some())
+            .then(|| server.qr_authorization_issuer_with_relay(true)),
+        pairing,
         cert_sha256,
         tunnel,
     };

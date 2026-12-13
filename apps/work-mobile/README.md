@@ -8,11 +8,11 @@ The Flutter client connects Android and iOS to a WorkrPi node. The node owns pro
 
 On the computer, enable local collaboration in **Settings → Collaboration**, restart when prompted and turn on **Allow WorkrPi Connections**. Enable LAN Discovery to appear on the same network.
 
-- **One-time login**. Use **Connect a Phone → QR Authorization → Issue Code**. Open the phone camera or select a saved image. Verify the reachable address and tap **Authorize and open**.
+- Click **Show QR Code** in Collaboration. Scan with WorkrPi, verify the computer and tap **Bind and sign in** for pairing or **Authorize and open** for direct login. Each code works once for up to two minutes. Select **Generate New Code** after expiry.
 - **Password**. Under **Sign-in and Security → Shared Password**, choose **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. Select a nearby node or password login and sign in as `work`. Enter the six-digit authenticator code when prompted for **Two-Factor Authentication**.
-- **Android pairing**. Open **Settings → Collaboration → Remote Discovery**. Check **Requirements**, enable **Support Roaming** and **Allow Paired Devices to Find This Computer Remotely**, then restart if prompted. Choose **Manage Devices** for existing bindings, then **Bind Device**. Check **Allow This Device to Discover This Computer** and select **Issue Pairing Code**. Scan while the computer is reachable, verify the address and tap **Bind and sign in**. Check the ID and save result in **Connection diagnostics**. Reopen from **Recent connections** after changing networks.
+- Under **Settings → Collaboration → Remote Discovery**, enable **Allow Remote Pairing and Reconnection** and restart when prompted. With a working pairing service, Android and iOS can pair over Wi-Fi or mobile data. The phone saves its device key in secure storage and renews access automatically. Open the computer from **Recent connections** and check the binding ID in **Connection diagnostics**. On the computer, choose **Requirements** before setup, **Bind Device** to display the code or **Manage Devices** to review and revoke access.
 
-Ordinary QR and password logins work on iOS and Android. Only Android pairing issues remote credentials. They last 30 days. Check and revoke the old binding before replacing expired, revoked or unsaved credentials as appropriate. For an expired login, sign in again. A saved binding survives with the same certificate. [Pairing and revocation](../../docs/guides/node-connection.md)
+Direct-only QR codes and shared passwords grant login only. [Pairing and revocation](../../docs/guides/node-connection.md)
 
 Mobile uses HTTPS on App TLS port `13033` by default. For an untrusted system certificate, copy the app fingerprint from the computer's sign-in and certificate settings. The client verifies it before sending the password. QR codes include the fingerprint. Prompts, history, files, images, audio and events use the same trust policy.
 
@@ -45,7 +45,11 @@ Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeh
 
 ### Offline and reconnecting
 
-Startup reads cached projects and sessions and looks for nearby nodes. Switch from password to QR sign-in if needed. Recents are local and credentials use system secure storage. Open cached data from Recents and check the last sync time. Send offline drafts manually after reconnecting. Leaving a session or backgrounding without pending work pauses subscriptions. Returning refreshes the snapshot and catches up on events.
+Startup reads cached projects and sessions and looks for nearby nodes. Switch from password to QR sign-in if needed. Recents are local and credentials use system secure storage. Open cached data from Recents and check the last sync time. Send offline drafts manually after reconnecting. A disconnect leaves tasks running. Invalid authorization or certificate failure pauses retries until you sign in or verify the certificate.
+
+- Both platforms follow network changes, including LANs without internet. Returning resumes from acknowledged events. A restart, gap or uncertain send triggers a snapshot.
+- Backgrounding pauses list polling. Offline or without pending background work, heartbeats and retries pause. Foreground heartbeats run roughly every 5 seconds during work, 10 when reading and 20 when idle. Idle refresh slows to 30 seconds. Retries back off.
+- Paired Android devices try the last successful route and start an alternative after about half a second if needed. Both verify the same certificate. Stable Wi-Fi may restore direct access. Diagnostics show timings, handshakes, recoveries and failures.
 
 Eligible Android ARM64 installations can check, download and install stable releases in app updates. `com.pirust.rpiwork.mobile` can coexist with the earlier Android client.
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +12,155 @@ class _LiveHttp extends HttpOverrides {}
 
 void main() {
   setUpAll(loadNodeNetwork);
+  test(
+    'a stalled LAN handshake races the forward without duplicating POST',
+    () async {
+      final pem = File('test/support/node_test_cert.pem').readAsLinesSync();
+      final pin = sha256
+          .convert(
+            base64Decode(pem.where((line) => !line.startsWith('-----')).join()),
+          )
+          .toString();
+      final address = InternetAddress.loopbackIPv4;
+      final direct = await ServerSocket.bind(address, 0);
+      final context = SecurityContext()
+        ..useCertificateChain('test/support/node_test_cert.pem')
+        ..usePrivateKey('test/support/node_test_key.pem');
+      final relay = await HttpServer.bindSecure(address, 0, context);
+      addTearDown(direct.close);
+      addTearDown(() => relay.close(force: true));
+      final closed = Completer<void>();
+      var directAttempts = 0;
+      direct.listen((socket) {
+        directAttempts++;
+        addTearDown(socket.destroy);
+        socket.listen(
+          (_) {},
+          onDone: () {
+            if (!closed.isCompleted) closed.complete();
+          },
+        );
+      });
+      final requests = <String>[];
+      relay.listen((request) async {
+        requests.add(await utf8.decoder.bind(request).join());
+        request.response
+          ..persistentConnection = false
+          ..write('ok');
+        await request.response.close();
+      });
+      final origin = Uri.parse('https://127.0.0.1:${direct.port}');
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final winners = <String>[];
+        final client = pinnedNodeClient(
+          origin,
+          pin,
+          directTimeout: const Duration(seconds: 10),
+          stagger: const Duration(milliseconds: 100),
+          relayPort: () async => relay.port,
+          onConnected: winners.add,
+        );
+        addTearDown(() => client.close(force: true));
+        for (final body in ['first', 'second']) {
+          final request = await client
+              .postUrl(origin)
+              .timeout(const Duration(seconds: 3));
+          request.write(body);
+          final response = await request.close();
+          expect(await utf8.decoder.bind(response).join(), 'ok');
+        }
+        await closed.future.timeout(const Duration(seconds: 2));
+        expect(winners, ['easytier', 'easytier']);
+        expect(requests, ['first', 'second']);
+        expect(directAttempts, 1);
+      }, _LiveHttp());
+    },
+  );
+
+  test(
+    'a fast LAN never starts roaming and cancels a pending fallback',
+    () async {
+      final pem = File('test/support/node_test_cert.pem').readAsLinesSync();
+      final pin = sha256
+          .convert(
+            base64Decode(pem.where((line) => !line.startsWith('-----')).join()),
+          )
+          .toString();
+      final context = SecurityContext()
+        ..useCertificateChain('test/support/node_test_cert.pem')
+        ..usePrivateKey('test/support/node_test_key.pem');
+      final lan = await HttpServer.bindSecure(
+        InternetAddress.loopbackIPv4,
+        0,
+        context,
+      );
+      addTearDown(() => lan.close(force: true));
+      lan.listen((request) => request.response.close());
+      final origin = Uri.parse('https://127.0.0.1:${lan.port}');
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final winners = <String>[];
+        var opened = 0;
+        var discarded = 0;
+        final pending = Completer<int?>();
+        for (final preferForward in [false, true]) {
+          final client = pinnedNodeClient(
+            origin,
+            pin,
+            preferForward: () => preferForward,
+            routes: () => [
+              ForwardRoute(
+                'p2p-1',
+                () {
+                  opened++;
+                  return pending.future;
+                },
+                discard: () {
+                  discarded++;
+                },
+              ),
+            ],
+            onConnected: winners.add,
+          );
+          final response = await (await client.getUrl(origin)).close();
+          await response.drain<void>();
+          client.close(force: true);
+          expect(opened, preferForward ? 1 : 0);
+        }
+        pending.complete(lan.port);
+        await Future<void>.delayed(Duration.zero);
+        expect(winners, ['direct', 'direct']);
+        expect(discarded, 1);
+      }, _LiveHttp());
+    },
+  );
+
+  test('changing networks aborts all stalled handshakes immediately', () async {
+    final lan = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(lan.close);
+    final origin = Uri.parse('https://127.0.0.1:${lan.port}');
+    final waiting = Completer<void>();
+    var count = 0;
+    lan.listen((socket) {
+      addTearDown(socket.destroy);
+      socket.listen((_) {
+        if (++count == 2) waiting.complete();
+      });
+    });
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final group = NodeDialGroup();
+      final client = pinnedNodeClient(origin, '0' * 64, group: group);
+      addTearDown(() => client.close(force: true));
+      final results = [
+        for (var i = 0; i < 2; i++)
+          expectLater(client.getUrl(origin), throwsA(isA<SocketException>())),
+      ];
+      await waiting.future.timeout(const Duration(seconds: 3));
+      group.close();
+      await Future.wait(results).timeout(const Duration(seconds: 2));
+      await expectLater(client.getUrl(origin), throwsA(isA<SocketException>()));
+    }, _LiveHttp());
+  });
+
   test(
     'keeps the HTTP authority when falling back to the local forward',
     () async {

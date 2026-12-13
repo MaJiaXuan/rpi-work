@@ -17,6 +17,7 @@ all = "warn"
 pedantic = "warn"
 
 [dependencies]
+work-pair-bridge = { path = "../../transport/work-pair-bridge" }
 work-http-component = { path = "../../components/work-http-component", version = "0.1.0" }
 work-node-runtime = { path = "../../node/work-node-runtime", version = "0.1.0" }
 work-node-service = { path = "../../transport/work-node-service", version = "0.1.0" }

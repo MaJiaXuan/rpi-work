@@ -857,63 +857,26 @@ impl Shell {
         true
     }
 
-    pub(super) fn roaming_options(
-        &self,
-        enabled: bool,
-        enable: Stateful<Div>,
-        discover: Stateful<Div>,
-    ) -> Div {
-        let palette = self.palette;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div().flex().items_center().justify_between().gap_2()
-                    .child(self.collaboration_heading(self.tr("支持漫游连接", "Support Roaming")).flex_1().min_w_0())
-                    .child(enable.flex_none()),
-            )
-            .child(self.text(self.tr(
-                "漫游连接让与本机绑定的手机切换到移动网络或其他 Wi-Fi 后，仍可在 WorkrPi 中找到并连接这台电脑。",
-                "Roaming lets a phone paired with this computer find and reconnect to it in WorkrPi over mobile data or another Wi-Fi network.",
-            ), 12.0, palette.muted))
-            .when(enabled, |group| {
-                group.child(
-                    div().flex().items_center().justify_between().gap_2()
-                        .child(self.collaboration_heading(self.tr(
-                            "允许已绑定设备从外网发现本机",
-                            "Allow Paired Devices to Find This Computer Remotely",
-                        )).flex_1().min_w_0())
-                        .child(discover.flex_none()),
-                ).child(self.text(self.tr(
-                    "首次绑定请在同一 Wi-Fi 下扫码。绑定成功后，手机会自动保存自己的漫游凭据。",
-                    "Scan the pairing code on the same Wi-Fi network. After pairing, the phone automatically saves its own roaming credential.",
-                ), 12.0, palette.muted))
-            })
-    }
-
     fn remote_access_settings(&self, cx: &Context<Self>) -> Div {
         let settings = &self.preferences.remote_access;
-        let enabled = settings.enabled;
-        let discoverable = settings.discoverable == Some(true);
         let allowed = settings.allows_roaming();
         let restart_required = self.remote_access_restart_required();
         let saved = !self.device_preferences_save_failed();
         let palette = self.palette;
         let enable = self
-            .setting_switch("remote-access", enabled)
+            .setting_switch("remote-access", allowed)
             .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.save_roaming_choices(!enabled, discoverable);
-                cx.notify();
-            }));
-        let discover = self
-            .setting_switch("remote-discovery", discoverable)
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.save_roaming_choices(enabled, !discoverable);
+                shell.save_roaming_choices(!allowed, !allowed);
                 cx.notify();
             }));
         self.divided_group()
-            .child(self.roaming_options(enabled, enable, discover))
+            .child(div().flex().items_center().justify_between().gap_2()
+                .child(self.collaboration_heading(self.tr("允许跨网配对和自动重连", "Allow Remote Pairing and Reconnection")).flex_1().min_w_0())
+                .child(enable.flex_none()))
+            .child(self.text(self.tr(
+                "启用后，本机会连接配对服务。手机可通过移动网络扫码，之后优先直连，必要时自动中继。",
+                "This computer connects to the pairing service. Phones can pair over mobile data, then try direct connections before relay.",
+            ), 12.0, palette.muted))
             .when(restart_required && saved, |group| {
                 group
                     .child(self.text(
@@ -2342,10 +2305,10 @@ impl Shell {
             Modal::Revoke => {
                 let id = self.collaboration.revoke_id.as_deref()?;
                 let text = format!("{} · {}  {}",self.tr("绑定 ID","Binding ID"),id,
-                    self.tr("仅撤销这台手机的异地访问。其他设备和同网登录不受影响。恢复需要重新扫码。",
-                        "Only this phone loses private network access. Other devices and LAN sign-ins are unaffected. Pair again to restore access."));
+                    self.tr("撤销此设备的配对凭据及关联登录。其他设备不受影响。恢复需要重新扫码。",
+                        "Revoke this device’s pairing credentials and associated sessions. Other devices are unaffected. Scan again to restore access."));
                 (
-                    self.tr("撤销异地访问？", "Revoke Remote Access?"),
+                    self.tr("撤销设备配对？", "Revoke Pairing?"),
                     text,
                     self.tr("确认撤销", "Revoke"),
                 )
@@ -3334,41 +3297,19 @@ impl Shell {
             )
     }
 
-    fn authorization_button(&self, remote: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let access = self.sharing_access();
-        let needs_sharing = self.tr(
-            "请先开启「允许 WorkrPi 连接」。",
-            "Turn on Allow WorkrPi Connections first.",
-        );
-        let authorization = self.collaboration_button(
-            "authorize-device",
-            if remote {
-                self.tr("绑定设备", "Bind Device")
-            } else {
-                self.tr("扫码授权", "QR Authorization")
-            },
-        );
-        if remote && !self.roaming_available() {
-            return self.unavailable_control(
-                authorization,
-                self.tr("本机未启用外网发现。", "Remote discovery is unavailable."),
-            );
-        }
-        if self.app_authorization_target().is_some() && access == Ok(true) {
-            authorization
-                .track_focus(&self.node_share.trigger.clone().tab_stop(true))
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.show_node_share(remote, window, cx)
-                }))
-        } else {
-            let reason = match access {
-                Err(reason) => reason,
-                Ok(false) => needs_sharing,
-                Ok(true) if self.collaboration.local_pending.is_some() => {
-                    self.tr("正在更新本机访问状态…", "Updating local access…")
-                }
-                Ok(true) => self
-                    .collaboration
+    fn authorization_unavailable(&self) -> Option<&str> {
+        match self.sharing_access() {
+            Err(reason) => Some(reason),
+            Ok(false) => Some(self.tr(
+                "请先开启「允许 WorkrPi 连接」。",
+                "Turn on Allow WorkrPi Connections first.",
+            )),
+            Ok(true) if self.collaboration.local_pending.is_some() => {
+                Some(self.tr("正在更新本机访问状态…", "Updating local access…"))
+            }
+            Ok(true) if self.app_authorization_target().is_some() => None,
+            Ok(true) => Some(
+                self.collaboration
                     .local
                     .as_ref()
                     .map(|sharing| sharing.address_hint.as_str())
@@ -3379,9 +3320,27 @@ impl Shell {
                             "The App HTTPS endpoint is unavailable.",
                         )
                     }),
-            };
-            self.unavailable_control(authorization, reason)
+            ),
         }
+    }
+
+    fn authorization_button(&self, remote: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let authorization = self.collaboration_button(
+            "authorize-device",
+            self.tr("显示本机二维码", "Show QR Code"),
+        );
+        if remote && !self.roaming_available() {
+            return self.unavailable_control(
+                authorization,
+                self.tr("本机未启用外网发现。", "Remote discovery is unavailable."),
+            );
+        }
+        if let Some(reason) = self.authorization_unavailable() {
+            return self.unavailable_control(authorization, reason);
+        }
+        authorization
+            .track_focus(&self.node_share.trigger.clone().tab_stop(true))
+            .on_click(cx.listener(|shell, _, window, cx| shell.show_node_share(window, cx)))
     }
 
     fn collaboration_heading(&self, title: &'static str) -> Div {

@@ -1,12 +1,14 @@
 //! Shared HTTP authentication/authorization. No workspace owner or Agent is created.
 use axum::{
+    Router,
     extract::DefaultBodyLimit,
     routing::{get, post},
-    Router,
 };
 use std::sync::Arc;
 use tokio::sync::watch;
 pub mod access;
+mod device;
+pub use device::DeviceRegistry;
 pub mod pairing;
 pub mod security;
 pub mod sharing;
@@ -51,6 +53,14 @@ pub fn auth_router<S: Clone + Send + Sync + 'static>(state: Arc<AccessState>) ->
         .route(
             "/api/v1/auth/qr/redeem",
             post(security::redeem_qr).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/auth/device/challenge",
+            post(security::device_challenge).layer(DefaultBodyLimit::max(1024)),
+        )
+        .route(
+            "/api/v1/auth/device/renew",
+            post(security::device_renew).layer(DefaultBodyLimit::max(1024)),
         )
         .with_state(state)
 }

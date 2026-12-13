@@ -1,13 +1,14 @@
 use crate::{
-    sharing::{Access, SharingControl},
     AccessState as ServerState,
+    device::{Grant, Proof, Renewal},
+    sharing::{Access, SharingControl},
 };
 use axum::{
+    Json,
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -18,18 +19,18 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{Mutex, watch};
 
 const SESSION_SECONDS: u64 = 12 * 60 * 60;
 
-struct SessionEntry {
+pub(crate) struct SessionEntry {
     principal: String,
     expires_at: Option<Instant>,
     access: Access,
     revoked: watch::Sender<bool>,
 }
 impl SessionEntry {
-    fn new(token: &str, expires_at: Instant, access: Access) -> Self {
+    pub(crate) fn new(token: &str, expires_at: Instant, access: Access) -> Self {
         let (revoked, _) = watch::channel(false);
         Self {
             // The owner-operation identity is deliberately derived from, but is
@@ -43,7 +44,7 @@ impl SessionEntry {
     fn is_live(&self) -> bool {
         !*self.revoked.borrow() && self.expires_at.is_none_or(|at| at > Instant::now())
     }
-    fn revoke(&self) {
+    pub(crate) fn revoke(&self) {
         self.revoked.send_replace(true);
     }
 }
@@ -253,7 +254,10 @@ impl Security {
             .while_current(entry.access, || {
                 // while_current already holds sharing's read lease. Do not
                 // recursively read it: a waiting policy writer could deadlock.
-                if !entry.is_live() {
+                // Registry revocation may come from a different listener. Hold the
+                // watch read guard through the commit, as we do for sharing.
+                let revoked = entry.revoked.borrow();
+                if *revoked || entry.expires_at.is_some_and(|at| at <= Instant::now()) {
                     return None;
                 }
                 Some(commit())
@@ -340,7 +344,11 @@ async fn checked_guard(
         || api
             && !matches!(
                 path,
-                "/api/v1/auth" | "/api/v1/health" | "/api/v1/auth/qr/redeem"
+                "/api/v1/auth"
+                    | "/api/v1/health"
+                    | "/api/v1/auth/qr/redeem"
+                    | "/api/v1/auth/device/challenge"
+                    | "/api/v1/auth/device/renew"
             );
     let lease = if protected {
         security
@@ -475,9 +483,18 @@ fn issue_session(
     access: Access,
     now: Instant,
 ) -> Result<(), StatusCode> {
+    let entry = prepare_session(sessions, token, access, now)?;
+    sessions.insert(token.to_owned(), entry);
+    Ok(())
+}
+fn prepare_session(
+    sessions: &mut HashMap<String, Arc<SessionEntry>>,
+    token: &str,
+    access: Access,
+    now: Instant,
+) -> Result<Arc<SessionEntry>, StatusCode> {
     sessions.retain(|_, entry| {
-        let keep = entry.expires_at.is_none_or(|at| at > now)
-            && entry.access.generation == access.generation;
+        let keep = entry.is_live() && entry.access.generation == access.generation;
         if !keep {
             entry.revoke();
         }
@@ -489,30 +506,48 @@ fn issue_session(
     if let Some(previous) = sessions.get(token) {
         previous.revoke();
     }
-    sessions.insert(
-        token.to_owned(),
-        Arc::new(SessionEntry::new(
-            token,
-            now + Duration::from_secs(SESSION_SECONDS),
-            access,
-        )),
-    );
-    Ok(())
+    Ok(Arc::new(SessionEntry::new(
+        token,
+        now + Duration::from_secs(SESSION_SECONDS),
+        access,
+    )))
+}
+
+fn issue_device_session(
+    state: &ServerState,
+    sessions: &mut HashMap<String, Arc<SessionEntry>>,
+    token: &str,
+    access: Access,
+    proof: Proof<'_>,
+) -> Result<Grant, StatusCode> {
+    let registry = state
+        .pairing
+        .registry
+        .get()
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let entry = prepare_session(sessions, token, access, Instant::now())?;
+    let grant = registry.authorize(state, access, proof, &entry)?;
+    sessions.insert(token.to_owned(), entry);
+    Ok(grant)
 }
 fn session_response(security: &Security, token: &str) -> Response {
-    session_response_with_relay(security, token, None)
+    session_response_with_relay(security, token, None, None)
 }
 
 fn session_response_with_relay(
     security: &Security,
     token: &str,
     relay: Option<serde_json::Value>,
+    device_id: Option<String>,
 ) -> Response {
     let value = format!(
         "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}",
         security.cookie_name
     );
     let mut body = json!({"required":true,"authenticated":true});
+    if let Some(id) = device_id {
+        body["deviceId"] = json!(id);
+    }
     if let Some(relay) = relay {
         body["easyTier"] = relay;
     }
@@ -540,22 +575,27 @@ pub async fn issue_qr(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Redeem {
+    ticket: String,
+    #[serde(default)]
+    easy_tier: bool,
+    // An explicit null must never silently fall back to a legacy login.
+    #[serde(default, deserialize_with = "device_key")]
+    device_key: Option<String>,
+}
+
+fn device_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 pub async fn redeem_qr(
     headers: HeaderMap,
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(access): axum::extract::Extension<Access>,
-    Json(body): Json<serde_json::Value>,
+    Json(body): Json<Redeem>,
 ) -> Response {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Redeem {
-        ticket: String,
-        #[serde(default)]
-        easy_tier: bool,
-    }
-    let Ok(body) = serde_json::from_value::<Redeem>(body) else {
-        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
-    };
     let Ok(token) = crate::random_secret() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -565,6 +605,25 @@ pub async fn redeem_qr(
         .and_then(|h| h.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control));
+    if let Some(key) = body.device_key.as_deref() {
+        let result =
+            state
+                .pairing
+                .redeem_checked(&state.sharing, access, &body.ticket, |allowed| {
+                    if !allowed {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    let proof = Proof::Enroll {
+                        key,
+                        name: model.unwrap_or("Android"),
+                        easy_tier: body.easy_tier,
+                    };
+                    let grant = issue_device_session(&state, &mut sessions, &token, access, proof)?;
+                    let binding = grant.id.clone();
+                    Ok((grant, Some(binding)))
+                });
+        return device_response(&state.security, &token, result);
+    }
     match state.pairing.redeem_device(
         &state.sharing,
         access,
@@ -573,10 +632,64 @@ pub async fn redeem_qr(
         model,
         || issue_session(&mut sessions, &token, access, Instant::now()),
     ) {
-        Ok(((), relay)) => session_response_with_relay(&state.security, &token, relay),
+        Ok(((), relay)) => session_response_with_relay(&state.security, &token, relay, None),
         Err(StatusCode::FORBIDDEN) => sharing_disabled(),
         Err(status) => status.into_response(),
     }
+}
+
+fn device_response(
+    security: &Security,
+    token: &str,
+    result: Result<Grant, StatusCode>,
+) -> Response {
+    match result {
+        Ok(grant) => session_response_with_relay(security, token, grant.relay, Some(grant.id)),
+        Err(StatusCode::FORBIDDEN) => sharing_disabled(),
+        Err(status) => status.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ChallengeRequest {
+    device_id: String,
+}
+
+pub(crate) async fn device_challenge(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(access): axum::extract::Extension<Access>,
+    Json(body): Json<ChallengeRequest>,
+) -> Response {
+    let Some(registry) = state.pairing.registry.get() else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match state.sharing.while_current(access, || {
+        registry.challenge(&state.pairing, access, body.device_id)
+    }) {
+        Some(Ok(challenge)) => Json(json!({"challenge":challenge})).into_response(),
+        Some(Err(status)) => status.into_response(),
+        None => sharing_disabled(),
+    }
+}
+
+pub(crate) async fn device_renew(
+    State(state): State<Arc<ServerState>>,
+    axum::extract::Extension(access): axum::extract::Extension<Access>,
+    Json(body): Json<Renewal>,
+) -> Response {
+    let Ok(token) = crate::random_secret() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut sessions = state.security.sessions.lock().await;
+    let result = state.sharing.while_current(access, || {
+        issue_device_session(&state, &mut sessions, &token, access, Proof::Renew(&body))
+    });
+    device_response(
+        &state.security,
+        &token,
+        result.unwrap_or(Err(StatusCode::FORBIDDEN)),
+    )
 }
 
 pub async fn logout(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
@@ -617,18 +730,22 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-rpi-node-control", secret.parse().unwrap());
         let lease = private.authenticate(&headers, 0).await.unwrap();
-        assert!(private
-            .while_authorized(&lease, &policy, || true)
-            .await
-            .unwrap());
+        assert!(
+            private
+                .while_authorized(&lease, &policy, || true)
+                .await
+                .unwrap()
+        );
         assert!(lease.entry.expires_at.is_none());
         assert!(public.authenticate(&headers, 0).await.is_none());
         headers.insert("x-rpi-node-control", "wrong-capability".parse().unwrap());
         assert!(private.authenticate(&headers, 0).await.is_none());
-        assert!(private
-            .authenticate(&super::tests::headers(&private, "local-control"), 0)
-            .await
-            .is_none());
+        assert!(
+            private
+                .authenticate(&super::tests::headers(&private, "local-control"), 0)
+                .await
+                .is_none()
+        );
         let (shutdown, stopped) = watch::channel(false);
         shutdown.send_replace(true);
         tokio::time::timeout(
@@ -684,10 +801,12 @@ mod tests {
             .lock()
             .await
             .insert(token.into(), session.clone());
-        assert!(security
-            .authenticate(&headers(&security, token), 0)
-            .await
-            .is_none());
+        assert!(
+            security
+                .authenticate(&headers(&security, token), 0)
+                .await
+                .is_none()
+        );
         assert!(*session.revoked.borrow());
         assert!(security.sessions.lock().await.is_empty());
     }

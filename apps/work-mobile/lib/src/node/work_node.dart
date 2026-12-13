@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:cryptography/cryptography.dart' show Ed25519;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,6 +13,8 @@ import 'package:rpi_node/rpi_node.dart';
 
 import 'easytier_link.dart';
 
+part 'bridge.dart';
+part 'device_pairing.dart';
 part 'history_reads.dart';
 part 'node_models.dart';
 part 'node_management.dart';
@@ -21,6 +24,7 @@ part 'project_reads.dart';
 part 'queue_commands.dart';
 part 'recent_nodes.dart';
 part 'realtime.dart';
+part 'recovery.dart';
 part 'runtime_commands.dart';
 part 'session_branches.dart';
 
@@ -35,16 +39,25 @@ class WorkNode {
     this.nodeId, {
     String? certificatePin,
     this.usesPairing = false,
+    this._bridge,
     EasyTierProfile? easyTier,
   }) : _certificatePin = certificatePin,
        _cookieName = _nodeCookieName(nodeId, paired: certificatePin != null) {
     _relay = easyTier == null ? null : EasyTierLink(easyTier);
+    recovery
+      .._reset = _resetTransport
+      .._ping = _updateHeartbeat
+      .._preferDirect = () => unawaited(_tryDirect());
     _http = _createClient();
   }
 
   final Uri origin;
   final String nodeId;
   late HttpClient _http;
+  _DevicePairing? _device;
+  _Bridge? _bridge;
+  _BridgeForward? _forward;
+  bool _dartFallback = false;
   EasyTierLink<EasyTierProfile>? _relay;
   String? _certificatePin;
   final String _cookieName;
@@ -53,6 +66,77 @@ class WorkNode {
   Cookie? _cookie;
   DateTime? _cookieExpiresAt;
   final _sockets = <WebSocket>{};
+  NodeDialGroup _dials = NodeDialGroup();
+  int _transport = 0;
+  bool _preferForward = false;
+  WorkNode? _directProbe;
+  int _writes = 0;
+
+  void _updateHeartbeat(Duration interval) {
+    for (final socket in _sockets) {
+      if (socket.readyState == WebSocket.open &&
+          socket.pingInterval != interval) {
+        socket.pingInterval = interval;
+      }
+    }
+  }
+
+  void _resetTransport({bool resetRelay = true}) {
+    if (_closed) return;
+    _transport++;
+    _reconnecting = null;
+    _confirmed = false;
+    _pendingPrefetch = null;
+    _directProbe?.close();
+    _directProbe = null;
+    _dials.close();
+    _dials = NodeDialGroup();
+    for (final socket in _sockets.toList()) {
+      unawaited(_closeSocket(socket));
+    }
+    _sockets.clear();
+    _http.close(force: true);
+    _forward?.close();
+    final relay = _relay;
+    if (relay != null && resetRelay) {
+      relay.close();
+      _relay = EasyTierLink(relay.profile);
+    }
+    _http = _createClient();
+  }
+
+  // Probe a stable Wi-Fi path without sending credentials or interrupting a
+  // live mutation. Only switch after checking both the pin and the node ID.
+  Future<void> _tryDirect() async {
+    final transport = _transport;
+    if (!hasRemoteCredential || !usesAppTls || _writes > 0 || _closed) return;
+    final probe = _directProbe = WorkNode._(
+      origin,
+      '',
+      certificatePin: _certificatePin,
+    );
+    try {
+      final identity = await probe._readPublicIdentity();
+      if (transport != _transport ||
+          identity.nodeId != nodeId ||
+          _closed ||
+          !recovery.available ||
+          !recovery.wifi ||
+          _writes > 0 ||
+          _lastConnectionRoute == 'direct') {
+        return;
+      }
+      _preferForward = false;
+      recovery._invalidate();
+      recovery._wake();
+    } on NodeException {
+      // The existing verified roaming connection stays in use.
+    } finally {
+      if (identical(_directProbe, probe)) _directProbe = null;
+      probe.close();
+    }
+  }
+
   bool _closed = false;
   String? _deviceName;
   String? get deviceName => _deviceName;
@@ -62,25 +146,61 @@ class WorkNode {
   String? get serviceProtocol => _serviceProtocol;
   String? _lastConnectionRoute;
   String? get lastConnectionRoute => _lastConnectionRoute;
-  bool get hasRemoteCredential => _relay != null;
+  bool get hasRemoteCredential => _device != null || _relay != null;
   bool _bindingSaved = false;
   bool get bindingSaved => hasRemoteCredential && _bindingSaved;
-  String? get bindingProblem => _relay?.profile.bindingProblem;
-  String? get fullBindingId => _relay?.profile.id;
-  String? get bindingId => _relay?.profile.id.substring(0, 8);
+  String? get bindingProblem =>
+      _device == null ? _relay?.profile.bindingProblem : null;
+  String? get fullBindingId => _device?.id ?? _relay?.profile.id;
+  String? get bindingId => fullBindingId?.substring(0, 8);
 
   HttpClient _createClient() {
     final pin = _certificatePin;
+    final forward = _forward = _bridge == null
+        ? null
+        : _BridgeForward(_bridge!);
+    _dartFallback = forward != null && NodeNetwork.current == null;
+    final transport = _transport;
     return (pin == null
           ? HttpClient()
           : pinnedNodeClient(
               origin,
               pin,
-              routes: Platform.isAndroid ? _relay?.routes : null,
-              onConnected: (route) => _lastConnectionRoute = route,
+              routes: forward != null || (Platform.isAndroid && _relay != null)
+                  ? () => [
+                      if (Platform.isAndroid) ...?_relay?.routes(),
+                      ?forward?.route,
+                    ]
+                  : null,
+              directTimeout: _dartFallback ? const Duration(seconds: 2) : null,
+              group: _dials,
+              preferForward: () => _preferForward,
+              onTiming: (route, elapsed) {
+                if (_closed || transport != _transport) return;
+                final ms = elapsed.inMilliseconds;
+                if (route == 'direct') {
+                  recovery.lastDirectMs = ms;
+                } else {
+                  recovery.lastRoamingMs = ms;
+                }
+              },
+              onConnected: (route) {
+                if (_closed || transport != _transport) return;
+                _connected(route);
+              },
             ))
-      ..connectionTimeout = _nodeOpenTimeout(_relay, _timeout)
+      ..connectionTimeout = _nodeOpenTimeout(_timeout)
       ..findProxy = ((_) => 'DIRECT');
+  }
+
+  Duration _nodeOpenTimeout(Duration direct) =>
+      _forward != null || (Platform.isAndroid && _relay != null)
+      ? pairedConnectionTimeout ?? _timeout
+      : direct;
+
+  void _connected(String route) {
+    recovery.route = _lastConnectionRoute = route;
+    _preferForward = route != 'direct';
   }
 
   RecentNodes? _recent;
@@ -136,34 +256,39 @@ class WorkNode {
       throw const NodeException('The address belongs to a different node.');
     }
     // A sign-in only QR renews the login, not the device credential.
+    final preserve =
+        usesPairing &&
+        _certificatePin == authorized._certificatePin &&
+        authorized._device == null;
+    final device = authorized._device ?? (preserve ? _device : null);
     final easyTier =
-        authorized._relay?.profile ??
-        (usesPairing && _certificatePin == authorized._certificatePin
-            ? _relay?.profile
-            : null);
-    if (_certificatePin != authorized._certificatePin ||
+        authorized._relay?.profile ?? (preserve ? _relay?.profile : null);
+    if (device != _device ||
+        _certificatePin != authorized._certificatePin ||
         !_sameRelay(_relay?.profile, easyTier)) {
       for (final socket in _sockets) {
         unawaited(_closeSocket(socket));
       }
       _sockets.clear();
       _certificatePin = authorized._certificatePin;
+      _device = device;
+      _bridge = device?.bridge;
       _setRelay(easyTier);
     }
     _deviceName = authorized.deviceName;
-    _lastConnectionRoute = authorized.lastConnectionRoute;
+    recovery.route = _lastConnectionRoute = authorized.lastConnectionRoute;
     _cookie = authorized._cookie;
     _cookieExpiresAt = authorized._cookieExpiresAt;
     _confirmed = true;
     needsAuthorization = false;
+    recovery._authorized();
   }
 
   void _setRelay(EasyTierProfile? profile) {
     _bindingSaved = false;
-    _http.close(force: true);
     _relay?.close();
     _relay = profile == null ? null : EasyTierLink(profile);
-    _http = _createClient();
+    _resetTransport(resetRelay: false);
   }
 
   /// Checks the saved credential and current node identity over the network.
@@ -171,8 +296,13 @@ class WorkNode {
 
   Future<void> _ensureConnection({bool refresh = false}) async {
     await _restoreCredential;
-    _sessionCookie();
-    if (_confirmed && !refresh) return;
+    if (_device == null) {
+      _sessionCookie();
+    } else if (_cookie == null ||
+        (_cookieExpiresAt?.isAfter(DateTime.now()) == false)) {
+      _confirmed = false;
+    }
+    if (_confirmed && !refresh && _reconnecting == null) return;
     final pending = _reconnecting ??= _verifyConnection();
     try {
       await pending;
@@ -182,19 +312,32 @@ class WorkNode {
   }
 
   Future<void> _verifyConnection() async {
+    final transport = _transport;
     final actual = await _readPublicIdentity();
+    _requireTransport(transport);
     if (actual.nodeId != nodeId) {
       throw const NodeException(
         'The address belongs to a different node.',
         status: 401,
       );
     }
-    await _request(
-      'GET',
-      ['auth'],
-      verifyConnection: false,
-      decode: _requireAuth,
-    );
+    final device = _device;
+    if (device != null && !_confirmed) return _renewDevice(device, transport);
+    try {
+      await _request(
+        'GET',
+        ['auth'],
+        verifyConnection: false,
+        timeout: const Duration(seconds: 6),
+        decode: _requireAuth,
+      );
+    } on NodeException catch (error) {
+      if (device == null || error.status != 401) rethrow;
+      _requireTransport(transport);
+      _confirmed = false;
+      return _renewDevice(device, transport);
+    }
+    _requireTransport(transport);
   }
 
   static Future<({String nodeId, String? deviceName})> probeNearby(
@@ -265,6 +408,7 @@ class WorkNode {
       code.origin,
       code.nodeId,
       certificatePin: code._certSha256,
+      bridge: code._bridge,
       usesPairing: true,
     );
     try {
@@ -292,13 +436,26 @@ class WorkNode {
         );
       }
       node._deviceName = _readDeviceName(health);
+      final device = code._bridge == null
+          ? null
+          : await _DevicePairing.create(code._bridge!);
       checkCode();
       final relay = await node._authorize(
         ['auth', 'qr', 'redeem'],
-        {'ticket': code._ticket, if (code.bindsDevice) 'easyTier': true},
+        {
+          'ticket': code._ticket,
+          if (device != null) ...{
+            'deviceKey': device.publicKey,
+            'easyTier': Platform.isAndroid,
+          } else if (code.bindsDevice)
+            'easyTier': true,
+        },
+        device: device,
       );
+      node._device = device;
       if (code.bindsDevice && relay != null) {
         node._setRelay(relay);
+        node._confirmed = true;
       }
       return node;
     } finally {
@@ -381,8 +538,18 @@ class WorkNode {
     return 'Android';
   }
 
-  Future<EasyTierProfile?> _authorize(List<String> path, Json body) async {
-    final deviceModel = body['easyTier'] == true ? await _deviceModel() : null;
+  Future<EasyTierProfile?> _authorize(
+    List<String> path,
+    Json body, {
+    _DevicePairing? device,
+  }) async {
+    final transport = _transport;
+    final deviceModel = body['easyTier'] == true
+        ? await _deviceModel()
+        : body['deviceKey'] != null && Platform.isIOS
+        ? 'iOS'
+        : null;
+    _requireTransport(transport);
     final relay = await _request(
       'POST',
       deviceModel: deviceModel,
@@ -393,12 +560,16 @@ class WorkNode {
       captureCookie: true,
       decode: (value) {
         final response = _object(value);
-        if (response['authenticated'] != true) throw const FormatException();
+        if (response['authenticated'] != true ||
+            (device != null && response['deviceId'] != device.id)) {
+          throw const FormatException();
+        }
         return body['easyTier'] == true && response['easyTier'] != null
             ? EasyTierProfile.parse(response['easyTier'])
             : null;
       },
     );
+    _requireTransport(transport);
     await _request(
       'GET',
       ['auth'],
@@ -423,8 +594,22 @@ class WorkNode {
   Future<WorkspaceCatalog> catalog() async {
     final generation = _generation;
     final deletedCount = _history?.deleted.length;
-    final projectData = await _request('GET', ['projects'], decode: _object);
-    final sessionData = await _request('GET', ['sessions'], decode: _object);
+    final revision = recovery.revision;
+    final projectData = await _request(
+      'GET',
+      ['projects'],
+      timeout: const Duration(seconds: 8),
+      decode: _object,
+    );
+    if (revision != recovery.revision) {
+      throw const TransportFailure('The network changed.', LinkFailure.network);
+    }
+    final sessionData = await _request(
+      'GET',
+      ['sessions'],
+      timeout: const Duration(seconds: 8),
+      decode: _object,
+    );
     final syncedAt = DateTime.now();
     final data = {
       'syncedAt': syncedAt.millisecondsSinceEpoch,
@@ -615,6 +800,7 @@ class WorkNode {
   Future<SessionAccess> access(String id) => _request(
     'GET',
     _session(id, 'access'),
+    timeout: const Duration(seconds: 8),
     decode: (value) => SessionAccess._fromJson(_object(value)),
   );
 
@@ -933,6 +1119,11 @@ class WorkNode {
   void close() {
     if (_closed) return;
     _closed = true;
+    _transport++;
+    recovery._close();
+    _directProbe?.close();
+    _directProbe = null;
+    _dials.close();
     _pendingPrefetch = null;
     _cookie = null;
     _cookieExpiresAt = null;
@@ -941,6 +1132,8 @@ class WorkNode {
     }
     _sockets.clear();
     _http.close(force: true);
+    _forward?.close();
+    _device = null;
     _relay?.close();
   }
 
@@ -963,7 +1156,7 @@ class WorkNode {
 
   Future<Uint8List> synthesizeReply(String text, String voice) async {
     const limit = 2 * 1024 * 1024;
-    if (keepsHistory) await _ensureConnection();
+    if (keepsHistory || _device != null) await _ensureConnection();
     final cookie = _sessionCookie();
     HttpClientRequest? pending;
     try {
@@ -980,6 +1173,12 @@ class WorkNode {
       final status = response.statusCode;
       if (status != HttpStatus.ok) {
         unawaited(response.drain<void>().catchError((Object _) {}));
+        if (status == 401 && _device != null) {
+          await _recoverCookie(cookie);
+          throw const NodeException(
+            'Sign-in renewed. Submit the request again.',
+          );
+        }
         throw _httpError(status);
       }
       if (response.headers.contentType?.mimeType != 'audio/mpeg' ||
@@ -1004,15 +1203,61 @@ class WorkNode {
     }
   }
 
+  void _requireTransport(int transport, {bool unknown = false}) {
+    if (_closed || !recovery.available || transport != _transport) {
+      throw TransportFailure(
+        'The network changed.',
+        LinkFailure.network,
+        outcomeUnknown: unknown,
+      );
+    }
+  }
+
   Future<HttpClientRequest> _openRequest(
     String method,
     Uri url, {
     Duration timeout = _timeout,
   }) async {
-    final request = await _http
-        .openUrl(method, url)
-        .timeout(_nodeOpenTimeout(_relay, timeout));
-    if (!usesAppTls) _lastConnectionRoute = 'direct';
+    final transport = _transport;
+    _requireTransport(transport);
+    final forward = _dartFallback ? _forward : null;
+    HttpClientRequest request;
+    if (forward == null) {
+      request = await _http
+          .openUrl(method, url)
+          .timeout(_nodeOpenTimeout(timeout));
+    } else {
+      // Only fail over before a request has been handed to the caller.
+      // A certificate mismatch is terminal on both paths.
+      Future<HttpClientRequest> openBridge() {
+        _requireTransport(transport);
+        return forward.openPinned(method, url, _certificatePin!, _dials, (
+          route,
+        ) {
+          if (transport == _transport) _connected(route);
+        });
+      }
+
+      if (_preferForward) {
+        try {
+          request = await openBridge();
+        } on SocketException {
+          _requireTransport(transport);
+          request = await _http.openUrl(method, url);
+        }
+      } else {
+        try {
+          request = await _http.openUrl(method, url);
+        } on SocketException {
+          request = await openBridge();
+        }
+      }
+    }
+    if (transport != _transport || _closed || !recovery.available) {
+      request.abort();
+      _requireTransport(transport);
+    }
+    if (!usesAppTls) recovery.route = _lastConnectionRoute = 'direct';
     return request;
   }
 
@@ -1027,13 +1272,22 @@ class WorkNode {
     String? deviceModel,
     EasyTierProfile? enrolling,
     bool verifyConnection = true,
+    bool recoverCookie = true,
     bool Function()? isCurrent,
     Duration timeout = _timeout,
     required T Function(Object?) decode,
   }) async {
-    if (keepsHistory && authenticated && verifyConnection) {
+    final revision = recovery.revision;
+    if ((keepsHistory || _device != null) &&
+        authenticated &&
+        verifyConnection) {
       await _ensureConnection();
     }
+    if (revision != recovery.revision) {
+      throw const TransportFailure('The network changed.', LinkFailure.network);
+    }
+    final transport = _transport;
+    _requireTransport(transport);
     final cookie = authenticated ? _sessionCookie() : null;
     final String? encoded;
     try {
@@ -1042,6 +1296,7 @@ class WorkNode {
       throw const NodeException('The request contains an unsupported value.');
     }
     var sent = false;
+    if (mutation) _writes++;
     HttpClientRequest? pending;
     try {
       final request = await _openRequest(
@@ -1050,7 +1305,7 @@ class WorkNode {
         timeout: timeout,
       );
       pending = request;
-      if (isCurrent?.call() == false) {
+      if (transport != _transport || isCurrent?.call() == false) {
         request.abort();
         throw const NodeException('Request cancelled.');
       }
@@ -1078,10 +1333,34 @@ class WorkNode {
       }
       sent = true;
       final response = await request.close().timeout(timeout);
+      _requireTransport(transport, unknown: mutation);
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
         unawaited(response.drain<void>().catchError((Object _) {}));
-        if (keepsHistory && (status == 401 || status == 403)) {
+        if (status == 401 &&
+            _device != null &&
+            cookie != null &&
+            verifyConnection &&
+            recoverCookie) {
+          await _recoverCookie(cookie);
+          if (mutation || method != 'GET') {
+            throw const NodeException(
+              'Sign-in renewed. Submit the request again.',
+            );
+          }
+          return await _request(
+            method,
+            path,
+            query: query,
+            timeout: timeout,
+            decode: decode,
+            isCurrent: isCurrent,
+            recoverCookie: false,
+          );
+        }
+        if (keepsHistory &&
+            (_device == null || verifyConnection) &&
+            (status == 401 || status == 403)) {
           markAuthorizationLost();
         }
         throw _httpError(status, mutation: mutation);
@@ -1089,6 +1368,7 @@ class WorkNode {
       final data = jsonDecode(
         await utf8.decoder.bind(response).join().timeout(timeout),
       );
+      _requireTransport(transport, unknown: mutation);
       final result = decode(data);
       if (captureCookie) _captureCookie(response);
       if (method == 'GET' && path.length == 1 && path.single == 'auth') {
@@ -1110,6 +1390,7 @@ class WorkNode {
             await _recent?._saveRoutes(this, binding);
           }
         }
+        _requireTransport(transport);
         _confirmed = true;
         needsAuthorization = false;
       }
@@ -1117,10 +1398,11 @@ class WorkNode {
     } on FormatException {
       throw NodeException(_invalidResponse, outcomeUnknown: mutation && sent);
     } on TimeoutException {
-      if (keepsHistory) _confirmed = false;
+      if (keepsHistory && transport == _transport) _confirmed = false;
       pending?.abort();
-      throw NodeException(
+      throw TransportFailure(
         'The node did not respond in time.',
+        LinkFailure.timeout,
         outcomeUnknown: mutation && sent,
       );
     } on HandshakeException {
@@ -1131,11 +1413,14 @@ class WorkNode {
         outcomeUnknown: mutation && sent,
       );
     } on IOException {
-      if (keepsHistory) _confirmed = false;
-      throw NodeException(
+      if (keepsHistory && transport == _transport) _confirmed = false;
+      throw TransportFailure(
         'The connection to the node failed.',
+        LinkFailure.network,
         outcomeUnknown: mutation && sent,
       );
+    } finally {
+      if (mutation) _writes--;
     }
   }
 
@@ -1173,15 +1458,6 @@ bool _sameRelay(EasyTierProfile? left, EasyTierProfile? right) =>
     left?.credential == right?.credential &&
     left?.expiresAt == right?.expiresAt &&
     left?.port == right?.port;
-
-// Discovery probes stay short. A saved Android relay needs the full dial budget,
-// even when the first request on the recovered connection is a health check.
-Duration _nodeOpenTimeout(
-  EasyTierLink<EasyTierProfile>? relay,
-  Duration direct,
-) => Platform.isAndroid && relay != null
-    ? pairedConnectionTimeout ?? direct
-    : direct;
 
 List<String> _session(String id, [String? action]) {
   if (!_validRealtimeId(id) || id == '.' || id == '..') {

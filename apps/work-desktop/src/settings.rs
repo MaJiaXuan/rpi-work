@@ -781,6 +781,13 @@ settings_fields! {
         terms: "共享 节点访问 sharing access",
         control: "refresh-local-sharing",
     },
+    QuickPhoneLogin {
+        section: Collaboration,
+        labels: ("显示本机二维码", "Show QR Code"),
+        description: ("用手机 WorkrPi 扫码登录本机。", "Scan with WorkrPi on your phone to sign in."),
+        terms: "手机扫码登录 扫码授权 二维码 手机连接 phone show login qr code",
+        control: "show-local-qr",
+    },
     NearbyDiscovery {
         section: Collaboration,
         labels: ("允许在局域网被发现", "Allow Discovery on Local Network"),
@@ -794,8 +801,8 @@ settings_fields! {
     RemoteDiscovery {
         section: Collaboration,
         labels: ("外网发现", "Remote Discovery"),
-        description: ("绑定 Android 设备，管理异地访问。", "Bind Android devices and manage remote access."),
-        terms: "外网发现 异地发现 绑定设备 远程连接 EasyTier bind device",
+        description: ("管理手机跨网配对和自动重连。", "Manage remote pairing and automatic reconnection for phones."),
+        terms: "外网发现 跨网配对 自动重连 异地发现 绑定设备 远程连接 EasyTier Android iOS bind device",
         control: "remote-discovery",
     },
     SharingSecurity {
@@ -2026,8 +2033,14 @@ impl Shell {
             if edit_json && panel.json_open {
                 panel.json_focus.focus(window);
             } else if panel.target == destination.field {
-                if destination.field == Some(Field::RemoteDiscovery) {
-                    if shell.roaming_available() && shell.app_authorization_target().is_some() {
+                if matches!(
+                    destination.field,
+                    Some(Field::QuickPhoneLogin | Field::RemoteDiscovery)
+                ) {
+                    if (destination.field == Some(Field::QuickPhoneLogin)
+                        || shell.roaming_available())
+                        && shell.app_authorization_target().is_some()
+                    {
                         shell.node_share.trigger.focus(window);
                     } else {
                         panel.title_focus.focus(window);
@@ -3746,6 +3759,9 @@ impl Shell {
                     );
                 }
                 add(Some(Field::LocalSharing), self.local_sharing_settings(cx));
+                if page == Page::Home {
+                    add(Some(Field::QuickPhoneLogin), self.quick_phone_login(cx));
+                }
                 add(Some(Field::NearbyDiscovery), self.discovery_group(cx));
                 add(Some(Field::SharingSecurity), self.security_group(cx));
                 if page == Page::Home {
@@ -4792,6 +4808,16 @@ mod tests {
             ("简体中文", Section::General, Some(Field::Language)),
             ("English", Section::General, Some(Field::Language)),
             ("通知", Section::Notifications, None),
+            (
+                "手机扫码登录",
+                Section::Collaboration,
+                Some(Field::QuickPhoneLogin),
+            ),
+            (
+                "Show Login QR Code",
+                Section::Collaboration,
+                Some(Field::QuickPhoneLogin),
+            ),
             (
                 "测试系统通知",
                 Section::Notifications,

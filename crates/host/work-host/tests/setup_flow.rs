@@ -29,6 +29,7 @@ fn setup_app_tls(command: &mut Command, directory: &Path, mode: &str) {
         std::fs::write(control.join("protocol"), "workrpi-easytier-credentials-v1").unwrap();
         std::fs::write(control.join("relay"), "wss://fixture.example").unwrap();
         if mode == "app-tls" {
+            command.env("RPI_WORK_PAIR_BRIDGE_URL", "ws://127.0.0.1:1/bridge");
             std::fs::write(control.join("isolation"), "app-tls-only-v1").unwrap();
         }
         command.env("RPI_NODE_EASYTIER_CONTROL_DIR", control);
@@ -67,6 +68,7 @@ fn child(mode: &str) {
         .env_remove("RPI_NODE_EASYTIER_CONTROL_DIR")
         .env_remove("RPI_NODE_EASYTIER_PEERS")
         .env_remove("RPI_WORK_ROAMING_MODES")
+        .env_remove("RPI_WORK_PAIR_BRIDGE_URL")
         .env(
             "RPI_SETUP_FIXTURE_MODE",
             match mode {
@@ -561,12 +563,15 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
         assert_eq!(control.join("workrpi-secure.json").is_file(), isolated);
         assert_eq!(sharing().await.relay_available, isolated);
         assert!(!grant.allow_relay);
+        assert!(grant.bridge.is_none());
         let relay_grant = issue_mobile_authorization_with_relay(APP_URL, true);
         if isolated {
             let relay_grant = relay_grant.unwrap();
             assert!(relay_grant.allow_relay);
             let encoded = serde_json::to_value(&relay_grant).unwrap();
             assert!(encoded.get("easyTier").is_none());
+            assert_eq!(encoded["bridge"]["url"], "ws://127.0.0.1:1/bridge");
+            assert_eq!(encoded["bridge"]["channel"].as_str().unwrap().len(), 64);
             check_device_revocation(control).await;
         } else {
             assert!(relay_grant.is_err());

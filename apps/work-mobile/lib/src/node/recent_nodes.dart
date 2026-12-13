@@ -170,15 +170,15 @@ class RecentNodes {
       entries.map((entry) async {
         if (!entry._usesPairing) return entry;
         try {
-          final profile = await _savedProfile(entry);
-          if (profile != null) {
+          final (device, profile) = await _savedPairing(entry);
+          if (device != null || profile != null) {
             return RecentNode._(
               entry.origin,
               entry.nodeId,
               entry._pin,
               true,
               hasSavedBinding: true,
-              bindingProblem: profile.bindingProblem,
+              bindingProblem: device == null ? profile?.bindingProblem : null,
             );
           }
         } on Exception {
@@ -196,17 +196,69 @@ class RecentNodes {
     );
   }
 
-  Future<EasyTierProfile?> _savedProfile(RecentNode entry) async {
+  (_DevicePairing?, EasyTierProfile?) _pairing(Json data, RecentNode entry) {
+    if (!entry._usesPairing ||
+        (data['pin'] != null && data['pin'] != entry._pin)) {
+      return (null, null);
+    }
+    final device =
+        data['device'] != null &&
+            data['pin'] == entry._pin &&
+            entry._pin != null
+        ? _DevicePairing.restore(data['device'], entry.nodeId)
+        : null;
+    return (device, _decode(() => EasyTierProfile.parse(data['easyTier'])));
+  }
+
+  Future<(_DevicePairing?, EasyTierProfile?)> _savedPairing(
+    RecentNode entry,
+  ) async {
     final value = await _credentials.read(key: 'work-node-${entry.key}');
-    if (value == null) return null;
+    if (value == null) return (null, null);
     try {
       final data = _object(jsonDecode(value));
-      if (data['pin'] != null && data['pin'] != entry._pin) return null;
-      if (!_secretPattern.hasMatch(_string(data['token']))) return null;
-      return EasyTierProfile.parse(data['easyTier']);
+      if (!_secretPattern.hasMatch(_string(data['token']))) return (null, null);
+      return _pairing(data, entry);
     } on FormatException {
-      return null;
+      return (null, null);
     }
+  }
+
+  // A late renewal or revocation cannot overwrite a newer pairing or undo forget.
+  Future<void> _updateDevice(
+    WorkNode node,
+    _DevicePairing device, {
+    bool revoked = false,
+  }) {
+    final key = 'work-node-${node.recentNode.key}';
+    final pending = _updates.then((_) async {
+      if (node._generation == null) return;
+      final value = await _credentials.read(key: key);
+      if (value == null) return;
+      final data = _object(jsonDecode(value));
+      if (data['pin'] != node._certificatePin ||
+          _object(data['device'])['deviceId'] != device.id) {
+        return;
+      }
+      if (revoked) {
+        await _credentials.delete(key: key);
+      } else if (!node._closed && identical(node._device, device)) {
+        await _credentials.write(
+          key: key,
+          value: jsonEncode({
+            ...data,
+            'token': node._cookie!.value,
+            'expiresAt': node._cookieExpiresAt?.millisecondsSinceEpoch,
+            'easyTier': ?node._relay?.profile.toJson(),
+          }),
+        );
+        if (identical(node._device, device)) node._bindingSaved = true;
+      }
+    });
+    _updates = pending.catchError((Object _) {
+      if (identical(node._device, device)) node._bindingSaved = false;
+    });
+    return _updates;
   }
 
   Future<List<RecentNode>> _load({bool strict = false}) async {
@@ -229,12 +281,14 @@ class RecentNodes {
     final token = node._cookie?.value;
     final expiry = node._cookieExpiresAt?.millisecondsSinceEpoch;
     final profile = node._relay?.profile;
+    final pairing = node._device;
     final pending = _updates.then((_) async {
       if (node._generation == null) return;
       final previous = await _load(strict: true);
       var binding = profile;
+      var device = pairing;
       if (token != null &&
-          binding == null &&
+          device == null &&
           selected._usesPairing &&
           previous.any(
             (e) =>
@@ -243,12 +297,16 @@ class RecentNodes {
                 e._pin == selected._pin,
           )) {
         // After a cold start, an ordinary sign-in can precede opening history.
-        binding = await _savedProfile(selected);
-        if (binding != null &&
+        final (savedDevice, savedProfile) = await _savedPairing(selected);
+        device = savedDevice;
+        binding ??= savedProfile;
+        if ((device != null || (binding != null && node._relay == null)) &&
             !node._closed &&
-            node._relay == null &&
+            node._device == null &&
             node._certificatePin == selected._pin &&
             node._cookie?.value == token) {
+          node._device = device;
+          node._bridge = device?.bridge;
           node._setRelay(binding);
         }
       }
@@ -264,13 +322,17 @@ class RecentNodes {
             'expiresAt': expiry,
             'pin': ?selected._pin,
             'easyTier': ?binding?.toJson(),
+            'device': ?device?.toJson(selected.nodeId),
           }),
         );
       }
       await _write('connections.json', {
         'nodes': entries.take(_maxRecent).map((item) => item.toJson()).toList(),
       }, strict: true);
-      if (binding != null && node._relay?.profile == binding && token != null) {
+      if ((device != null || binding != null) &&
+          node._device == device &&
+          node._relay?.profile == binding &&
+          token != null) {
         node._bindingSaved = true;
       }
       for (final removed in entries.skip(_maxRecent)) {
@@ -355,13 +417,12 @@ class RecentNodes {
       final token = _string(data['token']);
       if (!_secretPattern.hasMatch(token)) return;
       final expiresAt = data['expiresAt'];
-      if (node.usesPairing && data['easyTier'] != null) {
-        try {
-          node._setRelay(EasyTierProfile.parse(data['easyTier']));
-          node._bindingSaved = true;
-        } on FormatException {
-          // Invalid tunnel metadata does not invalidate the node login.
-        }
+      final (device, profile) = _pairing(data, node.recentNode);
+      if (device != null || profile != null) {
+        node._device = device;
+        node._bridge = device?.bridge;
+        node._setRelay(profile);
+        node._bindingSaved = true;
       }
       node._cookie = Cookie(node._cookieName, token);
       node._cookieExpiresAt = expiresAt is int
@@ -556,14 +617,26 @@ extension WorkNodeHistoryCache on WorkNode {
     final sessions =
         catalog.sessions.where((session) => !session.archived).toList()
           ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    for (final session in sessions.take(12)) {
-      if (_closed || _pendingPrefetch != null || generation != _generation) {
+    final revision = recovery.revision;
+    // Limit background traffic on metered links. The active conversation saves its own snapshot.
+    final count = recovery._path?.startsWith('mobile:') == true ? 2 : 12;
+    for (final session in sessions.take(count)) {
+      if (session.id == recovery._liveSession) continue;
+      if (_closed ||
+          !recovery.available ||
+          recovery.revision != revision ||
+          _pendingPrefetch != null ||
+          generation != _generation) {
         return;
       }
       if (_history!.deleted.contains(session.id)) continue;
       if (session.status == 'offline' && session.lastSeq == 0) continue;
       final record = await _recent?._read(_snapshotPath(session.id));
-      if (_closed || _pendingPrefetch != null || generation != _generation) {
+      if (_closed ||
+          !recovery.available ||
+          recovery.revision != revision ||
+          _pendingPrefetch != null ||
+          generation != _generation) {
         return;
       }
       if (_history!.deleted.contains(session.id)) continue;

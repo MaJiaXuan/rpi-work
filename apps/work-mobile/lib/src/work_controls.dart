@@ -98,16 +98,21 @@ class _WorkSplitViewState extends State<WorkSplitView> {
 enum WorkNodeConnectionStatus { connected, disconnected, connecting }
 
 class WorkNodeConnectionIndicator extends StatelessWidget {
-  const WorkNodeConnectionIndicator(this.status, {super.key});
+  const WorkNodeConnectionIndicator(this.status, {super.key, this.route});
 
   final WorkNodeConnectionStatus status;
+  final String? route;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final (label, child) = switch (status) {
       WorkNodeConnectionStatus.connected => (
-        context.tr('节点已连接', 'Node connected'),
+        switch (route) {
+          'direct' => context.tr('节点已连接 · 直连', 'Node connected · Direct'),
+          null => context.tr('节点已连接', 'Node connected'),
+          _ => context.tr('节点已连接 · 漫游连接', 'Node connected · Roaming'),
+        },
         Icon(
           Icons.circle,
           size: 9,

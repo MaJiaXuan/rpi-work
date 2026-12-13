@@ -77,6 +77,7 @@ for (const [scenario, file, from, to, error] of [
   ['wrong menu order', bundledGuide, '设置 → 工作协同 → 通过浏览器访问', '设置 → 通过浏览器访问 → 工作协同',
     /desktop-docs\.zh-CN\.md: missing menu path .*通过浏览器访问/],
   ['outdated queue name', bundledGuide, '「已发送 · 等待处理」', '「引导本轮」', /obsolete control 「引导本轮」/],
+  ['missing unified QR entry', phoneGuide, '「显示本机二维码」', '打开二维码', /missing 「显示本机二维码」/],
   ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.zh-CN\.md: missing 「确认绑定并登录」/],
   ['stale model page size', 'apps/work-desktop/src/provider_cards.rs', 'MODEL_PAGE: usize = 5;', 'MODEL_PAGE: usize = 6;',
     /expected MODEL_PAGE = 6/],

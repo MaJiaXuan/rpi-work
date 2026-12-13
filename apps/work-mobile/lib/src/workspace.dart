@@ -371,10 +371,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     widget.welcomeDraft?.addListener(_welcomeChanged);
     _welcomeFocus.addListener(_previewWelcome);
     if (widget.draftStore case final store?) unawaited(_indexDrafts(store));
+    widget.node?.recovery.listen(_linkChanged);
     if (widget.node?.keepsHistory == true) unawaited(_restoreCatalog());
     unawaited(_refresh());
     unawaited(_loadPresentation());
-    if (_foreground) _startRefreshTimer();
   }
 
   @override
@@ -388,11 +388,17 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _foregroundRevision++;
     }
     if (widget.node != oldWidget.node) {
+      oldWidget.node?.recovery.remove(_linkChanged);
+      widget.node?.recovery.listen(_linkChanged);
+      _invalidateCatalog();
+      _catalog = null;
+      _error = null;
       _catalogSyncedAt = null;
       _sidebar.dispose();
       _loadSidebarPreferences();
     }
-    if (oldWidget.authorizationRevision != widget.authorizationRevision) {
+    if (widget.node != oldWidget.node ||
+        oldWidget.authorizationRevision != widget.authorizationRevision) {
       // The connections route can still be listening while it closes.
       scheduleMicrotask(() {
         if (mounted) unawaited(_refresh(manual: true));
@@ -454,10 +460,65 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
   }
 
+  int _idleRefreshes = 0;
+
+  void _invalidateCatalog() {
+    _catalogRevision++;
+    _foregroundRevision++;
+    _loading = null;
+    _refreshTimer?.cancel();
+    _idleRefreshes = 0;
+  }
+
+  void _linkChanged(LinkEvent event) {
+    if (!mounted || event == LinkEvent.verified) return;
+    _invalidateCatalog();
+    if (event == LinkEvent.retry) {
+      if (!_foreground) return;
+      unawaited(_refresh());
+      return;
+    }
+    setState(() {
+      _connectionStatus.value = WorkNodeConnectionStatus.disconnected;
+      if (event == LinkEvent.offline) {
+        _error = const TransportFailure(
+          'Network offline.',
+          LinkFailure.network,
+        );
+      } else if (event == LinkEvent.blocked &&
+          widget.node!.recovery.blocked == LinkFailure.authorization) {
+        _error = const NodeException('Sign-in expired.', status: 401);
+      } else {
+        _error ??= const NodeException('The connection to the node failed.');
+      }
+    });
+  }
+
   void _startRefreshTimer() {
     _refreshTimer?.cancel();
-    if (widget.node == null) return;
-    _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    final link = widget.node?.recovery;
+    if (!_foreground ||
+        link == null ||
+        !link.available ||
+        link.waiting ||
+        link.blocked != null) {
+      return;
+    }
+    final busy =
+        _catalog?.sessions.any(
+          (entry) =>
+              activeSessionStatusLabel(catalogSessionStatus(entry)) != null,
+        ) ??
+        false;
+    if (busy) _idleRefreshes = 0;
+    // Keep the initial check responsive. Quiet workspaces settle at two reads per minute.
+    final seconds = busy || _idleRefreshes < 3
+        ? 5
+        : _idleRefreshes < 5
+        ? 15
+        : 30;
+    _refreshTimer = Timer(Duration(seconds: seconds), () {
+      _idleRefreshes++;
       unawaited(_refresh());
     });
   }
@@ -465,14 +526,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    final link = widget.node?.recovery;
     if (_foreground) {
-      _startRefreshTimer();
-      unawaited(_refresh());
+      link?.resume();
+      if (link?.offline == true) {
+        _linkChanged(LinkEvent.offline);
+      } else {
+        _idleRefreshes = 0;
+        unawaited(_refresh());
+      }
     } else {
       _flushDrafts();
       _foregroundRevision++;
       _taskAlerts.paused();
       _refreshTimer?.cancel();
+      if (state == AppLifecycleState.hidden ||
+          state == AppLifecycleState.paused) {
+        _invalidateCatalog();
+        final selected = _selected;
+        if (selected == null ||
+            _submissions[(selected.projectId, selected.id)]?.needsDelivery != true) {
+          link?.suspend();
+        }
+      }
     }
   }
 
@@ -485,6 +561,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _welcomeFocus.dispose();
     _drawerSearch.dispose();
     _aggregateTools.dispose();
+    widget.node?.recovery.remove(_linkChanged);
     _connectionStatus.dispose();
     _refreshTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -492,12 +569,29 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   Future<void> _refresh({bool manual = false}) async {
-    if (_busy || widget.node == null) return;
+    if (_busy || widget.node == null || !_foreground) return;
+    final link = widget.node!.recovery;
+    if (manual) {
+      _idleRefreshes = 0;
+      final wake = link.waiting || link.blocked == LinkFailure.certificate;
+      link.manual();
+      if (wake) return _loading;
+    }
+    if (!link.available || link.waiting || link.blocked != null) return;
+    _refreshTimer?.cancel();
     final active = _loading;
     if (active != null) {
       if (!manual) return active;
       await active;
-      if (!mounted || _busy) return;
+      if (!mounted ||
+          _busy ||
+          !_foreground ||
+          link != widget.node?.recovery ||
+          !link.available ||
+          link.waiting ||
+          link.blocked != null) {
+        return;
+      }
       final queued = _loading;
       if (queued != null) return queued;
     }
@@ -517,6 +611,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     } finally {
       if (identical(_loading, pending)) {
         _loading = null;
+        if (mounted) _startRefreshTimer();
         if (mounted &&
             _connectionStatus.value == WorkNodeConnectionStatus.connecting) {
           setState(
@@ -546,8 +641,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           _projectId = null;
         }
       });
+      node.recovery.verified();
       _bindWelcome();
-      if (node.keepsHistory) {
+      if (node.keepsHistory && !node.recovery.recovering) {
         unawaited(node.cacheRecentSessions(catalog));
       }
       if (_foreground && foregroundRevision == _foregroundRevision) {
@@ -575,8 +671,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
     } on NodeException catch (error) {
       if (!mounted || revision != _catalogRevision) return;
-      _taskAlerts.reset();
+      if (error.authorizationLost ||
+          error is NodeCertificateException ||
+          error is TransportFailure ||
+          (error.status ?? 0) >= 500) {
+        node.recovery.fail(error);
+      }
       if (error.authorizationLost) {
+        _taskAlerts.reset();
         widget.authorizationLost();
         if (!node.keepsHistory) {
           setState(
@@ -586,7 +688,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           return;
         }
       }
-      _welcomeFocus.unfocus();
       setState(() {
         _connectionStatus.value = WorkNodeConnectionStatus.disconnected;
         _error = error;
@@ -2232,6 +2333,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     icon: workNodeIcon,
                     indicator: WorkNodeConnectionIndicator(
                       _connectionStatus.value,
+                      route: widget.node!.recovery.route,
                     ),
                     expanded: _nodeOpen,
                     onPressed: () {
@@ -2272,6 +2374,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 syncedAt: _catalogSyncedAt,
                 label: authorizationExpired
                     ? context.tr('登录已失效', 'Sign-in expired')
+                    : widget.node!.recovery.offline
+                    ? context.tr(
+                        '当前离线，网络恢复后自动连接',
+                        'Offline. Reconnects automatically.',
+                      )
+                    : widget.node!.recovery.blocked == LinkFailure.certificate
+                    ? context.tr('节点证书验证失败', 'Certificate verification failed')
                     : context.tr('节点离线', 'Node offline'),
                 actionLabel: authorizationExpired
                     ? context.tr('重新登录', 'Sign in again')
@@ -2281,6 +2390,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         closeDrawer?.call();
                         (widget.reauthorize ?? _showConnections)();
                       }
+                    : widget.node!.recovery.offline
+                    ? null
                     : refresh,
               ),
             if (widget.openRecentNode != null &&
