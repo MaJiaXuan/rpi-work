@@ -566,7 +566,7 @@ void main() {
     final node = _Node()
       ..frame = _snapshot(
         messages: [
-          _toolResult('a', 'read'),
+          _toolResult('a', 'ls'),
           _toolResult('b', 'edit'),
           {
             'role': 'assistant',
@@ -580,22 +580,21 @@ void main() {
             ],
           },
           _toolResult('skill', 'read'),
-          _toolResult('c', 'read'),
+          _toolResult('c', 'grep'),
           _toolResult('d', 'bash'),
         ],
       );
     await _open(t, node);
     await t.pumpAndSettle();
-    final groups = find.text('工具过程 · 2 项');
-    expect(groups, findsNWidgets(2));
+    expect(find.textContaining('工具过程 ·'), findsNothing);
     final skill = find.text('skills');
     expect(skill.hitTestable(), findsOneWidget);
     expect(find.text('work-basics').hitTestable(), findsOneWidget);
-    final before = find.text('读取文件 1 次 · 编辑文件 1 次');
-    final after = find.text('运行命令 1 次 · 读取文件 1 次');
+    final before = find.text('列出文件 1 次 · 编辑文件 1 次');
+    final after = find.text('运行命令 1 次 · 搜索 1 次');
     expect(t.getCenter(skill).dy, greaterThan(t.getCenter(before).dy));
     expect(t.getCenter(skill).dy, lessThan(t.getCenter(after).dy));
-    expect(find.text('read'), findsNothing);
+    expect(find.text('ls'), findsNothing);
     await t.tap(skill);
     await t.pumpAndSettle();
     expect(find.text('工具输出 skill'), findsOneWidget);
@@ -644,28 +643,28 @@ void main() {
       ..frame = _snapshot(
         messages: [
           for (var i = 0; i < 18; i++) {'role': 'user', 'content': '较早消息 $i'},
-          _toolResult('a', 'read'),
+          _toolResult('a', 'ls'),
           _toolResult('b', 'edit'),
           for (var i = 0; i < 4; i++) {'role': 'user', 'content': '较新消息 $i'},
         ],
       );
     await _open(t, node, aggregateTools: aggregate);
     await t.pumpAndSettle();
-    final title = find.text('工具过程 · 2 项');
+    final title = find.text('列出文件 1 次 · 编辑文件 1 次');
     expect(title.hitTestable(), findsOneWidget);
     final top = t.getTopLeft(title).dy;
     await t.tap(title);
     await t.pumpAndSettle();
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
-    final read = find.text('read');
+    final list = find.text('ls');
     final edit = find.text('edit');
-    expect(read.hitTestable(), findsOneWidget);
+    expect(list.hitTestable(), findsOneWidget);
     expect(edit.hitTestable(), findsOneWidget);
-    expect(t.getTopLeft(read).dy, greaterThan(t.getBottomLeft(title).dy));
-    expect(t.getTopLeft(edit).dy, greaterThan(t.getBottomLeft(read).dy));
+    expect(t.getTopLeft(list).dy, greaterThan(t.getBottomLeft(title).dy));
+    expect(t.getTopLeft(edit).dy, greaterThan(t.getBottomLeft(list).dy));
   });
 
-  testWidgets('a live tool group stays closed and labels partial duration', (
+  testWidgets('mixed timing sources omit elapsed time in narrow tool groups', (
     t,
   ) async {
     _display(t, const Size(320, 568), scale: 2);
@@ -673,7 +672,7 @@ void main() {
       ..frame = _snapshot(
         messages: [
           {
-            ..._toolResult('a', 'read'),
+            ..._toolResult('a', 'grep'),
             'webTiming': {'running': false, 'elapsedMs': 500},
           },
         ],
@@ -685,10 +684,11 @@ void main() {
       'toolName': 'bash',
     });
     await t.pumpAndSettle();
-    expect(find.text('工具过程 · 2 项').hitTestable(), findsOneWidget);
-    expect(find.text('read'), findsNothing);
+    expect(find.text('运行命令 1 次 · 搜索 1 次').hitTestable(), findsOneWidget);
+    expect(find.text('grep'), findsNothing);
     expect(find.text('bash'), findsNothing);
-    expect(find.text('0.5 s+').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('本组耗时'), findsNothing);
+    expect(find.text('0.5 s+'), findsNothing);
     expect(find.byTooltip('工具运行中'), findsOneWidget);
     expect(find.byTooltip('工具全部完成'), findsNothing);
     node.emit('tool_execution_end', 10, {
@@ -696,11 +696,157 @@ void main() {
       'webTiming': {'running': false, 'elapsedMs': 1000},
     });
     await t.pumpAndSettle();
-    expect(find.text('1 s').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('本组耗时'), findsNothing);
     expect(find.byTooltip('工具运行中'), findsNothing);
-    expect(find.byTooltip('工具全部完成'), findsOneWidget);
+    expect(find.byTooltip('工具全部完成'), findsNothing);
     expect(find.text('bash'), findsNothing);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'even one call has a compact header and recorded answers stay separate',
+    (t) async {
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            _toolResult('a', 'bash'),
+            _toolResult('question', 'ask_user'),
+            _toolResult('b', 'custom'),
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(find.text('运行命令 1 次'), findsOneWidget);
+      expect(find.text('1 次工具调用'), findsOneWidget);
+      expect(find.text('ask_user'), findsOneWidget);
+      expect(find.text('bash'), findsNothing);
+      await t.tap(find.text('运行命令 1 次'));
+      await t.pumpAndSettle();
+      expect(find.text('bash'), findsOneWidget);
+      expect(find.text('custom'), findsNothing);
+    },
+  );
+
+  testWidgets('manual collapse survives new calls in a read group', (t) async {
+    final node = _Node();
+    await _open(t, node);
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'a',
+      'toolName': 'read',
+    });
+    await t.pumpAndSettle();
+    expect(find.text('read'), findsNothing);
+    node.emit('tool_execution_end', 10, {
+      'toolCallId': 'a',
+      'result': 'content',
+    });
+    await t.pumpAndSettle();
+    expect(find.text('read'), findsOneWidget);
+    await t.tap(find.text('读取文件 1 次'));
+    await t.pumpAndSettle();
+    node.emit('tool_execution_start', 11, {
+      'toolCallId': 'b',
+      'toolName': 'read',
+    });
+    node.emit('tool_execution_end', 12, {'toolCallId': 'b', 'result': 'more'});
+    await t.pumpAndSettle();
+    expect(find.text('读取文件 2 次'), findsOneWidget);
+    expect(find.text('read'), findsNothing);
+    await t.tap(find.text('读取文件 2 次'));
+    await t.pumpAndSettle();
+    expect(find.text('read'), findsNWidgets(2));
+  });
+
+  testWidgets(
+    'only public image results open their group and expose thumbnails',
+    (t) async {
+      const image = {'type': 'image', 'mimeType': 'image/png', 'data': _pixel};
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            {
+              ..._toolResult('a', 'webfetch'),
+              'content': [image],
+            },
+            {'role': 'assistant', 'content': 'after'},
+            {
+              ..._toolResult('b', 'private'),
+              'redacted': true,
+              'content': [image],
+            },
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(find.text('webfetch'), findsOneWidget);
+      expect(find.text('private'), findsNothing);
+      await t.tap(find.text('webfetch'));
+      await t.pumpAndSettle();
+      expect(find.bySemanticsLabel('查看图片 1'), findsOneWidget);
+      expect(find.textContaining(_pixel), findsNothing);
+    },
+  );
+
+  testWidgets('parallel calls use wall time and a compact ranked summary', (
+    t,
+  ) async {
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          for (final (id, name, end, ms) in [
+            ('a', 'bash', 5000, 3000),
+            ('b', 'grep', 7000, 4000),
+            ('c', 'bash', 6000, 500),
+            ('d', 'edit', 4500, 200),
+          ])
+            {
+              ..._toolResult(id, name),
+              'timestamp': end,
+              'webTiming': {'running': false, 'elapsedMs': ms},
+            },
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    final title = find.text('运行命令 2 次 · 搜索 1 次 +1');
+    expect(title, findsOneWidget);
+    expect(find.byTooltip('本组耗时'), findsOneWidget);
+    expect(find.text('5 s'), findsOneWidget);
+    expect(t.getCenter(title).dy, closeTo(t.getCenter(find.text('5 s')).dy, 1));
+    expect(find.textContaining('工具过程 ·'), findsNothing);
+  });
+
+  testWidgets('a collapsed delegated call reports progress then success', (
+    t,
+  ) async {
+    final node = _Node();
+    await _open(t, node);
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'worker',
+      'toolName': 'delegate_task',
+    });
+    node.emit('tool_execution_update', 10, {
+      'toolCallId': 'worker',
+      'partialResult': {
+        'details': {'progressPercent': 45},
+      },
+    });
+    await t.pumpAndSettle();
+    expect(find.text('45%'), findsOneWidget);
+    expect(find.byTooltip('本组耗时'), findsOneWidget);
+    node.emit('tool_execution_end', 11, {
+      'toolCallId': 'worker',
+      'isError': false,
+    });
+    await t.pumpAndSettle();
+    expect(find.byTooltip('工具全部完成'), findsOneWidget);
+    expect(find.text('45%'), findsNothing);
+    await t.tap(find.text('委派任务 1 次'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('工具全部完成'), findsNothing);
+    expect(find.byTooltip('已完成'), findsOneWidget);
   });
 
   testWidgets('grouped tools preserve message boundaries and toggle live', (
@@ -723,7 +869,7 @@ void main() {
       );
     await _open(t, node, aggregateTools: aggregate);
     await t.pumpAndSettle();
-    final group = find.text('工具过程 · 2 项');
+    final group = find.byIcon(LucideIcons300.layers);
     expect(group, findsNothing);
     expect(find.text('read'), findsOneWidget);
     expect(find.text('edit'), findsOneWidget);
@@ -734,25 +880,25 @@ void main() {
     expect(find.text('中间回复'), findsOneWidget);
     expect(find.text('最新回复'), findsOneWidget);
     expect(find.byTooltip('有未成功的工具'), findsOneWidget);
-    expect(find.byTooltip('工具全部完成'), findsOneWidget);
+    expect(find.byTooltip('工具全部完成'), findsNothing);
     expect(find.text('运行命令 1 次 · 写入文件 1 次'), findsOneWidget);
-    expect(find.text('read'), findsNothing);
-    expect(find.text('edit'), findsNothing);
-    expect(find.text('write'), findsNothing);
-    expect(find.text('bash'), findsNothing);
-    await t.tap(group.first);
-    await t.pumpAndSettle();
-    expect(find.text('bash'), findsOneWidget);
-    await t.tap(group.last);
-    await t.pumpAndSettle();
     expect(find.text('read'), findsOneWidget);
     expect(find.text('edit'), findsOneWidget);
+    expect(find.text('write'), findsNothing);
+    expect(find.text('bash'), findsNothing);
+    await t.tap(find.text('运行命令 1 次 · 写入文件 1 次'));
+    await t.pumpAndSettle();
+    expect(find.text('bash'), findsOneWidget);
+    await t.tap(find.text('读取文件 1 次 · 编辑文件 1 次'));
+    await t.pumpAndSettle();
+    expect(find.text('read'), findsNothing);
+    expect(find.text('edit'), findsNothing);
 
     await t.pumpWidget(const SizedBox.shrink());
     await _open(t, _Node()..frame = node.frame, aggregateTools: aggregate);
     await t.pumpAndSettle();
     expect(group, findsNWidgets(2));
-    expect(find.text('read'), findsNothing);
+    expect(find.text('read'), findsOneWidget);
     expect(find.text('bash'), findsNothing);
     aggregate.value = false;
     await t.pumpAndSettle();

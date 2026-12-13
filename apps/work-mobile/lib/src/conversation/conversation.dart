@@ -125,7 +125,7 @@ class SessionSubmission extends ChangeNotifier {
   RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   final _attachments = <DraftAttachment>[];
   final _reclaimedImages = <ReclaimedQueueImage>[];
-  bool _expandActivities = false;
+  bool? _expandActivities;
   final _activityOverrides = <String, bool>{};
   bool _readingAttachments = false;
   final _localPrompts = <_PendingPrompt>[];
@@ -3847,7 +3847,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     if (widget.aggregateTools) {
       for (final group in transcriptActivityGroups(rows)) {
-        if (group.length == 1) {
+        if (!group.first.message.groupWithTools) {
           addRow(group.single);
           continue;
         }
@@ -3858,7 +3858,9 @@ class _ConversationScreenState extends State<ConversationScreen>
             ...row.previousTodoUpdates.followedBy([row.message]),
         ];
         final open =
-            _submission._activityOverrides[id] ?? _submission._expandActivities;
+            _submission._activityOverrides[id] ??
+            _submission._expandActivities ??
+            calls.any((tool) => tool.opensToolGroup);
         items.add((
           key: ValueKey(('activity', id)),
           builder: (_) => Builder(
@@ -4028,121 +4030,105 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final kinds = tools.map((tool) => tool.toolIcon).toSet();
-    final categories = toolGroupSummary(
-      context,
-      tools.map((tool) => tool.toolName),
+    final label = toolGroupSummary(context, tools.map((tool) => tool.toolName));
+    final states = tools.map((tool) => tool.toolStatus).toSet();
+    final delegated = tools.any(
+      (tool) => normalizeToolName(tool.toolName) == 'delegate_task',
     );
-    final succeeded = tools.every((tool) => tool.toolStatus == 'Completed');
-    final attention = tools.any((tool) => tool.toolStatus == 'Failed');
-    final cancelled = tools.any((tool) => tool.toolStatus == 'Cancelled');
+    final status = switch (states) {
+      _ when states.contains('Failed') => (
+        'Failed',
+        context.tr('有未成功的工具', 'Some tools failed'),
+      ),
+      _ when states.contains('Cancelled') => (
+        'Cancelled',
+        context.tr('有已取消的工具', 'Some tools were cancelled'),
+      ),
+      _ when states.contains('Unknown') => (
+        'Unknown',
+        context.tr('结果未观察', 'Result unavailable'),
+      ),
+      _
+          when !open &&
+              delegated &&
+              states.length == 1 &&
+              states.contains('Completed') =>
+        ('Completed', context.tr('工具全部完成', 'All tools completed')),
+      _ => null,
+    };
+    final active = tools.where(
+      (tool) => tool.toolStatus == 'Running' || tool.toolStatus == 'Pending',
+    );
     final running =
-        _caughtUp &&
-        _transcript?.running == true &&
-        tools.any(
-          (tool) =>
-              tool.toolStatus == 'Running' || tool.toolStatus == 'Pending',
-        );
-    final durations = tools
-        .map((tool) => _trace.toolDuration(tool.id))
-        .nonNulls
-        .toList();
-    final total = durations.fold(
-      Duration.zero,
-      (sum, timing) => sum + timing.elapsed,
-    );
-    final complete = durations.length == tools.length;
-    final time = durations.isEmpty ? '—' : total.compactToolTime;
-    final timeLabel = durations.isEmpty
-        ? context.tr('分组耗时未记录', 'Group duration unavailable')
-        : complete
-        ? context.tr('分组耗时 $time', 'Group duration: $time')
-        : context.tr(
-            '已知工具耗时 $time（部分）',
-            'Known tool duration: $time (partial)',
-          );
-    return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: workControlRadius,
-      child: Semantics(
-        expanded: open,
-        child: ListTile(
-          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-          minLeadingWidth: 18,
-          horizontalTitleGap: 8,
-          minTileHeight: 48,
-          onTap: onTap,
-          leading: Icon(
-            kinds.length == 1 ? kinds.single : LucideIcons300.layers,
-            size: 17,
-            color: colors.onSurfaceVariant,
-          ),
-          title: Text(
-            context.tr(
-              '工具过程 · ${tools.length} 项',
-              'Tool activity · ${tools.length}',
+        _caughtUp && _transcript?.running == true && active.isNotEmpty;
+    final percent = running && !open && active.length == 1
+        ? active.first.delegatePercent
+        : null;
+    final ids = [for (final tool in tools) tool.id!];
+    final muted = colors.onSurfaceVariant;
+    return Semantics(
+      expanded: open,
+      button: true,
+      child: InkWell(
+        borderRadius: workControlRadius,
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: IconTheme.merge(
+              data: IconThemeData(size: 15, color: muted),
+              child: Row(
+                spacing: 6,
+                children: [
+                  const Icon(LucideIcons300.layers),
+                  Expanded(
+                    child: Tooltip(
+                      message: label,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (status != null)
+                    Tooltip(
+                      message: status.$2,
+                      child: ToolStatusIcon(
+                        kind: LucideIcons300.circleHelp,
+                        status: status.$1,
+                      ),
+                    ),
+                  if (percent != null)
+                    Tooltip(
+                      message: context.tr('委派任务进度', 'Delegate progress'),
+                      child: Text(
+                        '$percent%',
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    )
+                  else if (running)
+                    Tooltip(
+                      message: context.tr('工具运行中', 'Tools running'),
+                      child: const SizedBox.square(
+                        dimension: 14,
+                        child: WorkRunningDot(),
+                      ),
+                    ),
+                  _ActivityElapsed(trace: _trace, ids: ids, running: running),
+                  Icon(
+                    open
+                        ? LucideIcons300.chevronDown
+                        : LucideIcons300.chevronRight,
+                  ),
+                ],
+              ),
             ),
-            style: theme.textTheme.bodySmall,
-          ),
-          subtitle: categories == null
-              ? null
-              : Text(
-                  categories,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall,
-                ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 5,
-            children: [
-              if (attention)
-                Tooltip(
-                  message: context.tr('有未成功的工具', 'Some tools failed'),
-                  child: Icon(
-                    LucideIcons300.circleAlert,
-                    size: 15,
-                    color: colors.error,
-                  ),
-                )
-              else if (running)
-                Tooltip(
-                  message: context.tr('工具运行中', 'Tools running'),
-                  child: const SizedBox.square(
-                    dimension: 14,
-                    child: WorkRunningDot(),
-                  ),
-                )
-              else if (cancelled)
-                Tooltip(
-                  message: context.tr('有已取消的工具', 'Some tools were cancelled'),
-                  child: const ToolStatusIcon(
-                    kind: LucideIcons300.x,
-                    status: 'Cancelled',
-                  ),
-                )
-              else if (succeeded)
-                Tooltip(
-                  message: context.tr('工具全部完成', 'All tools completed'),
-                  child: const ToolStatusIcon(
-                    kind: LucideIcons300.check,
-                    status: 'Completed',
-                  ),
-                ),
-              Tooltip(
-                message: timeLabel,
-                child: Text(
-                  durations.isNotEmpty && !complete ? '$time+' : time,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              Icon(
-                open ? LucideIcons300.chevronDown : LucideIcons300.chevronRight,
-                size: 17,
-              ),
-            ],
           ),
         ),
       ),
@@ -4508,6 +4494,54 @@ class _ConversationScreenState extends State<ConversationScreen>
       },
     ),
   );
+}
+
+class _ActivityElapsed extends StatelessWidget {
+  const _ActivityElapsed({
+    required this.trace,
+    required this.ids,
+    required this.running,
+  });
+  final ExecutionTrace trace;
+  final List<String> ids;
+  final bool running;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget elapsed() {
+      final duration = trace.groupDuration(ids, live: running);
+      if (duration == null) return const SizedBox.shrink();
+      return Tooltip(
+        message: context.tr('本组耗时', 'Group elapsed time'),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            const Icon(LucideIcons300.clock, size: 13),
+            Text(
+              duration.compactToolTime,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!running ||
+        !TickerMode.valuesOf(context).enabled ||
+        trace.groupDuration(ids, live: true) == null) {
+      return elapsed();
+    }
+    return StreamBuilder<int>(
+      stream: Stream.periodic(
+        const Duration(milliseconds: 250),
+        (tick) => tick,
+      ),
+      builder: (_, _) => elapsed(),
+    );
+  }
 }
 
 class _TurnClock extends StatefulWidget {

@@ -1036,7 +1036,7 @@ void main() {
         },
       ];
     final session = find.text('Tool session');
-    final group = find.text('工具过程 · 2 项');
+    final group = find.text('读取文件 1 次 · 编辑文件 1 次');
     final flat = find.text('平铺');
     final grouped = find.text('合并展示');
     Set<bool> selection() => tester
@@ -1047,7 +1047,7 @@ void main() {
     await tester.tap(session);
     await tester.pumpAndSettle();
     expect(group.hitTestable(), findsOneWidget);
-    expect(find.text('read'), findsNothing);
+    expect(find.text('read'), findsOneWidget);
     expect(saved, isNull);
 
     await _openDrawer(tester);

@@ -99,7 +99,7 @@ IconData toolKindIcon(String? name, Object? arguments) =>
     ? LucideIcons300.bookOpen
     : toolKind(name).icon;
 
-String? toolGroupSummary(BuildContext context, Iterable<String?> names) {
+String toolGroupSummary(BuildContext context, Iterable<String?> names) {
   final counts = <ToolKind, int>{};
   var remaining = 0;
   for (final name in names) {
@@ -107,7 +107,12 @@ String? toolGroupSummary(BuildContext context, Iterable<String?> names) {
     if (kind.zh.isNotEmpty) counts[kind] = (counts[kind] ?? 0) + 1;
     remaining++;
   }
-  if (counts.isEmpty) return null;
+  if (counts.isEmpty) {
+    return context.tr(
+      '$remaining 次工具调用',
+      remaining == 1 ? '1 tool call' : '$remaining tool calls',
+    );
+  }
   final ranked = counts.keys.toList()
     ..sort((a, b) {
       final byCount = counts[b]!.compareTo(counts[a]!);

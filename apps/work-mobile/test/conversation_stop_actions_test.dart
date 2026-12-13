@@ -118,7 +118,7 @@ void main() {
     await _choose(t, 'Session actions', 'Expand all tool groups');
     expect(find.text('read'), findsOneWidget);
     expect(find.text('write'), findsOneWidget);
-    await t.tap(find.text('Tool activity · 2').first);
+    await t.tap(find.text('Run commands ×1 · Write files ×1'));
     await t.pumpAndSettle();
     expect(find.text('read'), findsOneWidget);
     expect(find.text('write'), findsNothing);

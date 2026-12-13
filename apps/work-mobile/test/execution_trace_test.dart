@@ -23,6 +23,45 @@ SessionSnapshot snapshot({
 );
 
 void main() {
+  test('group elapsed spans live calls, includes gaps and rejects incomplete intervals', () {
+    var now = Duration.zero;
+    final trace = ExecutionTrace(monotonicNow: () => now)..replace(snapshot());
+    addTearDown(trace.dispose);
+    var seq = 0;
+    void emit(String id, String stage, int ms) {
+      now = Duration(milliseconds: ms);
+      trace.observe(
+        event(++seq, 'tool_execution_$stage', {'toolCallId': id}),
+        live: true,
+      );
+    }
+
+    const ids = ['a', 'b'];
+    emit('a', 'start', 100);
+    emit('b', 'start', 300);
+    emit('a', 'end', 400);
+    expect(
+      trace.groupDuration(ids, live: true),
+      const Duration(milliseconds: 300),
+    );
+    expect(trace.groupDuration(ids, live: false), isNull);
+    emit('b', 'end', 500);
+    expect(
+      trace.groupDuration(ids, live: false),
+      const Duration(milliseconds: 400),
+    );
+    emit('c', 'start', 800);
+    emit('c', 'end', 1000);
+    expect(
+      trace.groupDuration([...ids, 'c'], live: true),
+      const Duration(milliseconds: 900),
+    );
+    expect(trace.groupDuration([...ids, 'missing'], live: true), isNull);
+    emit('d', 'start', 1100);
+    trace.interrupt();
+    expect(trace.groupDuration(['d'], live: true), isNull);
+  });
+
   test(
     'turn clock starts at acceptance and never saves a partial observation',
     () {

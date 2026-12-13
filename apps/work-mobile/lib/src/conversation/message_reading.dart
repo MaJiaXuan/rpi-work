@@ -50,6 +50,20 @@ bool _missingDraftContent(Object? content) {
   return false;
 }
 
+List<_HistoryImage> _toolImages(Object? result) {
+  if (result is Json && _hiddenPart(result)) return const [];
+  final content =
+      result is Json &&
+          !result.containsKey('type') &&
+          result.containsKey('content')
+      ? result['content']
+      : result;
+  return _historyImages([
+    for (final part in content is List ? content : [content])
+      if (part is Json && !_hiddenPart(part)) part,
+  ]);
+}
+
 List<_HistoryImage> _historyImages(Object? content) {
   if (content is Json && !content.containsKey('type')) {
     content = content['content'];

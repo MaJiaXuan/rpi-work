@@ -52,8 +52,7 @@ Iterable<List<TranscriptRow>> transcriptActivityGroups(
 ) sync* {
   var tools = <TranscriptRow>[];
   for (final row in rows) {
-    // Keep skill reads visible even when surrounding tool activity is collapsed.
-    if (row.message.isTool && row.message.skillName == null) {
+    if (row.message.groupWithTools) {
       tools.add(row);
     } else {
       if (tools.isNotEmpty) {
@@ -506,6 +505,11 @@ class Transcript {
       toolArguments: _toolArguments(rawArguments),
       rawToolArguments: rawArguments,
       rawToolResult: rawResult,
+      images: _hiddenPart(data)
+          ? const []
+          : result == null
+          ? previous?._images ?? const []
+          : _toolImages(result),
       toolPatch: _resultPatch(data) ?? previous?._toolPatch,
       completeToolPatch: status == 'Completed'
           ? _finalResultPatch(data, result)
@@ -600,6 +604,32 @@ class ChatMessage {
   final String? toolError;
   bool get isTool => role == 'tool';
   late final String? skillName = skillReadName(toolName, rawToolArguments);
+  // Skill reads and answered questions have their own place in the timeline.
+  bool get groupWithTools =>
+      isTool &&
+      skillName == null &&
+      !(toolKind(toolName) == ToolKind.question &&
+          (toolStatus == 'Completed' ||
+              toolStatus == 'Unknown' && rawToolResult != null));
+
+  bool get opensToolGroup =>
+      (toolKind(toolName) == ToolKind.read &&
+          (toolStatus == 'Completed' ||
+              toolStatus == 'Unknown' && rawToolResult != null)) ||
+      _images.isNotEmpty;
+
+  int? get delegatePercent {
+    if (normalizeToolName(toolName) != 'delegate_task') return null;
+    for (final layer in _toolResultLayers(rawToolResult)) {
+      final record = _toolRecord(layer);
+      final value =
+          _toolRecord(record?['details'])?['progressPercent'] ??
+          record?['progressPercent'];
+      if (value is int && value >= 0 && value <= 100) return value;
+    }
+    return null;
+  }
+
   IconData get toolIcon => toolKindIcon(toolName, rawToolArguments);
 
   String get toolStatusLabel => toolStatusLabelFor();
@@ -1271,6 +1301,24 @@ class ChatMessageTile extends StatelessWidget {
             child: _toolSections([
               if (elapsed != null) _toolLabel(theme, elapsed),
               ?structured,
+              if (message._images.isNotEmpty)
+                Builder(
+                  builder: (context) => Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (index, image) in message._images.indexed)
+                        if (image.bytes case final bytes?)
+                          MessageImage(
+                            bytes: bytes,
+                            index: index,
+                            multiple: message._images.length > 1,
+                          )
+                        else
+                          Text(context.tr('[图片附件]', '[Image attachment]')),
+                    ],
+                  ),
+                ),
               if (diff != null) _toolDiffPreview(context, theme, diff),
               if (earlierTodoUpdates.isNotEmpty)
                 ExpansionTile(
@@ -1332,7 +1380,9 @@ class ChatMessageTile extends StatelessWidget {
                         context.tr('工具结果', 'Tool result'),
                         output,
                       )
-                    else if (error == null && diff == null)
+                    else if (error == null &&
+                        diff == null &&
+                        message._images.isEmpty)
                       _toolLabel(
                         theme,
                         message.toolStatus == 'Running'

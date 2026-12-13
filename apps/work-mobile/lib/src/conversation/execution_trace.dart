@@ -86,6 +86,32 @@ class ExecutionTrace extends ChangeNotifier {
   String? toolDurationLabel(String? toolCallId, {BuildContext? context}) =>
       toolDuration(toolCallId)?.labelFor(context: context);
 
+  /// Tool calls may overlap. Use a single clock for the whole group and never
+  /// present a partial sum as elapsed time (see desktop ToolTimings).
+  Duration? groupDuration(List<String> ids, {required bool live}) {
+    if (ids.isEmpty) return null;
+    final now = live ? _monotonicNow() : null;
+    Duration? span({required bool recorded}) {
+      Duration? first, last;
+      for (final id in ids) {
+        final tool = _tools[id];
+        if (tool == null) return null;
+        final interval = recorded ? tool.recorded : tool.observed;
+        final start = interval?.$1 ?? (recorded ? null : tool.startedAt);
+        final end = interval?.$2 ?? (recorded ? null : now);
+        if (start == null || end == null || end < start) return null;
+        if (first == null || start < first) first = start;
+        if (last == null || end > last) last = end;
+      }
+      return last! - first!;
+    }
+
+    return span(recorded: false) ??
+        (ids.length == 1
+            ? toolDuration(ids.single)?.elapsed
+            : span(recorded: true));
+  }
+
   /// Rebinds to the snapshot. Replay supplies status and recorded metadata only.
   /// Optionally supply displayed tool rows for legacy history with sparse events.
   void replace(SessionSnapshot snapshot, {Iterable<ChatMessage>? messages}) {
@@ -259,10 +285,11 @@ class ExecutionTrace extends ChangeNotifier {
     if (id == null) return false;
     final tool = _getTool(id, data);
     if (type == 'tool_execution_end') {
-      tool.duration =
-          _recordedToolDuration(data) ??
-          tool.duration ??
-          _observed(tool.startedAt, now);
+      tool.record(data);
+      if (tool.startedAt case final start? when now != null && now >= start) {
+        tool.observed = (start, now);
+        tool.duration ??= _observed(start, now);
+      }
       tool.startedAt = null;
       tool.status = finishedToolStatus(
         data,
@@ -291,7 +318,7 @@ class ExecutionTrace extends ChangeNotifier {
     final id = _identity(message['toolCallId']);
     if (id == null) return false;
     final tool = _getTool(id, message);
-    tool.duration = _recordedToolDuration(message) ?? tool.duration;
+    tool.record(message);
     // Only the explicit lifecycle end can complete a local measurement.
     tool.status = finishedToolStatus(
       message,
@@ -349,6 +376,20 @@ class _Tool {
   bool started = false;
   Duration? startedAt;
   ExecutionDuration? duration;
+  (Duration, Duration)? observed, recorded;
+
+  void record(Json data) {
+    final timing = _recordedToolDuration(data);
+    if (timing == null) return;
+    duration = timing;
+    final stamp = data['timestamp'];
+    if (stamp is int &&
+        stamp >= timing.elapsed.inMilliseconds &&
+        stamp <= 9007199254740) {
+      final end = Duration(milliseconds: stamp);
+      recorded = (end - timing.elapsed, end);
+    }
+  }
 }
 
 Duration Function() _stopwatch() {
