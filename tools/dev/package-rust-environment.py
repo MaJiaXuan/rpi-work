@@ -118,7 +118,7 @@ Use codegraph tools only with explicit project paths; they update the local inde
 RUST_DEVELOPMENT_PACKAGE_V1
 This is the selected native Rust development Package, not a separate agent engine.
 Read the package-local rust-development Skill first, then rust-router and only relevant sibling Skills.
-Preserve existing uncommitted work. Inspect before editing. Prefer the smallest change.
+Preserve existing uncommitted work. Inspect before editing.
 Use explicit project paths for code_lens and codegraph; never compile, index, start services or access real sessions without task authorization.
 Differentiate installation, selection, actual native loading, model-effective tool schemas and successful execution.
 Do not claim every extension behavior was tested just because its tool schema is present.

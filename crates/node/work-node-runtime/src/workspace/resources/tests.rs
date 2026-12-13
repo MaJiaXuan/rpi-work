@@ -1,4 +1,30 @@
 use super::{NativeBinding, ResourceObservation, Value, immutable, json, observation_matches};
+
+#[test]
+fn shipped_prompt_upgrade_keeps_previous_sources_immutable() {
+    use super::{BASE, BASE_VERSION, DEVELOPER, ORIGINAL_VERSION, shipped_files};
+
+    let root = tempdir();
+    let (old_version, old) = shipped_files(false, Some("1.0.0"));
+    assert_eq!(old_version, ORIGINAL_VERSION);
+    assert_eq!(shipped_files(false, None), (BASE_VERSION, BASE));
+    assert_eq!(
+        shipped_files(false, Some(BASE_VERSION)),
+        (BASE_VERSION, BASE)
+    );
+    assert_eq!(shipped_files(true, None), (ORIGINAL_VERSION, DEVELOPER));
+    for (version, files) in [(old_version, old), (BASE_VERSION, BASE), (old_version, old)] {
+        let source = root.path().join(version).join("rpi-work-base");
+        for (path, bytes) in files {
+            immutable(&source.join(path), bytes.as_bytes()).unwrap();
+        }
+        assert!(files[0].1.lines().next().unwrap().ends_with(version));
+        assert!(files[2].1.contains(version));
+    }
+    assert_ne!(old[0].1, BASE[0].1);
+    assert_ne!(old[1].1, BASE[1].1);
+}
+
 #[test]
 fn fresh_native_null_operation_matches_typed_omitted_optional_binding() {
     let body = json!({"hostId":"real-generation","binding":{"revision":1,"fingerprint":"a".repeat(64),"operationId":null}});

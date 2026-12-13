@@ -1,6 +1,9 @@
 //! Curated, data-only distribution on the existing owner. No network fetcher,
 //! executable manifest, archive extractor, package manager or session authority.
-use super::resources::{BASE, DEVELOPER, conflict, digest, immutable, invalid, plain_directory};
+use super::resources::{
+    BASE, BASE_VERSION, DEVELOPER, ORIGINAL_VERSION, conflict, digest, immutable, invalid,
+    plain_directory,
+};
 use super::{LocalError, LocalWorkspace, Path, PathBuf, WorkspaceError};
 use std::{collections::BTreeSet, io::Read};
 use work_node_api::api::{
@@ -8,8 +11,14 @@ use work_node_api::api::{
     PackageDistributionApi, PackageInstall, PackageManifest, PackageOffer, PackageRef,
 };
 
-const VERSION: &str = "1.0.0";
 const MAX_SOURCE: usize = 1024 * 1024;
+
+fn curated_version(name: &str) -> &'static str {
+    match name {
+        "rpi-work-base" | "work-basics" => BASE_VERSION,
+        _ => ORIGINAL_VERSION,
+    }
+}
 
 fn bundle(
     name: &str,
@@ -23,7 +32,7 @@ fn bundle(
         schema_version: 1,
         id: name.into(),
         name: name.into(),
-        version: VERSION.into(),
+        version: curated_version(name).into(),
         kind,
         title: title.into(),
         description: description.into(),
@@ -128,7 +137,7 @@ fn validate(value: &PackageBundle) -> Result<(), WorkspaceError> {
     if m.schema_version != 1
         || !identity(&m.id)
         || m.id != m.name
-        || m.version != VERSION
+        || m.version != curated_version(&m.name)
         || m.kind == NativeKind::Extension
         || value.sources.is_empty()
         || value.sources.len() > 64

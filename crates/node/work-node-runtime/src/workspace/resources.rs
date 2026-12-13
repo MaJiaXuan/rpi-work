@@ -1395,7 +1395,10 @@ impl LocalWorkspace {
         };
         if existing.facts["ownership"] != "resource"
             || existing.facts["installed"] != true
-            || existing.facts["version"] != "1.0.0"
+            || !matches!(
+                existing.facts["version"].as_str(),
+                Some(ORIGINAL_VERSION | BASE_VERSION)
+            )
             || existing.facts["recordedDigest"] != existing.facts["observed"]["sha256"]
         {
             return Ok(None);
@@ -1593,29 +1596,33 @@ impl LocalWorkspace {
         service: &Service,
         developer: bool,
     ) -> Result<ResourceSelection, WorkspaceError> {
-        let (name, files) = if developer {
-            ("rpi-work-developer", DEVELOPER)
+        let name = if developer {
+            "rpi-work-developer"
         } else {
-            ("rpi-work-base", BASE)
+            "rpi-work-base"
         };
-        let source = self.inner.data.join("shipped").join("1.0.0").join(name);
-        for (path, bytes) in files {
-            immutable(&source.join(path), bytes.as_bytes())?;
-        }
         // Session creation only needs the project-owned shipped Package. Do not
         // enumerate the global catalog here: an unrelated oversized global
         // resource must not prevent creating a session.
         let catalog = self.project_catalog_for(service).await?;
-        if let Some(existing) = catalog.resources.iter().find(|r| {
+        let existing = catalog.resources.iter().find(|r| {
             r.scope == NativeScope::Project && r.kind == NativeKind::Package && r.name == name
-        }) {
+        });
+        // Existing projects keep their installed prompt until an explicit upgrade.
+        let installed = existing.and_then(|r| r.facts["version"].as_str());
+        let (version, files) = shipped_files(developer, installed);
+        let source = self.inner.data.join("shipped").join(version).join(name);
+        for (path, bytes) in files {
+            immutable(&source.join(path), bytes.as_bytes())?;
+        }
+        if let Some(existing) = existing {
             let recorded = existing.facts["source"].as_str().map(PathBuf::from);
             if existing.facts["ownership"] != "resource"
                 || recorded
                     .as_ref()
                     .and_then(|p| std::fs::canonicalize(p).ok())
                     != std::fs::canonicalize(&source).ok()
-                || existing.facts["version"] != "1.0.0"
+                || existing.facts["version"] != version
                 || existing.facts["recordedDigest"] != existing.facts["observed"]["sha256"]
             {
                 return Err(conflict(
@@ -1636,7 +1643,7 @@ impl LocalWorkspace {
                             kind: ResourceKind::Package,
                             name: name.into(),
                             source,
-                            version: Some("1.0.0".into()),
+                            version: Some(version.into()),
                         },
                     },
                     Some(&catalog.profile),
@@ -1667,7 +1674,34 @@ impl LocalWorkspace {
         }
     }
 }
-pub(super) const BASE: &[(&str, &str)] = &[
+pub(super) const ORIGINAL_VERSION: &str = "1.0.0";
+pub(super) const BASE_VERSION: &str = "1.0.1";
+
+type ShippedFiles = &'static [(&'static str, &'static str)];
+
+fn shipped_files(developer: bool, installed: Option<&str>) -> (&'static str, ShippedFiles) {
+    match (developer, installed) {
+        (true, _) => (ORIGINAL_VERSION, DEVELOPER),
+        (false, Some(ORIGINAL_VERSION)) => (ORIGINAL_VERSION, ORIGINAL_BASE),
+        (false, _) => (BASE_VERSION, BASE),
+    }
+}
+
+const ORIGINAL_BASE: ShippedFiles = &[
+    (
+        "prompts/system.md",
+        include_str!("../../assets/legacy/base-1.0.0/prompts/system.md"),
+    ),
+    (
+        "skills/work-basics/SKILL.md",
+        include_str!("../../assets/legacy/base-1.0.0/skills/work-basics/SKILL.md"),
+    ),
+    (
+        "PROVENANCE.md",
+        "RPI Work shipped base Package, version 1.0.0. Resource-only canonical native layout. Source: assets/packages/base. No build or executable payload.\n",
+    ),
+];
+pub(super) const BASE: ShippedFiles = &[
     (
         "prompts/system.md",
         include_str!("../../assets/packages/base/prompts/system.md"),
@@ -1678,10 +1712,10 @@ pub(super) const BASE: &[(&str, &str)] = &[
     ),
     (
         "PROVENANCE.md",
-        "RPI Work shipped base Package, version 1.0.0. Resource-only canonical native layout. Source: assets/packages/base. No build or executable payload.\n",
+        "RPI Work shipped base Package, version 1.0.1. Resource-only canonical native layout. Source: assets/packages/base. No build or executable payload.\n",
     ),
 ];
-pub(super) const DEVELOPER: &[(&str, &str)] = &[
+pub(super) const DEVELOPER: ShippedFiles = &[
     (
         "prompts/system.md",
         include_str!("../../assets/packages/developer/prompts/system.md"),

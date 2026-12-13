@@ -14,6 +14,24 @@ fn owner(root: &tempfile::TempDir) -> LocalWorkspace {
 }
 
 #[test]
+fn base_and_standalone_skill_ship_the_same_revision() {
+    let packages = curated().unwrap();
+    let [base, developer, skill] = packages.as_slice() else {
+        panic!("expected the two packages and standalone skill");
+    };
+    assert_eq!(base.manifest.version, BASE_VERSION);
+    assert_eq!(developer.manifest.version, ORIGINAL_VERSION);
+    assert_eq!(skill.manifest.version, BASE_VERSION);
+    assert_eq!(
+        base.sources["skills/work-basics/SKILL.md"],
+        skill.sources["SKILL.md"]
+    );
+    let mut previous = reference(base);
+    previous.version = ORIGINAL_VERSION.into();
+    assert!(resolve(&previous).is_err());
+}
+
+#[test]
 fn curated_sources_roundtrip_and_metadata_digest_are_fixed() {
     for bundle in curated().unwrap() {
         validate(&bundle).unwrap();
