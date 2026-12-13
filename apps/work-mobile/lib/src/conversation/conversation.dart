@@ -1767,7 +1767,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool get _canAbort => _actions.abort;
 
   Future<void> _abort() async {
-    if (!_canAbort) return;
+    if (!_canAbort || _submission._hasContent) return;
     setState(() => _actionError = null);
     try {
       await _submission.stopRun(
@@ -3895,18 +3895,19 @@ class _ConversationScreenState extends State<ConversationScreen>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final offline = widget.node.keepsHistory && !_caughtUp;
+    final hasContent = _submission._hasContent;
     final showQueue =
         !offline &&
         running &&
         !_cancelling &&
         _access?.commands.contains('queue_message') == true &&
-        _submission._hasContent &&
+        hasContent &&
         (_submission._attachments.isEmpty || _draftAction == DraftAction.defer);
     final showAbort =
         !offline &&
         _connectionError == null &&
         running &&
-        !showQueue &&
+        !hasContent &&
         _access?.commands.contains('abort') == true;
     final showContinue =
         !offline &&
@@ -4102,12 +4103,6 @@ class _ConversationScreenState extends State<ConversationScreen>
                             child: Text(action.label),
                           ),
                       ],
-                    ),
-                  if (showQueue && _access?.commands.contains('abort') == true)
-                    IconButton(
-                      tooltip: context.tr('停止生成', 'Stop generation'),
-                      onPressed: _canAbort ? _abort : null,
-                      icon: const Icon(LucideIcons300.square, size: 17),
                     ),
                   WorkComposerAction(
                     tooltip: showQueue

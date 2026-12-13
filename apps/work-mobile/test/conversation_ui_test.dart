@@ -317,6 +317,12 @@ void main() {
         );
         expect(t.widget<TextButton>(button).onPressed, isNotNull);
       }
+      expect(_stop, findsNothing);
+      expect(_send.hitTestable(), findsOneWidget);
+      expect(_enabled(t, _send), isFalse);
+      await t.enterText(_input, '');
+      await t.pump();
+      expect(_send, findsNothing);
       expect(_stop.hitTestable(), findsOneWidget);
     },
   );
@@ -1471,12 +1477,75 @@ void main() {
   );
 
   testWidgets(
+    'one running action switches between stop and sending a follow-up',
+    (t) async {
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'abort'}
+        ..frame = _snapshot(status: 'running');
+      final submission = await _open(t, node);
+      final queue = _icon('加入消息队列');
+      final button = find.byType(WorkComposerAction);
+      final position = t.getCenter(button);
+      void expectAction(IconData icon) {
+        expect(button, findsOneWidget);
+        expect(t.getCenter(button), position);
+        expect(t.widget<WorkComposerAction>(button).icon, icon);
+        expect(
+          _stop,
+          icon == LucideIcons300.square ? findsOneWidget : findsNothing,
+        );
+        expect(
+          queue,
+          icon == LucideIcons300.arrowUp ? findsOneWidget : findsNothing,
+        );
+      }
+
+      expectAction(LucideIcons300.square);
+      await t.enterText(_input, '后续问题');
+      await t.pump();
+      expectAction(LucideIcons300.arrowUp);
+      await t.enterText(_input, '   ');
+      await t.pump();
+      expectAction(LucideIcons300.square);
+      await t.enterText(_input, '后续问题');
+      await t.pump();
+      await t.tap(queue);
+      await t.pumpAndSettle();
+      expect(node.queuedTexts, ['后续问题']);
+      expect(node.aborts, 0);
+      expect(submission.draft, isEmpty);
+      expectAction(LucideIcons300.square);
+    },
+  );
+
+  testWidgets('an attachment alone switches stop to send until removed', (
+    t,
+  ) async {
+    final node = _Node()
+      ..commands = {'prompt', 'queue_message', 'abort'}
+      ..frame = _snapshot(status: 'running');
+    await _open(t, node, writer: _TestWriter());
+    _picker('note.txt', 'hello');
+    await t.tap(_icon('添加附件'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('选择文件'));
+    await t.pumpAndSettle();
+    expect(_stop, findsNothing);
+    expect(_icon('保存在本机，空闲后发送').hitTestable(), findsOneWidget);
+    await t.tap(_icon('移除 note.txt'));
+    await t.pumpAndSettle();
+    expect(_stop.hitTestable(), findsOneWidget);
+    expect(_icon('保存在本机，空闲后发送'), findsNothing);
+    expect(node.aborts, 0);
+  });
+
+  testWidgets(
     '061 stop is touchable, single-flight, and gated until settlement',
     (t) async {
       final node = _Node()
         ..frame = _snapshot(status: 'running')
         ..abortRequest = Completer<void>();
-      await _open(t, node, draft: '下一条');
+      await _open(t, node);
       final stopping = find.descendant(
         of: find.byTooltip('正在停止…'),
         matching: find.byKey(const ValueKey('waiting-dot-0')),
@@ -1511,6 +1580,10 @@ void main() {
       final afterResponse = _waitingDots(t);
       await t.pump(const Duration(milliseconds: 240));
       expect(_waitingDots(t), isNot(afterResponse));
+      await t.enterText(_input, '下一条');
+      await t.pump();
+      expect(_stop, findsNothing);
+      expect(_enabled(t, _send), isFalse);
       node.emit('agent_settled', 8);
       await t.pumpAndSettle();
       expect(find.byTooltip('已连接'), findsOneWidget);
@@ -1675,7 +1748,8 @@ void main() {
         ..frame = _snapshot(status: status);
       final submission = await _open(t, node, draft: '保留');
       expect(_icon('加入消息队列'), findsNothing);
-      expect(_enabled(t, _stop), isFalse);
+      expect(_stop, findsNothing);
+      expect(_enabled(t, _send), isFalse);
       expect(submission.draft, '保留');
       expect(node.queuedTexts, isEmpty);
     });
@@ -1696,6 +1770,7 @@ void main() {
         await t.tap(find.text('选择文件'));
         await t.pumpAndSettle();
         expect(find.byType(WorkPanel), findsNothing);
+        expect(_stop, findsNothing);
         await t.tap(_icon('保存在本机，空闲后发送'));
         await t.pumpAndSettle();
         expect(node.queuedTexts, isEmpty);
@@ -1959,7 +2034,9 @@ void main() {
         );
       await _open(t, node, draft: '暂缓发送');
       expect(find.byTooltip('等待回答'), findsOneWidget);
-      expect(_send, findsNothing);
+      expect(_stop, findsNothing);
+      expect(_enabled(t, _send), isFalse);
+      expect(_editor(t).controller.text, '暂缓发送');
       node.frame = _snapshot(
         seq: 8,
         status: 'awaiting_input',
