@@ -219,33 +219,40 @@ impl Shell {
                         .truncate(),
                 )
             });
-        self.change_row(
-            SharedString::from(format!("changed-file:{}", file.path)),
-            depth,
-        )
-        .when(selected, |row| row.bg(p.subtle))
-        .when(local_git, |row| {
-            row.child(self.stage_file_control(index, file, cx))
-        })
-        .child(marker)
-        .child(self.navigation_tooltip(label, file.path.clone()))
-        .when_some(self.files.line_counts.get(&file.path), |row, counts| {
-            row.child(self.git_line_counts(*counts))
-        })
-        .when_some(changes_menu::change_route(file, None), |row, target| {
-            row.cursor_pointer().on_click(
-                cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)),
-            )
-        })
-        .context_menu(move |menu, _, cx| {
-            let Some(shell) = shell.upgrade().filter(|_| keyboard) else {
-                return menu;
-            };
-            shell
-                .read(cx)
-                .change_file_menu(menu, &menu_file, shell.downgrade())
-        })
-        .into_any_element()
+        let viewport = self.files.changes_scroll.clone();
+        let row = self
+            .change_row("file-row", depth)
+            .when(selected, |row| row.bg(p.subtle))
+            .when(local_git, |row| {
+                row.child(self.stage_file_control(index, file, cx))
+            })
+            .child(marker)
+            .child(self.navigation_tooltip(label, file.path.clone()))
+            .when_some(self.files.line_counts.get(&file.path), |row, counts| {
+                row.child(self.git_line_counts(*counts))
+            })
+            .when_some(changes_menu::change_route(file, None), |row, target| {
+                row.cursor_pointer().on_click(
+                    cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)),
+                )
+            })
+            .context_menu(move |menu, window, cx| {
+                if !keyboard || !viewport.bounds().contains(&window.mouse_position()) {
+                    return menu;
+                }
+                let Some(shell) = shell.upgrade() else {
+                    return menu;
+                };
+                shell
+                    .read(cx)
+                    .change_file_menu(menu, &menu_file, shell.downgrade())
+            });
+        // ContextMenuExt keys its wrapper as "context-menu". Scope it by path
+        // so sibling rows do not all paint the same popup and shadow.
+        div()
+            .id(SharedString::from(format!("changed-file:{}", file.path)))
+            .child(row)
+            .into_any_element()
     }
 }
 
@@ -272,6 +279,78 @@ mod tests {
             unstaged,
         })
         .collect()
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn change_menu_belongs_only_to_the_clicked_path(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                shell.preferences.git_panel.tree_view = false;
+                shell.files.tab = super::super::Tab::Changes;
+                shell.files.changes = Some(work_client::GitStatus {
+                    is_repository: true,
+                    branch: None,
+                    repository_root: None,
+                    worktree_path: None,
+                    files: files(),
+                });
+                shell.reveal_inspector(window);
+                shell
+            });
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let view = cx.update(|_, cx| {
+            crate::Workbench::from_root(root.read(cx))
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        let point = cx.update(|_, cx| {
+            view.read(cx)
+                .files
+                .changes_scroll
+                .bounds_for_item(0)
+                .unwrap()
+                .center()
+        });
+        cx.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(point, gpui::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        let menu_open = |window: &gpui::Window| {
+            window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("PopupMenu"))
+        };
+        cx.update(|window, cx| {
+            assert!(menu_open(window));
+            // A refresh removes the first row (README.md) while other rows remain.
+            view.update(cx, |shell, cx| {
+                shell
+                    .files
+                    .changes
+                    .as_mut()
+                    .unwrap()
+                    .files
+                    .retain(|file| file.path != "README.md");
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(!menu_open(window)));
     }
 
     #[test]
