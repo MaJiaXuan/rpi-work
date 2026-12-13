@@ -25,6 +25,11 @@ mod picker;
 mod welcome;
 use crate::icons::icon;
 
+// The first and last thumb centers define the range used for both layout and input.
+const LEVEL_INSET: f32 = 10.;
+const LEVEL_RAIL_HEIGHT: f32 = 8.;
+const LEVEL_CAP: f32 = 6.;
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) enum Choice {
     Agent {
@@ -981,28 +986,39 @@ impl Shell {
         let track = track.child(
             div()
                 .absolute()
-                .left(px(10.))
-                .right(px(10.))
-                .top(px(7.))
-                .h(px(14.))
-                .rounded_full()
-                .bg(palette.strong_line)
+                .left(px(LEVEL_INSET))
+                .right(px(LEVEL_INSET))
+                .top(px((28. - LEVEL_RAIL_HEIGHT) / 2.))
+                .h(px(LEVEL_RAIL_HEIGHT))
+                .child(
+                    div()
+                        .debug_selector(|| "picker-rail".into())
+                        .absolute()
+                        .left(px(-LEVEL_CAP))
+                        .right(px(-LEVEL_CAP))
+                        .h_full()
+                        .rounded_full()
+                        .bg(palette.strong_line),
+                )
                 .when_some(selected, |track, index| {
                     track.child(
                         div()
+                            .absolute()
+                            .left(px(-LEVEL_CAP))
+                            .right(relative(1. - level_position(index, count)))
                             .h_full()
                             .rounded_full()
-                            .bg(palette.text)
-                            .w(relative(level_position(index, count))),
+                            .bg(palette.text),
                     )
                 })
                 .children((0..count).map(|index| {
                     let active = selected == Some(index);
-                    let size = if active { 22. } else { 4. };
+                    let size = if active { 16. } else { 4. };
                     div()
+                        .debug_selector(|| format!("picker-stop-{index}"))
                         .absolute()
                         .left(relative(level_position(index, count)))
-                        .top(px(7. - size / 2.))
+                        .top(px((LEVEL_RAIL_HEIGHT - size) / 2.))
                         .ml(px(-size / 2.))
                         .size(px(size))
                         .rounded_full()
@@ -1038,7 +1054,7 @@ impl Shell {
         let index = if segmented {
             level_segment(x - 3.0, width - 6.0, count)
         } else {
-            nearest_level(x - 10.0, width - 20.0, count)
+            nearest_level(x - LEVEL_INSET, width - 2. * LEVEL_INSET, count)
         };
         if menu.dragging_level != Some(index) {
             menu.dragging_level = Some(index);

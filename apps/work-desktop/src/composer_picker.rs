@@ -210,7 +210,7 @@ impl Shell {
             "rpi" => slot.child(img("branding/rpi-256.png").size(px(20.))),
             "claude" => slot.child(icon("providers/claude", 18., gpui::rgb(0xd97757).into())),
             "codex" => slot.child(icon("providers/openai", 18., p.text)),
-            "pi" => slot.child(icon("agent-pi", 18., p.text)),
+            "pi" => slot.child(img("branding/pi.svg").size(px(16.))),
             "opencode" => slot.child(icon("agent-opencode", 18., p.text)),
             "…" => slot.child(icon("clock", 16., p.muted)),
             _ => slot.child(icon("terminal-square", 17., p.muted)),
@@ -1065,6 +1065,13 @@ mod tests {
         });
         open(cx);
         let track = cx.debug_bounds("picker-track").unwrap();
+        let rail = cx.debug_bounds("picker-rail").unwrap();
+        let first = cx.debug_bounds("picker-stop-0").unwrap();
+        let last = cx.debug_bounds("picker-stop-2").unwrap();
+        assert!(rail.left() < first.center().x - px(2.));
+        assert!(rail.right() > last.center().x + px(2.));
+        assert_eq!(first.center().y, rail.center().y);
+        assert_eq!(last.center().y, rail.center().y);
         cx.simulate_click(track.center(), Default::default());
         cx.run_until_parked();
         cx.update(|_, cx| {
@@ -1080,5 +1087,17 @@ mod tests {
                 "draft"
             );
         });
+        for (stop, level) in [("picker-stop-0", "low"), ("picker-stop-2", "high")] {
+            open(cx);
+            let bounds = cx.debug_bounds(stop).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(
+                    view.read(cx).composer_choice(ConfigField::Thinking)
+                        == Some(&Choice::Thinking(level.into()))
+                );
+            });
+        }
     }
 }
