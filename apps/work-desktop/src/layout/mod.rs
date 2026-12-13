@@ -532,6 +532,8 @@ impl Shell {
                 plugin
             } else if self.files.tab == project_files::Tab::Attachment {
                 self.attachment_panel_body(cx)
+            } else if self.files.tab == project_files::Tab::ConversationPreview {
+                self.conversation_preview_body(width, cx)
             } else if let Some(id) = self.files.tab.browser_id() {
                 self.browser_contents(id, cx)
             } else {
@@ -559,6 +561,7 @@ impl Shell {
                     .overflow_x_scroll()
                     .child(self.project_tabs(cx))
                     .children(self.attachment_panel_tab(cx))
+                    .children(self.conversation_preview_tab(cx))
                     .child(self.browser_tabs(cx))
                     .children(self.plugin_items(UiSlot::InspectorTabs, PluginInput::default(), cx)),
             )

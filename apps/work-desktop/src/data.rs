@@ -54,6 +54,11 @@ pub(super) enum HistoryPage {
     Window(MessageWindowPage),
 }
 
+pub(super) struct ConversationPreviewPage {
+    pub(super) messages: Vec<Value>,
+    pub(super) before: Option<String>,
+}
+
 pub struct ProjectItem {
     pub(super) package_appearance: Option<PackageAppearance>,
     pub id: String,
@@ -1785,6 +1790,42 @@ impl Node {
                         .await
                         .map(HistoryPage::Window),
                 }
+            })
+            .await
+        })
+    }
+
+    pub(super) fn read_conversation_preview(
+        &self,
+        id: String,
+        before: Option<String>,
+    ) -> JoinHandle<Result<ConversationPreviewPage, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded("读取会话预览", async {
+                if let Some(cursor) = before {
+                    let page = client
+                        .message_page(&id, work_client::MESSAGE_PAGE_SIZE, &cursor)
+                        .await?;
+                    page.validate_before(&cursor)?;
+                    return Ok(ConversationPreviewPage {
+                        messages: page.messages,
+                        before: page.first_id.filter(|_| page.has_more),
+                    });
+                }
+                let snapshot = client
+                    .snapshot_with_limit(&id, work_client::MESSAGE_PAGE_SIZE)
+                    .await?;
+                if snapshot.session_id != id {
+                    return Err(ClientError::Protocol(
+                        "preview session does not match request".into(),
+                    ));
+                }
+                let page = work_client::MessagePageInfo::from_snapshot(&snapshot);
+                Ok(ConversationPreviewPage {
+                    messages: snapshot.messages,
+                    before: page.first_id.filter(|_| page.has_more),
+                })
             })
             .await
         })

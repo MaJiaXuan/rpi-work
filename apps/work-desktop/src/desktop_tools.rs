@@ -460,6 +460,7 @@ impl Shell {
                     Tab::Git => "git",
                     Tab::Browser(_) => "browser",
                     Tab::Attachment => "attachment",
+                    Tab::ConversationPreview => "conversationPreview",
                     Tab::Search => "search",
                     Tab::FileHistory => "fileHistory",
                 };

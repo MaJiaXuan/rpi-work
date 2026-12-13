@@ -1502,7 +1502,17 @@ impl Shell {
         attachments: &[ContentRef],
         max_width: f32,
     ) -> Div {
-        self.attachment_card_list(history, attachments, max_width, None, false)
+        self.preview_attachment_cards(history, attachments, max_width, self.local_image_project())
+    }
+
+    pub(super) fn preview_attachment_cards(
+        &self,
+        history: &Arc<Vec<Value>>,
+        attachments: &[ContentRef],
+        max_width: f32,
+        project: Option<Arc<Path>>,
+    ) -> Div {
+        self.attachment_card_list(history, attachments, max_width, None, false, project)
     }
 
     pub(super) fn tool_attachment_cards(
@@ -1524,6 +1534,7 @@ impl Shell {
             max_width,
             Some((live_images, fallback, snapshot_label)),
             read_path.is_some(),
+            self.local_image_project(),
         )
     }
 
@@ -1534,12 +1545,12 @@ impl Shell {
         max_width: f32,
         tool: Option<(Vec<Value>, Option<SharedString>, Option<&'static str>)>,
         inline_read: bool,
+        project: Option<Arc<Path>>,
     ) -> Div {
         let palette = self.palette;
         let (images, fallback_name, snapshot_label) = tool.unwrap_or_default();
         let tiled = attachments.len() + images.len() > 1;
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
-        let project = self.local_image_project();
         div()
             .flex()
             .flex_wrap()

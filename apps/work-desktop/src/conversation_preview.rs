@@ -1,0 +1,488 @@
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, Context, Div, Entity, ScrollHandle, SharedString, Task, WeakEntity, Window,
+};
+use gpui::{div, point, prelude::*, px};
+use serde_json::Value;
+use work_client::canonical_entry_id;
+use work_viewmodel::conversation::transcript_view::ActivityItem;
+
+use super::{Row, Shell, present_rows, project_files::Tab};
+use crate::data::{AbortRead, ConversationPreviewPage};
+use crate::icons::icon;
+
+#[derive(Default)]
+pub(super) struct Panel {
+    preview: Option<Preview>,
+    request: u64,
+}
+
+struct Preview {
+    source: WeakEntity<Shell>,
+    session: String,
+    title: String,
+    project: Option<Arc<Path>>,
+    history: Option<History>,
+    scroll: ScrollHandle,
+    pending: Option<(Task<()>, AbortRead)>,
+    failed: bool,
+}
+
+struct History {
+    messages: Arc<Vec<Value>>,
+    rows: Vec<Row>,
+    before: Option<String>,
+}
+
+impl History {
+    fn from_page(
+        mut page: ConversationPreviewPage,
+        newer: Option<&Self>,
+        session: &str,
+    ) -> Option<Self> {
+        if let Some(newer) = newer {
+            let ids: HashSet<_> = newer
+                .messages
+                .iter()
+                .filter_map(canonical_entry_id)
+                .collect();
+            if page
+                .messages
+                .iter()
+                .filter_map(canonical_entry_id)
+                .any(|id| ids.contains(id))
+            {
+                return None;
+            }
+            page.messages.extend(newer.messages.iter().cloned());
+        }
+        let mut rows = present_rows(
+            &mut Default::default(),
+            session,
+            &page.messages,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        rows.retain(|row| {
+            match row {
+            Row::User { .. } | Row::Assistant { .. } | Row::Notice { .. } => true,
+            Row::Activity { items, .. } => items.iter().any(|item| {
+                matches!(item, ActivityItem::Tool { block, .. } if !block.attachments.is_empty())
+            }),
+            _ => false,
+        }
+        });
+        Some(Self {
+            messages: Arc::new(page.messages),
+            rows,
+            before: page.before,
+        })
+    }
+}
+
+impl Shell {
+    pub(super) fn open_conversation_preview(
+        &mut self,
+        source: Entity<Self>,
+        session_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = if source.entity_id() == cx.entity_id() {
+            &*self
+        } else {
+            source.read(cx)
+        };
+        let Some(session) = owner
+            .snapshot
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id && session.visible())
+        else {
+            return;
+        };
+        let project = owner
+            .node
+            .as_ref()
+            .filter(|node| node.is_local())
+            .and_then(|_| {
+                owner.snapshot.projects.iter().find(|project| {
+                    project.id == session.project_id
+                        && !project.removed
+                        && Path::new(&project.path).is_absolute()
+                })
+            })
+            .map(|project| Arc::<Path>::from(Path::new(&project.path)));
+        let title = owner.session_title(session).to_owned();
+        self.conversation_preview.request += 1;
+        self.conversation_preview.preview = Some(Preview {
+            source: source.downgrade(),
+            session: session_id.to_owned(),
+            title,
+            project,
+            history: None,
+            scroll: ScrollHandle::new(),
+            pending: None,
+            failed: false,
+        });
+        self.show_project_tab(Tab::ConversationPreview, cx);
+        self.reveal_inspector(window);
+        self.read_conversation_preview(false, cx);
+    }
+
+    fn read_conversation_preview(&mut self, earlier: bool, cx: &mut Context<Self>) {
+        let Some(preview) = self.conversation_preview.preview.as_ref() else {
+            return;
+        };
+        if preview.pending.is_some() {
+            return;
+        }
+        let before = if earlier {
+            let Some(cursor) = preview
+                .history
+                .as_ref()
+                .and_then(|history| history.before.clone())
+            else {
+                return;
+            };
+            Some(cursor)
+        } else {
+            None
+        };
+        let read = preview.source.upgrade().and_then(|source| {
+            let owner = if source.entity_id() == cx.entity_id() {
+                &*self
+            } else {
+                source.read(cx)
+            };
+            let node = owner.node.as_ref()?;
+            owner
+                .snapshot
+                .sessions
+                .iter()
+                .any(|session| session.id == preview.session && session.visible())
+                .then(|| node.read_conversation_preview(preview.session.clone(), before))
+        });
+        let panel = &mut self.conversation_preview;
+        let Some(preview) = panel.preview.as_mut() else {
+            return;
+        };
+        preview.failed = read.is_none();
+        cx.notify();
+        let Some(read) = read else {
+            return;
+        };
+
+        panel.request += 1;
+        let request = panel.request;
+        let abort = AbortRead(read.abort_handle());
+        let task = cx.spawn(async move |this, cx| {
+            let page = read.await.ok().and_then(Result::ok);
+            let _ = this.update(cx, |shell, cx| {
+                let panel = &mut shell.conversation_preview;
+                if panel.request != request {
+                    return;
+                }
+                let Some(preview) = panel.preview.as_mut() else {
+                    return;
+                };
+                preview.pending = None;
+                let history = page.and_then(|page| {
+                    let newer = preview.history.as_ref().filter(|_| earlier);
+                    History::from_page(page, newer, &preview.session)
+                });
+                preview.failed = history.is_none();
+                if let Some(history) = history {
+                    preview.history = Some(history);
+                    if earlier {
+                        preview.scroll.set_offset(point(px(0.), px(0.)));
+                    } else {
+                        preview.scroll.scroll_to_bottom();
+                    }
+                }
+                cx.notify();
+            });
+        });
+        preview.pending = Some((task, abort));
+    }
+
+    fn close_conversation_preview(&mut self, cx: &mut Context<Self>) {
+        self.conversation_preview.request += 1;
+        self.conversation_preview.preview = None;
+        if self.files.tab == Tab::ConversationPreview {
+            if self.plugin_ui.inspector.is_none() {
+                self.show_project_tab(Tab::Files, cx);
+            } else {
+                self.files.tab = Tab::Files;
+                self.reset_project_files(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn conversation_preview_tab(&self, cx: &Context<Self>) -> Option<Div> {
+        self.conversation_preview.preview.as_ref()?;
+        let palette = self.palette;
+        let keyboard = self.project_keyboard_enabled();
+        let selected =
+            self.files.tab == Tab::ConversationPreview && self.plugin_ui.inspector.is_none();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded_md()
+                .when(selected, |tab| tab.bg(palette.hover))
+                .child(
+                    self.navigation_control(
+                        self.button_frame("conversation-preview-tab"),
+                        keyboard,
+                    )
+                    .gap_1()
+                    .child(icon("message-circle", 14.0, palette.muted))
+                    .child(self.text(
+                        self.tr("会话预览", "Conversation Preview"),
+                        12.0,
+                        palette.text,
+                    ))
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.show_project_tab(Tab::ConversationPreview, cx);
+                    })),
+                )
+                .child(
+                    self.navigation_tooltip(
+                        self.navigation_control(
+                            self.icon_button("conversation-preview-close", "x", 24.0),
+                            keyboard,
+                        ),
+                        self.tr("关闭会话预览", "Close Conversation Preview"),
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| shell.close_conversation_preview(cx))),
+                ),
+        )
+    }
+
+    pub(super) fn conversation_preview_body(&self, width: f32, cx: &Context<Self>) -> AnyElement {
+        let Some(preview) = self.conversation_preview.preview.as_ref() else {
+            return div().into_any_element();
+        };
+        let palette = self.palette;
+        let keyboard = self.project_keyboard_enabled();
+        let pending = preview.pending.is_some();
+        let earlier = preview
+            .history
+            .as_ref()
+            .is_some_and(|history| history.before.is_some());
+        let status = if pending {
+            Some(self.tr("正在读取会话…", "Loading conversation…"))
+        } else if preview.failed {
+            Some(self.tr(
+                "无法读取会话，请重试。",
+                "Could not read the conversation. Try again.",
+            ))
+        } else if preview
+            .history
+            .as_ref()
+            .is_some_and(|history| history.rows.is_empty())
+        {
+            Some(self.tr("暂无消息", "No messages yet"))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(palette.line)
+                    .child(
+                        self.text(preview.title.clone(), 14.0, palette.text)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(earlier, |header| {
+                        header.child(
+                            self.navigation_control(
+                                self.button(
+                                    "conversation-preview-earlier",
+                                    self.tr("更早消息", "Earlier Messages"),
+                                ),
+                                !pending && keyboard,
+                            )
+                            .flex_none()
+                            .when(pending, |button| button.opacity(0.5))
+                            .on_click(cx.listener(
+                                |shell, _, _, cx| shell.read_conversation_preview(true, cx),
+                            )),
+                        )
+                    })
+                    .child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button(
+                                    "conversation-preview-refresh",
+                                    "refresh-cw",
+                                    26.0,
+                                ),
+                                !pending && keyboard,
+                            )
+                            .when(pending, |button| button.opacity(0.5)),
+                            self.tr("刷新会话预览", "Refresh Conversation Preview"),
+                        )
+                        .on_click(
+                            cx.listener(|shell, _, _, cx| {
+                                shell.read_conversation_preview(false, cx)
+                            }),
+                        ),
+                    ),
+            )
+            .children(status.map(|text| self.text(text, 13.0, palette.muted).px_3().py_2()))
+            .child(
+                div()
+                    .id("conversation-preview-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&preview.scroll)
+                    .p_3()
+                    .children(preview.history.iter().flat_map(|history| {
+                        history.rows.iter().filter_map(move |row| {
+                            let attachment_width = (width - 24.0).max(0.0);
+                            let (label, view, attachments) = match row {
+                                Row::User {
+                                    view, attachments, ..
+                                } => (self.tr("你", "You"), view.as_ref(), attachments.as_slice()),
+                                Row::Assistant {
+                                    view, attachments, ..
+                                } => (
+                                    self.tr("助手", "Assistant"),
+                                    view.as_ref(),
+                                    attachments.as_slice(),
+                                ),
+                                Row::Notice { source, view, .. } => (*source, view, &[][..]),
+                                Row::Activity { items, .. } => {
+                                    return Some(
+                                        div()
+                                            .id(SharedString::from(row.key().to_owned()))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .mb_3()
+                                            .children(items.iter().filter_map(|item| {
+                                                let ActivityItem::Tool { key, block } = item else {
+                                                    return None;
+                                                };
+                                                (!block.attachments.is_empty()).then(|| {
+                                                    div()
+                                                        .id(SharedString::from(key.clone()))
+                                                        .child(self.text(
+                                                            block.name.clone(),
+                                                            12.0,
+                                                            palette.muted,
+                                                        ))
+                                                        .child(self.preview_attachment_cards(
+                                                            &history.messages,
+                                                            &block.attachments,
+                                                            attachment_width,
+                                                            preview.project.clone(),
+                                                        ))
+                                                })
+                                            })),
+                                    );
+                                }
+                                _ => return None,
+                            };
+                            Some(
+                                div()
+                                    .id(SharedString::from(row.key().to_owned()))
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .mb_3()
+                                    .pb_3()
+                                    .border_b_1()
+                                    .border_color(palette.line)
+                                    .child(self.text(label, 12.0, palette.muted))
+                                    .child(self.render_markdown(row.key(), view, false, keyboard))
+                                    .when(!attachments.is_empty(), |row| {
+                                        row.child(self.preview_attachment_cards(
+                                            &history.messages,
+                                            attachments,
+                                            attachment_width,
+                                            preview.project.clone(),
+                                        ))
+                                    }),
+                            )
+                        })
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prepending_a_page_keeps_message_order_and_attachment_references() {
+        let image = json!({"type":"image","mimeType":"image/png","data":"image-bytes"});
+        let latest = History::from_page(
+            ConversationPreviewPage {
+                messages: vec![json!({
+                    "entryId":"reply","role":"assistant","content":[
+                        {"type":"text","text":"Here it is"}, image.clone()
+                    ]
+                })],
+                before: Some("reply".into()),
+            },
+            None,
+            "test",
+        )
+        .unwrap();
+        let all = History::from_page(
+            ConversationPreviewPage {
+                messages: vec![
+                    json!({"entryId":"prompt","role":"user","content":"Show a picture"}),
+                ],
+                before: None,
+            },
+            Some(&latest),
+            "test",
+        )
+        .unwrap();
+        let [
+            Row::User { .. },
+            Row::Assistant { source, .. },
+            Row::Assistant { attachments, .. },
+        ] = all.rows.as_slice()
+        else {
+            panic!("expected the prompt followed by the reply text and image");
+        };
+        assert_eq!(source, "Here it is");
+        assert_eq!(attachments[0].get(&all.messages), Some(&image));
+        assert!(all.before.is_none());
+
+        let overlapping = ConversationPreviewPage {
+            messages: latest.messages.as_ref().clone(),
+            before: None,
+        };
+        assert!(History::from_page(overlapping, Some(&latest), "test").is_none());
+    }
+}

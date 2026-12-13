@@ -52,6 +52,7 @@ pub(super) enum Tab {
     Git,
     Browser(u64),
     Attachment,
+    ConversationPreview,
     Search,
     FileHistory,
 }
@@ -70,6 +71,7 @@ impl Tab {
             | Self::Git
             | Self::Browser(_)
             | Self::Attachment
+            | Self::ConversationPreview
             | Self::Search
             | Self::FileHistory => None,
             Self::Changes => Some(Route::Changes),

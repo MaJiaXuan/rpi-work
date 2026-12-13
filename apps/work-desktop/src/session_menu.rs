@@ -14,6 +14,7 @@ use crate::icons::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     OpenInTab,
+    PreviewBeside,
     Rename,
     Icon,
     Pin,
@@ -41,8 +42,9 @@ impl Locale {
 }
 
 impl Action {
-    const ITEMS: [Self; 15] = [
+    const ITEMS: [Self; 16] = [
         Self::OpenInTab,
+        Self::PreviewBeside,
         Self::Rename,
         Self::Icon,
         Self::Pin,
@@ -67,6 +69,11 @@ impl Action {
     ) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::OpenInTab => ("blocks", locale.text("在新标签打开", "Open in New Tab"), ""),
+            Self::PreviewBeside => (
+                "panel-right",
+                locale.text("在右侧预览", "Preview on the Right"),
+                "",
+            ),
             Self::Rename => ("pencil", locale.text("重命名", "Rename"), "R"),
             Self::Icon => ("appearance", locale.text("更换图标", "Change Icon"), ""),
             Self::Pin => (
@@ -220,7 +227,9 @@ impl Shell {
                     self.node.is_some() && !self.session_action_visible(index, Action::Stop)
                 }
             }
-            Action::CopyLink | Action::Usage | Action::Approval => self.node.is_some(),
+            Action::PreviewBeside | Action::CopyLink | Action::Usage | Action::Approval => {
+                self.node.is_some()
+            }
             Action::Stop => {
                 self.node.is_some()
                     && (self.session != Some(index) || self.can_abort(&self.session_controls()))
@@ -282,6 +291,9 @@ impl Shell {
         }
         match action {
             Action::OpenInTab => self.open_session_in_tab(index, window, cx),
+            Action::PreviewBeside => {
+                self.open_conversation_preview(cx.entity(), session_id, window, cx);
+            }
             Action::Rename => self.open_session_rename(index, window, cx),
             Action::Icon => self.open_navigation_icon_menu(
                 super::navigation::IconTarget::Session,
@@ -486,7 +498,19 @@ impl Shell {
                         item.disabled(!target.session_menu_enabled(index, action))
                             .on_click(move |_, window, cx| {
                                 let anchor = window.mouse_position();
-                                if matches!(action, Action::Pin | Action::Unread | Action::CopyId) {
+                                if action == Action::PreviewBeside {
+                                    let _ = source.update(cx, |shell, cx| {
+                                        shell.open_conversation_preview(
+                                            target_view.clone(),
+                                            &id,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                } else if matches!(
+                                    action,
+                                    Action::Pin | Action::Unread | Action::CopyId
+                                ) {
                                     target_view.update(cx, |shell, cx| {
                                         shell.run_sidebar_session_action(
                                             index, &id, action, anchor, window, cx,

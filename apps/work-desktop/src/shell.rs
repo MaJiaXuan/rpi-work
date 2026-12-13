@@ -32,6 +32,8 @@ mod composer_error;
 mod composer_progress;
 #[path = "composer/view.rs"]
 mod composer_view;
+#[path = "conversation_preview.rs"]
+mod conversation_preview;
 #[path = "plugins/mod.rs"]
 mod desktop_plugins;
 #[path = "desktop_tools.rs"]
@@ -254,6 +256,7 @@ pub struct Shell {
     history: session_runtime::History,
     files: project_files::Panel,
     attachment_panel: message_attachments::AttachmentPanel,
+    conversation_preview: conversation_preview::Panel,
     git_plugin: git_plugin::Plugin,
     comment: Option<review::Comment>,
     project_form: project_management::Form,
@@ -338,6 +341,7 @@ impl Shell {
             history: session_runtime::History::new(project, session),
             files: project_files::Panel::default(),
             attachment_panel: Default::default(),
+            conversation_preview: Default::default(),
             git_plugin: git_plugin::Plugin::new(cx),
             comment: None,
             project_form: project_management::Form::default(),
