@@ -22,8 +22,33 @@ pub enum RuntimeError {
     ChildExited(String),
 }
 
+impl RuntimeError {
+    /// Only trust the reserved ACP authentication code. Never echo the agent's
+    /// diagnostic, which can contain environment values and login links.
+    #[must_use]
+    pub fn acp_auth_required(&self) -> bool {
+        matches!(self, Self::Acp(detail) if serde_json::from_str::<serde_json::Value>(detail)
+            .is_ok_and(|error| error["code"].as_i64() == Some(-32000)))
+    }
+}
+
 impl From<work_node_api::api::AcpPermissionError> for RuntimeError {
     fn from(error: work_node_api::api::AcpPermissionError) -> Self {
         Self::Acp(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_authentication_code_reports_sign_in() {
+        assert!(
+            RuntimeError::Acp(r#"{"code":-32000,"message":"sign in"}"#.into()).acp_auth_required()
+        );
+        assert!(
+            !RuntimeError::Acp(r#"{"code":-32603,"message":"-32000"}"#.into()).acp_auth_required()
+        );
+        assert!(!RuntimeError::Acp("authentication required".into()).acp_auth_required());
     }
 }

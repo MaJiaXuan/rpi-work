@@ -1129,3 +1129,89 @@ impl LocalWorkspace {
 }
 #[cfg(test)]
 mod tests;
+
+/// Extract only supported, explicitly reusable API-key providers. Never project a
+/// credential into the desktop catalog or forward OAuth sessions / custom headers.
+pub(crate) fn pi_sources() -> Result<Vec<String>, WorkspaceError> {
+    let saved = snapshot(&Store::new()?)?;
+    Ok(catalog(&saved)
+        .providers
+        .into_iter()
+        .filter_map(|p| pi_source(&saved, &p.id).map(|_| p.id))
+        .collect())
+}
+
+pub(crate) fn pi_source_by_id(
+    id: &str,
+) -> Result<(ProviderDefinition, String, bool), WorkspaceError> {
+    pi_source(&snapshot(&Store::new()?)?, id)
+        .ok_or_else(|| invalid("Pi provider is no longer available"))
+}
+
+fn pi_source(s: &Snapshot, id: &str) -> Option<(ProviderDefinition, String, bool)> {
+    if !id_ok(id) {
+        return None;
+    }
+    let raw = &s.models["providers"][id];
+    let auth = &s.auth[id];
+    if !raw["headers"].is_null() && !raw["headers"].as_object().is_some_and(Map::is_empty) {
+        return None;
+    }
+    let definition = project_definition(id, raw, auth)?;
+    if definition.models.is_empty() || auth["type"] == "oauth" {
+        return None;
+    }
+    let key = (auth["type"] == "api_key")
+        .then(|| auth["key"].as_str())
+        .flatten()
+        .and_then(|key| probe::resolve_value(key, &auth["env"]))
+        .or_else(|| {
+            raw["apiKey"]
+                .as_str()
+                .and_then(|key| probe::resolve_value(key, &Value::Null))
+        })?;
+    if key.chars().any(char::is_control) {
+        return None;
+    }
+    Some((
+        definition,
+        key,
+        raw["authHeader"].as_bool().unwrap_or(false),
+    ))
+}
+
+#[cfg(test)]
+mod pi_tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_supported_key_sources_can_be_shared() {
+        let mut saved = Snapshot {
+            models: json!({"providers":{"example":{"baseUrl":"https://example.invalid/v1","api":"openai-completions","models":[{"id":"group/a"}]}}}),
+            auth: json!({"example":{"type":"api_key","key":"literal$$escaped"}}),
+            revision: String::new(),
+            defaults: None,
+        };
+        let (definition, key, _) = pi_source(&saved, "example").unwrap();
+        assert_eq!(key, "literal$escaped");
+        assert_eq!(definition.models[0].id, "group/a");
+        assert!(
+            !serde_json::to_string(&definition)
+                .unwrap()
+                .contains("literal")
+        );
+        for id in ["", "../example", "..", ".", "elsewhere"] {
+            assert!(pi_source(&saved, id).is_none());
+        }
+        saved.auth["example"] = json!({"type":"oauth","access":"opaque"});
+        assert!(pi_source(&saved, "example").is_none());
+        saved.auth = json!({});
+        let raw = &mut saved.models["providers"]["example"];
+        raw["apiKey"] = json!("!never-run-a-command");
+        assert!(pi_source(&saved, "example").is_none());
+        saved.models["providers"]["example"]["apiKey"] = json!("local-key");
+        assert!(pi_source(&saved, "example").is_some());
+        saved.models["providers"]["example"]["headers"] = json!({"Authorization":"other"});
+        assert!(pi_source(&saved, "example").is_none());
+    }
+}

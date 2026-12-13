@@ -1469,6 +1469,20 @@ impl Node {
                     Err(error) => return Creation::WriteFailed(error),
                 },
             };
+            if backend != "rpi" {
+                match bounded("核对会话 Agent", client.session_agent_binding(&id)).await {
+                    Ok(binding) if binding.backend == backend => (),
+                    Ok(_) => {
+                        return Creation::ReadFailed {
+                            id,
+                            error: ClientError::Protocol(
+                                "实际 Agent 与所选 Agent 不一致，已阻止发送。".into(),
+                            ),
+                        };
+                    }
+                    Err(error) => return Creation::ReadFailed { id, error },
+                }
+            }
             let summary = bounded("核对新会话", client.get_session(&id))
                 .await
                 .and_then(|summary| {

@@ -154,7 +154,7 @@ fn saved_headers(raw: &Value) -> Result<HeaderMap, &'static str> {
 
 // Use the native literal escapes and explicit environment references. Control
 // requests never run a shell command from models.json or auth.json.
-fn resolve_value(raw: &str, overlay: &Value) -> Option<String> {
+pub(super) fn resolve_value(raw: &str, overlay: &Value) -> Option<String> {
     if raw.starts_with('!') {
         return None;
     }

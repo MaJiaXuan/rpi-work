@@ -1,7 +1,9 @@
 //! Per-user ACP installations shared by the desktop installer and its local node.
 
+pub(crate) mod setup;
 use crate::runtime::AcpClient;
 use serde::{Deserialize, Serialize};
+pub use setup::{Check, check_connection, pi_providers, select_pi_provider, terminal_command};
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},

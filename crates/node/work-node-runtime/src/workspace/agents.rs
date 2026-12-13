@@ -146,16 +146,17 @@ fn profile(id: &str) -> Result<Profile, WorkspaceError> {
         .iter()
         .find(|spec| spec.id == id)
         .ok_or_else(|| unsupported("unknown agent backend", id))?;
-    let path = desktop_settings_path();
-    let settings = path
-        .as_deref()
-        .and_then(read_desktop_settings)
-        .unwrap_or_default();
-    Ok(resolve_profile(
+    Ok(profile_from(spec, desktop_settings_path().as_deref()))
+}
+
+fn profile_from(spec: &BackendSpec, path: Option<&Path>) -> Profile {
+    let id = spec.id;
+    let settings = path.and_then(read_desktop_settings).unwrap_or_default();
+    resolve_profile(
         spec,
         settings.agent_cli_paths.get(id).map(String::as_str),
-        path.as_deref(),
-    ))
+        path,
+    )
 }
 
 fn resolve_profile(
@@ -924,7 +925,43 @@ impl Manager {
 }
 
 async fn spawn_client(record: &Record) -> Result<AcpClient, WorkspaceError> {
-    let profile = profile(&record.binding.backend)?;
+    let backend = &record.binding.backend;
+    let settings = desktop_settings_path();
+    start_profile(profile(backend)?, &record.cwd, settings.as_deref()).await
+}
+
+pub(crate) async fn check_agent(
+    settings: &Path,
+    id: &str,
+    cwd: &Path,
+) -> Result<AcpClient, WorkspaceError> {
+    let spec = ACP_BACKENDS
+        .iter()
+        .find(|spec| spec.id == id)
+        .ok_or_else(|| unsupported("unknown agent backend", id))?;
+    start_profile(profile_from(spec, Some(settings)), cwd, Some(settings)).await
+}
+
+pub(crate) fn managed_pi(settings: &Path) -> bool {
+    ACP_BACKENDS
+        .iter()
+        .find(|s| s.id == "pi")
+        .is_some_and(|s| profile_from(s, Some(settings)).path.is_some())
+}
+
+async fn start_profile(
+    profile: Profile,
+    cwd: &Path,
+    settings: Option<&Path>,
+) -> Result<AcpClient, WorkspaceError> {
+    let shared = if profile.option.id == "pi" && profile.path.is_some() {
+        settings
+            .map(crate::managed_acp::setup::pi_profile)
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
     let executable = profile.executable.ok_or_else(|| {
         WorkspaceError::Runtime(RuntimeError::Acp(
             profile
@@ -933,11 +970,15 @@ async fn spawn_client(record: &Record) -> Result<AcpClient, WorkspaceError> {
                 .unwrap_or_else(|| "Agent unavailable".into()),
         ))
     })?;
-    AcpClient::spawn_with_path(
+    let env = shared
+        .as_ref()
+        .map(crate::managed_acp::setup::PiProfile::env);
+    AcpClient::spawn_configured(
         executable,
         &profile.args,
-        &record.cwd,
+        cwd,
         profile.path.as_deref(),
+        env.as_ref().map_or(&[], |v| v.as_slice()),
     )
     .await
     .map_err(WorkspaceError::from)

@@ -30,7 +30,7 @@ use work_node_api::api::{
 };
 use work_node_api::{AgentDescriptor, CapabilitySet, TransportIdentity};
 mod access;
-mod agents;
+pub(crate) mod agents;
 mod api;
 mod authoring;
 mod command_allowlist;
@@ -48,7 +48,7 @@ mod portal;
 mod project_file_save;
 mod project_git;
 mod project_search;
-mod providers;
+pub(crate) mod providers;
 mod resources;
 mod session_selection;
 mod slash;

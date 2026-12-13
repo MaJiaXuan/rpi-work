@@ -139,6 +139,12 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
             "initialize" => initialize(&mut stdout, &request, &agent_capabilities),
+            "session/new" if std::env::args().any(|arg| arg == "--require-login") => {
+                emit(
+                    &mut stdout,
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"fixture private diagnostic","data":{"secret":"do not expose"}}}),
+                );
+            }
             "session/new" | "session/load" | "session/resume" => {
                 session_response(&mut stdout, &request);
             }

@@ -92,7 +92,21 @@ impl AcpClient {
         cwd: impl Into<PathBuf>,
         path: Option<&std::ffi::OsStr>,
     ) -> Result<Self, RuntimeError> {
+        Self::spawn_configured(executable, args, cwd, path, &[]).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn spawn_configured(
+        executable: impl AsRef<Path>,
+        args: &[String],
+        cwd: impl Into<PathBuf>,
+        path: Option<&std::ffi::OsStr>,
+        env: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<Self, RuntimeError> {
         let mut command = protocol_command(executable.as_ref(), cwd.into());
+        for &(name, value) in env {
+            command.env(name, value);
+        }
         if let Some(path) = path {
             command.env("PATH", path);
         }
