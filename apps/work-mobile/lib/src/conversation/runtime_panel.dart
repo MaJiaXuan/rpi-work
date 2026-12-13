@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
+import 'agent_model_picker.dart';
 import '../work_controls.dart'
     show workNodeErrorLabel, workNodeErrorTranslation;
 import '../work_language.dart';
@@ -39,6 +40,33 @@ enum RuntimePicker {
       commands.contains(setCommand);
 }
 
+extension AgentOptions on RuntimeConfiguration {
+  RuntimeOption? agentOption(RuntimePicker picker) {
+    if (protocol != 'acp') return null;
+    RuntimePicker? field(String? key) => switch (key) {
+      'model' => RuntimePicker.model,
+      'thinking' ||
+      'thought_level' ||
+      'reasoning_effort' ||
+      'reasoning-effort' => RuntimePicker.thinking,
+      _ => null,
+    };
+    return options
+        .where((o) => (field(o.category) ?? field(o.id)) == picker)
+        .firstOrNull;
+  }
+
+  String? agentLabelFor(RuntimePicker picker) {
+    final option = agentOption(picker);
+    if (option == null) return null;
+    return option.choices
+            .where((e) => e.value == option.currentValue)
+            .firstOrNull
+            ?.label ??
+        option.currentValue;
+  }
+}
+
 class RuntimeComposerButton extends StatelessWidget {
   const RuntimeComposerButton({
     super.key,
@@ -46,12 +74,16 @@ class RuntimeComposerButton extends StatelessWidget {
     required this.onPressed,
     this.label,
     this.pending = false,
+    this.backend = "rpi",
+    this.showArrow = true,
   });
 
   final RuntimePicker picker;
   final VoidCallback? onPressed;
   final String? label;
   final bool pending;
+  final String backend;
+  final bool showArrow;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +108,7 @@ class RuntimeComposerButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           spacing: 4,
           children: [
-            Icon(isModel ? LucideIcons300.cpu : LucideIcons300.brain, size: 15),
+            if (isModel) AgentIcon(backend),
             Flexible(
               child: Text(
                 label,
@@ -85,10 +117,11 @@ class RuntimeComposerButton extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            Icon(
-              pending ? LucideIcons300.clock : LucideIcons300.chevronDown,
-              size: 12,
-            ),
+            if (pending || showArrow)
+              Icon(
+                pending ? LucideIcons300.clock : LucideIcons300.chevronDown,
+                size: 12,
+              ),
           ],
         ),
       ),
@@ -146,6 +179,8 @@ Future<void> showRuntimePanel(
   VoidCallback? changed,
   String? lastCompactionSummary,
   RuntimePicker? picker,
+  String backend = 'rpi',
+  ValueChanged<String>? startAgent,
 }) async {
   final panel = _RuntimePanel(
     node: node,
@@ -160,6 +195,8 @@ Future<void> showRuntimePanel(
     changed: changed,
     lastCompactionSummary: lastCompactionSummary,
     picker: picker,
+    backend: backend,
+    startAgent: startAgent,
   );
   if (picker == null) {
     await Navigator.of(context).push<void>(
@@ -184,11 +221,7 @@ Future<T?> showRuntimePickerSheet<T>(
     child: SafeArea(
       top: false,
       child: FractionallySizedBox(
-        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0
-            ? 1.0
-            : picker == RuntimePicker.model
-            ? 0.66
-            : 0.56,
+        heightFactor: MediaQuery.viewInsetsOf(context).bottom > 0 ? 1.0 : 0.68,
         child: panel,
       ),
     ),
@@ -209,6 +242,8 @@ class _RuntimePanel extends StatefulWidget {
     this.changed,
     this.lastCompactionSummary,
     this.picker,
+    required this.backend,
+    this.startAgent,
   });
 
   final WorkNode node;
@@ -223,6 +258,8 @@ class _RuntimePanel extends StatefulWidget {
   final VoidCallback? changed;
   final String? lastCompactionSummary;
   final RuntimePicker? picker;
+  final String backend;
+  final ValueChanged<String>? startAgent;
 
   @override
   State<_RuntimePanel> createState() => _RuntimePanelState();
@@ -254,7 +291,6 @@ const _compactionUnconfirmed = (
 class _RuntimePanelState extends State<_RuntimePanel> {
   final _instructions = TextEditingController();
   final _errors = <_RuntimeRead, NodeException>{};
-  late RuntimePicker? _picker = widget.picker;
   RuntimeConfiguration? _config;
   RuntimeSummary? _summary;
   List<RuntimeModel>? _models;
@@ -347,18 +383,12 @@ class _RuntimePanelState extends State<_RuntimePanel> {
             : null;
       }(),
       () async {
-        _models =
-            rpi &&
-                _picker != RuntimePicker.thinking &&
-                _supports(RuntimePicker.model.listCommand)
+        _models = rpi && _supports(RuntimePicker.model.listCommand)
             ? await _read(_RuntimeRead.models, () => _node.runtimeModels(_id))
             : null;
       }(),
       () async {
-        _levels =
-            rpi &&
-                _picker != RuntimePicker.model &&
-                _supports(RuntimePicker.thinking.listCommand)
+        _levels = rpi && _supports(RuntimePicker.thinking.listCommand)
             ? await _read(
                 _RuntimeRead.thinking,
                 () => _node.runtimeThinkingLevels(_id),
@@ -481,6 +511,13 @@ class _RuntimePanelState extends State<_RuntimePanel> {
       selected: (item) => item.value == option.currentValue,
     );
     if (!mounted || selected == null) return;
+    await _setOption(option, selected);
+  }
+
+  Future<void> _setOption(
+    RuntimeOption option,
+    RuntimeOptionChoice selected,
+  ) async {
     await _write(
       () => _node.setRuntimeOption(_id, option.id, selected.value),
       confirmed: () =>
@@ -629,131 +666,100 @@ class _RuntimePanelState extends State<_RuntimePanel> {
   }
 
   Widget _buildPicker(RuntimePicker picker) {
-    final enabled = _canChoose(picker);
-    final alternate = picker == RuntimePicker.model
-        ? RuntimePicker.thinking
-        : RuntimePicker.model;
-    final count = picker == RuntimePicker.model
-        ? _models?.length
-        : _levels?.length;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  picker.titleFor(context),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              if (alternate.supportedBy(widget.commands))
-                IconButton(
-                  tooltip: alternate.titleFor(context),
-                  icon: Icon(
-                    alternate == RuntimePicker.model
-                        ? Icons.memory
-                        : Icons.psychology_outlined,
-                  ),
-                  onPressed: _reading || _writing || _expired
-                      ? null
-                      : () {
-                          _picker = alternate;
-                          unawaited(_refresh());
-                        },
-                ),
-              IconButton(
-                tooltip: context.tr('刷新', 'Refresh'),
-                icon: const Icon(Icons.refresh),
-                onPressed: _reading || _writing || _expired ? null : _refresh,
-              ),
-              IconButton(
-                tooltip: context.tr('关闭', 'Close'),
-                icon: const Icon(Icons.close),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ],
+    final config = _config;
+    final acp = config?.protocol == 'acp';
+    List<PickerEntry> options(RuntimePicker picker) {
+      final option = config?.agentOption(picker);
+      if (option == null) return const [];
+      return [
+        for (final c in option.choices)
+          PickerEntry(
+            c.value,
+            picker == RuntimePicker.model
+                ? c.label
+                : runtimeThinkingLabel(c.label, context: context),
+            c.value == option.currentValue,
+            _canEdit()
+                ? () async {
+                    await _setOption(option, c);
+                    if (mounted &&
+                        _notice == null &&
+                        _errors.isEmpty &&
+                        ModalRoute.of(context)?.isCurrent == true) {
+                      Navigator.pop(context);
+                    }
+                  }
+                : null,
           ),
+      ];
+    }
+
+    final messages = [
+      if (_notice case (final zh, final en)) context.tr(zh, en),
+      for (final e in _errors.entries)
+        '${e.key.labelFor(context)} · ${_runtimeReadError(context, e.value)}',
+      if (_summary?.busy == true && !acp)
+        context.tr(
+          '所选配置将在会话空闲后应用。',
+          'Your selection will apply when the session is idle.',
         ),
-        if (_reading || _writing) const LinearProgressIndicator(),
-        if (!_reading &&
-            _errors.isEmpty &&
-            count != null &&
-            count > 0 &&
-            enabled &&
-            _summary?.busy == true)
-          ListTile(
-            title: Text(
-              context.tr(
-                '所选配置将在会话空闲后应用。',
-                'Your selection will apply when the session is idle.',
-              ),
-            ),
-          ),
-        if (widget.pendingChoices.isNotEmpty && widget.discardPending != null)
-          TextButton(
-            onPressed: () {
-              widget.discardPending?.call();
-              Navigator.of(context).pop();
+    ];
+    return AgentModelPicker(
+      node: _node,
+      title: picker.titleFor(context),
+      backend: widget.backend,
+      loading: _reading || _writing,
+      notice: messages.isEmpty ? null : messages.join('\n'),
+      refresh: _refresh,
+      authorizationLost: _loseAuthorization,
+      startAgent: widget.startAgent == null || _expired || _writing
+          ? null
+          : (backend) {
+              Navigator.pop(context);
+              widget.startAgent!(backend);
             },
-            child: Text(context.tr('取消待应用设置', 'Discard pending settings')),
-          ),
-        if (_notice case (final chinese, final english))
-          ListTile(title: Text(context.tr(chinese, english))),
-        Expanded(
-          child: _errors.isNotEmpty
-              ? ListView(
-                  children: [
-                    for (final entry in _errors.entries)
-                      ListTile(
-                        title: Text(entry.key.labelFor(context)),
-                        subtitle: Text(_runtimeReadError(context, entry.value)),
-                      ),
-                  ],
-                )
-              : switch (picker) {
-                  RuntimePicker.model when _models?.isNotEmpty == true =>
-                    RuntimeChoices<RuntimeModel>(
-                      options: _models!,
-                      label: (_, item) => item.name,
-                      groupBy: (item) => item.provider,
-                      searchTerms: (item) => item.id,
-                      selected: _isCurrentModel,
-                      choose: enabled
-                          ? (model) => _select(ModelChoice(model))
-                          : null,
-                    ),
-                  RuntimePicker.thinking when _levels?.isNotEmpty == true =>
-                    RuntimeChoices<String>(
-                      options: _levels!,
-                      label: (context, level) =>
-                          runtimeThinkingLabel(level, context: context),
-                      selected: _isCurrentLevel,
-                      choose: enabled
-                          ? (level) => _select(ThinkingChoice(level))
-                          : null,
-                    ),
-                  _ =>
-                    _reading
-                        ? const SizedBox.shrink()
-                        : Center(
-                            child: Text(
-                              context.tr(
-                                '节点未提供可选项。',
-                                'The node provided no options.',
-                              ),
-                            ),
-                          ),
-                },
-        ),
-      ],
+      action: widget.pendingChoices.isEmpty || widget.discardPending == null
+          ? null
+          : TextButton(
+              onPressed: () {
+                widget.discardPending!();
+                Navigator.pop(context);
+              },
+              child: Text(context.tr('取消待应用设置', 'Discard pending settings')),
+            ),
+      models: acp
+          ? options(RuntimePicker.model)
+          : [
+              for (final m in _models ?? const <RuntimeModel>[])
+                PickerEntry(
+                  m.id,
+                  m.name,
+                  _isCurrentModel(m),
+                  _canChoose(RuntimePicker.model)
+                      ? () => _select(ModelChoice(m))
+                      : null,
+                  provider: m.provider,
+                ),
+            ],
+      levels: acp
+          ? options(RuntimePicker.thinking)
+          : [
+              for (final level in _levels ?? const <String>[])
+                PickerEntry(
+                  level,
+                  runtimeThinkingLabel(level, context: context),
+                  _isCurrentLevel(level),
+                  _canChoose(RuntimePicker.thinking)
+                      ? () => _select(ThinkingChoice(level))
+                      : null,
+                ),
+            ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_picker case final picker?) return _buildPicker(picker);
+    if (widget.picker case final picker?) return _buildPicker(picker);
     final summary = _summary;
     final models = _models;
     final levels = _levels;

@@ -109,9 +109,16 @@ class SessionAccess {
     required this.snapshotLimit,
     required this.dialogReply,
     this.imagePrompts = false,
+    this.protocol,
   });
 
+  final String? protocol;
+
   factory SessionAccess._fromJson(Json json) => SessionAccess(
+    protocol: switch (json['descriptor']) {
+      {'identity': {'protocol': final String protocol}} => protocol,
+      _ => null,
+    },
     commands: Set.unmodifiable(_array(json['supportedCommands'], _string)),
     snapshotLimit: _boolean(json['snapshotLimit']),
     dialogReply: _boolean(json['dialogReply']),

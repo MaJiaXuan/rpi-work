@@ -695,6 +695,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         context,
         node: node,
         options: options,
+        authorizationLost: widget.authorizationLost,
         picker: picker,
         selection: _welcomeSelections[project] ?? const RuntimeDefaults(),
       );
@@ -705,8 +706,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           !_online) {
         return;
       }
-      if (result != null) {
-        setState(() => _welcomeSelections[project] = result);
+      if (result?.agent case final agent?) {
+        _configuringWelcome = false;
+        await _startWelcomeConversation(backend: agent);
+        return;
+      }
+      if (result?.selection case final value?) {
+        setState(() => _welcomeSelections[project] = value);
       }
       _welcomeFocus.requestFocus();
     } finally {
@@ -714,10 +720,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
   }
 
-  Future<void> _startWelcomeConversation() async {
+  Future<void> _startWelcomeConversation({String? backend}) async {
     if (_restoringWelcome || _configuringWelcome || _pickingWelcome) return;
     final draft = widget.welcomeDraft!;
-    if (draft.text.trim().isEmpty && _welcomeFiles.isEmpty) {
+    if (backend == null && draft.text.trim().isEmpty && _welcomeFiles.isEmpty) {
       await _focusWelcome();
       return;
     }
@@ -756,7 +762,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final text = draft.text;
     if (!sameDestination() ||
         _busy ||
-        (text.trim().isEmpty && snapshot.files.isEmpty)) {
+        (backend == null && text.trim().isEmpty && snapshot.files.isEmpty)) {
       return;
     }
     if (sourceWriter != null) {
@@ -769,7 +775,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
     }
     await _mutate(() async {
-      final id = await node.createSession(projectId);
+      final id = backend == null
+          ? await node.createSession(projectId)
+          : await node.createAgentSession(projectId, backend);
       if (!mounted || widget.node != node) return;
       final submission = _submission(projectId, id, created: true);
       submission.importWelcomeDraft(snapshot);
@@ -788,7 +796,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _welcomeChanged();
         await sourceWriter?.flush();
         if (!mounted || !sameDestination()) return;
-        submission.prepareFirstPrompt(text, selection: selection);
+        if (backend == null) {
+          submission.prepareFirstPrompt(text, selection: selection);
+        }
       }
       _openConversation(
         SessionSummary(
@@ -841,8 +851,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     });
   }
 
-  Future<void> _newSession({String? inProject}) async {
-    if (widget.welcomeDraft != null) {
+  Future<void> _newSession({String? inProject, String? backend}) async {
+    if (backend == null && widget.welcomeDraft != null) {
       _restoreChecked = true;
       setState(() {
         _welcomeProjectId = inProject;
@@ -858,9 +868,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final projectId = inProject ?? _projectId ?? await _chooseProject(projects);
     if (!mounted || projectId == null || _busy) return;
     await _mutate(() async {
-      final id = await widget.node!.createSession(projectId);
-      final summary = await widget.node!.getSession(id);
-      if (mounted) _openConversation(summary);
+      final node = widget.node!;
+      final original = _selected;
+      final id = backend == null
+          ? await node.createSession(projectId)
+          : await node.createAgentSession(projectId, backend);
+      final summary = await node.getSession(id);
+      if (mounted && widget.node == node && _selected == original) {
+        _openConversation(summary);
+      }
     });
   }
 
@@ -1803,6 +1819,18 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
               }
             },
             switchSession: _showSessionSwitcher,
+            startAgent: current.projectId == null
+                ? null
+                : (backend) {
+                    if (mounted &&
+                        _selected?.id == current.id &&
+                        widget.node == node) {
+                      _newSession(
+                        inProject: current.projectId,
+                        backend: backend,
+                      );
+                    }
+                  },
             showSettings: _showSettings,
             forkFromQuestion: (entryId) => _forkFromQuestion(current, entryId),
             drawer: wide ? null : _sessionDrawer(),

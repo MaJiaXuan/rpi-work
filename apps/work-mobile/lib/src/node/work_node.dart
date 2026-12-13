@@ -523,11 +523,57 @@ class WorkNode {
     },
   );
 
-  Future<String> createSession(String projectId) => _request(
+  Future<List<AgentBackend>> agentBackends() async {
+    try {
+      return await _request(
+        'GET',
+        ['agent-backends'],
+        decode: (value) => _array(_object(value)['backends'], (entry) {
+          final data = _object(entry);
+          final id = _string(data['id']);
+          return AgentBackend(
+            id,
+            _runtimeText(data['name']) ?? id,
+            data['available'] == true,
+          );
+        }),
+      );
+    } on NodeException catch (error) {
+      if (error.status == 404) return const [AgentBackend.rpi];
+      rethrow;
+    }
+  }
+
+  Future<String> sessionBackend(String id) => _request(
+    'GET',
+    _session(id, 'agent-binding'),
+    decode: (value) => _string(_object(value)['backend']),
+  );
+
+  Future<String> createSession(String projectId) =>
+      _createSession(projectId, 'rpi');
+
+  // A legacy host may silently ignore backend. Never transfer a draft to
+  // an unverified session or retry the creation when readback fails.
+  Future<String> createAgentSession(String projectId, String backend) async {
+    if (backend == 'rpi') return createSession(projectId);
+    final id = await _createSession(projectId, backend);
+    try {
+      if (await sessionBackend(id) == backend) return id;
+    } on NodeException catch (error) {
+      if (error.authorizationLost) rethrow;
+    }
+    throw const NodeException(
+      '未能核对新会话的智能体，草稿已保留。请刷新会话列表。',
+      outcomeUnknown: true,
+    );
+  }
+
+  Future<String> _createSession(String projectId, String backend) => _request(
     'POST',
     ['sessions'],
     mutation: true,
-    body: {'projectId': projectId},
+    body: {'projectId': projectId, if (backend != 'rpi') 'backend': backend},
     decode: (value) {
       final id = _string(_object(value)['sessionId']);
       if (!_validRealtimeId(id)) throw const FormatException();

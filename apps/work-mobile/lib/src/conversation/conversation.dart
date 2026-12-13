@@ -33,6 +33,7 @@ import 'message_queue.dart';
 import 'question_history.dart';
 import 'read_aloud.dart';
 import 'runtime_panel.dart';
+import 'agent_model_picker.dart';
 import 'session_actions.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
@@ -354,6 +355,7 @@ class ConversationScreen extends StatefulWidget {
     required this.submission,
     required this.close,
     this.switchSession,
+    this.startAgent,
     this.showSettings,
     this.drawer,
     this.sidebar,
@@ -377,6 +379,7 @@ class ConversationScreen extends StatefulWidget {
   final SessionSubmission submission;
   final VoidCallback close;
   final VoidCallback? switchSession;
+  final ValueChanged<String>? startAgent;
   final VoidCallback? showSettings;
   final Widget? drawer;
   final Widget? sidebar;
@@ -410,6 +413,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   late final Future<Uint8List> Function(String)? _loadProjectImage =
       widget.session.projectId == null ? null : _projectImage;
   RuntimeSummary? _runtimeSummary;
+  RuntimeConfiguration? _agentConfig;
+  String _backend = 'rpi';
   Map<(String, String), String> _runtimeModelNames = const {};
   int _runtimeRevision = 0;
   static const _latestDistance = 120.0;
@@ -680,6 +685,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                   : null),
         );
         _access = access;
+        if (_isAcp && _backend == 'rpi') _backend = 'ACP';
         _targetSeq = snapshot.lastSeq;
         _canReadState =
             _knownState(snapshot.status) || _pendingResume || _canContinueRun;
@@ -2476,9 +2482,39 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  bool get _hasRuntime => _access?.commands.contains('get_state') == true;
+  bool get _isAcp => _access?.protocol == 'acp';
+  bool get _hasRuntime =>
+      !_isAcp && _access?.commands.contains('get_state') == true;
 
   Future<void> _refreshRuntimeSummary() async {
+    if (_isAcp) {
+      final generation = _generation;
+      final revision = ++_runtimeRevision;
+      bool current() => _current(generation) && revision == _runtimeRevision;
+      try {
+        if (_backend == 'rpi' || _backend == 'ACP') {
+          try {
+            final backend = await widget.node.sessionBackend(_id);
+            if (!current()) return;
+            if (backend.trim().isNotEmpty && backend != 'rpi') {
+              setState(() => _backend = backend);
+            }
+          } on NodeException catch (error) {
+            if (error.authorizationLost) rethrow;
+          }
+        }
+        if (!current()) return;
+        final config = await widget.node.runtimeConfiguration(_id);
+        if (current() && config.protocol == 'acp') {
+          setState(() => _agentConfig = config);
+        }
+      } on NodeException catch (error) {
+        if (current() && error.authorizationLost) {
+          widget.authorizationLost();
+        }
+      }
+      return;
+    }
     if (!_hasRuntime || _submission._writingRuntimeChoice) return;
     final generation = _generation;
     final revision = ++_runtimeRevision;
@@ -2647,6 +2683,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       authorizationLost: widget.authorizationLost,
       changed: () => unawaited(_refreshRuntimeSummary()),
       lastCompactionSummary: _transcript?.latestCompactionSummary,
+      backend: _backend,
+      startAgent: widget.startAgent,
       picker: picker,
     );
   }
@@ -3906,7 +3944,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _composerRuntimeButton(RuntimePicker picker) {
+  bool get _canBrowseRuntime => _canChooseRuntime || (_isAcp && _caughtUp);
+  Widget _composerRuntimeButton(RuntimePicker picker, {bool showArrow = true}) {
     final isModel = picker == RuntimePicker.model;
     final summary = _runtimeSummary;
     final pending =
@@ -3934,9 +3973,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     };
     return RuntimeComposerButton(
       picker: picker,
-      label: label,
+      label: _agentConfig?.agentLabelFor(picker) ?? label,
+      backend: _backend,
+      showArrow: showArrow,
       pending: pending != null,
-      onPressed: _canChooseRuntime ? () => _showRuntime(picker) : null,
+      onPressed: _canBrowseRuntime ? () => _showRuntime(picker) : null,
     );
   }
 
@@ -3980,8 +4021,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final primary = action != null && !showAbort;
     final compact = availableHeight < 300;
     final commands = _access?.commands;
-    final showModel = RuntimePicker.model.supportedBy(commands);
-    final showThinking = RuntimePicker.thinking.supportedBy(commands);
+    final showModel = RuntimePicker.model.supportedBy(commands) || _isAcp;
+    final showThinking =
+        RuntimePicker.thinking.supportedBy(commands) ||
+        _agentConfig?.agentOption(RuntimePicker.thinking) != null;
     final hasRuntimeControls = showModel || showThinking;
     final inline = compact && (!hasRuntimeControls || availableHeight < 205);
     final combineRuntime =
@@ -3992,15 +4035,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     final menuActions = [
       ...statusActions,
       if (combineRuntime)
-        for (final picker in RuntimePicker.values)
-          if (picker.supportedBy(commands))
-            (
-              label: picker.titleFor(context),
-              icon: picker == RuntimePicker.model
-                  ? LucideIcons300.cpu
-                  : LucideIcons300.brain,
-              run: () => _showRuntime(picker),
-            ),
+        (
+          label: RuntimePicker.model.titleFor(context),
+          icon: LucideIcons300.cpu,
+          run: () => _showRuntime(RuntimePicker.model),
+        ),
     ];
     final files = _submission._attachments;
     const paperclip = Icon(LucideIcons300.paperclip, size: 19);
@@ -4102,39 +4141,38 @@ class _ConversationScreenState extends State<ConversationScreen>
                 mainAxisAlignment: MainAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (inline && !combineRuntime)
-                    for (final picker in RuntimePicker.values)
-                      if (picker.supportedBy(commands))
-                        IconButton(
-                          tooltip: picker.titleFor(context),
-                          onPressed: _canChooseRuntime
-                              ? () => _showRuntime(picker)
-                              : null,
-                          icon: Icon(
-                            _submission._runtimeChoices.containsKey(picker)
-                                ? LucideIcons300.clock
-                                : picker == RuntimePicker.model
-                                ? LucideIcons300.cpu
-                                : LucideIcons300.brain,
-                            size: 17,
-                          ),
-                        ),
+                  if (inline && !combineRuntime && hasRuntimeControls)
+                    IconButton(
+                      tooltip: RuntimePicker.model.titleFor(context),
+                      onPressed: _canBrowseRuntime
+                          ? () => _showRuntime(RuntimePicker.model)
+                          : null,
+                      icon: _submission._runtimeChoices.isNotEmpty
+                          ? const Icon(LucideIcons300.clock, size: 17)
+                          : AgentIcon(_backend),
+                    ),
                   if (!inline) ...[
                     attach,
-                    if (showModel)
-                      Expanded(
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: _composerRuntimeButton(RuntimePicker.model),
-                        ),
-                      )
-                    else
-                      const Spacer(),
-                    if (showThinking)
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 92),
-                        child: _composerRuntimeButton(RuntimePicker.thinking),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (showModel)
+                            Flexible(
+                              child: _composerRuntimeButton(
+                                RuntimePicker.model,
+                                showArrow: !showThinking,
+                              ),
+                            ),
+                          if (showThinking)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 88),
+                              child: _composerRuntimeButton(
+                                RuntimePicker.thinking,
+                              ),
+                            ),
+                        ],
                       ),
+                    ),
                   ],
                   if (menuActions.length == 1)
                     _statusButton(menuActions.single)
