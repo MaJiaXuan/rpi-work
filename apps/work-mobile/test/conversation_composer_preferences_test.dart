@@ -257,8 +257,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Choose files'));
       await t.pumpAndSettle();
-      await t.tap(find.byTooltip('Close'));
-      await t.pumpAndSettle();
+      expect(find.byType(WorkPanel), findsNothing);
       expect(find.text('note.txt'), findsOneWidget);
       await t.tap(find.byTooltip('Edit in composer'));
       await t.pumpAndSettle();

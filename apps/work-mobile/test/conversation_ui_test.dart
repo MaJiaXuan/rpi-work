@@ -599,7 +599,7 @@ void main() {
     },
   );
 
-  testWidgets('the paperclip opens the app panel before selecting a file', (
+  testWidgets('the attachment panel closes after a file joins the draft', (
     t,
   ) async {
     final node = _Node();
@@ -616,15 +616,7 @@ void main() {
     await t.tap(find.text('选择文件'));
     expect(picker.openCount, 1);
     await t.pumpAndSettle();
-    expect(
-      find.descendant(
-        of: find.byType(WorkPanel),
-        matching: find.text('checks.txt'),
-      ),
-      findsOneWidget,
-    );
-    await t.tap(_icon('关闭'));
-    await t.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsNothing);
     expect(find.text('checks.txt'), findsOneWidget);
     expect(node.prompts, isEmpty);
     expect(_enabled(t, _send), isTrue);
@@ -648,8 +640,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('选择文件'));
     await t.pumpAndSettle();
-    await t.tap(_icon('关闭'));
-    await t.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsNothing);
     expect(_send.hitTestable(), findsOneWidget);
     await t.tap(_send);
     await t.pumpAndSettle();
@@ -661,6 +652,59 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('notes.md'), findsNothing);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('choosing a screenshot closes the sheet and keeps the draft', (
+    t,
+  ) async {
+    _display(t, const Size(390, 780), scale: 1);
+    final node = _Node()..imagePrompts = true;
+    final submission = await _open(t, node, draft: '检查截图');
+    _picker().files.add(
+      XFile.fromData(base64Decode(_pixel), path: 'screenshot.png'),
+    );
+    await t.tap(_icon('添加附件'));
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await t.tap(find.text('选择文件'));
+      await t.pump();
+      // Image decoding finishes outside the widget test clock.
+      for (
+        var i = 0;
+        i < 40 && find.text('screenshot.png').evaluate().isEmpty;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await t.pump();
+      }
+    });
+    await t.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsNothing);
+    expect(find.text('screenshot.png'), findsOneWidget);
+    expect(submission.draft, '检查截图');
+    expect(_send.hitTestable(), findsOneWidget);
+    expect(node.imageRequests, isEmpty);
+  });
+
+  testWidgets('invalid selection keeps the panel open for a successful retry', (
+    t,
+  ) async {
+    final node = _Node();
+    final submission = await _open(t, node, draft: '已有草稿');
+    final picker = _picker('bad.pdf', '%PDF-');
+    await t.tap(_icon('添加附件'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('选择文件'));
+    await t.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsOneWidget);
+    expect(find.text('仅支持 PNG、JPEG 图片及 UTF-8 文本文件。'), findsOneWidget);
+    picker.files[0] = XFile.fromData(utf8.encode('ok'), path: 'retry.txt');
+    await t.tap(find.text('选择文件'));
+    await t.pumpAndSettle();
+    expect(find.byType(WorkPanel), findsNothing);
+    expect(find.text('retry.txt'), findsOneWidget);
+    expect(submission.draft, '已有草稿');
+    expect(node.prompts, isEmpty);
   });
 
   testWidgets('canceling the file picker keeps the saved draft', (t) async {
@@ -1628,8 +1672,7 @@ void main() {
         await t.pumpAndSettle();
         await t.tap(find.text('选择文件'));
         await t.pumpAndSettle();
-        await t.tap(_icon('关闭'));
-        await t.pumpAndSettle();
+        expect(find.byType(WorkPanel), findsNothing);
         await t.tap(_icon('保存在本机，空闲后发送'));
         await t.pumpAndSettle();
         expect(node.queuedTexts, isEmpty);

@@ -40,6 +40,8 @@ typedef _ConversationText = (String, String);
 typedef _SessionShortcut = ({IconData icon, String label, VoidCallback? open});
 typedef _StatusAction = ({String label, IconData icon, VoidCallback run});
 
+enum _AttachmentRead { empty, added, failed }
+
 class SessionSubmission extends ChangeNotifier {
   SessionSubmission({this._writer});
   final DraftWriter? _writer;
@@ -942,20 +944,26 @@ class _ConversationScreenState extends State<ConversationScreen>
       !_submission.sending &&
       !_submission._readingAttachments;
 
-  Future<void> _pickAttachments() async {
-    if (_canAddAttachments) await _loadAttachments(DraftAttachment.pickFiles);
+  Future<void> _pickAttachments(BuildContext panel) async {
+    if (!_canAddAttachments) return;
+    final result = await _loadAttachments(DraftAttachment.pickFiles);
+    if (result == _AttachmentRead.added &&
+        panel.mounted &&
+        ModalRoute.of(panel)?.isCurrent == true) {
+      Navigator.of(panel).pop();
+    }
   }
 
   Future<void> _paste(VoidCallback pasteText) async {
     if (_submission._readingAttachments) return;
-    if (_canAddAttachments &&
-        await _loadAttachments(DraftAttachment.readClipboard)) {
-      return;
+    if (_canAddAttachments) {
+      final result = await _loadAttachments(DraftAttachment.readClipboard);
+      if (result != _AttachmentRead.empty) return;
     }
     if (mounted) pasteText();
   }
 
-  Future<bool> _loadAttachments(
+  Future<_AttachmentRead> _loadAttachments(
     Future<List<DraftAttachment>> Function() read,
   ) async {
     final submission = _submission;
@@ -963,11 +971,12 @@ class _ConversationScreenState extends State<ConversationScreen>
     submission.refresh();
     try {
       final files = await read();
-      if (files.isEmpty) return false;
+      if (files.isEmpty) return _AttachmentRead.empty;
       DraftAttachment.validateCount([...submission._attachments, ...files]);
       submission._attachments.addAll(files);
       submission.draftRevision++;
       if (mounted) _actionError = null;
+      return _AttachmentRead.added;
     } on FormatException catch (error) {
       if (mounted) _actionError = _attachmentError(error);
     } on PlatformException catch (error) {
@@ -995,7 +1004,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       submission._readingAttachments = false;
       submission.refresh();
     }
-    return true;
+    return _AttachmentRead.failed;
   }
 
   _ConversationText _attachmentError(FormatException error) => (
@@ -4164,7 +4173,9 @@ class _ConversationScreenState extends State<ConversationScreen>
                 'PNG、JPEG 或 UTF-8 文本文件',
                 'PNG, JPEG, or UTF-8 text files',
               ),
-              onPressed: _canAddAttachments ? _pickAttachments : null,
+              onPressed: _canAddAttachments
+                  ? () => _pickAttachments(context)
+                  : null,
             ),
             if (_submission._reclaimedImages.isNotEmpty)
               WorkPanelAction(
