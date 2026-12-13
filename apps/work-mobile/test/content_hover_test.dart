@@ -13,7 +13,8 @@ import 'package:work_mobile/src/project_browser.dart';
 
 import 'package:work_mobile/src/work_language.dart';
 
-import 'content_actions_test.dart' show captureCopies, message, showContent;
+import 'content_actions_test.dart'
+    show captureCopies, chooseMessageAction, message, showContent;
 
 import 'support/node_tls.dart';
 
@@ -115,7 +116,7 @@ void main() {
     },
   );
 
-  testWidgets('reply hover quotes the original Markdown', (t) async {
+  testWidgets('reply context menu quotes the original Markdown', (t) async {
     final quotes = <String>[];
     await showContent(
       t,
@@ -124,12 +125,7 @@ void main() {
         onQuoteInComposer: quotes.add,
       ),
     );
-    await hoverAndClick(
-      t,
-      find.byType(SelectionArea).first,
-      'Quote in composer',
-      alwaysVisible: true,
-    );
+    await chooseMessageAction(t, 'assistant', 'Quote in composer', mouse: true);
     expect(quotes, ['> **a**\n> b\n\n']);
   });
 

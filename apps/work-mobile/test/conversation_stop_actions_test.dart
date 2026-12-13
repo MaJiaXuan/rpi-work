@@ -7,10 +7,10 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
-import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_language.dart';
 
+import 'content_actions_test.dart' show chooseMessageAction;
 import 'support/node_tls.dart';
 
 void main() {
@@ -69,8 +69,7 @@ void main() {
   ) async {
     final submission = SessionSubmission()..changeDraft('old');
     await _open(t, submission);
-    await t.tap(find.byTooltip('Ask again'));
-    await t.pumpAndSettle();
+    await chooseMessageAction(t, 'user', 'Ask again');
     submission.changeDraft('recovered while asking');
     await t.pump();
     await t.tap(find.text('Replace draft'));
@@ -100,13 +99,11 @@ void main() {
     expect(editor.controller.value.composing, TextRange.empty);
     expect(editor.controller.selection.baseOffset, submission.draft.length);
     expect(editor.focusNode.hasFocus, isTrue);
-    await t.tap(find.byTooltip('Ask again'));
-    await t.pumpAndSettle();
+    await chooseMessageAction(t, 'user', 'Ask again');
     await t.tap(find.text('Keep draft'));
     await t.pumpAndSettle();
     expect(submission.draft, 'draft\n\n> answer\n\n');
-    await t.tap(find.byTooltip('Ask again'));
-    await t.pumpAndSettle();
+    await chooseMessageAction(t, 'user', 'Ask again');
     await t.tap(find.text('Replace draft'));
     await t.pumpAndSettle();
     expect(submission.draft, 'ask');
@@ -158,15 +155,8 @@ void main() {
   });
 }
 
-Future<void> _quoteReply(WidgetTester tester) async {
-  final reply = find.byWidgetPredicate(
-    (widget) => widget is ChatMessageTile && widget.message.role == 'assistant',
-  );
-  await tester.tap(
-    find.descendant(of: reply, matching: find.byTooltip('Quote in composer')),
-  );
-  await tester.pumpAndSettle();
-}
+Future<void> _quoteReply(WidgetTester tester) =>
+    chooseMessageAction(tester, 'assistant', 'Quote in composer');
 
 Future<void> _choose(WidgetTester t, String tooltip, String label) async {
   await t.tap(find.byTooltip(tooltip));

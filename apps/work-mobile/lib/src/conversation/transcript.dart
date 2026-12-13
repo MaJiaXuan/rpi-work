@@ -842,48 +842,53 @@ class ChatMessageTile extends StatelessWidget {
             icon: LucideIcons300.quote,
           )
         : null;
+    final primaryActions = <WorkMenuItem<VoidCallback>>[
+      if (user) ...[
+        workCopyItem(
+          context,
+          message._hasImage
+              ? context.tr('复制消息文字', 'Copy message text')
+              : context.tr('复制消息', 'Copy message'),
+          message._body,
+          enabled: message._body.isNotEmpty,
+        ),
+        if (onEditInComposer != null)
+          WorkMenuItem(
+            label: message._hasImage
+                ? context.tr(
+                    '含图片附件，无法编辑',
+                    'Editing unavailable for image attachments',
+                  )
+                : context.tr('在输入框中编辑', 'Edit in composer'),
+            value: () => onEditInComposer!(message._body),
+            enabled: !message._hasImage && message._body.isNotEmpty,
+            icon: LucideIcons300.pencil,
+          ),
+        if (onBranchFromQuestion != null &&
+            entryId != null &&
+            entryId.trim().isNotEmpty)
+          WorkMenuItem(
+            label: context.tr('从此提问创建分支', 'Branch from this question'),
+            value: () => onBranchFromQuestion!(entryId),
+            icon: LucideIcons300.gitBranch,
+          ),
+      ] else if (message._complete) ...[
+        copyReply,
+      ],
+    ];
     final actions = WorkContentActions(
       user
           ? context.tr('消息操作', 'Message actions')
           : context.tr('回复操作', 'Reply actions'),
       [
-        if (user) ...[
-          workCopyItem(
-            context,
-            message._hasImage
-                ? context.tr('复制消息文字', 'Copy message text')
-                : context.tr('复制消息', 'Copy message'),
-            message._body,
-            enabled: message._body.isNotEmpty,
+        ...primaryActions,
+        if (user && message._complete && onRestoreInComposer != null)
+          WorkMenuItem(
+            label: context.tr('重新提问', 'Ask again'),
+            value: () => onRestoreInComposer!(message),
+            icon: LucideIcons300.rotateCcw,
           ),
-          if (onRestoreInComposer != null && message._complete)
-            WorkMenuItem(
-              label: context.tr('重新提问', 'Ask again'),
-              value: () => onRestoreInComposer!(message),
-              icon: LucideIcons300.rotateCcw,
-            ),
-          if (onEditInComposer != null)
-            WorkMenuItem(
-              label: message._hasImage
-                  ? context.tr(
-                      '含图片附件，无法编辑',
-                      'Editing unavailable for image attachments',
-                    )
-                  : context.tr('在输入框中编辑', 'Edit in composer'),
-              value: () => onEditInComposer!(message._body),
-              enabled: !message._hasImage && message._body.isNotEmpty,
-              icon: LucideIcons300.pencil,
-            ),
-          if (onBranchFromQuestion != null &&
-              entryId != null &&
-              entryId.trim().isNotEmpty)
-            WorkMenuItem(
-              label: context.tr('从此提问创建分支', 'Branch from this question'),
-              value: () => onBranchFromQuestion!(entryId),
-              icon: LucideIcons300.gitBranch,
-            ),
-        ] else if (message._complete) ...[
-          copyReply,
+        if (!user && message._complete)
           WorkMenuItem(
             label: context.tr('复制纯文本', 'Copy plain text'),
             value: () => copyWorkContent(
@@ -893,7 +898,6 @@ class ChatMessageTile extends StatelessWidget {
             ),
             icon: LucideIcons300.fileText,
           ),
-        ],
         ?quote,
       ],
     );
@@ -930,7 +934,7 @@ class ChatMessageTile extends StatelessWidget {
     final shortcuts = Wrap(
       alignment: user && !fullWidth ? WrapAlignment.end : WrapAlignment.start,
       children: [
-        for (final item in actions.items)
+        for (final item in primaryActions)
           IconButton(
             tooltip: item.label,
             onPressed: item.enabled ? item.value : null,

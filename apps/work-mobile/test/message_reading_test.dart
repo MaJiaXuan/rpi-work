@@ -6,7 +6,8 @@ import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 
-import 'content_actions_test.dart' show captureCopies, message, showContent;
+import 'content_actions_test.dart'
+    show captureCopies, chooseMessageAction, message, showContent;
 
 void main() {
   testWidgets('reply actions preserve Markdown and quote every line', (
@@ -22,15 +23,11 @@ void main() {
         onQuoteInComposer: (s) => quote = s,
       ),
     );
-    Future<void> choose(String label) async {
-      await t.tap(find.byTooltip(label));
-      await t.pumpAndSettle();
-    }
-
-    await choose('Copy plain text');
-    await choose('Copy reply as Markdown');
+    await chooseMessageAction(t, 'assistant', 'Copy plain text');
+    await t.tap(find.byTooltip('Copy reply as Markdown'));
+    await t.pumpAndSettle();
     expect(copies, ['Title\n\n• first\n• second', source]);
-    await choose('Quote in composer');
+    await chooseMessageAction(t, 'assistant', 'Quote in composer');
     expect(quote, '> **Title**\n> \n> - `first`\n> - second\n\n');
   });
 
@@ -55,8 +52,7 @@ void main() {
         onRestoreInComposer: (m) => selected = m,
       ),
     );
-    await t.tap(find.byTooltip('Ask again'));
-    await t.pumpAndSettle();
+    await chooseMessageAction(t, 'user', 'Ask again');
     final draft = await t.runAsync(() => selected!.restoreDraft());
     expect(draft!.text, ' ask ');
     expect(draft.attachments.first.imageBlock()['data'], pixel);

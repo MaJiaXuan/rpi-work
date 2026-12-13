@@ -55,6 +55,48 @@ List<String> captureCopies(WidgetTester t) {
   return texts;
 }
 
+Future<void> chooseMessageAction(
+  WidgetTester t,
+  String role,
+  String label, {
+  bool mouse = false,
+}) async {
+  final tile = find.byWidgetPredicate(
+    (widget) => widget is ChatMessageTile && widget.message.role == role,
+  );
+  final region = find
+      .descendant(
+        of: tile,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is GestureDetector &&
+              widget.onLongPressStart != null &&
+              widget.onSecondaryTapUp != null,
+        ),
+      )
+      .first;
+  await t.ensureVisible(region);
+  await t.pumpAndSettle();
+  final point = t.getTopLeft(region) + const Offset(3, 3);
+  if (mouse) {
+    final pointer = await t.startGesture(
+      point,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await pointer.up();
+  } else {
+    await t.longPressAt(point);
+  }
+  await t.pumpAndSettle();
+  if (find.text(label).evaluate().isEmpty) {
+    await t.tap(find.byIcon(Icons.more_vert));
+    await t.pumpAndSettle();
+  }
+  await t.tap(find.text(label).last);
+  await t.pumpAndSettle();
+}
+
 void main() {
   for (final reading in [false, true]) {
     testWidgets(
@@ -94,18 +136,26 @@ void main() {
         }
         for (final label in [
           'Copy message',
-          'Ask again',
           'Edit in composer',
           'Branch from this question',
-          'Copy plain text',
           'Copy reply as Markdown',
         ]) {
           expect(find.byTooltip(label).hitTestable(), findsOneWidget);
         }
-        expect(
-          find.byTooltip('Quote in composer').hitTestable(),
-          findsNWidgets(2),
-        );
+        for (final label in [
+          'Ask again',
+          'Copy plain text',
+          'Quote in composer',
+        ]) {
+          expect(find.byTooltip(label), findsNothing);
+        }
+        for (final icon in [
+          LucideIcons300.rotateCcw,
+          LucideIcons300.fileText,
+          LucideIcons300.quote,
+        ]) {
+          expect(find.byIcon(icon), findsNothing);
+        }
         expect(
           t.getTopLeft(find.byTooltip('Copy message')).dy,
           greaterThanOrEqualTo(t.getBottomLeft(find.byType(SelectableText)).dy),
