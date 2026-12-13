@@ -235,20 +235,106 @@ void main() {
       ),
     );
     for (final (name, icon) in cases) {
-      final row = find.widgetWithText(ListTile, name);
+      final row = find.widgetWithText(
+        ListTile,
+        name.replaceFirst('functions.', ''),
+      );
       expect(
         find.descendant(of: row, matching: find.byIcon(icon)),
         findsOneWidget,
       );
     }
     expect(find.byIcon(LucideIcons300.bookOpen), findsOneWidget);
-    expect(
-      find.byIcon(LucideIcons300.circleCheck),
-      findsNWidgets(cases.length + 1),
-    );
+    expect(find.byIcon(LucideIcons300.check), findsNWidgets(cases.length + 1));
     expect(find.byIcon(LucideIcons300.circleAlert), findsOneWidget);
     expect(find.byIcon(LucideIcons300.loaderCircle), findsOneWidget);
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'tool targets and success colors match desktop in $brightness',
+      (tester) async {
+        final transcript = _snapshot()
+          ..apply(
+            _tool('start', 1, {
+              'toolName': 'functions.read',
+              'args': {'path': r'C:\project\src\main.rs', 'offset': 42},
+            }),
+          );
+        await _render(tester, transcript, brightness: brightness, scale: 2);
+        expect(find.text('read'), findsOneWidget);
+        expect(find.text('main.rs'), findsOneWidget);
+        expect(find.byTooltip(r'C:\project\src\main.rs:42'), findsOneWidget);
+        expect(find.byIcon(LucideIcons300.check), findsNothing);
+        transcript.apply(_tool('end', 2, {'isError': false}));
+        await _render(tester, transcript, brightness: brightness, scale: 2);
+        final check = tester.widget<Icon>(find.byIcon(LucideIcons300.check));
+        expect(
+          check.color,
+          Color(brightness == Brightness.dark ? 0xffa1d8b6 : 0xff2d694d),
+        );
+        expect(find.byTooltip('已完成'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('tool targets select only useful fields from JSON and lists', (
+    tester,
+  ) async {
+    for (final (name, args, expected) in <(String, Object, String)>[
+      (
+        'functions.grep',
+        {'pattern': 'login', 'path': 'lib/src', 'private': 'hidden'},
+        'login · lib/src',
+      ),
+      ('search', r'{"text":"app  name","directory":"docs"}', 'app name · docs'),
+      (
+        'list_dir',
+        {
+          'paths': ['lib', 'test'],
+        },
+        'lib, test',
+      ),
+      (
+        'durable',
+        {'action': 'checkpoint', 'step': 'build'},
+        'checkpoint · build',
+      ),
+      (
+        'write',
+        {'filePath': 'new/file.dart', 'content': 'hidden'},
+        'new/file.dart',
+      ),
+    ]) {
+      await _render(
+        tester,
+        _snapshot()..apply(_tool('end', 1, {'toolName': name, 'args': args})),
+      );
+      expect(find.text(expected), findsOneWidget);
+      expect(find.textContaining('hidden'), findsNothing);
+    }
+  });
+
+  testWidgets(
+    'failed, cancelled and unconfirmed results never get a green check',
+    (tester) async {
+      for (final fields in <Json>[
+        {'status': 'cancelled'},
+        {'status': 'unknown'},
+        {'status': 'failed'},
+        {
+          'result': {'isError': true},
+        },
+      ]) {
+        await _render(
+          tester,
+          _snapshot()..apply(_tool('end', 1, {'toolName': 'read', ...fields})),
+        );
+        expect(find.byIcon(LucideIcons300.check), findsNothing);
+      }
+    },
+  );
 
   testWidgets('069 user text stays literal and end-aligned', (tester) async {
     const prompt = '# 原样显示 **星号**';
@@ -724,6 +810,8 @@ void main() {
       );
     await _render(tester, transcript);
     expect(_text('+new line'), findsNothing);
+    expect(_text('+2'), findsOneWidget);
+    expect(_text('−1'), findsOneWidget);
     await tester.tap(_text('edit'));
     await tester.pumpAndSettle();
     expect(_text('变更差异').hitTestable(), findsOneWidget);

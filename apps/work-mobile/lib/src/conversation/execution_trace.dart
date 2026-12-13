@@ -8,8 +8,10 @@ import 'tool_icons.dart';
 import 'transcript.dart';
 
 extension CompactToolTime on Duration {
-  String get compactToolTime => inSeconds < 60
-      ? '${(inMilliseconds / 1000).toStringAsFixed(1)}s'
+  String get compactToolTime => inSeconds == 0
+      ? '0.${inMilliseconds ~/ 100} s'
+      : inSeconds < 60
+      ? '$inSeconds s'
       : '$inMinutes:${(inSeconds % 60).toString().padLeft(2, '0')}';
 }
 
@@ -262,10 +264,12 @@ class ExecutionTrace extends ChangeNotifier {
           tool.duration ??
           _observed(tool.startedAt, now);
       tool.startedAt = null;
-      tool.status =
-          _failed(data) || (data['isError'] != false && tool.status == 'Failed')
-          ? 'Failed'
-          : 'Completed';
+      tool.status = finishedToolStatus(
+        data,
+        failed:
+            _failed(data) ||
+            (data['isError'] != false && tool.status == 'Failed'),
+      );
     } else if (tool.status != 'Completed' && tool.status != 'Failed') {
       if (type == 'tool_execution_start' && !tool.started) {
         tool.started = true;
@@ -289,9 +293,10 @@ class ExecutionTrace extends ChangeNotifier {
     final tool = _getTool(id, message);
     tool.duration = _recordedToolDuration(message) ?? tool.duration;
     // Only the explicit lifecycle end can complete a local measurement.
-    tool.status = _failed(message) || tool.status == 'Failed'
-        ? 'Failed'
-        : 'Completed';
+    tool.status = finishedToolStatus(
+      message,
+      failed: _failed(message) || tool.status == 'Failed',
+    );
     return true;
   }
 
@@ -456,7 +461,9 @@ Future<void> showExecutionTrace(BuildContext context, ExecutionTrace trace) =>
                     _SectionTitle(context.tr('工具调用', 'Tool calls')),
                     for (final tool in trace._tools.values.toList().reversed)
                       _TraceRow(
-                        title: tool.name ?? context.tr('工具', 'Tool'),
+                        title:
+                            displayToolName(tool.name) ??
+                            context.tr('工具', 'Tool'),
                         leading: ToolStatusIcon(
                           kind: tool.icon,
                           status: tool.status,
@@ -464,6 +471,7 @@ Future<void> showExecutionTrace(BuildContext context, ExecutionTrace trace) =>
                         status: switch (tool.status) {
                           'Completed' => context.tr('已完成', 'Completed'),
                           'Failed' => context.tr('失败', 'Failed'),
+                          'Cancelled' => context.tr('已取消', 'Cancelled'),
                           'Running' => context.tr('运行中', 'Running'),
                           _ => context.tr('状态不完整', 'Status incomplete'),
                         },

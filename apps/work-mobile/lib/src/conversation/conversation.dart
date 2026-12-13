@@ -4027,26 +4027,13 @@ class _ConversationScreenState extends State<ConversationScreen>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final kinds = tools.map((tool) => tool.toolIcon).toSet();
-    const listTools = {'ls', 'list', 'list_files', 'list_directory'};
-    final categories = [
-      if (kinds.contains(LucideIcons300.fileText))
-        context.tr('读取文件', 'Read files'),
-      if (tools.any(
-        (tool) => listTools.contains(normalizeToolName(tool.toolName)),
-      ))
-        context.tr('列出文件', 'List files'),
-      if (tools.any(
-        (tool) =>
-            tool.toolIcon == LucideIcons300.search &&
-            !listTools.contains(normalizeToolName(tool.toolName)),
-      ))
-        context.tr('搜索', 'Search'),
-      if (kinds.contains(LucideIcons300.terminal))
-        context.tr('运行命令', 'Run commands'),
-      if (kinds.contains(LucideIcons300.pencil))
-        context.tr('编辑文件', 'Edit files'),
-    ];
+    final categories = toolGroupSummary(
+      context,
+      tools.map((tool) => tool.toolName),
+    );
+    final succeeded = tools.every((tool) => tool.toolStatus == 'Completed');
     final attention = tools.any((tool) => tool.toolStatus == 'Failed');
+    final cancelled = tools.any((tool) => tool.toolStatus == 'Cancelled');
     final running =
         _caughtUp &&
         _transcript?.running == true &&
@@ -4095,10 +4082,10 @@ class _ConversationScreenState extends State<ConversationScreen>
             ),
             style: theme.textTheme.bodySmall,
           ),
-          subtitle: categories.isEmpty
+          subtitle: categories == null
               ? null
               : Text(
-                  categories.join(' · '),
+                  categories,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall,
@@ -4122,6 +4109,22 @@ class _ConversationScreenState extends State<ConversationScreen>
                   child: const SizedBox.square(
                     dimension: 14,
                     child: WorkRunningDot(),
+                  ),
+                )
+              else if (cancelled)
+                Tooltip(
+                  message: context.tr('有已取消的工具', 'Some tools were cancelled'),
+                  child: const ToolStatusIcon(
+                    kind: LucideIcons300.x,
+                    status: 'Cancelled',
+                  ),
+                )
+              else if (succeeded)
+                Tooltip(
+                  message: context.tr('工具全部完成', 'All tools completed'),
+                  child: const ToolStatusIcon(
+                    kind: LucideIcons300.check,
+                    status: 'Completed',
                   ),
                 ),
               Tooltip(

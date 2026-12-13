@@ -487,6 +487,9 @@ class Transcript {
         error != null ||
         isError == true ||
         (isError != false && previous?.toolStatus == 'Failed');
+    final status = type == 'tool_execution_end'
+        ? finishedToolStatus(data, failed: failed)
+        : 'Running';
     final projected = ChatMessage._(
       id: id,
       role: 'tool',
@@ -504,15 +507,11 @@ class Transcript {
       rawToolArguments: rawArguments,
       rawToolResult: rawResult,
       toolPatch: _resultPatch(data) ?? previous?._toolPatch,
-      completeToolPatch: type == 'tool_execution_end' && !failed
+      completeToolPatch: status == 'Completed'
           ? _finalResultPatch(data, result)
           : null,
       toolError: error,
-      toolStatus: switch (type) {
-        'tool_execution_end' when failed => 'Failed',
-        'tool_execution_end' => 'Completed',
-        _ => 'Running',
-      },
+      toolStatus: status,
     );
     if (position == null) {
       _toolPositions[id] = _messages.length;
@@ -611,6 +610,8 @@ class ChatMessage {
       'Failed' => '失败',
       'Running' => '运行中',
       'Completed' => '已完成',
+      'Cancelled' => '已取消',
+      'Unknown' => '结果未观察',
       _ => status,
     };
     return context?.tr(chinese, status) ?? chinese;
@@ -1135,35 +1136,26 @@ class ChatMessageTile extends StatelessWidget {
     final structured = diff == null
         ? structuredToolDetails(message, theme)
         : null;
-    final target = _toolField(_structuredArgs(message), const [
-      'path',
-      'filePath',
-      'file_path',
-      'pattern',
-      'query',
-      'url',
-    ]);
+    final target = _toolTarget(message);
     final skill = message.skillName;
     final title = skill == null
-        ? message.toolName ?? context.tr('工具', 'Tool')
+        ? displayToolName(message.toolName) ?? context.tr('工具', 'Tool')
         : switch (message.toolStatus) {
             'Running' || 'Pending' => context.tr('正在读取技能', 'Reading skill'),
             'Failed' => context.tr('读取技能失败', 'Failed to read skill'),
+            'Cancelled' => context.tr('已取消读取技能', 'Skill read cancelled'),
             'Completed' => 'skills',
             _ => context.tr('读取技能', 'Read skill'),
           };
     final summary =
         skill ??
         structuredToolSummary(message, context: context) ??
-        (target == null ? null : _toolSummaryLine(target));
+        target?.label;
     final status = message.toolStatusLabelFor(context: context);
-    final statusIcon = switch (message.toolStatus) {
-      'Completed' => LucideIcons300.circleCheck,
-      'Failed' => LucideIcons300.circleAlert,
-      'Running' || 'Pending' => LucideIcons300.loaderCircle,
-      _ => LucideIcons300.circleHelp,
-    };
-    final failed = message.toolStatus == 'Failed';
+    final observed =
+        diff?.code.completePatch != null && message.toolStatus == 'Completed'
+        ? diff!.code
+        : null;
     final duration = durationLabel;
     final elapsed = duration == null
         ? null
@@ -1205,14 +1197,36 @@ class ChatMessageTile extends StatelessWidget {
                     ),
                   ),
                   if (summary != null)
-                    Text(
-                      summary,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                        fontFamily: structured == null ? 'monospace' : null,
+                    Tooltip(
+                      message: target?.detail ?? summary,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        summary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                          fontFamily: structured == null ? 'monospace' : null,
+                        ),
                       ),
+                    ),
+                  if (observed != null)
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        Text(
+                          '+${observed.added}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: toolSuccessColor(theme.brightness),
+                          ),
+                        ),
+                        Text(
+                          '−${observed.removed}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.error,
+                          ),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -1220,11 +1234,12 @@ class ChatMessageTile extends StatelessWidget {
             Tooltip(
               message: status,
               excludeFromSemantics: true,
-              child: Icon(
-                statusIcon,
-                size: 16,
-                color: failed ? colors.error : colors.onSurfaceVariant,
-                semanticLabel: status,
+              child: Semantics(
+                label: status,
+                child: ToolStatusIcon(
+                  kind: LucideIcons300.circleHelp,
+                  status: message.toolStatus,
+                ),
               ),
             ),
             if (elapsed != null)

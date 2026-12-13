@@ -165,14 +165,16 @@ Widget _toolDiffPreview(BuildContext context, ThemeData theme, _ToolDiff diff) {
               ? context.tr('编辑预览', 'Requested edit')
               : context.tr('变更差异', 'Diff'),
         ),
-        Text(
-          '+${code.added}',
-          style: TextStyle(color: Color(dark ? 0xffaff5b4 : 0xff116329)),
-        ),
-        Text(
-          '−${code.removed}',
-          style: TextStyle(color: Color(dark ? 0xffffdcd7 : 0xff82071e)),
-        ),
+        if (code.completePatch == null) ...[
+          Text(
+            '+${code.added}',
+            style: TextStyle(color: Color(dark ? 0xffaff5b4 : 0xff116329)),
+          ),
+          Text(
+            '−${code.removed}',
+            style: TextStyle(color: Color(dark ? 0xffffdcd7 : 0xff82071e)),
+          ),
+        ],
         if (code.completePatch case final patch?)
           WorkContentActions(context.tr('补丁操作', 'Patch actions'), [
             workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),

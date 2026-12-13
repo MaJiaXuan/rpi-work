@@ -87,7 +87,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('functions.todo'));
+      await tester.tap(find.text('todo'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('先前 1 次更新'));
       await tester.pumpAndSettle();

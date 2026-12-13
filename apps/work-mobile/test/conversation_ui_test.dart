@@ -555,8 +555,8 @@ void main() {
     final skill = find.text('skills');
     expect(skill.hitTestable(), findsOneWidget);
     expect(find.text('work-basics').hitTestable(), findsOneWidget);
-    final before = find.text('读取文件 · 编辑文件');
-    final after = find.text('读取文件 · 运行命令');
+    final before = find.text('读取文件 1 次 · 编辑文件 1 次');
+    final after = find.text('运行命令 1 次 · 读取文件 1 次');
     expect(t.getCenter(skill).dy, greaterThan(t.getCenter(before).dy));
     expect(t.getCenter(skill).dy, lessThan(t.getCenter(after).dy));
     expect(find.text('read'), findsNothing);
@@ -652,15 +652,17 @@ void main() {
     expect(find.text('工具过程 · 2 项').hitTestable(), findsOneWidget);
     expect(find.text('read'), findsNothing);
     expect(find.text('bash'), findsNothing);
-    expect(find.text('0.5s+').hitTestable(), findsOneWidget);
+    expect(find.text('0.5 s+').hitTestable(), findsOneWidget);
     expect(find.byTooltip('工具运行中'), findsOneWidget);
+    expect(find.byTooltip('工具全部完成'), findsNothing);
     node.emit('tool_execution_end', 10, {
       'toolCallId': 'b',
       'webTiming': {'running': false, 'elapsedMs': 1000},
     });
     await t.pumpAndSettle();
-    expect(find.text('1.5s').hitTestable(), findsOneWidget);
+    expect(find.text('1 s').hitTestable(), findsOneWidget);
     expect(find.byTooltip('工具运行中'), findsNothing);
+    expect(find.byTooltip('工具全部完成'), findsOneWidget);
     expect(find.text('bash'), findsNothing);
     expect(t.takeException(), isNull);
   });
@@ -696,6 +698,8 @@ void main() {
     expect(find.text('中间回复'), findsOneWidget);
     expect(find.text('最新回复'), findsOneWidget);
     expect(find.byTooltip('有未成功的工具'), findsOneWidget);
+    expect(find.byTooltip('工具全部完成'), findsOneWidget);
+    expect(find.text('运行命令 1 次 · 写入文件 1 次'), findsOneWidget);
     expect(find.text('read'), findsNothing);
     expect(find.text('edit'), findsNothing);
     expect(find.text('write'), findsNothing);

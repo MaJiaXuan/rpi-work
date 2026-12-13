@@ -85,6 +85,90 @@ Widget? structuredToolDetails(ChatMessage message, ThemeData theme) {
   };
 }
 
+// Keep the full target available on long press, including the path and line
+// when the visible label is just a filename. Never stringify arbitrary args.
+({String label, String detail})? _toolTarget(ChatMessage message) {
+  final args = _structuredArgs(message);
+  if (args == null || args['redacted'] == true) return null;
+  String? field(List<String> keys) {
+    for (final key in keys) {
+      final value = args[key];
+      final text = value is List
+          ? value.whereType<String>().join(', ')
+          : _toolText(value);
+      if (text != null && text.trim().isNotEmpty) {
+        return text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      }
+    }
+    return null;
+  }
+
+  final name = _structuredToolName(message);
+  final kind = toolKind(name);
+  String? path() => field(const [
+    'path',
+    'filePath',
+    'file_path',
+    'file',
+    'directory',
+    'paths',
+  ]);
+  if (kind == ToolKind.read ||
+      (kind == ToolKind.edit && name != 'apply_patch')) {
+    final file = _toolField(args, const [
+      'path',
+      'filePath',
+      'file_path',
+      'file',
+    ]);
+    if (file != null) {
+      final line = kind == ToolKind.read
+          ? args['offset'] ?? args['start_line'] ?? args['startLine']
+          : null;
+      final label = file
+          .replaceFirst(RegExp(r'^@'), '')
+          .split(RegExp(r'[/\\]'))
+          .where((s) => s.isNotEmpty)
+          .lastOrNull;
+      return (
+        label: label ?? file,
+        detail: line is int && line > 0 ? '$file:$line' : file,
+      );
+    }
+  }
+  final target = switch (kind) {
+    ToolKind.search => [
+      ?field([
+        'query',
+        'pattern',
+        'glob',
+        'search',
+        if (name == 'search') 'text',
+      ]),
+      ?path(),
+    ].join(' · '),
+    ToolKind.read || ToolKind.edit || ToolKind.write || ToolKind.list => path(),
+    ToolKind.fetch => field(const ['url']),
+    ToolKind.delegate => field(const ['task', 'prompt']),
+    ToolKind.shell => field(const ['command', 'cmd', 'script']),
+    ToolKind.plan when name == 'durable' => [
+      field(const ['action']) ?? 'status',
+      ?field(const ['name', 'step', 'item', 'runId']),
+    ].join(' · '),
+    _ => field(const [
+      'description',
+      'query',
+      'path',
+      'filePath',
+      'url',
+      'action',
+    ]),
+  };
+  return target == null || target.isEmpty
+      ? null
+      : (label: target, detail: target);
+}
+
 String _toolSummaryLine(String text) {
   final lines = text.trim().split(RegExp(r'[\r\n]'));
   final runes = lines.first.runes.take(121).toList();
