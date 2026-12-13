@@ -10,6 +10,8 @@ use gpui::{
 
 const MIN_WIDTH: f32 = 352.;
 
+type ColumnLayout = (Vec<(Entity<Shell>, f32)>, ScrollHandle);
+
 #[derive(Default)]
 pub(super) struct Columns {
     views: Vec<Entity<Shell>>,
@@ -315,10 +317,7 @@ impl Workbench {
         });
     }
 
-    pub(in crate::shell) fn column_layout(
-        &self,
-        available: f32,
-    ) -> Option<(Vec<(Entity<Shell>, f32)>, ScrollHandle)> {
+    pub(in crate::shell) fn column_layout(&self, available: f32) -> Option<ColumnLayout> {
         let columns = &self.columns;
         columns.is_split().then(|| {
             (
