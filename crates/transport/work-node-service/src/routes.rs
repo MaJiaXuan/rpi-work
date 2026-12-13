@@ -954,6 +954,11 @@ async fn perform(
                 .create_session_with_backend(optional(&body, "projectId"), backend)
                 .await
                 .map_err(|error| match error {
+                    WorkspaceError::Runtime(ref cause)
+                        if backend != "rpi" && cause.acp_auth_required() =>
+                    {
+                        ApiError(StatusCode::UNPROCESSABLE_ENTITY, "ACP authentication required".into())
+                    }
                     // The workspace has rolled back the provisional session before returning.
                     WorkspaceError::Runtime(
                         RuntimeError::Acp(_)

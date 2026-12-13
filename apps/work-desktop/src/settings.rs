@@ -2,6 +2,7 @@
 
 #[path = "settings/agent_cli.rs"]
 mod agent_cli;
+pub(super) use agent_cli::agent_name;
 #[path = "settings/avatars.rs"]
 mod avatars;
 #[path = "settings/file.rs"]
@@ -1088,6 +1089,7 @@ pub(super) struct Panel {
     agent_install_guide: Option<&'static str>,
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
+    setup: agent_cli::Setup,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
     file: SettingsFile,
     _file_watcher: Option<Task<()>>,
@@ -1181,6 +1183,7 @@ impl Panel {
             agent_install_guide: None,
             agent_install: None,
             agent_cli_error: None,
+            setup: Default::default(),
             update_network_form: None,
             file,
             _file_watcher: watcher,
@@ -1403,6 +1406,7 @@ impl Shell {
             self.sync_update_network(cx);
             Updates::set_automatic(self.preferences.automatic_updates, cx);
             if self.preferences.agent_cli_paths != cli_paths {
+                self.settings.setup = Default::default();
                 self.read_agent_backends(cx);
             }
             if !self.settings.file.has_pending_changes(&self.preferences) {
@@ -3269,6 +3273,7 @@ impl Shell {
         if !self.settings.open || self.settings.section != Section::FeatureEntries {
             return;
         }
+        self.load_agent_sources(cx);
         self.settings.agent_backends = Ok(Vec::new());
         self.settings.agent_backends_request = self.node.as_ref().map(|node| {
             let read = node.read_agent_backends();

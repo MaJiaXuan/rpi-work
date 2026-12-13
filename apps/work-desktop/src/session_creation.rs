@@ -52,6 +52,11 @@ impl SessionCreation {
 }
 
 pub(super) enum CreationError {
+    Agent {
+        backend: String,
+        message: String,
+        login: bool,
+    },
     HostStartupTimeout,
     HostUnavailable,
     Failed {
@@ -59,11 +64,30 @@ pub(super) enum CreationError {
         review: String,
     },
     Readback {
+        backend: String,
         project: usize,
         id: String,
         message: String,
     },
     Unknown,
+}
+
+fn agent_failure(backend: &str, error: &ClientError) -> Option<bool> {
+    if backend == "rpi" {
+        return None;
+    }
+    match error {
+        ClientError::Api { status, message }
+            if status.as_u16() == 422 && message.starts_with("ACP ") =>
+        {
+            Some(message == "ACP authentication required")
+        }
+        ClientError::Acp(details) => Some(
+            serde_json::from_str::<serde_json::Value>(details)
+                .is_ok_and(|e| e["code"].as_i64() == Some(-32000)),
+        ),
+        _ => None,
+    }
 }
 
 impl CreationError {
@@ -98,6 +122,7 @@ impl CreationError {
 
     pub(super) fn message(&self) -> &str {
         match self {
+            Self::Agent { message, .. } => message,
             Self::HostStartupTimeout => "rpi 宿主启动超时，节点未创建会话。草稿已保留，可以重试。",
             Self::HostUnavailable => "rpi 未能启动新会话。请检查默认模型及供应商凭据，然后重试。",
             Self::Failed { message, .. } | Self::Readback { message, .. } => message,
@@ -107,7 +132,7 @@ impl CreationError {
 
     fn review_message(&self) -> &str {
         match self {
-            Self::HostStartupTimeout | Self::HostUnavailable => self.message(),
+            Self::HostStartupTimeout | Self::HostUnavailable | Self::Agent { .. } => self.message(),
             Self::Failed { review, .. } => review,
             Self::Readback { .. } => "独立审阅未提交。可从左栏核对已创建的会话。",
             Self::Unknown => "独立审阅未提交。请核对节点会话列表。",
@@ -144,6 +169,12 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn clear_agent_error(&mut self, id: &str) {
+        if matches!(self.error(),Some(CreationError::Agent{backend,..}) if backend==id) {
+            self.status = Status::Idle;
+        }
+    }
+
     pub(super) fn in_flight(&self) -> bool {
         matches!(self.status, Status::Creating { .. })
     }
@@ -188,13 +219,19 @@ impl State {
         }
     }
 
-    fn complete(&mut self, project: usize, result: Option<Creation>) -> Option<SessionItem> {
+    fn complete(
+        &mut self,
+        project: usize,
+        backend: &str,
+        result: Option<Creation>,
+    ) -> Option<SessionItem> {
         let failure = match result {
             Some(Creation::Created(session)) => {
                 self.status = Status::Idle;
                 return Some(session);
             }
             Some(Creation::ReadFailed { id, error }) => CreationError::Readback {
+                backend: backend.to_owned(),
                 project,
                 id,
                 message: format!("节点已创建会话，读取详情失败：{error}"),
@@ -336,6 +373,14 @@ impl Shell {
         let Some(target) = self.creation.target(project, review) else {
             return;
         };
+        let backend = if let Some(CreationError::Readback { backend, .. }) = self.creation.error() {
+            // A verification retry belongs to the original creation, even after changing defaults.
+            backend.clone()
+        } else if matches!(source, SessionCreation::Help) {
+            "rpi".to_owned()
+        } else {
+            self.preferences.agent_backend.clone()
+        };
         let work = node.create_session(
             self.snapshot.projects[project].id.clone(),
             match target {
@@ -343,12 +388,7 @@ impl Shell {
                 Target::Verify(id) => Some(id),
             },
             review,
-            if matches!(source, SessionCreation::Help) {
-                // Workbench tools are provided by the local native rpi launcher.
-                "rpi".into()
-            } else {
-                self.preferences.agent_backend.clone()
-            },
+            backend.clone(),
         );
         let request = Request {
             project,
@@ -359,7 +399,7 @@ impl Shell {
         let task = cx.spawn(async move |this, cx| {
             let result = work.await.ok();
             let _ = this.update(cx, |shell, cx| {
-                shell.finish_creation(request, result, cx);
+                shell.finish_creation(request, result, &backend, cx);
                 cx.notify();
             });
         });
@@ -371,10 +411,42 @@ impl Shell {
         &mut self,
         request: Request,
         result: Option<Creation>,
+        backend: &str,
         cx: &mut Context<Self>,
     ) {
         let project = request.project;
-        let Some(session) = self.creation.complete(project, result) else {
+        if let Some(Creation::WriteFailed(error)) = &result
+            && let Some(login) = agent_failure(backend, error)
+        {
+            let name = super::settings::agent_name(backend);
+            let reason = if login {
+                self.tr("尚未登录或配置模型。", "needs sign-in or model setup.")
+            } else {
+                self.tr(
+                    "启动失败，请检查安装和登录状态。",
+                    "could not start. Check installation and sign-in.",
+                )
+            };
+            let message = format!("{name} {reason}");
+            self.creation.status = Status::Failed(CreationError::Agent {
+                backend: backend.to_owned(),
+                message: message.clone(),
+                login,
+            });
+            self.note_agent_result(
+                backend,
+                if login {
+                    work_host::managed_acp::Check::SignIn
+                } else {
+                    work_host::managed_acp::Check::Failed
+                },
+            );
+            if request.revision == self.navigation_revision && self.session.is_some() {
+                self.show_workbench_notice(message, Duration::from_secs(6), cx);
+            }
+            return;
+        }
+        let Some(session) = self.creation.complete(project, backend, result) else {
             if request.revision == self.navigation_revision
                 && let Some(error) = self.creation.error()
             {
@@ -390,6 +462,7 @@ impl Shell {
             }
             return;
         };
+        self.note_agent_result(backend, work_host::managed_acp::Check::Ready);
         let selection = match request.merge(
             &mut self.snapshot.sessions,
             session,
@@ -416,7 +489,7 @@ impl Shell {
                 .bind_welcome(project, index, &self.snapshot, &self.queue);
         }
         self.select_session(index, cx);
-        if move_draft && matches!(source, SessionCreation::Send(_)) {
+        if move_draft && matches!(source, SessionCreation::Send(_)) && backend == "rpi" {
             self.composer.config.bind_welcome_choices(project, index);
         }
         match source {
@@ -486,16 +559,46 @@ mod tests {
     }
 
     #[test]
+    fn failed_acp_creation_is_actionable_and_safe_to_retry() {
+        let login = ClientError::Api {
+            status: reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            message: "ACP authentication required".into(),
+        };
+        assert_eq!(agent_failure("pi", &login), Some(true));
+        assert_eq!(agent_failure("rpi", &login), None);
+        let old = ClientError::Api {
+            status: reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            message: "ACP session could not start.".into(),
+        };
+        assert_eq!(agent_failure("pi", &old), Some(false));
+        let mut state = State {
+            status: Status::Failed(CreationError::Agent {
+                backend: "pi".into(),
+                message: "Sign in".into(),
+                login: true,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(state.target(0, false), Some(Target::New));
+        state.clear_agent_error("claude");
+        assert!(state.error().is_some());
+        state.clear_agent_error("pi");
+        assert!(state.error().is_none());
+    }
+
+    #[test]
     fn readback_only_retries_the_created_id_in_the_original_project() {
         let mut state = State::default();
         state.complete(
             0,
+            "pi",
             Some(Creation::ReadFailed {
                 id: "created".into(),
                 error: ClientError::Protocol("disconnected".into()),
             }),
         );
         state.forget_project(1);
+        assert!(matches!(state.error(),Some(CreationError::Readback{backend,..}) if backend=="pi"));
         assert_eq!(state.target(1, false), None);
         assert_eq!(state.target(0, true), None);
         assert_eq!(
@@ -509,7 +612,7 @@ mod tests {
     #[test]
     fn lost_creation_result_blocks_duplicate_writes() {
         let mut state = State::default();
-        state.complete(0, None);
+        state.complete(0, "rpi", None);
         assert_eq!(state.target(0, false), None);
         assert_eq!(state.target(1, true), None);
     }

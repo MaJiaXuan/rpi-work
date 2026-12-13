@@ -3,8 +3,20 @@
 use crate::icons::icon;
 use gpui::{ClipboardItem, Context, Div, FontWeight, PathPromptOptions, div, prelude::*, px};
 
-use super::{Field, InstallFeedback, SaveStatus, SettingsRow, Shell, Updates};
+use super::{
+    Destination, Field, InstallFeedback, SaveStatus, Section, SettingsRow, Shell, Updates,
+};
 use crate::updates::HostPathStatus;
+use managed_acp::Check;
+#[path = "agent_setup.rs"]
+mod setup;
+pub(super) use setup::Setup;
+pub(in crate::shell) fn agent_name(id: &str) -> &str {
+    LOCAL_AGENTS
+        .iter()
+        .find(|item| item.0 == id)
+        .map_or(id, |item| item.1)
+}
 use work_host::managed_acp::{self, InstallError};
 
 const LOCAL_AGENTS: &[(&str, &str)] = &[
@@ -65,6 +77,8 @@ impl Shell {
                 };
                 if matches!(status, InstallStatus::Installed) {
                     shell.read_agent_backends(cx);
+                    shell.settings.agent_install_guide = Some(agent);
+                    shell.test_agent(agent, cx);
                 }
                 shell.settings.agent_install = Some((agent, status));
                 cx.notify();
@@ -135,8 +149,38 @@ impl Shell {
         if matches!(self.settings.save_status, SaveStatus::Failed) {
             self.preferences.agent_cli_paths = previous;
         } else {
+            self.settings.setup = Setup::default();
             self.read_agent_backends(cx);
         }
+        cx.notify();
+    }
+
+    fn select_default_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.preferences.agent_backend != id {
+            let old = std::mem::replace(&mut self.preferences.agent_backend, id.to_owned());
+            self.save_device_preferences();
+            if self.device_preferences_save_failed() {
+                self.preferences.agent_backend = old;
+                self.settings.agent_cli_error = Some(
+                    self.tr(
+                        "默认 Agent 保存失败，已恢复原选择。",
+                        "Could not save the default Agent. Previous selection restored.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            self.creation.clear_agent_error(&old);
+            self.settings.agent_cli_error = None;
+            self.composer.config.close_menu();
+        }
+        self.settings.setup.status = None;
+        self.settings.setup.confirming = None;
+        self.settings.agent_install_guide = LOCAL_AGENTS
+            .iter()
+            .find(|(agent, _)| *agent == id && *agent != "rpi")
+            .map(|p| p.0);
         cx.notify();
     }
 
@@ -196,7 +240,19 @@ impl Shell {
             let entry = catalog.iter().find(|b| b.id == id);
             let available = id == "rpi" || entry.is_some_and(|b| b.available);
             let active = selected == id;
-            let label = if available {
+            let status = self.agent_check(id);
+            let label = if available && id != "rpi" {
+                if self.settings.setup.testing == Some(id) {
+                    self.tr("测试中…", "Testing…")
+                } else {
+                    match status {
+                        Some(Check::Ready) => self.tr("可用", "Ready"),
+                        Some(Check::SignIn) => self.tr("未登录", "Sign in"),
+                        Some(Check::Failed | Check::Timeout) => self.tr("测试失败", "Failed"),
+                        None => self.tr("已安装", "Installed"),
+                    }
+                }
+            } else if available {
                 self.tr("可用", "Available")
             } else if observed {
                 self.tr("不可用", "Unavailable")
@@ -207,11 +263,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_1()
-                .child(div().size(px(5.0)).rounded_full().bg(if available {
-                    palette.success
-                } else {
-                    palette.strong_line
-                }))
+                .child(div().size(px(5.0)).rounded_full().bg(
+                    if available && (id == "rpi" || status == Some(Check::Ready)) {
+                        palette.success
+                    } else {
+                        palette.strong_line
+                    },
+                ))
                 .child(self.text(label, 11.0, palette.muted));
             let state = self.navigation_tooltip(
                 state.id(("backend-state", index)),
@@ -254,11 +312,7 @@ impl Shell {
             if available {
                 let id = id.to_owned();
                 choice = choice.on_click(cx.listener(move |shell, _, _, cx| {
-                    if shell.preferences.agent_backend != id {
-                        shell.preferences.agent_backend.clone_from(&id);
-                        shell.save_device_preferences();
-                        cx.notify();
-                    }
+                    shell.select_default_agent(&id, cx);
                 }));
             } else {
                 choice = choice.cursor_default();
@@ -303,7 +357,13 @@ impl Shell {
             let mut instructions = None;
             if let Some(agent) = local_agent.filter(|&agent| agent != "rpi") {
                 let expanded = self.settings.agent_install_guide == Some(agent);
-                instructions = expanded.then(|| self.agent_install_instructions(agent));
+                instructions = expanded.then(|| {
+                    if available && self.node.as_ref().is_some_and(|node| node.is_local()) {
+                        self.agent_setup_panel(agent, cx)
+                    } else {
+                        self.agent_install_instructions(agent)
+                    }
+                });
                 let can_install = observed
                     && !available
                     && self.node.as_ref().is_some_and(|node| node.is_local());
@@ -339,8 +399,18 @@ impl Shell {
                     .setting_choice(("agent-install-guide", index), label, expanded)
                     .flex_none()
                     .px_2()
-                    .child(icon("circle-help", 15.0, palette.muted))
+                    .child(icon(
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        15.0,
+                        palette.muted,
+                    ))
                     .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.settings.setup.status = None;
+                        shell.settings.setup.confirming = None;
                         shell.settings.agent_install_guide =
                             (shell.settings.agent_install_guide != Some(agent)).then_some(agent);
                         cx.notify();
@@ -400,6 +470,7 @@ impl Shell {
                             )
                             .on_click(cx.listener(
                                 |shell, _, _, cx| {
+                                    shell.settings.setup = Setup::default();
                                     shell.read_agent_backends(cx);
                                     cx.notify();
                                 },

@@ -51,6 +51,8 @@ fn production_acp_access_dialogs_and_unified_websocket() {
                     fixture.with_file_name("nonexistent-pi-acp-fixture")
                 )
                 .env("RPI_WORK_PI_ACP_ARGS", "[]")
+                .env("RPI_WORK_CLAUDE_ACP_BIN", &fixture)
+                .env("RPI_WORK_CLAUDE_ACP_ARGS", r#"["--require-login"]"#)
                 .env("RPI_WORK_DESKTOP_SETTINGS_FILE", settings)
                 .env(
                     "RPI_WORK_CODEX_ACP_BIN",
@@ -129,6 +131,11 @@ async fn scenario(stage: &Cell<&'static str>) {
         http.create_session_with_backend(None, "pi").await,
         Err(work_client::ClientError::Api { status, message })
             if status.as_u16() == 422 && message.contains("ACP session could not start")
+    ));
+    assert!(matches!(
+        http.create_session_with_backend(None, "claude").await,
+        Err(work_client::ClientError::Api { status, message })
+            if status.as_u16() == 422 && message=="ACP authentication required"
     ));
     assert_eq!(remote.sessions().await.unwrap().len(), 1);
     let other = remote

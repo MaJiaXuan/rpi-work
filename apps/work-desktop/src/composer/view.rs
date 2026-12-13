@@ -434,7 +434,11 @@ impl Shell {
                     "正在创建并核对新会话…",
                     "Creating and verifying the new conversation…",
                 )),
-                true => self.creation.error().map(CreationError::message),
+                true => self
+                    .creation
+                    .error()
+                    .filter(|e| !matches!(e, CreationError::Agent { .. }))
+                    .map(CreationError::message),
                 false => self.config_notice(),
             });
         let status = if checking {
@@ -618,6 +622,37 @@ impl Shell {
                     )
                 },
             )
+            .when(toolbar.welcome, |composer| {
+                let Some(CreationError::Agent {
+                    backend,
+                    message,
+                    login,
+                }) = self.creation.error()
+                else {
+                    return composer;
+                };
+                let label = if *login {
+                    self.tr("登录或配置模型", "Sign in or configure models")
+                } else {
+                    self.tr("配置 Agent", "Configure Agent")
+                };
+                let backend = backend.clone();
+                composer.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .child(self.text(message.clone(), 12., self.palette.danger))
+                        .child(
+                            self.button("configure-failed-agent", label)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.open_backend_settings(&backend, window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(self.composer_toolbar(controls, toolbar, cx))
             .children(
                 self.local_node_recovery_status(

@@ -17,26 +17,47 @@ use work_viewmodel::session_controls::SessionControls;
 use work_viewmodel::session_receipts::interpret_receipt;
 
 use super::{Shell, session_action};
+#[path = "composer_acp.rs"]
+mod acp;
 #[path = "welcome_config.rs"]
 mod welcome;
 use crate::icons::icon;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) enum Choice {
-    Model { id: String, provider: String },
+    Agent {
+        option: String,
+        value: String,
+        thinking: bool,
+    },
+    Model {
+        id: String,
+        provider: String,
+    },
     Thinking(String),
 }
 
 impl Choice {
     fn field(&self) -> ConfigField {
         match self {
-            Self::Model { .. } => ConfigField::Model,
+            Self::Agent { thinking: true, .. } => ConfigField::Thinking,
+            Self::Agent { .. } | Self::Model { .. } => ConfigField::Model,
             Self::Thinking(_) => ConfigField::Thinking,
         }
     }
 
     pub(super) fn matches(&self, state: &RuntimeState) -> bool {
         match self {
+            Self::Agent {
+                value, thinking, ..
+            } => {
+                let active = if *thinking {
+                    &state.thinking_level
+                } else {
+                    &state.model_id
+                };
+                active.as_ref() == Some(value)
+            }
             Self::Model { id, provider } => {
                 state.model_id.as_ref() == Some(id) && state.provider.as_ref() == Some(provider)
             }
@@ -47,6 +68,7 @@ impl Choice {
 
 #[derive(Clone)]
 pub(crate) struct Observed {
+    pub backend: String,
     pub schema: SessionConfiguration,
     pub runtime: RuntimeState,
 }
@@ -54,8 +76,23 @@ pub(crate) struct Observed {
 pub(crate) async fn observe(client: &WorkspaceClient, id: &str) -> Result<Observed, ClientError> {
     bounded("读取会话配置", async {
         let schema = client.session_configuration(id).await?;
-        let runtime = client.runtime_state(id).await?;
-        Ok(Observed { schema, runtime })
+        let (runtime, backend) = if schema.protocol == "acp" {
+            let backend = client
+                .session_agent_binding(id)
+                .await
+                .ok()
+                .map(|b| b.backend)
+                .filter(|id| !id.trim().is_empty() && id != "rpi")
+                .unwrap_or_else(|| "ACP".into());
+            (acp::runtime(&schema), backend)
+        } else {
+            (client.runtime_state(id).await?, "rpi".into())
+        };
+        Ok(Observed {
+            schema,
+            runtime,
+            backend,
+        })
     })
     .await
 }
@@ -119,6 +156,9 @@ pub(crate) async fn update(
     choice: &Choice,
     evidence: Option<Evidence>,
 ) -> ResultState {
+    if matches!(choice, Choice::Agent { .. }) {
+        return acp::update(client, id, choice, evidence.is_some()).await;
+    }
     if let Some(evidence) = evidence {
         match evidence {
             Evidence::Receipt(operation) => {
@@ -156,6 +196,7 @@ pub(crate) async fn update(
         }
     } else {
         let result = match choice {
+            Choice::Agent{..}=>unreachable!(),
             Choice::Model {
                 id: model,
                 provider,
@@ -247,6 +288,9 @@ fn field_index(field: ConfigField) -> usize {
 }
 
 fn field_supported(field: ConfigField, observed: &Observed) -> bool {
+    if observed.schema.protocol == "acp" {
+        return !acp::options(&observed.schema, field).is_empty();
+    }
     let access = CatalogAccess::for_configuration(&observed.schema);
     field.reported_by(&observed.runtime)
         && match field {
@@ -320,13 +364,13 @@ impl Shell {
             return false;
         };
         let panel = &self.composer.config;
-        panel
-            .displayed_observation()
-            .is_some_and(|observed| field_supported(field, observed))
-            && !panel
-                .updates
-                .get(&index)
-                .is_some_and(|update| update.task.is_some() || update.recovery.is_some())
+        panel.displayed_observation().is_some_and(|observed| {
+            !(self.model_settings_open() && observed.schema.protocol == "acp")
+                && field_supported(field, observed)
+        }) && !panel
+            .updates
+            .get(&index)
+            .is_some_and(|update| update.task.is_some() || update.recovery.is_some())
             && (self.config_observation_target().is_some()
                 || panel.cached_choices[field_index(field)]
                     .as_ref()
@@ -377,7 +421,18 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !enabled(choice.field(), controls) {
+        if (observed.schema.protocol == "acp") != matches!(choice, Choice::Agent { .. }) {
+            update.pending_choices = Default::default();
+            self.creation.cancel_first_prompt(index);
+            update.notice = Some("所选配置与当前 Agent 不匹配，请重新选择。".into());
+            cx.notify();
+            return;
+        }
+        let can_apply = match choice {
+            Choice::Agent { .. } => !controls.configuration_locked,
+            _ => enabled(choice.field(), controls),
+        };
+        if !can_apply {
             return;
         }
         let choice = slot.take().expect("pending slot");
@@ -452,6 +507,21 @@ impl Shell {
         if !self.can_choose_config(field) {
             return;
         }
+        if let Some(observed) = self
+            .composer
+            .config
+            .displayed_observation()
+            .filter(|o| o.schema.protocol == "acp")
+        {
+            let choices = acp::options(&observed.schema, field);
+            self.composer.config.menu = Some(Menu {
+                field,
+                choices: Some(Ok(choices)),
+                dragging_level: None,
+            });
+            cx.notify();
+            return;
+        }
         let work = self
             .config_observation_target()
             .map(|(node, id)| node.config_choices(id.to_owned(), field));
@@ -500,10 +570,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(index) = self.session else { return };
-        if !choices
-            .iter()
-            .all(|choice| self.can_choose_config(choice.field()))
-        {
+        let agent = self
+            .composer
+            .config
+            .displayed_observation()
+            .is_some_and(|o| o.schema.protocol == "acp");
+        if !choices.iter().all(|choice| {
+            agent == matches!(choice, Choice::Agent { .. })
+                && self.can_choose_config(choice.field())
+        }) {
             return;
         }
         self.creation.cancel_first_prompt(index);
@@ -643,6 +718,35 @@ impl Shell {
     pub(super) fn config_toolbar(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let observed = self.composer.config.displayed_observation();
+        let backend = if self.session.is_some() {
+            observed.map(|o| o.backend.as_str())
+        } else {
+            Some(self.preferences.agent_backend.as_str())
+        };
+        let name = backend.map(super::settings::agent_name).unwrap_or("…");
+        let badge = self.navigation_tooltip(
+            self.button("agent-settings", name)
+                .px_2()
+                .tab_index(0)
+                .on_click(
+                    cx.listener(|shell, _, window, cx| shell.open_agent_settings(window, cx)),
+                ),
+            self.tr("当前 Agent · 打开设置", "Current Agent · Open settings"),
+        );
+        let bar = div().flex().items_center().gap(px(2.)).child(badge);
+        if self.session.is_none() && self.preferences.agent_backend != "rpi" {
+            return bar.when(self.can_create_session(), |b| {
+                b.child(
+                    self.button(
+                        "create-agent-session",
+                        self.tr("连接并选择模型", "Connect to choose model"),
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.create_session(super::SessionCreation::New, cx)
+                    })),
+                )
+            });
+        }
         let loading = self.creation.in_flight()
             || self.composer.config.observing()
             || (self.node.is_some()
@@ -653,7 +757,12 @@ impl Shell {
         let pending_thinking = self.composer_choice(ConfigField::Thinking);
         let model = pending_model
             .and_then(|choice| match choice {
-                Choice::Model { id, .. } => Some(id.as_str()),
+                Choice::Agent {
+                    thinking: false,
+                    value: id,
+                    ..
+                }
+                | Choice::Model { id, .. } => Some(id.as_str()),
                 _ => None,
             })
             .or_else(|| observed.and_then(|item| item.runtime.model_id.as_deref()))
@@ -667,17 +776,18 @@ impl Shell {
             });
         let thinking = pending_thinking
             .and_then(|choice| match choice {
-                Choice::Thinking(level) => Some(level.as_str()),
+                Choice::Agent {
+                    thinking: true,
+                    value: level,
+                    ..
+                }
+                | Choice::Thinking(level) => Some(level.as_str()),
                 _ => None,
             })
             .or_else(|| observed.and_then(|item| item.runtime.thinking_level.as_deref()))
             .filter(|value| !value.trim().is_empty())
             .map(|level| self.thinking_label(level));
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .child(self.config_control(model, thinking, cx))
+        bar.child(self.config_control(model, thinking, cx))
             .when(self.can_check_config(controls), |bar| {
                 bar.child(
                     self.button("verify-config", self.tr("核对配置", "Verify Settings"))
@@ -836,7 +946,9 @@ impl Shell {
                 )
                 .child(
                     self.text(
-                        if self.session.is_none() {
+                        if self.composer.config.displayed_observation().is_some_and(|o|o.schema.protocol=="acp"){
+                            self.tr("可选模型由当前 Agent 提供。","Models are provided by the current Agent.")
+                        } else if self.session.is_none() {
                             self.tr("发送时应用并更新全局默认模型。", "Apply on send and update the global default.")
                         } else {
                             self.tr("切换后也会更新新会话的默认模型。", "The selected model also becomes the default for new conversations.")
@@ -927,7 +1039,7 @@ impl Shell {
                     let label = label.as_str();
                     let provider = match choice {
                         Choice::Model { provider, .. } => Some(provider.as_str()),
-                        Choice::Thinking(_) => None,
+                        Choice::Agent { .. } | Choice::Thinking(_) => None,
                     };
                     let choice = choice.clone();
                     let row = div()
@@ -988,6 +1100,14 @@ impl Shell {
     }
     pub(super) fn load_settings_levels(&mut self, cx: &mut Context<Self>) {
         let field = ConfigField::Thinking;
+        if self
+            .composer
+            .config
+            .displayed_observation()
+            .is_some_and(|o| o.schema.protocol == "acp")
+        {
+            return;
+        }
         if self.composer.config.levels_task.is_some() || !self.can_choose_config(field) {
             return;
         }
@@ -1088,7 +1208,9 @@ impl Shell {
         let label = selected
             .and_then(|index| options.get(index))
             .and_then(|(choice, _)| match choice {
-                Choice::Thinking(level) => Some(self.thinking_label(level)),
+                Choice::Agent { value: level, .. } | Choice::Thinking(level) => {
+                    Some(self.thinking_label(level))
+                }
                 Choice::Model { .. } => None,
             });
         let body = div()
