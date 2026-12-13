@@ -2,7 +2,7 @@
 use serde_json::Value;
 use work_core::api::{
     HostResponse,
-    realtime::{OperationOutcome, OperationStatus, RealtimeErrorCode},
+    realtime::{OperationOutcome, OperationStatus, RealtimeErrorCode, SessionConflict},
 };
 
 /// `None` remains unknown; `Some(Err)` is a definite refusal. `Some(Ok)` only
@@ -82,7 +82,16 @@ fn operation_result(status: OperationStatus) -> Option<Result<Value, String>> {
         } => Some(Ok(value)),
         OperationStatus::KnownResult {
             outcome: OperationOutcome::Failed { error },
-        } if error.code != RealtimeErrorCode::OutcomeUnknown => Some(Err(error.message)),
+        } if error.code != RealtimeErrorCode::OutcomeUnknown => {
+            let message = if error.code == RealtimeErrorCode::Conflict {
+                SessionConflict::from_message(&error.message)
+                    .message()
+                    .to_owned()
+            } else {
+                error.message
+            };
+            Some(Err(message))
+        }
         _ => None,
     }
 }
@@ -229,7 +238,11 @@ mod tests {
                     None,
                     false
                 ),
-                Some(Err("refused".into()))
+                Some(Err(if code == RealtimeErrorCode::Conflict {
+                    SessionConflict::Other.message().into()
+                } else {
+                    "refused".into()
+                }))
             );
         }
     }

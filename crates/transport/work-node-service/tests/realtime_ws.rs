@@ -869,6 +869,40 @@ async fn work_client_can_explicitly_use_ws_events_with_http_auth_cookie_jar() {
 }
 
 #[tokio::test]
+async fn failed_selection_restore_survives_websocket_prompt_delivery() {
+    use sha2::{Digest, Sha256};
+    use work_core::api::realtime::SessionConflict;
+
+    let f = Fixture::new().await;
+    let projects = f.owner.projects().await.unwrap();
+    let selections = f
+        .root
+        .path()
+        .join("data/rpc/projects")
+        .join(&projects[0].id)
+        .join("session-selections");
+    std::fs::create_dir_all(&selections).unwrap();
+    let filename = format!("{:x}.json", Sha256::digest(f.session.as_bytes()));
+    std::fs::write(selections.join(filename), b"invalid private record").unwrap();
+
+    let client = WorkClient::new(&format!("http://{}", f.server.address())).unwrap();
+    client.login("isolated-ws-fixture").await.unwrap();
+    let result = client
+        .command::<Value>(
+            &f.session,
+            json!({"type":"prompt","message":"/skill:understand"}),
+        )
+        .await;
+    let Err(work_client::ClientError::Api { status, message }) = result else {
+        panic!("expected a definite rejection from the node");
+    };
+    assert_eq!(status, reqwest::StatusCode::CONFLICT);
+    assert_eq!(message, SessionConflict::SavedSelection.message());
+    client.logout().await.unwrap();
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn work_client_websocket_only_routes_mutation_through_receipt_executor() {
     let f = Fixture::new().await;
     let client = WorkClient::new(&format!("http://{}", f.server.address())).unwrap();

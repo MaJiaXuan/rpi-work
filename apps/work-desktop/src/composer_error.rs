@@ -1,7 +1,7 @@
 //! Recovery actions for the current conversation. A failed turn, a rejected
 //! request and an unconfirmed delivery require different handling.
 use gpui::{ClipboardItem, Context, Div, FontWeight, Window, div, prelude::*, px};
-use work_core::{ConnectionState, RunPhase, SettlementOutcome};
+use work_core::{ConnectionState, RunPhase, SettlementOutcome, api::realtime::SessionConflict};
 use work_viewmodel::config_requests::ConfigField;
 
 use super::{DraftKey, Row, Shell, icon};
@@ -39,7 +39,34 @@ pub(super) struct ErrorView {
     dismissed: bool,
 }
 
+// A direct remote rejection includes the HTTP status. Local rejections and
+// recovered receipts carry the same diagnostic without the HTTP wrapper.
+fn session_conflict(kind: ErrorKind, detail: &str) -> Option<SessionConflict> {
+    if !matches!(kind, ErrorKind::Rejected | ErrorKind::Load) {
+        return None;
+    }
+    if let Some(message) = detail.strip_prefix("API returned HTTP 409 Conflict: ") {
+        return Some(SessionConflict::from_message(message));
+    }
+    let reason = SessionConflict::from_message(detail);
+    (detail == reason.message()).then_some(reason)
+}
+
 fn classify(kind: ErrorKind, detail: &str) -> Recovery {
+    if let Some(reason) = session_conflict(kind, detail) {
+        return match reason {
+            SessionConflict::SkillFile
+            | SessionConflict::SkillFormat
+            | SessionConflict::SkillSize
+            | SessionConflict::SkillName
+            | SessionConflict::ResourcesPending => Recovery::Resources,
+            SessionConflict::SavedModel | SessionConflict::SavedSelection => Recovery::Model,
+            SessionConflict::SkillState
+            | SessionConflict::Busy
+            | SessionConflict::Changed
+            | SessionConflict::Other => Recovery::Reload,
+        };
+    }
     match kind {
         ErrorKind::Delivery => return Recovery::Verify,
         ErrorKind::Offline => return Recovery::Reconnect,
@@ -307,6 +334,55 @@ impl Shell {
         }
     }
 
+    fn conflict_labels(&self, reason: SessionConflict) -> (&'static str, &'static str) {
+        match reason {
+            SessionConflict::SkillState => (
+                self.tr("暂时无法确认已加载的技能", "Could not check loaded skills"),
+                self.tr("等会话就绪后重新读取，再用 /skills 查看可用技能。", "Reload once the session is ready, then check /skills."),
+            ),
+            SessionConflict::SkillFile => (
+                self.tr("无法读取技能文件", "Could not read the skill file"),
+                self.tr("请检查技能目录和 SKILL.md 是否可读，且未使用符号链接。", "Check that the skill directory and SKILL.md are readable and do not use symlinks."),
+            ),
+            SessionConflict::SkillFormat => (
+                self.tr("技能文件格式有误", "Invalid skill file"),
+                self.tr("请检查 SKILL.md 开头的 YAML 格式和分隔符。", "Check the YAML front matter and delimiters in SKILL.md."),
+            ),
+            SessionConflict::SkillName => (
+                self.tr("技能名称不匹配", "Skill name mismatch"),
+                self.tr("请核对 SKILL.md 中的 name 和命令中的技能名称。", "Check the name in SKILL.md against the requested skill."),
+            ),
+            SessionConflict::SkillSize => (
+                self.tr("技能文件过大", "Skill file too large"),
+                self.tr("请将 SKILL.md 精简到 64 KiB 以内。", "Reduce SKILL.md to 64 KiB or less."),
+            ),
+            SessionConflict::SavedModel => (
+                self.tr("会话原有的模型不可用", "Saved model unavailable"),
+                self.tr("请检查服务商配置，或为当前会话选择其他模型。", "Check the provider settings or choose another model for this conversation."),
+            ),
+            SessionConflict::SavedSelection => (
+                self.tr("无法恢复会话配置", "Could not restore conversation settings"),
+                self.tr("请重新选择当前会话的模型和思考等级。", "Select the model and thinking level again."),
+            ),
+            SessionConflict::ResourcesPending => (
+                self.tr("资源变更尚未完成", "Resource changes are pending"),
+                self.tr("请检查会话资源，确认变更已完成后再试。", "Check the conversation resources and wait for changes to finish."),
+            ),
+            SessionConflict::Busy => (
+                self.tr("会话正在使用中", "Conversation in use"),
+                self.tr("请等待当前操作结束，再重新读取会话。", "Wait for the current operation to finish, then reload the conversation."),
+            ),
+            SessionConflict::Changed => (
+                self.tr("会话连接已切换", "Session host changed"),
+                self.tr("请重新读取会话以获取最新消息。", "Reload the conversation to see the latest messages."),
+            ),
+            SessionConflict::Other => (
+                self.tr("会话状态冲突", "Conversation state conflict"),
+                self.tr("节点未提供具体原因。请重新读取会话，核对消息后再决定是否重发。", "The node gave no specific reason. Reload and check the history before resending."),
+            ),
+        }
+    }
+
     fn recovery_labels(
         &self,
         kind: ErrorKind,
@@ -402,6 +478,8 @@ impl Shell {
         };
         let problem = self.recovery(kind, detail);
         let (title, hint, label) = self.recovery_labels(kind, problem);
+        let (title, hint) = session_conflict(kind, detail)
+            .map_or((title, hint), |reason| self.conflict_labels(reason));
         let (action, label) = if problem == Recovery::Compact && !self.can_compact_for_recovery() {
             (Recovery::Model, self.tr("切换模型", "Switch Model"))
         } else {
@@ -583,6 +661,34 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicts_use_specific_actions_but_never_override_uncertain_delivery() {
+        for (reason, recovery) in [
+            (SessionConflict::SkillFile, Recovery::Resources),
+            (SessionConflict::SkillFormat, Recovery::Resources),
+            (SessionConflict::SkillName, Recovery::Resources),
+            (SessionConflict::SkillSize, Recovery::Resources),
+            (SessionConflict::SavedModel, Recovery::Model),
+            (SessionConflict::SavedSelection, Recovery::Model),
+            (SessionConflict::Busy, Recovery::Reload),
+            (SessionConflict::SkillState, Recovery::Reload),
+        ] {
+            let message = reason.message();
+            let remote = format!("API returned HTTP 409 Conflict: {message}");
+            for detail in [message, remote.as_str()] {
+                assert_eq!(session_conflict(ErrorKind::Rejected, detail), Some(reason));
+                assert_eq!(classify(ErrorKind::Rejected, detail), recovery);
+                assert_eq!(classify(ErrorKind::Delivery, detail), Recovery::Verify);
+            }
+        }
+        let old = "API returned HTTP 409 Conflict: remote realtime operation failed";
+        assert_eq!(
+            session_conflict(ErrorKind::Rejected, old),
+            Some(SessionConflict::Other)
+        );
+        assert_eq!(session_conflict(ErrorKind::Reply, old), None);
+    }
 
     #[test]
     fn delivery_and_connection_state_take_precedence_over_error_text() {

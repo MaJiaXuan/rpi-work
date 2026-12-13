@@ -61,6 +61,7 @@ mod providers;
 pub use providers::provider_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod realtime_client;
+mod realtime_error;
 mod resources;
 mod run_timings;
 mod session_access;

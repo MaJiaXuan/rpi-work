@@ -24,6 +24,14 @@ pub(super) fn rejection(error: &ClientError) -> Option<String> {
     // Realtime session writes return OperationOutcomeUnknown with a receipt
     // if the connection drops after dispatch. A bare socket error is earlier.
     match error {
+        ClientError::Local(work_client::LocalError::Service {
+            kind: rpi_extcore::reply::ReplyKind::Conflict,
+            message,
+        }) => Some(
+            work_core::api::realtime::SessionConflict::from_message(message)
+                .message()
+                .into(),
+        ),
         ClientError::WebSocket { .. } => Some("操作未发送到节点。重新连接后可重试。".into()),
         ClientError::RealtimeNotAdvertised => Some("节点未提供实时连接，操作未发送。".into()),
         _ => rejected(error).then(|| error.to_string()),

@@ -9,7 +9,7 @@ use rpi_extcore::{host::HostSession, protocol::ApiCommand};
 use serde_json::{Value, json};
 use work_node_api::api::{
     NativeKind, NativeResource, NativeScope, SKILL_ENTRY_MAX_BYTES, SessionSlashCommands,
-    SlashCommand, SlashCommandKind, is_slash_name,
+    SlashCommand, SlashCommandKind, is_slash_name, realtime::SessionConflict,
 };
 
 use super::{LocalError, LocalWorkspace, Service, WorkspaceError};
@@ -91,9 +91,10 @@ impl LocalWorkspace {
             return Ok(false);
         };
         let path = if host.ready()["resourceState"]["enabled"] == true {
-            let state = host.resource_state().await.map_err(|_| {
-                conflict("Could not verify the session's loaded skills. Try again when the host is ready.")
-            })?;
+            let state = host
+                .resource_state()
+                .await
+                .map_err(|_| conflict(SessionConflict::SkillState.message()))?;
             state.body["loadedSkills"]
                 .as_array()
                 .and_then(|skills| skills.iter().find(|skill| skill["name"] == name))
@@ -196,15 +197,19 @@ fn format_skill_prompt(
     path: &Path,
     instructions: &str,
 ) -> Result<String, WorkspaceError> {
-    let bad_file = || conflict("The selected skill could not be read as a bounded SKILL.md file.");
+    let bad_file = || conflict(SessionConflict::SkillFile.message());
+    let too_large = || conflict(SessionConflict::SkillSize.message());
     let directory = path
         .parent()
         .filter(|_| path.is_absolute() && path.ends_with("SKILL.md"))
         .ok_or_else(bad_file)?;
     plain_directory(directory, false).map_err(|_| bad_file())?;
     let metadata = std::fs::symlink_metadata(path).map_err(|_| bad_file())?;
-    if !metadata.is_file() || metadata.len() > SKILL_ENTRY_MAX_BYTES as u64 {
+    if !metadata.is_file() {
         return Err(bad_file());
+    }
+    if metadata.len() > SKILL_ENTRY_MAX_BYTES as u64 {
+        return Err(too_large());
     }
     #[cfg(windows)]
     {
@@ -220,16 +225,17 @@ fn format_skill_prompt(
         .read_to_string(&mut source)
         .map_err(|_| bad_file())?;
     if source.len() > SKILL_ENTRY_MAX_BYTES {
-        return Err(bad_file());
+        return Err(too_large());
     }
     let source = source.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let bad_format = || conflict(SessionConflict::SkillFormat.message());
     let (header, body) = source
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
-        .ok_or_else(bad_file)?;
-    let metadata: yaml_serde::Value = yaml_serde::from_str(header).map_err(|_| bad_file())?;
+        .ok_or_else(bad_format)?;
+    let metadata: yaml_serde::Value = yaml_serde::from_str(header).map_err(|_| bad_format())?;
     if metadata["name"].as_str() != Some(name) {
-        return Err(bad_file());
+        return Err(conflict(SessionConflict::SkillName.message()));
     }
     let location = path
         .display()
@@ -375,8 +381,18 @@ mod skill_invocation_tests {
         assert!(expanded.starts_with("<skill name=\"review\""));
         assert!(expanded.contains("References are relative to "));
         assert!(expanded.ends_with("Body.\n</skill>\n\none\n  two"));
-        assert!(format_skill_prompt("other", &path, "").is_err());
+        let rejects = |name, reason: SessionConflict| {
+            let error = format_skill_prompt(name, &path, "").unwrap_err();
+            assert!(
+                matches!(error, WorkspaceError::Local(LocalError::Service {message, ..}) if message == reason.message())
+            );
+        };
+        rejects("other", SessionConflict::SkillName);
+        std::fs::write(&path, "no front matter").unwrap();
+        rejects("review", SessionConflict::SkillFormat);
         std::fs::write(&path, "x".repeat(SKILL_ENTRY_MAX_BYTES + 1)).unwrap();
-        assert!(format_skill_prompt("review", &path, "").is_err());
+        rejects("review", SessionConflict::SkillSize);
+        std::fs::remove_file(&path).unwrap();
+        rejects("review", SessionConflict::SkillFile);
     }
 }

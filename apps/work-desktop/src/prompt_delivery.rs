@@ -437,6 +437,45 @@ mod tests {
     }
 
     #[test]
+    fn rejected_skill_keeps_the_draft_and_the_confirmed_reason() {
+        use work_core::api::realtime::{RealtimeError, RealtimeErrorCode, SessionConflict};
+        let message = SessionConflict::SkillName.message();
+        let remote = ClientError::Api {
+            status: reqwest::StatusCode::CONFLICT,
+            message: message.into(),
+        };
+        let local = ClientError::Local(work_client::LocalError::Service {
+            kind: rpi_extcore::reply::ReplyKind::Conflict,
+            message: message.into(),
+        });
+        let receipt = OperationStatus::KnownResult {
+            outcome: OperationOutcome::Failed {
+                error: RealtimeError {
+                    code: RealtimeErrorCode::Conflict,
+                    message: message.into(),
+                },
+            },
+        };
+        for result in [
+            Acknowledgement::response("prompt", Some(Ok(Err(remote)))),
+            Acknowledgement::response("prompt", Some(Ok(Err(local)))),
+            Acknowledgement::receipt("prompt", Some(receipt)),
+        ] {
+            let mut drafts = Drafts::default();
+            let mut queue = message_queue::Panel::default();
+            let key = DraftKey::Session(0);
+            drafts.edit(key).input.replace(None, "/skill:understand");
+            drafts.edit(key).begin(true, "prompt", None, None);
+            result.apply(0, &mut drafts, &mut queue);
+            let draft = drafts.get(&key).unwrap();
+            assert_eq!(draft.message(), "/skill:understand");
+            assert!(draft.rejection.as_deref().unwrap().ends_with(message));
+            assert!(!draft.pending().uncertain);
+            assert!(draft.can_send());
+        }
+    }
+
+    #[test]
     fn unverified_receipt_is_retryable_and_confirmation_preserves_later_edits() {
         let mut delivery = Delivery::default();
         let mut drafts = Drafts::default();

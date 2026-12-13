@@ -1,5 +1,6 @@
 //! Browser WebSocket hub. Browser WebSocket automatically carries same-origin
 //! cookies; this module never moves bearer credentials into a URL or a frame.
+use crate::realtime_error::{realtime_error, remote_error};
 use crate::{ClientError, EventStream, WorkClient};
 use futures_channel::{mpsc, oneshot};
 use futures_core::Stream;
@@ -135,23 +136,6 @@ fn denied() -> ClientError {
 }
 fn unavailable() -> ClientError {
     ClientError::WebSocket { status: None }
-}
-fn realtime_error(code: RealtimeErrorCode) -> ClientError {
-    let status = match code {
-        RealtimeErrorCode::InvalidInput => reqwest::StatusCode::BAD_REQUEST,
-        RealtimeErrorCode::AccessDenied => reqwest::StatusCode::FORBIDDEN,
-        RealtimeErrorCode::NotFound => reqwest::StatusCode::NOT_FOUND,
-        RealtimeErrorCode::Conflict => reqwest::StatusCode::CONFLICT,
-        RealtimeErrorCode::LimitExceeded => reqwest::StatusCode::TOO_MANY_REQUESTS,
-        RealtimeErrorCode::Unsupported => reqwest::StatusCode::NOT_IMPLEMENTED,
-        RealtimeErrorCode::UnsupportedContent => reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        RealtimeErrorCode::Unavailable => reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        _ => reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    ClientError::Api {
-        status,
-        message: "remote realtime operation failed".into(),
-    }
 }
 
 #[derive(Clone)]
@@ -321,7 +305,7 @@ pub(crate) async fn command<T: DeserializeOwned>(
                     message: error.message,
                 })
             }
-            ServerFrame::Error { error, .. } => Err(realtime_error(error.code)),
+            ServerFrame::Error { error, .. } => Err(remote_error(&error)),
             _ => Err(unavailable()),
         };
     }
@@ -355,7 +339,7 @@ pub(crate) async fn mutation(
         .await?;
     let operation = match reserved {
         ServerFrame::Reserved { operation, .. } => operation,
-        ServerFrame::Error { error, .. } => return Err(realtime_error(error.code)),
+        ServerFrame::Error { error, .. } => return Err(remote_error(&error)),
         _ => return Err(unavailable()),
     };
     let executed = handle
@@ -378,7 +362,7 @@ pub(crate) async fn mutation(
             if error.code != RealtimeErrorCode::OutcomeUnknown
                 && error.code != RealtimeErrorCode::Internal =>
         {
-            Err(realtime_error(error.code))
+            Err(remote_error(&error))
         }
         _ => Err(ClientError::OperationOutcomeUnknown { operation }),
     }
@@ -393,7 +377,7 @@ fn operation_status_value(
         } => Ok(value),
         OperationStatus::KnownResult {
             outcome: OperationOutcome::Failed { error },
-        } if error.code != RealtimeErrorCode::OutcomeUnknown => Err(realtime_error(error.code)),
+        } if error.code != RealtimeErrorCode::OutcomeUnknown => Err(remote_error(&error)),
         _ => Err(ClientError::OperationOutcomeUnknown { operation }),
     }
 }
@@ -415,7 +399,7 @@ pub(crate) async fn subscribe(
     };
     let subscribed = handle.request(frame, Some((subscription, sender))).await?;
     if let ServerFrame::Error { error, .. } = subscribed {
-        return Err(realtime_error(error.code));
+        return Err(remote_error(&error));
     }
     Ok(Box::pin(WasmEventStream {
         receiver,
@@ -627,7 +611,7 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
                             if let Some((id, sender)) = install.take() { if &id == subscription { subscriptions.insert(id, BrowserSubscription { session: session.clone(), sender }); } }
                         } else if let ServerFrame::Error { error, .. } = &frame {
                             if matches!(packet.expected, Expected::Unsubscribed(_)) { break; }
-                            if let Some((id, _sender)) = install.take() { subscriptions.remove(&id); let _ = packet.reply.send(Err(realtime_error(error.code))); continue; }
+                            if let Some((id, _sender)) = install.take() { subscriptions.remove(&id); let _ = packet.reply.send(Err(remote_error(&error))); continue; }
                         }
                         let _ = packet.reply.send(Ok(frame));
                     }
@@ -731,7 +715,7 @@ async fn run(mut socket: WsSocket, mut requests: mpsc::Receiver<Packet>, handle:
             let text = match packet.frame.encode_text() {
                 Ok(text) => text,
                 Err(error) => {
-                    let _ = packet.reply.send(Err(realtime_error(error.code)));
+                    let _ = packet.reply.send(Err(remote_error(&error)));
                     continue;
                 }
             };

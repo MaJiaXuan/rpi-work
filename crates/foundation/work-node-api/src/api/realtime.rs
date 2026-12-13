@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use super::WireEvent;
+mod conflict;
+pub use conflict::SessionConflict;
 
 pub const VERSION: u32 = 1;
 pub const PATH: &str = "/api/v1/realtime";

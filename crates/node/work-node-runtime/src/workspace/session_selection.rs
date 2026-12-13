@@ -20,6 +20,7 @@ use std::{
 };
 use tokio::sync::OwnedMutexGuard;
 use work_node_api::api::SessionSummary;
+use work_node_api::api::realtime::SessionConflict;
 
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONFIGURE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -278,7 +279,7 @@ impl LiveSelection {
         }
         self.restore_error = match read(path) {
             Ok(saved) => saved.restore(host).await,
-            Err(_) => Some("Could not read the saved session selection"),
+            Err(_) => Some(SessionConflict::SavedSelection.message()),
         };
         self.host = Arc::downgrade(host);
     }
@@ -335,8 +336,7 @@ impl SavedSelection {
                 )
                 .await;
         }
-        model_unavailable
-            .then_some("The saved provider or model is unavailable. Choose a model to continue.")
+        model_unavailable.then_some(SessionConflict::SavedModel.message())
     }
 }
 

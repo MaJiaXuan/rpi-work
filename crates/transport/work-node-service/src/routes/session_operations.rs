@@ -52,3 +52,32 @@ pub(crate) async fn perform(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use work_node_api::api::realtime::{RealtimeErrorCode, SessionConflict};
+
+    #[test]
+    fn conflicts_preserve_only_public_session_diagnostics() {
+        for reason in [
+            SessionConflict::SkillFile,
+            SessionConflict::SkillName,
+            SessionConflict::SavedModel,
+            SessionConflict::SkillState,
+            SessionConflict::Busy,
+        ] {
+            let error = ApiError(StatusCode::CONFLICT, reason.message().into()).into_realtime();
+            assert_eq!(error.code, RealtimeErrorCode::Conflict);
+            assert_eq!(error.message, reason.message());
+        }
+        let error = ApiError(StatusCode::CONFLICT, "private prompt /path".into()).into_realtime();
+        assert_eq!(error.message, SessionConflict::Other.message());
+        let uncertain = ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            SessionConflict::SkillFile.message().into(),
+        )
+        .into_realtime();
+        assert_eq!(uncertain.code, RealtimeErrorCode::OutcomeUnknown);
+    }
+}

@@ -1,5 +1,6 @@
 //! Native, per-auth-context shared WS actor. It never retries an execute.
 //! Socket loss closes streams; the existing snapshot/cursor recovery owns replay.
+use crate::realtime_error::{realtime_error, remote_error};
 use crate::{ClientError, EventStream, WorkClient};
 use futures_core::Stream;
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -345,7 +346,7 @@ pub(crate) async fn command<T: DeserializeOwned>(
                     message: error.message,
                 })
             }
-            ServerFrame::Error { error, .. } => Err(realtime_error(error.code)),
+            ServerFrame::Error { error, .. } => Err(remote_error(&error)),
             _ => Err(unavailable()),
         };
     }
@@ -405,7 +406,7 @@ async fn mutation_result(
         .await?;
     let operation = match reply.frame {
         ServerFrame::Reserved { operation, .. } => operation,
-        ServerFrame::Error { error, .. } => return Err(realtime_error(error.code)),
+        ServerFrame::Error { error, .. } => return Err(remote_error(&error)),
         _ => return Err(unavailable()),
     };
     // From this point every transport/timeout/auth/protocol failure retains the
@@ -432,7 +433,7 @@ async fn mutation_result(
             if error.code != RealtimeErrorCode::OutcomeUnknown
                 && error.code != RealtimeErrorCode::Internal =>
         {
-            Err(realtime_error(error.code))
+            Err(remote_error(&error))
         }
         _ => Err(ClientError::OperationOutcomeUnknown { operation }),
     }
@@ -447,25 +448,8 @@ fn operation_status_value(
         } => Ok(value),
         OperationStatus::KnownResult {
             outcome: OperationOutcome::Failed { error },
-        } if error.code != RealtimeErrorCode::OutcomeUnknown => Err(realtime_error(error.code)),
+        } if error.code != RealtimeErrorCode::OutcomeUnknown => Err(remote_error(&error)),
         _ => Err(ClientError::OperationOutcomeUnknown { operation }),
-    }
-}
-fn realtime_error(code: RealtimeErrorCode) -> ClientError {
-    let status = match code {
-        RealtimeErrorCode::InvalidInput => reqwest::StatusCode::BAD_REQUEST,
-        RealtimeErrorCode::AccessDenied => reqwest::StatusCode::FORBIDDEN,
-        RealtimeErrorCode::NotFound => reqwest::StatusCode::NOT_FOUND,
-        RealtimeErrorCode::Conflict => reqwest::StatusCode::CONFLICT,
-        RealtimeErrorCode::LimitExceeded => reqwest::StatusCode::TOO_MANY_REQUESTS,
-        RealtimeErrorCode::Unsupported => reqwest::StatusCode::NOT_IMPLEMENTED,
-        RealtimeErrorCode::UnsupportedContent => reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        RealtimeErrorCode::Unavailable => reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        _ => reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-    };
-    ClientError::Api {
-        status,
-        message: "remote realtime operation failed".into(),
     }
 }
 
@@ -508,7 +492,7 @@ pub(crate) async fn subscribe(
         )
         .await?;
     if let ServerFrame::Error { error, .. } = reply.frame {
-        return Err(realtime_error(error.code));
+        return Err(remote_error(&error));
     }
     Ok(Box::pin(WsEventStream {
         rx,

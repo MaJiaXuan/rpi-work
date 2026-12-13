@@ -188,7 +188,13 @@ impl ApiError {
             401 | 403 => Code::AccessDenied,
             404 => Code::NotFound,
             501 => Code::Unsupported,
-            409 => Code::Conflict,
+            409 => {
+                let reason = work_node_api::api::realtime::SessionConflict::from_message(&self.1);
+                return work_node_api::api::realtime::RealtimeError {
+                    code: Code::Conflict,
+                    message: reason.message().into(),
+                };
+            }
             413 | 429 => Code::LimitExceeded,
             415 => Code::UnsupportedContent,
             _ => Code::OutcomeUnknown,
