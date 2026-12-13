@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_code_view.dart';
@@ -55,6 +56,65 @@ List<String> captureCopies(WidgetTester t) {
 }
 
 void main() {
+  for (final reading in [false, true]) {
+    testWidgets(
+      'message and reply shortcuts are visible without ellipses (reading: $reading)',
+      (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(320, 640);
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        await showContent(
+          t,
+          Column(
+            children: [
+              ChatMessageTile(
+                message: message({
+                  'role': 'user',
+                  'content': 'My question',
+                  'entryId': 'q1',
+                }),
+                onQuoteInComposer: (_) {},
+                onEditInComposer: (_) {},
+                onBranchFromQuestion: (_) {},
+                onRestoreInComposer: (_) {},
+              ),
+              ChatMessageTile(
+                message: message({'role': 'assistant', 'content': 'My reply'}),
+                onQuoteInComposer: (_) {},
+              ),
+            ],
+          ),
+          preferences: WorkPreferences(readingLayout: reading),
+        );
+        expect(find.byIcon(Icons.more_horiz), findsNothing);
+        expect(find.byIcon(LucideIcons300.ellipsis), findsNothing);
+        for (final label in ['Message actions', 'Reply actions']) {
+          expect(find.byTooltip(label), findsNothing);
+        }
+        for (final label in [
+          'Copy message',
+          'Ask again',
+          'Edit in composer',
+          'Branch from this question',
+          'Copy plain text',
+          'Copy reply as Markdown',
+        ]) {
+          expect(find.byTooltip(label).hitTestable(), findsOneWidget);
+        }
+        expect(
+          find.byTooltip('Quote in composer').hitTestable(),
+          findsNWidgets(2),
+        );
+        expect(
+          t.getTopLeft(find.byTooltip('Copy message')).dy,
+          greaterThanOrEqualTo(t.getBottomLeft(find.byType(SelectableText)).dy),
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('user actions distinguish the entry ID from the message ID', (
     t,
   ) async {
@@ -69,19 +129,13 @@ void main() {
       ),
     );
     await render({'entryId': 'saved-question', 'messageId': 'stream'});
-    Future<void> open() async {
-      await t.tap(find.byTooltip('Message actions'));
-      await t.pumpAndSettle();
-    }
-
-    await open();
-    await t.tap(find.text('Branch from this question'));
+    expect(find.byIcon(Icons.more_horiz), findsNothing);
+    await t.tap(find.byTooltip('Branch from this question'));
     await t.pumpAndSettle();
     expect(branched, 'saved-question');
     await render({'messageId': 'stream-only'});
-    await open();
-    expect(find.text('Branch from this question'), findsNothing);
-    await t.tap(find.text('Edit in composer'));
+    expect(find.byTooltip('Branch from this question'), findsNothing);
+    await t.tap(find.byTooltip('Edit in composer'));
     await t.pumpAndSettle();
     expect(edited, prompt);
   });
@@ -104,12 +158,12 @@ void main() {
         onEditInComposer: edits.add,
       ),
     );
-    await t.tap(find.byTooltip('Message actions'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Editing unavailable for image attachments'));
+    final edit = find.widgetWithIcon(IconButton, LucideIcons300.pencil);
+    expect(t.widget<IconButton>(edit).onPressed, isNull);
+    await t.tap(find.byTooltip('Editing unavailable for image attachments'));
     await t.pumpAndSettle();
     expect(edits, isEmpty);
-    await t.tap(find.text('Copy message text'));
+    await t.tap(find.byTooltip('Copy message text'));
     await t.pumpAndSettle();
     expect(copies, ['caption\n']);
   });

@@ -3487,6 +3487,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         builder: (context) {
           final tile = ChatMessageTile(
             message: message,
+            compact: tight,
             onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
             onRestoreInComposer:
                 _submission.sending || _submission._readingAttachments

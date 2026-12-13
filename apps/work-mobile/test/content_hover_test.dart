@@ -56,9 +56,14 @@ Future<WorkNode> _browserNode() async {
   return node;
 }
 
-Future<void> hoverAndClick(WidgetTester t, Finder target, String label) async {
+Future<void> hoverAndClick(
+  WidgetTester t,
+  Finder target,
+  String label, {
+  bool alwaysVisible = false,
+}) async {
   final button = find.byTooltip(label);
-  expect(button, findsNothing);
+  expect(button, alwaysVisible ? findsOneWidget : findsNothing);
   final bounds = t.getRect(target);
   final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
   await mouse.addPointer(location: Offset.zero);
@@ -86,25 +91,29 @@ Future<void> hoverAndClick(WidgetTester t, Finder target, String label) async {
   await t.pump();
   await mouse.removePointer();
   await t.pumpAndSettle();
-  expect(button, findsNothing);
+  expect(button, alwaysVisible ? findsOneWidget : findsNothing);
   expect(t.getRect(target), bounds);
 }
 
 void main() {
-  testWidgets('hover copies a prompt and leaves the touch menu available', (
-    t,
-  ) async {
-    final copies = captureCopies(t);
-    await showContent(
-      t,
-      ChatMessageTile(message: message({'role': 'user', 'content': 'hello'})),
-    );
-    await hoverAndClick(t, find.byType(SelectableText), 'Copy message');
-    expect(copies, ['hello']);
-    await t.tap(find.byTooltip('Message actions'));
-    await t.pumpAndSettle();
-    expect(find.text('Copy message'), findsOneWidget);
-  });
+  testWidgets(
+    'mouse uses the always-visible copy action without duplicate buttons',
+    (t) async {
+      final copies = captureCopies(t);
+      await showContent(
+        t,
+        ChatMessageTile(message: message({'role': 'user', 'content': 'hello'})),
+      );
+      await hoverAndClick(
+        t,
+        find.byType(SelectableText),
+        'Copy message',
+        alwaysVisible: true,
+      );
+      expect(copies, ['hello']);
+      expect(find.byIcon(Icons.more_horiz), findsNothing);
+    },
+  );
 
   testWidgets('reply hover quotes the original Markdown', (t) async {
     final quotes = <String>[];
@@ -119,6 +128,7 @@ void main() {
       t,
       find.byType(SelectionArea).first,
       'Quote in composer',
+      alwaysVisible: true,
     );
     expect(quotes, ['> **a**\n> b\n\n']);
   });

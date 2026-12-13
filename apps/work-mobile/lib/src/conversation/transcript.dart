@@ -689,6 +689,7 @@ class ChatMessageTile extends StatelessWidget {
   const ChatMessageTile({
     super.key,
     required this.message,
+    this.compact = false,
     this.onEditInComposer,
     this.onQuoteInComposer,
     this.onRestoreInComposer,
@@ -703,6 +704,7 @@ class ChatMessageTile extends StatelessWidget {
   });
 
   final ChatMessage message;
+  final bool compact;
   final ValueChanged<String>? onEditInComposer;
 
   /// Insert this Markdown block quote (including a trailing blank line).
@@ -796,7 +798,7 @@ class ChatMessageTile extends StatelessWidget {
             value: () => onQuoteInComposer!(
               '> ${message._body.replaceAll(RegExp(r'\r\n?|\n'), '\n> ')}\n\n',
             ),
-            icon: Icons.format_quote,
+            icon: LucideIcons300.quote,
           )
         : null;
     final actions = WorkContentActions(
@@ -817,7 +819,7 @@ class ChatMessageTile extends StatelessWidget {
             WorkMenuItem(
               label: context.tr('重新提问', 'Ask again'),
               value: () => onRestoreInComposer!(message),
-              icon: Icons.replay,
+              icon: LucideIcons300.rotateCcw,
             ),
           if (onEditInComposer != null)
             WorkMenuItem(
@@ -829,7 +831,7 @@ class ChatMessageTile extends StatelessWidget {
                   : context.tr('在输入框中编辑', 'Edit in composer'),
               value: () => onEditInComposer!(message._body),
               enabled: !message._hasImage && message._body.isNotEmpty,
-              icon: Icons.edit_outlined,
+              icon: LucideIcons300.pencil,
             ),
           if (onBranchFromQuestion != null &&
               entryId != null &&
@@ -837,9 +839,10 @@ class ChatMessageTile extends StatelessWidget {
             WorkMenuItem(
               label: context.tr('从此提问创建分支', 'Branch from this question'),
               value: () => onBranchFromQuestion!(entryId),
-              icon: Icons.call_split,
+              icon: LucideIcons300.gitBranch,
             ),
         ] else if (message._complete) ...[
+          copyReply,
           WorkMenuItem(
             label: context.tr('复制纯文本', 'Copy plain text'),
             value: () => copyWorkContent(
@@ -847,9 +850,8 @@ class ChatMessageTile extends StatelessWidget {
               _plainReply(text),
               feedback: context.tr('已复制纯文本', 'Plain text copied'),
             ),
-            icon: Icons.text_snippet_outlined,
+            icon: LucideIcons300.fileText,
           ),
-          copyReply,
         ],
         ?quote,
       ],
@@ -884,22 +886,58 @@ class ChatMessageTile extends StatelessWidget {
       ],
     );
     final showMetadata = fullWidth || avatar != null || stamp != null;
-    final prompt = user
-        ? actions.region(
-            context,
-            SelectableText(
-              text,
-              style: reading,
-              contextMenuBuilder: (context, editor) => actions.selectionMenu(
-                context,
-                editor.contextMenuAnchors,
-                editor.contextMenuButtonItems,
-                editor.hideToolbar,
+    final shortcuts = Wrap(
+      alignment: user && !fullWidth ? WrapAlignment.end : WrapAlignment.start,
+      children: [
+        for (final item in actions.items)
+          IconButton(
+            tooltip: item.label,
+            onPressed: item.enabled ? item.value : null,
+            icon: Icon(item.icon, size: 16),
+          ),
+        if (!user && message._complete && synthesizeReply != null)
+          ReplyReadAloud(
+            text: text,
+            synthesize: synthesizeReply!,
+            sessionId: message.replyId == null ? null : message._sessionId,
+            replyId: message.replyId,
+          ),
+      ],
+    );
+    Widget prompt() {
+      final content = SelectableText(
+        text,
+        style: reading,
+        contextMenuBuilder: (context, editor) => actions.selectionMenu(
+          context,
+          editor.contextMenuAnchors,
+          editor.contextMenuButtonItems,
+          editor.hideToolbar,
+        ),
+      );
+      return actions.region(
+        context,
+        fullWidth
+            ? content
+            : DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainer,
+                  borderRadius: workPromptRadius,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 11,
+                  ),
+                  child: content,
+                ),
               ),
-            ),
-          )
-        : null;
-    Widget tile(Widget quickAction) => Padding(
+      );
+    }
+
+    // In a short viewport keep the latest question at the bottom of the
+    // timeline, even when the shortcuts and the bubble wrap onto two lines.
+    return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: user
           ? Column(
@@ -907,43 +945,20 @@ class ChatMessageTile extends StatelessWidget {
                   ? CrossAxisAlignment.start
                   : CrossAxisAlignment.end,
               children: [
-                if (fullWidth)
-                  Row(
-                    children: [
-                      Expanded(child: metadata),
-                      quickAction,
-                      actions.button(),
-                    ],
-                  ),
-                if (!fullWidth && showMetadata) metadata,
-                if (fullWidth)
-                  prompt!
-                else
+                if (showMetadata) metadata,
+                if (fullWidth) ...[
+                  if (compact) shortcuts,
+                  prompt(),
+                ] else
                   FractionallySizedBox(
                     widthFactor: 0.88,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        quickAction,
-                        actions.button(),
-                        Flexible(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: colors.surfaceContainer,
-                              borderRadius: workPromptRadius,
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 11,
-                              ),
-                              child: prompt,
-                            ),
-                          ),
-                        ),
-                      ],
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [if (compact) shortcuts, prompt()],
                     ),
                   ),
+                if (!compact) shortcuts,
               ],
             )
           : Column(
@@ -1034,39 +1049,10 @@ class ChatMessageTile extends StatelessWidget {
                         ),
                       ),
                 ),
-                if (message._complete)
-                  Wrap(
-                    children: [
-                      IconButton(
-                        tooltip: context.tr(
-                          '复制回复 Markdown',
-                          'Copy reply as Markdown',
-                        ),
-                        onPressed: copyReply.value,
-                        icon: const Icon(LucideIcons300.copy, size: 16),
-                      ),
-                      actions.button(),
-                      quickAction,
-                      if (synthesizeReply case final synthesize?)
-                        ReplyReadAloud(
-                          text: text,
-                          synthesize: synthesize,
-                          sessionId: message.replyId == null
-                              ? null
-                              : message._sessionId,
-                          replyId: message.replyId,
-                        ),
-                    ],
-                  ),
+                if (message._complete) shortcuts,
               ],
             ),
     );
-    if (actions.items.isEmpty) return tile(const SizedBox.shrink());
-    final quickAction = user
-        ? actions.items.first
-        : quote ?? actions.items.first;
-    if (!quickAction.enabled) return tile(const SizedBox.shrink());
-    return WorkHoverAction(item: quickAction, builder: tile);
   }
 
   Widget _toolTile(BuildContext context, ThemeData theme) {

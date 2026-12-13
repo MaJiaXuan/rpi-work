@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
@@ -160,7 +161,13 @@ Future<SessionSubmission> _open(
 }
 
 Future<void> _menu(WidgetTester t) async {
-  await t.tap(find.byTooltip('Message actions'));
+  final mouse = await t.startGesture(
+    // Right-click the bubble padding, outside the text selection toolbar.
+    t.getRect(find.byType(SelectableText)).centerLeft - const Offset(8, 0),
+    kind: PointerDeviceKind.mouse,
+    buttons: kSecondaryMouseButton,
+  );
+  await mouse.up();
   await t.pumpAndSettle();
 }
 
@@ -236,8 +243,7 @@ void main() {
       expect(forked, [_entry]);
       submission.changeDraft('keep me');
       await t.pump();
-      await _menu(t);
-      await t.tap(find.text('Edit in composer'));
+      await t.tap(find.byTooltip('Edit in composer'));
       await t.pumpAndSettle();
       await t.tap(find.text('Keep draft'));
       await t.pumpAndSettle();
@@ -254,8 +260,7 @@ void main() {
       await t.tap(find.byTooltip('Close'));
       await t.pumpAndSettle();
       expect(find.text('note.txt'), findsOneWidget);
-      await _menu(t);
-      await t.tap(find.text('Edit in composer'));
+      await t.tap(find.byTooltip('Edit in composer'));
       await t.pumpAndSettle();
       await t.tap(find.text('Replace draft'));
       await t.pumpAndSettle();
@@ -276,8 +281,7 @@ void main() {
       _Node(fork: false),
       branch: (_) async => fail('unexpected fork'),
     );
-    await _menu(t);
-    expect(find.text('Branch from this question'), findsNothing);
-    expect(find.text('Edit in composer'), findsOneWidget);
+    expect(find.byTooltip('Branch from this question'), findsNothing);
+    expect(find.byTooltip('Edit in composer'), findsOneWidget);
   });
 }

@@ -23,9 +23,7 @@ void main() {
       ),
     );
     Future<void> choose(String label) async {
-      await t.tap(find.byTooltip('Reply actions'));
-      await t.pumpAndSettle();
-      await t.tap(find.text(label));
+      await t.tap(find.byTooltip(label));
       await t.pumpAndSettle();
     }
 
@@ -57,9 +55,7 @@ void main() {
         onRestoreInComposer: (m) => selected = m,
       ),
     );
-    await t.tap(find.byTooltip('Message actions'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Ask again'));
+    await t.tap(find.byTooltip('Ask again'));
     await t.pumpAndSettle();
     final draft = await t.runAsync(() => selected!.restoreDraft());
     expect(draft!.text, ' ask ');

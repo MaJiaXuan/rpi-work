@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_language.dart';
 
@@ -68,7 +69,8 @@ void main() {
   ) async {
     final submission = SessionSubmission()..changeDraft('old');
     await _open(t, submission);
-    await _choose(t, 'Message actions', 'Ask again');
+    await t.tap(find.byTooltip('Ask again'));
+    await t.pumpAndSettle();
     submission.changeDraft('recovered while asking');
     await t.pump();
     await t.tap(find.text('Replace draft'));
@@ -93,16 +95,18 @@ void main() {
       selection: TextSelection.collapsed(offset: 1),
       composing: TextRange(start: 0, end: 2),
     );
-    await _choose(t, 'Reply actions', 'Quote in composer');
+    await _quoteReply(t);
     expect(submission.draft, 'draft\n\n> answer\n\n');
     expect(editor.controller.value.composing, TextRange.empty);
     expect(editor.controller.selection.baseOffset, submission.draft.length);
     expect(editor.focusNode.hasFocus, isTrue);
-    await _choose(t, 'Message actions', 'Ask again');
+    await t.tap(find.byTooltip('Ask again'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Keep draft'));
     await t.pumpAndSettle();
     expect(submission.draft, 'draft\n\n> answer\n\n');
-    await _choose(t, 'Message actions', 'Ask again');
+    await t.tap(find.byTooltip('Ask again'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Replace draft'));
     await t.pumpAndSettle();
     expect(submission.draft, 'ask');
@@ -137,7 +141,7 @@ void main() {
     await t.pumpAndSettle();
     expect(toggle, findsNothing);
     expect(find.text('Tabs'), findsNothing);
-    await _choose(t, 'Reply actions', 'Quote in composer');
+    await _quoteReply(t);
     expect(find.text('Tabs'), findsOneWidget);
     expect(
       t
@@ -152,6 +156,16 @@ void main() {
       isTrue,
     );
   });
+}
+
+Future<void> _quoteReply(WidgetTester tester) async {
+  final reply = find.byWidgetPredicate(
+    (widget) => widget is ChatMessageTile && widget.message.role == 'assistant',
+  );
+  await tester.tap(
+    find.descendant(of: reply, matching: find.byTooltip('Quote in composer')),
+  );
+  await tester.pumpAndSettle();
 }
 
 Future<void> _choose(WidgetTester t, String tooltip, String label) async {
