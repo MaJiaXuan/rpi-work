@@ -289,15 +289,21 @@ impl Shell {
             identity: target.snapshot.node_id.clone(),
             certificate_pin: node.certificate_pin.clone(),
         };
-        self.prepare_add_dialog(window);
-        self.start_node_connection(Some((address, reconnect.identity.clone())), window, cx);
-        let focus = cx.focus_handle();
-        self.node_connection.dialog = Some(Dialog {
-            focus: focus.clone(),
-            add_project: false,
-        });
+        let target = Some((address, reconnect.identity.clone()));
+        if self.settings.open {
+            self.show_node_connection(target, window, cx);
+            self.node_connection.settings_focus.focus(window);
+        } else {
+            self.prepare_add_dialog(window);
+            self.start_node_connection(target, window, cx);
+            let focus = cx.focus_handle();
+            focus.focus(window);
+            self.node_connection.dialog = Some(Dialog {
+                focus,
+                add_project: false,
+            });
+        }
         self.node_connection.reconnect = Some(reconnect);
-        focus.focus(window);
         self.submit_node_connection_inner(true, window, cx);
     }
 
@@ -878,6 +884,7 @@ impl Shell {
             self.select_project_node(target.as_ref().map(Entity::downgrade), window, cx);
         } else if self.settings.open {
             self.node_connection.notice = Some(message);
+            self.resume_node_settings(target, window, cx);
         } else {
             self.show_workbench_notice(message, Duration::from_secs(4), cx);
         }
@@ -889,38 +896,22 @@ impl Shell {
         let form = &self.node_connection;
         let busy = form.pending.is_some();
         let has_authorization = form.authorization.is_some();
-        if !self.node_client_ready() && !busy {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.text(
-                    self.tr(
-                        "连接其他节点需要 rpi-node。",
-                        "Connecting to other nodes requires rpi-node.",
-                    ),
-                    13.0,
-                    palette.muted,
-                ))
-                .child(self.node_client_setup(cx))
-                .child(
-                    div().flex().child(
-                        self.dialog_button(
-                            "cancel-node-connection",
-                            self.tr("取消", "Cancel"),
-                            true,
-                            false,
-                        )
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.cancel_node_connection(window, cx)
-                        })),
-                    ),
-                );
-        }
+        let needs_install = !self.node_client_ready() && !busy;
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .when(needs_install, |body| {
+                body.child(self.text(
+                    self.tr(
+                        "连接其他节点需要 rpi-node。",
+                        "Connecting to other nodes requires rpi-node.",
+                    ),
+                    13.,
+                    palette.muted,
+                ))
+                .children(self.node_client_install_error())
+            })
             .when(has_authorization, |body| {
                 body.child(self.text(
                     self.tr("确认一次性授权", "Confirm One-Time Authorization"),
@@ -931,7 +922,7 @@ impl Shell {
                     body.child(self.text(address.clone(), 12.0, palette.muted).min_w_0())
                 })
             })
-            .when(!has_authorization && !busy, |body| {
+            .when(!needs_install && !has_authorization && !busy, |body| {
                 let visibility = if form.reveal_credential {
                     self.tr("隐藏", "Hide")
                 } else {
@@ -1040,12 +1031,19 @@ impl Shell {
                             true,
                             false,
                         )
+                        .h(Self::FORM_ACTION_HEIGHT)
                         .tab_index(0)
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.cancel_node_connection(window, cx)
                         })),
                     )
-                    .when(!busy, |actions| {
+                    .when(needs_install, |actions| {
+                        actions.child(
+                            self.node_client_install_button(cx)
+                                .h(Self::FORM_ACTION_HEIGHT),
+                        )
+                    })
+                    .when(!needs_install && !busy, |actions| {
                         actions.child(
                             self.dialog_button(
                                 "submit-node-connection",
@@ -1057,6 +1055,7 @@ impl Shell {
                                 true,
                                 true,
                             )
+                            .h(Self::FORM_ACTION_HEIGHT)
                             .tab_index(0)
                             .on_click(cx.listener(
                                 |shell, _, window, cx| shell.submit_node_connection(window, cx),

@@ -173,22 +173,25 @@ impl Shell {
             })
             .child(
                 self.navigation_tooltip(
-                    self.navigation_control(self.icon_button(id, glyph, 26.0), true)
-                        .track_focus(self.sidebar_menu_trigger(kind))
-                        .when(active, |button| button.bg(self.palette.hover))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            if shell
-                                .navigation
-                                .display_menu
-                                .as_ref()
-                                .is_some_and(|menu| menu.kind == kind)
-                            {
-                                shell.dismiss_sidebar_display(window);
-                            } else if let Some(anchor) = bounds.get() {
-                                shell.open_sidebar_display(kind, anchor, window, cx);
-                            }
-                            cx.notify();
-                        })),
+                    self.navigation_control(
+                        self.icon_button(id, glyph, Self::COMPACT_ICON_SIZE.into()),
+                        true,
+                    )
+                    .track_focus(self.sidebar_menu_trigger(kind))
+                    .when(active, |button| button.bg(self.palette.hover))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell
+                            .navigation
+                            .display_menu
+                            .as_ref()
+                            .is_some_and(|menu| menu.kind == kind)
+                        {
+                            shell.dismiss_sidebar_display(window);
+                        } else if let Some(anchor) = bounds.get() {
+                            shell.open_sidebar_display(kind, anchor, window, cx);
+                        }
+                        cx.notify();
+                    })),
                     label,
                 ),
             )

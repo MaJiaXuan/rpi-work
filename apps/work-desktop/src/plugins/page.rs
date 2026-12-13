@@ -499,7 +499,7 @@ impl Shell {
         .detach();
     }
 
-    pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let page = &self.resource_settings.plugins;
         let count = page
             .index
@@ -517,16 +517,19 @@ impl Shell {
             && page.pending.is_none()
             && page.index_read.is_none()
             && !self.plugin_install_pending();
-        self.catalog_action_button(
-            "update-all-plugins",
-            &self.resource_update_label(page.batch_progress.is_some(), count),
-            "arrow-up",
-            enabled,
+        Some(
+            self.catalog_update_button(
+                "update-all-plugins",
+                page.batch_progress.is_some(),
+                count,
+                enabled,
+            )?
+            .when(enabled, |button| {
+                button.on_click(
+                    cx.listener(|shell, _, window, cx| shell.update_all_plugins(window, cx)),
+                )
+            }),
         )
-        .when(enabled, |button| {
-            button
-                .on_click(cx.listener(|shell, _, window, cx| shell.update_all_plugins(window, cx)))
-        })
     }
 
     fn update_all_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {

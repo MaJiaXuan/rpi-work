@@ -2838,16 +2838,7 @@ impl Shell {
         self.collaboration.client_ready && self.collaboration.client_install.is_none()
     }
 
-    pub(super) fn node_client_setup(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().flex().child(self.node_client_install_button(cx)))
-            .children(self.node_client_install_error())
-    }
-
-    fn node_client_install_error(&self) -> Option<Div> {
+    pub(super) fn node_client_install_error(&self) -> Option<Div> {
         self.collaboration
             .client_install_error
             .as_ref()
@@ -2859,7 +2850,7 @@ impl Shell {
             })
     }
 
-    fn node_client_install_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn node_client_install_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let panel = &self.collaboration;
         let checking = panel.client_check.is_some();
         let installing = panel.client_install.is_some() || panel.setup_pending.is_some();

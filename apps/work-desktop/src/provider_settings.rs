@@ -39,6 +39,9 @@ pub(super) struct Panel {
     quick_setup: Option<quick_setup::QuickSetup>,
     add_step: Option<ProviderAddStep>,
     advanced_setup: bool,
+    closing_setup: bool,
+    setup_drafts: definition::SetupDrafts,
+    setup_keys: HashMap<String, zeroize::Zeroizing<String>>,
     models_after_read: Option<String>,
     extension_install: quick_setup::ExtensionInstall,
     definition_inputs: Option<[super::editor::SearchInput; DefinitionField::COUNT]>,
@@ -141,12 +144,19 @@ impl Panel {
     }
 
     pub(super) fn leave(&mut self) {
+        self.setup_drafts.clear();
+        self.setup_keys.clear();
+        self.reset_editor();
+    }
+
+    fn reset_editor(&mut self) {
         self.recover_credentials = None;
         self.editor = None;
         self.definition = None;
         self.credentials_open = false;
         self.subscription = None;
         self.add_step = None;
+        self.closing_setup = false;
         self.models_after_read = None;
         self.definition_inputs = None;
         self.modal_focus = None;
@@ -205,7 +215,7 @@ impl Panel {
             return false;
         }
         let add_step = self.add_step;
-        self.leave();
+        self.reset_editor();
         self.add_step = add_step;
         self.return_to_management = Some(id.to_owned());
         true
@@ -391,16 +401,66 @@ impl Shell {
         self.search.clear();
         self.focus_provider_modal(window, cx);
         if self.provider_settings.masking_credential() {
+            if let Some(key) = self.provider_settings.setup_keys.remove(id) {
+                self.search.set_value(&key);
+            }
             self.search.focus.focus(window);
         }
         cx.notify();
     }
 
+    fn back_to_provider_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.provider_settings;
+        if panel.add_step != Some(ProviderAddStep::Configure) {
+            return;
+        }
+        panel.pause_setup_definition();
+        if let Some((id, CredentialChange::SetKey)) = panel.editor.take()
+            && !self.search.buffer.text.is_empty()
+        {
+            panel.setup_keys.insert(
+                id,
+                zeroize::Zeroizing::new(std::mem::take(&mut self.search.buffer.text)),
+            );
+        }
+        panel.subscription = None;
+        panel.credentials_open = false;
+        panel.searches[ProviderSearch::Configured as usize] = None;
+        panel.searches[ProviderSearch::Discovery as usize] = None;
+        panel.return_to_management = None;
+        panel.notice = None;
+        panel.modal_scroll = gpui::ScrollHandle::default();
+        self.search.clear();
+        self.show_provider_directory(window, cx);
+    }
+
+    fn close_provider_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = &mut self.provider_settings;
+        panel.closing_setup = true;
+        if panel.definition_dirty()
+            || !panel.setup_drafts.is_empty()
+            || !panel.setup_keys.is_empty()
+            || (matches!(panel.editor, Some((_, CredentialChange::SetKey)))
+                && !self.search.buffer.text.is_empty())
+        {
+            panel.discard_confirmation = true;
+            self.focus_provider_modal(window, cx);
+            cx.notify();
+        } else {
+            self.discard_provider_edit(window, cx);
+        }
+    }
+
     pub(super) fn cancel_provider_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.provider_settings.discard_confirmation {
             self.provider_settings.discard_confirmation = false;
+            self.provider_settings.closing_setup = false;
             self.focus_provider_modal(window, cx);
             cx.notify();
+            return;
+        }
+        if self.provider_settings.choosing_provider() {
+            self.close_provider_setup(window, cx);
             return;
         }
         if self.provider_settings.reviewing_discovery() {
@@ -421,10 +481,18 @@ impl Shell {
     }
 
     fn discard_provider_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let return_to = self.provider_settings.return_to_management.take();
+        let panel = &mut self.provider_settings;
+        let return_to = panel
+            .return_to_management
+            .take()
+            .filter(|_| !panel.closing_setup);
         let return_to_directory =
-            self.provider_settings.add_step == Some(ProviderAddStep::Configure);
-        self.provider_settings.leave();
+            !panel.closing_setup && panel.add_step == Some(ProviderAddStep::Configure);
+        if return_to_directory {
+            panel.reset_editor();
+        } else {
+            panel.leave();
+        }
         self.search.clear();
         if let Some(id) = return_to {
             if return_to_directory {
@@ -688,6 +756,7 @@ impl Shell {
         let panel = &self.provider_settings;
         let focus = panel.modal_focus.as_ref()?;
         let choosing = panel.choosing_provider();
+        let top_inset = if cfg!(target_os = "macos") { 40. } else { 16. };
         let max_width: f32 = if choosing {
             880.0
         } else if panel.definition.is_some() {
@@ -720,6 +789,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .p_4()
+                .pt(px(top_inset))
                 .bg(gpui::rgba(if self.dark { 0x00000088 } else { 0x00000040 }))
                 .child(
                     div()
@@ -730,7 +800,7 @@ impl Shell {
                         .tab_stop(false)
                         .w_full()
                         .max_w(px(max_width))
-                        .max_h(px((height - 32.0).max(0.0)))
+                        .max_h(px((height - top_inset - 16.0).max(0.0)))
                         .flex()
                         .flex_col()
                         .overflow_hidden()
@@ -742,13 +812,6 @@ impl Shell {
                         .when_some(
                             panel.add_step.filter(|_| !panel.discard_confirmation),
                             |dialog, step| {
-                                let (label, glyph) = match step {
-                                    ProviderAddStep::Choose => (self.tr("关闭", "Close"), "x"),
-                                    ProviderAddStep::Configure => (
-                                        self.tr("返回选择供应商", "Back to Providers"),
-                                        "chevron-left",
-                                    ),
-                                };
                                 dialog.child(
                                     div()
                                         .flex_none()
@@ -760,6 +823,32 @@ impl Shell {
                                         .py_2()
                                         .border_b_1()
                                         .border_color(palette.line)
+                                        .when(step == ProviderAddStep::Configure, |header| {
+                                            header.child(
+                                                self.button("back-provider-directory", "")
+                                                    .px_1()
+                                                    .gap_1()
+                                                    .tab_index(0)
+                                                    .focus(|b| b.bg(palette.hover))
+                                                    .child(crate::icons::icon(
+                                                        "chevron-left",
+                                                        15.,
+                                                        palette.muted,
+                                                    ))
+                                                    .child(self.text(
+                                                        self.tr("返回选择", "Back to providers"),
+                                                        13.,
+                                                        palette.muted,
+                                                    ))
+                                                    .on_click(cx.listener(
+                                                        |shell, _, window, cx| {
+                                                            shell.back_to_provider_directory(
+                                                                window, cx,
+                                                            )
+                                                        },
+                                                    )),
+                                            )
+                                        })
                                         .child(
                                             self.text(
                                                 if panel.basic_setup() {
@@ -780,7 +869,10 @@ impl Shell {
                                                 16.0,
                                                 palette.text,
                                             )
-                                            .font_weight(FontWeight::SEMIBOLD),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .min_w_0()
+                                            .truncate()
+                                            .flex_1(),
                                         )
                                         .when(choosing, |header| {
                                             header.child(
@@ -798,15 +890,15 @@ impl Shell {
                                         .child(
                                             self.navigation_tooltip(
                                                 self.icon_button(
-                                                    "close-or-back-provider-directory",
-                                                    glyph,
-                                                    36.0,
+                                                    "close-provider-directory",
+                                                    "x",
+                                                    28.0,
                                                 )
                                                 .tab_index(0)
                                                 .on_click(cx.listener(|shell, _, window, cx| {
-                                                    shell.cancel_provider_edit(window, cx);
+                                                    shell.close_provider_setup(window, cx);
                                                 })),
-                                                label,
+                                                self.tr("关闭", "Close"),
                                             ),
                                         ),
                                 )
@@ -867,6 +959,15 @@ impl Shell {
         let panel = &self.provider_settings;
         let palette = self.palette;
         let pending = panel.pending.is_some();
+        if let Some(prompt) = self.settings_connection_prompt(
+            self.tr(
+                "连接节点后可查看供应商。",
+                "Connect to a node to view its providers.",
+            ),
+            cx,
+        ) {
+            return prompt;
+        }
         if panel.default_draft.is_some() {
             return self.global_default_model_settings(cx);
         }
@@ -919,7 +1020,7 @@ impl Shell {
                                             true,
                                         )
                                         .tab_index(0)
-                                        .h(px(34.0))
+                                        .h(self.settings_choice_height())
                                         .px_3()
                                         .on_click(
                                             cx.listener(|shell, _, window, cx| {
@@ -972,14 +1073,6 @@ impl Shell {
             ))
         });
         match &panel.catalog {
-            None if self.node.is_none() => body.child(self.text(
-                self.tr(
-                    "连接节点后可查看供应商。",
-                    "Connect to a node to view its providers.",
-                ),
-                13.0,
-                palette.muted,
-            )),
             None if pending => body.child(self.text(
                 self.tr("正在读取节点配置…", "Loading node configuration…"),
                 13.0,
@@ -1042,7 +1135,7 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;
         self.button(id, label)
-            .h(px(32.0))
+            .h(Self::FORM_ACTION_HEIGHT)
             .border_1()
             .border_color(palette.line)
             .tab_index(0)
@@ -1175,6 +1268,19 @@ impl Shell {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    #[test]
+    fn unsaved_keys_are_confined_to_one_provider_and_setup_session() {
+        let mut panel = Panel::default();
+        panel
+            .setup_keys
+            .insert("first".into(), zeroize::Zeroizing::new("fixture".into()));
+        panel.reset_editor();
+        assert!(!panel.setup_keys.contains_key("second"));
+        assert!(panel.setup_keys.contains_key("first"));
+        panel.leave();
+        assert!(panel.setup_keys.is_empty());
+    }
 
     #[test]
     fn only_basic_setup_advances_after_confirming_credentials() {

@@ -486,6 +486,9 @@ impl Shell {
             .unwrap_or(self.tr("工作台", "Workbench"))
     }
 
+    const FORM_ACTION_HEIGHT: gpui::Pixels = px(32.);
+    const COMPACT_ICON_SIZE: gpui::Pixels = px(28.);
+
     fn button_frame(&self, id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
         div()
             .id(id)

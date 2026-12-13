@@ -951,16 +951,21 @@ impl Shell {
 
     pub(super) fn resource_session_list(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
-        if self.node.is_none() || self.snapshot.registered_projects().next().is_none() {
-            let label = if self.node.is_none() {
-                self.tr(
-                    "连接节点后可查看项目和会话。",
-                    "Connect to a node to see its projects and conversations.",
-                )
-            } else {
-                self.tr("当前节点暂无项目。", "This node has no projects yet.")
-            };
-            return div().child(self.text(label, 13.0, palette.muted));
+        if let Some(prompt) = self.settings_connection_prompt(
+            self.tr(
+                "连接节点后可查看项目和会话。",
+                "Connect to a node to see its projects and conversations.",
+            ),
+            cx,
+        ) {
+            return prompt;
+        }
+        if self.snapshot.registered_projects().next().is_none() {
+            return div().child(self.text(
+                self.tr("当前节点暂无项目。", "This node has no projects yet."),
+                13.,
+                palette.muted,
+            ));
         }
         let mut sessions: HashMap<&str, Vec<_>> = HashMap::new();
         for session in self

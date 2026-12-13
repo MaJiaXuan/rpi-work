@@ -1550,10 +1550,9 @@ impl Shell {
             .child(
                 self.navigation_tooltip(
                     self.navigation_control(self.button(("project-compose", index), ""), true)
-                        .w(px(24.0))
-                        .h(px(30.0))
+                        .size(Self::COMPACT_ICON_SIZE)
                         .px_0()
-                        .child(icon("plus", 13.0, palette.muted)),
+                        .child(icon("compose", 15.0, palette.muted)),
                     format!(
                         "{} · {}",
                         self.tr("新建对话", "New Conversation"),

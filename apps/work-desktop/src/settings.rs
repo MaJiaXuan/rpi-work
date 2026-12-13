@@ -1574,6 +1574,85 @@ impl Shell {
         self.show_node_connection(None, window, cx);
     }
 
+    pub(super) fn settings_connection_prompt(
+        &self,
+        message: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let reconnect = match &self.node {
+            Some(node) if node.is_local() || self.remote_online() => return None,
+            Some(_) => self.collaboration_address().is_some(),
+            None => false,
+        };
+        let label = if reconnect {
+            self.tr("重新连接", "Reconnect")
+        } else {
+            self.tr("连接节点", "Connect to Node")
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_3()
+                .child(self.text(message, 13., self.palette.muted))
+                .child(
+                    self.dialog_button("connect-settings-node", label, true, true)
+                        .h(self.settings_action_height())
+                        .tab_index(0)
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            if reconnect {
+                                shell.open_node_reconnect(cx.entity(), window, cx);
+                            } else {
+                                shell.show_node_connection(None, window, cx);
+                            }
+                        })),
+                ),
+        )
+    }
+
+    pub(super) fn resume_node_settings(
+        &mut self,
+        target: Option<gpui::Entity<Shell>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let section = self.settings.section;
+        if !matches!(
+            section,
+            Section::Configuration | Section::ResourceConfiguration
+        ) {
+            return;
+        }
+        if let Some(target) = target {
+            // Each node has its own shell. Reopen the same page on the connected node.
+            super::workbench::Workbench::switch_to(target, window, cx, move |shell, window, cx| {
+                if !shell.settings.open {
+                    shell.settings.section = section;
+                    shell.settings.browse = false;
+                    shell.open_settings(window, cx);
+                    shell.focus_settings_title(window);
+                } else if !shell.settings_form_open()
+                    && !shell.resource_catalog_form_open()
+                    && shell.active_settings_modal_focus().is_none()
+                {
+                    shell.select_settings_destination(
+                        Destination {
+                            section,
+                            field: None,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            });
+        } else if section == Section::Configuration {
+            self.refresh_open_provider_catalog(cx);
+        } else {
+            self.prepare_settings_resources(cx);
+        }
+    }
+
     pub(super) fn model_settings_open(&self) -> bool {
         self.settings.open && self.settings.section == Section::Configuration
     }
@@ -1702,6 +1781,9 @@ impl Shell {
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.provider_settings.editing() {
             self.cancel_provider_edit(window, cx);
+            return;
+        }
+        if self.confirm_network_close(window, cx) {
             return;
         }
         self.reset_node_connection();
@@ -1862,9 +1944,6 @@ impl Shell {
         let panel = &mut self.settings;
         if destination.section != Section::Appearance {
             panel.git_draft = Default::default();
-        }
-        if destination.section != Section::DownloadNetwork {
-            panel.update_network_form = None;
         }
         if destination.section != Section::DesktopTools {
             panel.selected_desktop_actions.clear();
@@ -2520,6 +2599,7 @@ impl Shell {
         } else {
             (None, None)
         };
+        self.settings.focus_rows.clear();
         let rows = if json_open || browse {
             Vec::new()
         } else if !form_open && let Some(view) = self.plugin_settings_body(cx) {
@@ -2536,11 +2616,7 @@ impl Shell {
                 )],
                 Section::DownloadNetwork => {
                     self.ensure_download_network_form(cx);
-                    vec![SettingsRow(
-                        None,
-                        self.download_network_settings(window, cx)
-                            .into_any_element(),
-                    )]
+                    self.download_network_settings(window, cx)
                 }
 
                 Section::Skills => vec![SettingsRow(
@@ -2588,7 +2664,6 @@ impl Shell {
                 ],
             }
         };
-        self.settings.focus_rows.clear();
         let target = if std::mem::take(&mut self.settings.reveal) {
             self.settings.target
         } else {
@@ -2864,8 +2939,10 @@ impl Shell {
                                         .children(rows),
                                 )
                                 .when(
-                                    section == Section::DesktopTools
-                                        && !form_open
+                                    matches!(
+                                        section,
+                                        Section::DesktopTools | Section::DownloadNetwork
+                                    ) && !form_open
                                         && self.plugin_ui.settings.is_none(),
                                     |body| {
                                         body.child(
@@ -2878,9 +2955,13 @@ impl Shell {
                                                 .px(px(content_inset))
                                                 .py_2()
                                                 .child(
-                                                    self.desktop_tool_bulk_controls(cx)
-                                                        .w_full()
-                                                        .max_w(px(catalog_width)),
+                                                    (if section == Section::DownloadNetwork {
+                                                        self.download_network_actions(cx)
+                                                    } else {
+                                                        self.desktop_tool_bulk_controls(cx)
+                                                    })
+                                                    .w_full()
+                                                    .max_w(px(catalog_width)),
                                                 ),
                                         )
                                     },
@@ -3044,6 +3125,16 @@ impl Shell {
 
     fn settings_save_status(&self, cx: &mut Context<Self>) -> Option<Div> {
         let palette = self.palette;
+        if self.settings.section == Section::DownloadNetwork
+            && matches!(self.settings.save_status, SaveStatus::Saved)
+            && self
+                .settings
+                .update_network_form
+                .as_ref()
+                .is_some_and(|form| form.changed(self.download_network()))
+        {
+            return None;
+        }
         let retry = matches!(self.settings.save_status, SaveStatus::Failed);
         let (message, color, success) = if let Some(problem) = &self.settings.file.problem {
             (
@@ -4508,6 +4599,22 @@ impl Shell {
             .when(!self.settings.compact, |button| button.w(px(width)))
     }
 
+    fn settings_action_height(&self) -> gpui::Pixels {
+        if self.settings.compact {
+            px(44.)
+        } else {
+            Self::FORM_ACTION_HEIGHT
+        }
+    }
+
+    pub(super) fn settings_choice_height(&self) -> gpui::Pixels {
+        if self.settings.compact {
+            px(44.)
+        } else {
+            px(34.)
+        }
+    }
+
     pub(super) fn setting_choice(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -4527,7 +4634,7 @@ impl Shell {
             .when(target, |button| {
                 button.track_focus(&self.settings.target_focus)
             })
-            .h(px(if self.settings.compact { 44.0 } else { 34.0 }))
+            .h(self.settings_choice_height())
             .gap_1()
             .tab_index(0)
             .border_1()

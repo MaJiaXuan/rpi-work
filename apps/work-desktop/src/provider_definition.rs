@@ -25,6 +25,16 @@ pub(super) enum Editor {
     Remove(String),
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(super) enum SetupTarget {
+    Custom,
+    Preset(String),
+    Existing(String),
+}
+
+pub(super) type SetupDrafts =
+    std::collections::HashMap<SetupTarget, (Box<Draft>, [SearchInput; Field::COUNT])>;
+
 pub(super) struct Draft {
     model_capabilities: bool,
     original: Option<ProviderDefinition>,
@@ -152,6 +162,16 @@ impl Draft {
             selected: BTreeSet::new(),
             probe: None,
             probe_status: None,
+        }
+    }
+
+    fn setup_target(&self) -> SetupTarget {
+        if let Some(original) = &self.original {
+            SetupTarget::Existing(original.id.clone())
+        } else if let Some(id) = &self.preset_id {
+            SetupTarget::Preset(id.clone())
+        } else {
+            SetupTarget::Custom
         }
     }
 
@@ -505,7 +525,13 @@ impl Draft {
     }
 
     fn submission_definition(&self) -> Result<ProviderDefinition, &'static str> {
-        let mut definition = self.value.clone();
+        self.validate_submission(self.value.clone())
+    }
+
+    fn validate_submission(
+        &self,
+        mut definition: ProviderDefinition,
+    ) -> Result<ProviderDefinition, &'static str> {
         for id in &self.selected {
             let discovered = &self.discovered[id];
             if let Some(model) = definition.models.iter_mut().find(|model| &model.id == id) {
@@ -738,6 +764,50 @@ impl Panel {
         self.definition_inputs = Some(inputs);
     }
 
+    fn definition_can_save(&self) -> bool {
+        let Some(Editor::Definition(draft)) = &self.definition else {
+            return false;
+        };
+        if draft.model.is_some() || draft.level_only() {
+            return true;
+        }
+        let Some(inputs) = &self.definition_inputs else {
+            return false;
+        };
+        if Field::PROVIDER
+            .iter()
+            .any(|f| !inputs[*f as usize].buffer.is_committed())
+        {
+            return false;
+        }
+        let value = |field: Field| inputs[field as usize].buffer.text.as_str();
+        let mut candidate = draft.value.clone();
+        candidate.id = value(Field::Id).into();
+        candidate.name = value(Field::Name).into();
+        candidate.base_url = value(Field::Endpoint).into();
+        let key = value(Field::Key);
+        valid_text(key, 8192)
+            && !key.chars().any(char::is_whitespace)
+            && (draft.original.is_some()
+                || !self
+                    .provider_entry(&candidate.id)
+                    .is_some_and(|entry| entry.configured))
+            && draft.validate_submission(candidate).is_ok()
+    }
+
+    pub(super) fn pause_setup_definition(&mut self) {
+        let dirty = self.definition_dirty();
+        let editor = self.definition.take();
+        let inputs = self.definition_inputs.take();
+        if let (Some(Editor::Definition(mut draft)), Some(inputs)) = (editor, inputs)
+            && dirty
+        {
+            draft.probe = None;
+            self.setup_drafts
+                .insert(draft.setup_target(), (draft, inputs));
+        }
+    }
+
     pub(in crate::shell) fn definition_dirty(&self) -> bool {
         let Some(Editor::Definition(draft)) = &self.definition else {
             return false;
@@ -873,8 +943,14 @@ impl Shell {
         panel.begin_provider_setup();
         let draft = preset.map_or_else(|| Draft::new(None), Draft::from_preset);
         self.open_provider_editor(Editor::Definition(Box::new(draft)), window, cx);
+        if self.provider_settings.reviewing_discovery() || self.provider_settings.editing_batch() {
+            return;
+        }
+        let editing_model = matches!(&self.provider_settings.definition, Some(Editor::Definition(d)) if d.model.is_some());
         self.provider_settings
-            .definition_input(if preset.is_some() {
+            .definition_input(if editing_model {
+                Field::ModelId
+            } else if preset.is_some() {
                 Field::Endpoint
             } else {
                 Field::Id
@@ -921,10 +997,19 @@ impl Shell {
         }
         panel.init_search(ProviderSearch::Configured, cx);
         panel.modal_scroll.set_offset(gpui::point(px(0.), px(0.)));
-        panel.definition = Some(editor);
         panel.notice = None;
-        if matches!(panel.definition, Some(Editor::Definition(_))) {
-            panel.load_definition_inputs(cx);
+        if let Editor::Definition(draft) = &editor
+            && panel.add_step.is_some()
+            && let Some((draft, inputs)) = panel.setup_drafts.remove(&draft.setup_target())
+        {
+            panel.init_search(ProviderSearch::Discovery, cx);
+            panel.definition = Some(Editor::Definition(draft));
+            panel.definition_inputs = Some(inputs);
+        } else {
+            panel.definition = Some(editor);
+            if matches!(panel.definition, Some(Editor::Definition(_))) {
+                panel.load_definition_inputs(cx);
+            }
         }
         self.search.clear();
         self.focus_provider_modal(window, cx);
@@ -1286,13 +1371,10 @@ impl Shell {
     }
 
     fn fetch_models_button(&self, draft: &Draft, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        self.dialog_button(
+        self.provider_button(
             "fetch-provider-models",
             self.tr("获取模型列表", "Fetch Models"),
-            draft.probe.is_none(),
-            true,
         )
-        .tab_index(0)
         .when(draft.probe.is_some(), |b| b.opacity(0.55).tab_stop(false))
         .when(draft.probe.is_none(), |b| {
             b.on_click(
@@ -2441,7 +2523,7 @@ impl Shell {
                         active,
                         true,
                     )
-                    .h(px(32.))
+                    .h(Self::FORM_ACTION_HEIGHT)
                     .px_4()
                     .when(active, |b| {
                         b.tab_index(0).on_click(cx.listener(|shell, _, window, cx| {
@@ -2515,9 +2597,12 @@ impl Shell {
                     "save-provider-definition",
                     label,
                     enabled,
-                    !removing && candidate.is_none(),
+                    enabled
+                        && !removing
+                        && candidate.is_none()
+                        && self.provider_settings.definition_can_save(),
                 )
-                .h(px(32.))
+                .h(Self::FORM_ACTION_HEIGHT)
                 .px_3()
                 .when(removing, |b| {
                     b.border_color(self.palette.danger)
@@ -2538,7 +2623,7 @@ impl Shell {
                             true,
                             true,
                         )
-                        .h(px(32.))
+                        .h(Self::FORM_ACTION_HEIGHT)
                         .px_3()
                         .tab_index(0)
                         .on_click(cx.listener(|shell, _, window, cx| {
@@ -2599,6 +2684,18 @@ mod tests {
                 })
                 .to_vec(),
         }
+    }
+
+    #[test]
+    fn setup_drafts_use_the_original_entry_not_the_typed_provider_id() {
+        let mut custom = Draft::new(None);
+        custom.value.id = "fixture".into();
+        let existing = Draft::new(Some(definition_with_models()));
+        let preset = Draft::from_preset("fixture");
+        assert!(custom.setup_target() == SetupTarget::Custom);
+        assert!(custom.setup_target() != existing.setup_target());
+        assert!(preset.setup_target() != existing.setup_target());
+        assert!(preset.setup_target() != custom.setup_target());
     }
 
     #[test]

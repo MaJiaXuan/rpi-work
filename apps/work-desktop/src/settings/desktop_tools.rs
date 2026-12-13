@@ -1,7 +1,38 @@
-use gpui::{Context, Div, FontWeight, div, prelude::*, px};
+use gpui::{
+    Context, Corner, Div, FontWeight, PromptButton, PromptLevel, Window, div, prelude::*, px,
+};
+use gpui_component::{
+    button::Button,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 
 use super::{SettingsRow, Shell};
 use crate::{icons::icon, shell::desktop_tools::Action};
+
+struct Batch {
+    ids: Vec<&'static str>,
+    confirm: bool,
+}
+
+fn desktop_batch(
+    selected: &std::collections::BTreeSet<&'static str>,
+    disabled: &std::collections::BTreeSet<String>,
+    enable: bool,
+    selected_only: bool,
+) -> Option<Batch> {
+    // A delayed menu action must never override a new selection.
+    if selected_only == selected.is_empty() {
+        return None;
+    }
+    let mut ids: Vec<_> = Action::ALL
+        .iter()
+        .map(|action| action.id())
+        .filter(|id| !selected_only || selected.contains(id))
+        .collect();
+    let confirm = !enable && ids.len() == Action::ALL.len();
+    ids.retain(|id| disabled.contains(*id) == enable);
+    (!ids.is_empty()).then_some(Batch { ids, confirm })
+}
 
 impl Shell {
     fn set_desktop_actions_enabled(
@@ -113,9 +144,7 @@ impl Shell {
         let palette = self.palette;
         let selected = self.settings.selected_desktop_actions.len();
         let total = Action::ALL.len();
-        let all_selected = selected == total;
-        let subset = selected > 0 && !all_selected;
-        let enabled_count = Action::ALL
+        let enabled = Action::ALL
             .iter()
             .filter(|action| {
                 !self
@@ -124,107 +153,162 @@ impl Shell {
                     .contains(action.id())
             })
             .count();
-        let summary = if selected == 0 {
-            format!("{} {enabled_count}/{total}", self.tr("已启用", "Enabled"))
-        } else {
-            format!("{} {selected}/{total}", self.tr("已选", "Selected"))
-        };
-        let select = self
-            .setting_choice(
-                "desktop-actions-select-all",
-                if all_selected {
-                    self.tr("取消全选", "Deselect all")
+        let bar = div().flex().flex_wrap().items_center().gap_2();
+        if selected != 0 {
+            let action = |enable: bool| {
+                let (id, label) = if enable {
+                    (
+                        "desktop-actions-enable-selected",
+                        self.tr("启用所选", "Enable selected"),
+                    )
                 } else {
-                    self.tr("全选", "Select all")
-                },
+                    (
+                        "desktop-actions-disable-selected",
+                        self.tr("停用所选", "Disable selected"),
+                    )
+                };
+                self.setting_choice(id, &format!("{label} ({selected})"), false)
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.apply_desktop_batch(enable, true, window, cx)
+                    }))
+            };
+            return bar
+                .child(
+                    self.setting_choice(
+                        "desktop-actions-clear",
+                        self.tr("取消选择", "Clear selection"),
+                        false,
+                    )
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.settings.selected_desktop_actions.clear();
+                        cx.notify();
+                    })),
+                )
+                .child(div().flex_1())
+                .child(action(true))
+                .child(action(false));
+        }
+
+        let shell = cx.weak_entity();
+        let options = [
+            (true, self.tr("全部启用", "Enable all"), enabled == total),
+            (false, self.tr("全部停用", "Disable all"), enabled == 0),
+        ];
+        bar.child(
+            self.setting_choice(
+                "desktop-actions-select-all",
+                self.tr("全选", "Select all"),
                 false,
             )
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                let selection = &mut shell.settings.selected_desktop_actions;
-                if all_selected {
-                    selection.clear();
-                } else {
-                    selection.extend(Action::ALL.iter().map(|action| action.id()));
-                }
+            .on_click(cx.listener(|shell, _, _, cx| {
+                shell
+                    .settings
+                    .selected_desktop_actions
+                    .extend(Action::ALL.iter().map(|action| action.id()));
                 cx.notify();
-            }));
-        let global = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(select)
-            .child(self.text(summary, 12.0, palette.muted).flex_1())
-            .child(self.desktop_tool_batch_button(true, false, cx))
-            .child(self.desktop_tool_batch_button(false, false, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(global)
-            .when(subset, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            self.setting_choice(
-                                "desktop-actions-clear",
-                                self.tr("取消选择", "Clear selection"),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    shell.settings.selected_desktop_actions.clear();
-                                    cx.notify();
+            })),
+        )
+        .child(
+            self.text(
+                format!("{} {enabled}/{total}", self.tr("已启用", "Enabled")),
+                12.,
+                palette.muted,
+            )
+            .flex_1(),
+        )
+        .child(
+            Button::new("desktop-actions-more")
+                .label(self.tr("更多", "More"))
+                .h(self.settings_choice_height())
+                .dropdown_menu_with_anchor(Corner::BottomRight, move |menu, _, _| {
+                    options
+                        .into_iter()
+                        .fold(menu, |menu, (enable, label, disabled)| {
+                            let shell = shell.clone();
+                            menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
+                                move |_, window, cx| {
+                                    let _ = shell.update(cx, |shell, cx| {
+                                        shell.apply_desktop_batch(enable, false, window, cx)
+                                    });
                                 },
-                            )),
-                        )
-                        .child(div().flex_1())
-                        .child(self.desktop_tool_batch_button(true, true, cx))
-                        .child(self.desktop_tool_batch_button(false, true, cx)),
-                )
-            })
+                            ))
+                        })
+                }),
+        )
     }
 
-    fn desktop_tool_batch_button(
-        &self,
+    fn apply_desktop_batch(
+        &mut self,
         enable: bool,
         selected_only: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let (id, label) = match (selected_only, enable) {
-            (true, true) => (
-                "desktop-actions-enable-selected",
-                self.tr("启用所选", "Enable selected"),
-            ),
-            (true, false) => (
-                "desktop-actions-disable-selected",
-                self.tr("停用所选", "Disable selected"),
-            ),
-            (false, true) => (
-                "desktop-actions-enable-all",
-                self.tr("全部启用", "Enable all"),
-            ),
-            (false, false) => (
-                "desktop-actions-disable-all",
-                self.tr("全部停用", "Disable all"),
-            ),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Batch { ids, confirm }) = desktop_batch(
+            &self.settings.selected_desktop_actions,
+            &self.preferences.disabled_desktop_actions,
+            enable,
+            selected_only,
+        ) else {
+            return;
         };
-        self.setting_choice(id, label, false)
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                if selected_only {
-                    let selected = shell.settings.selected_desktop_actions.clone();
-                    shell.set_desktop_actions_enabled(selected, enable, cx);
-                } else {
-                    shell.set_desktop_actions_enabled(
-                        Action::ALL.iter().map(|action| action.id()),
-                        enable,
-                        cx,
-                    );
+        if confirm {
+            let count = ids.len();
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                self.tr("停用全部桌面工具？", "Disable all desktop tools?"),
+                Some(&format!(
+                    "{} {count}",
+                    self.tr("将停用的工具数量", "Tools to disable")
+                )),
+                &[
+                    PromptButton::ok(self.tr("全部停用", "Disable all")),
+                    PromptButton::cancel(self.tr("取消", "Cancel")),
+                ],
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.set_desktop_actions_enabled(ids, false, cx)
+                    });
                 }
-            }))
+            })
+            .detach();
+        } else {
+            self.set_desktop_actions_enabled(ids, enable, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn selection_limits_batch_and_rejects_stale_menu_commands() {
+        let selected: BTreeSet<_> = Action::ALL.iter().take(2).map(|a| a.id()).collect();
+        let disabled = BTreeSet::new();
+        let batch = desktop_batch(&selected, &disabled, false, true).unwrap();
+        assert!(!batch.confirm);
+        assert_eq!(batch.ids.into_iter().collect::<BTreeSet<_>>(), selected);
+        assert!(desktop_batch(&selected, &disabled, false, false).is_none());
+        assert!(desktop_batch(&BTreeSet::new(), &disabled, false, true).is_none());
+    }
+
+    #[test]
+    fn disable_all_confirms_only_changes_even_when_selected_manually() {
+        let all: BTreeSet<_> = Action::ALL.iter().map(|a| a.id()).collect();
+        let disabled = BTreeSet::from([Action::ALL[0].id().to_owned()]);
+        for selected in [&all, &BTreeSet::new()] {
+            let batch = desktop_batch(selected, &disabled, false, !selected.is_empty()).unwrap();
+            assert!(batch.confirm);
+            assert_eq!(batch.ids.len(), all.len() - 1);
+            assert!(!batch.ids.contains(&Action::ALL[0].id()));
+        }
+        let enable = desktop_batch(&all, &disabled, true, true).unwrap();
+        assert!(!enable.confirm);
+        assert_eq!(enable.ids, vec![Action::ALL[0].id()]);
     }
 }

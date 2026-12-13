@@ -364,6 +364,38 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn portal_category_picker(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + 'static> {
+        let panel = &self.resource_settings.portal;
+        if panel.categories.is_empty() {
+            return None;
+        }
+        let mut options = vec![(
+            String::new(),
+            self.tr("全部分类", "All categories").to_owned(),
+        )];
+        options.extend(
+            panel
+                .categories
+                .iter()
+                .map(|name| (name.clone(), name.clone())),
+        );
+        Some(self.resource_filter_menu(
+            "portal-category",
+            options,
+            panel.query.category.clone(),
+            |shell, category, cx| {
+                if shell.resource_settings.portal.query.category != category {
+                    shell.resource_settings.portal.query.category = category;
+                    shell.search_portal(cx);
+                }
+            },
+            cx,
+        ))
+    }
+
     pub(super) fn portal_catalog(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let panel = &self.resource_settings.portal;
         let palette = self.palette;
@@ -378,39 +410,6 @@ impl Shell {
             Ok(catalog) => catalog,
             Err(error) => return body.child(self.text(error.clone(), 14.0, palette.danger)),
         };
-        if !panel.categories.is_empty() {
-            body = body.child(
-                div().flex().flex_wrap().gap_1().children(
-                    std::iter::once("")
-                        .chain(panel.categories.iter().map(String::as_str))
-                        .enumerate()
-                        .map(|(i, category)| {
-                            let label = if category.is_empty() {
-                                self.tr("全部分类", "All categories")
-                            } else {
-                                category
-                            };
-                            let category = category.to_owned();
-                            self.resource_segment(
-                                ("portal-category", i),
-                                label,
-                                panel.query.category == category,
-                            )
-                            .on_click(cx.listener(
-                                move |shell, _, _, cx| {
-                                    shell
-                                        .resource_settings
-                                        .portal
-                                        .query
-                                        .category
-                                        .clone_from(&category);
-                                    shell.search_portal(cx);
-                                },
-                            ))
-                        }),
-                ),
-            );
-        }
         let page = catalog.meta.page;
         let pages = catalog
             .meta
@@ -541,7 +540,7 @@ impl Shell {
         &self,
         tab: ResourceTab,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> Option<gpui::Stateful<Div>> {
         let busy = self.resource_batch(tab).is_some_and(BatchUpdate::running);
         let target = self.resource_management_target();
         let count = target
@@ -549,17 +548,14 @@ impl Shell {
             .map_or(0, |target| self.resource_batch_updates(tab, target).count());
         let enabled =
             count > 0 && target.is_some_and(|target| !self.portal_install_pending_on(&target.node));
-        self.catalog_action_button(
-            "update-all-resources",
-            &self.resource_update_label(busy, count),
-            "arrow-up",
-            enabled,
+        Some(
+            self.catalog_update_button("update-all-resources", busy, count, enabled)?
+                .when(enabled, |button| {
+                    button.on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.confirm_resource_batch(tab, window, cx)
+                    }))
+                }),
         )
-        .when(enabled, |button| {
-            button.on_click(cx.listener(move |shell, _, window, cx| {
-                shell.confirm_resource_batch(tab, window, cx)
-            }))
-        })
     }
 
     fn confirm_resource_batch(

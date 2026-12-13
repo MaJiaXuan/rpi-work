@@ -6,134 +6,180 @@ use gpui::{
 };
 use work_update::native::gpui::{NetworkField, NetworkSettings};
 
-use super::{Field, HostStatus, InstallFeedback, SaveStatus, Shell, UpdateStatus, Updates};
+use super::{
+    Destination, Field, HostStatus, InstallFeedback, SaveStatus, Section, SettingsRow, Shell,
+    UpdateStatus, Updates,
+};
 use crate::{
     icons::icon,
     shell::editor::SearchInput,
     updates::{HostInstallProgress, HostPathStatus, HostReload},
 };
 
-const SOURCES: &[(&str, &str, &str)] = &[
-    (
-        "RPI_WORK_UPDATE_METADATA_URL",
-        "应用更新元数据",
-        "App update metadata",
-    ),
-    (
-        "RPI_WORK_UPDATE_RELEASES_URL",
-        "应用发布目录",
-        "App release directory",
-    ),
-    (
-        "RPI_WORK_APP_DOWNLOAD_URL",
-        "Android 下载链接",
-        "Android download link",
-    ),
-    (
-        "RPI_WORK_RUNTIME_METADATA_URL",
-        "rpi 宿主版本元数据",
-        "rpi host metadata",
-    ),
-    (
-        "RPI_WORK_RUNTIME_RELEASES_URL",
-        "rpi 宿主发布目录",
-        "rpi host releases",
-    ),
-    (
-        "RPI_CDN_BASE_URL",
-        "官方资源镜像根地址",
-        "Official mirror base",
-    ),
-    ("RPI_PORTAL_URL", "资源目录", "Resource directory"),
-    ("RPI_WORK_SKILLS_PORTAL_URL", "技能目录", "Skill directory"),
-    (
-        "RPI_WORK_EXTENSIONS_PORTAL_URL",
-        "扩展目录",
-        "Extension directory",
-    ),
-    (
-        "RPI_WORK_PACKAGES_PORTAL_URL",
-        "Agent Package 目录",
-        "Agent Package directory",
-    ),
-    (
-        "RPI_WORK_PACKAGE_RELEASES_URL",
-        "Skill 与 Package 发布源",
-        "Skill and Package publisher",
-    ),
-    (
-        "RPI_WORK_PROVIDER_CDN_URL",
-        "模型扩展镜像",
-        "Provider extension mirror",
-    ),
-    (
-        "RPI_WORK_PLUGIN_CDN_INDEX_URL",
-        "桌面插件镜像索引",
-        "Desktop plugin mirror index",
-    ),
-    (
-        "RPI_WORK_PLUGIN_INDEX_URL",
-        "桌面插件发布索引",
-        "Desktop plugin publisher index",
-    ),
-    (
-        "RPI_WORK_PLUGIN_RELEASES_API_URL",
-        "桌面插件版本列表 API",
-        "Desktop plugin release API",
-    ),
-    (
-        "RPI_WORK_NPM_REGISTRY_URL",
-        "Agent 安装 npm 源",
-        "Agent installation npm registry",
-    ),
-    (
-        "RPI_WORK_PROJECT_PAGE_URL",
-        "WorkrPi 项目页",
-        "WorkrPi project page",
-    ),
-    (
-        "RPI_WORK_HOST_PAGE_URL",
-        "rpi 宿主项目页",
-        "rpi host project page",
-    ),
-    (
-        "RPI_WORK_EXTENSIONS_PAGE_URL",
-        "rpi 扩展项目页",
-        "rpi extensions project page",
-    ),
-    (
-        "RPI_WORK_RELEASE_PAGE_URL",
-        "浏览器发布页",
-        "Release page in browser",
-    ),
-    ("RPI_WORK_DONATION_URL", "赞助页", "Donation page"),
-    (
-        "RPI_WORK_ACP_GUIDE_URL",
-        "ACP 安装指南",
-        "ACP install guide",
-    ),
-    (
-        "RPI_WORK_NODEJS_PAGE_URL",
-        "Node.js 下载页",
-        "Node.js downloads",
-    ),
-    (
-        "RPI_WORK_OPENCODE_PAGE_URL",
-        "OpenCode 安装指南",
-        "OpenCode install guide",
-    ),
-    ("RPI_WORK_GOAL_GUIDE_URL", "目标模式指南", "Goal mode guide"),
-    (
-        "RPI_WORK_CHAT_GUIDE_URL",
-        "接入聊天软件指南",
-        "Chat integrations guide",
-    ),
-    (
-        "RPI_WORK_MCP_GUIDE_URL",
-        "MCP 安装指南",
-        "MCP install guide",
-    ),
+struct SourceGroup {
+    zh: &'static str,
+    en: &'static str,
+    sources: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const GROUPS: &[SourceGroup] = &[
+    SourceGroup {
+        zh: "更新",
+        en: "Updates",
+        sources: &[
+            (
+                "RPI_WORK_UPDATE_METADATA_URL",
+                "应用更新元数据",
+                "App update metadata",
+            ),
+            (
+                "RPI_WORK_UPDATE_RELEASES_URL",
+                "应用发布目录",
+                "App release directory",
+            ),
+            (
+                "RPI_WORK_RUNTIME_METADATA_URL",
+                "rpi 宿主版本元数据",
+                "rpi host metadata",
+            ),
+            (
+                "RPI_WORK_RUNTIME_RELEASES_URL",
+                "rpi 宿主发布目录",
+                "rpi host releases",
+            ),
+        ],
+    },
+    SourceGroup {
+        zh: "资源",
+        en: "Resources",
+        sources: &[
+            ("RPI_PORTAL_URL", "资源目录", "Resource directory"),
+            ("RPI_WORK_SKILLS_PORTAL_URL", "技能目录", "Skill directory"),
+            (
+                "RPI_WORK_EXTENSIONS_PORTAL_URL",
+                "扩展目录",
+                "Extension directory",
+            ),
+            (
+                "RPI_WORK_PACKAGES_PORTAL_URL",
+                "Agent Package 目录",
+                "Agent Package directory",
+            ),
+            (
+                "RPI_WORK_PACKAGE_RELEASES_URL",
+                "Skill 与 Package 发布源",
+                "Skill and Package publisher",
+            ),
+            (
+                "RPI_WORK_PROVIDER_CDN_URL",
+                "模型扩展镜像",
+                "Provider extension mirror",
+            ),
+            (
+                "RPI_WORK_PLUGIN_CDN_INDEX_URL",
+                "桌面插件镜像索引",
+                "Desktop plugin mirror index",
+            ),
+            (
+                "RPI_WORK_PLUGIN_INDEX_URL",
+                "桌面插件发布索引",
+                "Desktop plugin publisher index",
+            ),
+            (
+                "RPI_WORK_PLUGIN_RELEASES_API_URL",
+                "桌面插件版本列表 API",
+                "Desktop plugin release API",
+            ),
+        ],
+    },
+    SourceGroup {
+        zh: "下载",
+        en: "Downloads",
+        sources: &[
+            (
+                "RPI_WORK_APP_DOWNLOAD_URL",
+                "Android 下载链接",
+                "Android download link",
+            ),
+            (
+                "RPI_CDN_BASE_URL",
+                "官方资源镜像根地址",
+                "Official mirror base",
+            ),
+            (
+                "RPI_WORK_NPM_REGISTRY_URL",
+                "Agent 安装 npm 源",
+                "Agent installation npm registry",
+            ),
+            (
+                "RPI_WORK_NODEJS_PAGE_URL",
+                "Node.js 下载页",
+                "Node.js downloads",
+            ),
+        ],
+    },
+    SourceGroup {
+        zh: "帮助",
+        en: "Help",
+        sources: &[
+            (
+                "RPI_WORK_PROJECT_PAGE_URL",
+                "WorkrPi 项目页",
+                "WorkrPi project page",
+            ),
+            (
+                "RPI_WORK_HOST_PAGE_URL",
+                "rpi 宿主项目页",
+                "rpi host project page",
+            ),
+            (
+                "RPI_WORK_EXTENSIONS_PAGE_URL",
+                "rpi 扩展项目页",
+                "rpi extensions project page",
+            ),
+            (
+                "RPI_WORK_RELEASE_PAGE_URL",
+                "浏览器发布页",
+                "Release page in browser",
+            ),
+            ("RPI_WORK_DONATION_URL", "赞助页", "Donation page"),
+            (
+                "RPI_WORK_ACP_GUIDE_URL",
+                "ACP 安装指南",
+                "ACP install guide",
+            ),
+            (
+                "RPI_WORK_OPENCODE_PAGE_URL",
+                "OpenCode 安装指南",
+                "OpenCode install guide",
+            ),
+            ("RPI_WORK_GOAL_GUIDE_URL", "目标模式指南", "Goal mode guide"),
+            (
+                "RPI_WORK_CHAT_GUIDE_URL",
+                "接入聊天软件指南",
+                "Chat integrations guide",
+            ),
+            (
+                "RPI_WORK_MCP_GUIDE_URL",
+                "MCP 安装指南",
+                "MCP install guide",
+            ),
+        ],
+    },
 ];
+
+fn sources() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    GROUPS.iter().flat_map(|group| group.sources)
+}
+
+fn source_group(field: NetworkField) -> Option<usize> {
+    let NetworkField::Source(key) = field else {
+        return None;
+    };
+    GROUPS
+        .iter()
+        .position(|g| g.sources.iter().any(|s| s.0 == key))
+}
 
 pub(in crate::shell) fn network_fields() -> impl Iterator<Item = NetworkField> {
     [
@@ -142,7 +188,7 @@ pub(in crate::shell) fn network_fields() -> impl Iterator<Item = NetworkField> {
         NetworkField::GitHubPrefix,
     ]
     .into_iter()
-    .chain(SOURCES.iter().map(|(key, _, _)| NetworkField::Source(key)))
+    .chain(sources().map(|(key, _, _)| NetworkField::Source(key)))
 }
 
 pub(in crate::shell) struct NetworkForm {
@@ -150,23 +196,34 @@ pub(in crate::shell) struct NetworkForm {
     proxy: SearchInput,
     cdn: SearchInput,
     urls: BTreeMap<&'static str, SearchInput>,
-    show_sources: bool,
-    error: Option<String>,
+    expanded: [bool; GROUPS.len()],
+    invalid: Option<NetworkField>,
+    reveal_error: bool,
+    save_failed: bool,
+}
+
+fn parse_network_fields<'a>(
+    value: impl Fn(NetworkField) -> &'a str,
+) -> Result<NetworkSettings, NetworkField> {
+    let github = value(NetworkField::GitHubPrefix);
+    let mut network =
+        NetworkSettings::parse(value(NetworkField::Proxy), value(NetworkField::Cdn), github)
+            .map_err(|field| {
+                // The accelerator is displayed above the proxy, which the shared parser checks first.
+                NetworkSettings::parse("", "", github)
+                    .err()
+                    .unwrap_or(field)
+            })?;
+    for &(key, _, _) in sources() {
+        let field = NetworkField::Source(key);
+        network.set_url(key, value(field)).map_err(|_| field)?;
+    }
+    Ok(network)
 }
 
 impl NetworkForm {
     fn parsed(&self) -> Result<NetworkSettings, NetworkField> {
-        let mut network = NetworkSettings::parse(
-            &self.proxy.buffer.text,
-            &self.cdn.buffer.text,
-            &self.github_prefix.buffer.text,
-        )?;
-        for (&key, input) in &self.urls {
-            network
-                .set_url(key, &input.buffer.text)
-                .map_err(|_| NetworkField::Source(key))?;
-        }
-        Ok(network)
+        parse_network_fields(|field| &self.input(field).buffer.text)
     }
 
     pub(super) fn changed(&self, saved: &NetworkSettings) -> bool {
@@ -212,8 +269,7 @@ impl Shell {
         cdn.set_value(network.cdn().unwrap_or_default());
         let mut github_prefix = SearchInput::new(cx);
         github_prefix.set_value(network.github_prefix().unwrap_or_default());
-        let urls = SOURCES
-            .iter()
+        let urls = sources()
             .map(|&(key, _, _)| {
                 let mut input = SearchInput::new(cx);
                 input.set_value(network.url_override(key).map_or("", |url| url.as_str()));
@@ -225,85 +281,220 @@ impl Shell {
             cdn,
             github_prefix,
             urls,
-            show_sources: false,
-            error: None,
+            expanded: [false; GROUPS.len()],
+            invalid: None,
+            reveal_error: false,
+            save_failed: false,
         });
     }
 
-    fn save_update_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.settings.update_network_form else {
-            return;
-        };
-        let network = form.parsed();
-        let error = match network {
-            Ok(network) => {
-                let previous = std::mem::replace(&mut self.preferences.update_network, network);
-                if self.settings.file.save(&mut self.preferences).is_ok() {
-                    self.device_preferences_changed();
-                    self.settings.save_status = SaveStatus::Saved;
-                    self.sync_update_network(cx);
-                    let form = self.settings.update_network_form.as_mut().unwrap();
-                    let network = &self.preferences.update_network;
-                    form.proxy.set_value(network.proxy().unwrap_or_default());
-                    form.cdn.set_value(network.cdn().unwrap_or_default());
-                    form.github_prefix
-                        .set_value(network.github_prefix().unwrap_or_default());
-                    for (&key, input) in &mut form.urls {
-                        input.set_value(network.url_override(key).map_or("", |url| url.as_str()));
-                    }
-                    form.error = None;
-                    cx.notify();
+    pub(super) fn confirm_network_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self
+            .settings
+            .update_network_form
+            .as_ref()
+            .is_some_and(|f| f.changed(self.download_network()))
+        {
+            return false;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.tr(
+                "要保存下载网络设置的更改吗？",
+                "Save changes to download settings?",
+            ),
+            None,
+            &[
+                PromptButton::ok(self.tr("保存", "Save")),
+                PromptButton::new(self.tr("放弃更改", "Discard changes")),
+                PromptButton::cancel(self.tr("继续编辑", "Keep editing")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(choice) = answer.await else { return };
+            let _ = this.update_in(cx, |shell, window, cx| {
+                if !shell.settings.open || shell.settings.update_network_form.is_none() {
                     return;
                 }
-                self.preferences.update_network = previous;
-                self.tr(
-                    "保存下载网络设置失败。",
-                    "Could not save download network settings.",
-                )
-            }
-            Err(NetworkField::Proxy) => {
-                form.proxy.focus.focus(window);
-                self.tr(
-                    "请输入仅含主机和端口的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理地址。",
-                    "Enter an HTTP, HTTPS, SOCKS5, or SOCKS5H proxy URL with a host and optional port.",
-                )
-            }
-            Err(NetworkField::Cdn) => {
-                form.cdn.focus.focus(window);
-                self.tr(
-                    "请输入 CDN 的 HTTPS 发布目录地址。",
-                    "Enter the HTTPS releases directory of the CDN.",
-                )
-            }
-            Err(NetworkField::GitHubPrefix) => {
-                form.github_prefix.focus.focus(window);
-                self.tr(
-                    "请输入 HTTPS 加速源地址。",
-                    "Enter an HTTPS accelerator URL.",
-                )
-            }
-            Err(NetworkField::Source(key)) => {
-                form.input(NetworkField::Source(key)).focus.focus(window);
-                let error = format!("{} {key}", self.tr("无效的地址", "Invalid URL"));
-                self.settings.update_network_form.as_mut().unwrap().error = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        if let Some(form) = &mut self.settings.update_network_form {
-            form.error = Some(error.into());
-        }
-        cx.notify();
+                if choice == 1 {
+                    shell.settings.update_network_form = None;
+                } else {
+                    shell.select_settings_destination(
+                        Destination {
+                            section: Section::DownloadNetwork,
+                            field: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    if choice != 0 || !shell.save_update_network(window, cx) {
+                        return;
+                    }
+                }
+                shell.close_settings(window, cx);
+            });
+        })
+        .detach();
+        true
     }
 
-    pub(super) fn download_network_settings(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn save_update_network(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(form) = &mut self.settings.update_network_form else {
+            return false;
+        };
+        form.save_failed = false;
+        form.invalid = None;
+        let network = match form.parsed() {
+            Ok(network) => network,
+            Err(field) => {
+                if let Some(group) = source_group(field) {
+                    form.expanded[group] = true;
+                }
+                form.invalid = Some(field);
+                form.reveal_error = true;
+                cx.on_next_frame(window, move |shell, window, _| {
+                    if shell.settings.section == Section::DownloadNetwork
+                        && let Some(form) = &shell.settings.update_network_form
+                        && form.invalid == Some(field)
+                    {
+                        form.input(field).focus.focus(window);
+                    }
+                });
+                cx.notify();
+                return false;
+            }
+        };
+        let previous = std::mem::replace(&mut self.preferences.update_network, network);
+        if self.settings.file.save(&mut self.preferences).is_err() {
+            self.preferences.update_network = previous;
+            form.save_failed = true;
+            cx.notify();
+            return false;
+        }
+        self.device_preferences_changed();
+        self.settings.save_status = SaveStatus::Saved;
+        self.sync_update_network(cx);
+        let form = self.settings.update_network_form.as_mut().unwrap();
+        let network = &self.preferences.update_network;
+        form.proxy.set_value(network.proxy().unwrap_or_default());
+        form.cdn.set_value(network.cdn().unwrap_or_default());
+        form.github_prefix
+            .set_value(network.github_prefix().unwrap_or_default());
+        for (&key, input) in &mut form.urls {
+            input.set_value(network.url_override(key).map_or("", |url| url.as_str()));
+        }
+        cx.notify();
+        true
+    }
+
+    fn network_error(&self, field: NetworkField, label: &str) -> String {
+        let hint = match field {
+            NetworkField::Proxy => self.tr(
+                "请填写 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理主机和端口。",
+                "Enter an HTTP, HTTPS, SOCKS5 or SOCKS5H host and optional port.",
+            ),
+            NetworkField::Source(key) if key.ends_with("PORTAL_URL") => self.tr(
+                "请填写完整的 HTTP 或 HTTPS 地址。",
+                "Use a full HTTP or HTTPS URL.",
+            ),
+            NetworkField::Source(
+                "RPI_WORK_PACKAGE_RELEASES_URL"
+                | "RPI_WORK_PLUGIN_INDEX_URL"
+                | "RPI_WORK_PLUGIN_CDN_INDEX_URL",
+            ) => self.tr(
+                "请使用 HTTPS 地址或本机回环 HTTP 地址。",
+                "Use HTTPS or a local loopback HTTP URL.",
+            ),
+            _ => self.tr(
+                "请填写完整的 HTTPS 地址，例如 https://example.com/path。",
+                "Use a full HTTPS URL such as https://example.com/path.",
+            ),
+        };
+        let suffix = if matches!(field, NetworkField::Source(_)) && !label.ends_with("地址") {
+            self.tr("地址无效。", " URL is invalid.")
+        } else {
+            self.tr("无效。", " is invalid.")
+        };
+        format!("{label}{suffix} {hint}")
+    }
+
+    pub(super) fn download_network_actions(&self, cx: &Context<Self>) -> Div {
         let Some(form) = &self.settings.update_network_form else {
             return div();
         };
+        let changed = form.changed(self.download_network());
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .when(form.save_failed, |bar| {
+                bar.child(self.text(
+                    self.tr(
+                        "保存下载网络设置失败。",
+                        "Could not save download settings.",
+                    ),
+                    13.,
+                    self.palette.danger,
+                ))
+            })
+            .child(
+                self.dialog_button(
+                    "save-update-network",
+                    self.tr("保存", "Save"),
+                    changed,
+                    changed,
+                )
+                .h(self.settings_action_height())
+                .px_4()
+                .when(changed, |button| {
+                    button
+                        .tab_index(0)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.save_update_network(window, cx);
+                        }))
+                }),
+            )
+    }
+
+    pub(super) fn download_network_settings(
+        &mut self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<SettingsRow> {
+        let reveal = self
+            .settings
+            .update_network_form
+            .as_mut()
+            .is_some_and(|form| std::mem::take(&mut form.reveal_error));
+        let Some(form) = self.settings.update_network_form.as_ref() else {
+            return Vec::new();
+        };
+        let invalid = form
+            .invalid
+            .filter(|&field| form.parsed().err() == Some(field));
         let palette = self.palette;
-        let field = |field, label, clear_label, id| {
+        let mut rows = Vec::new();
+        let mut focus_rows = Vec::new();
+        let mut field = |rows: &mut Vec<SettingsRow>,
+                         field,
+                         label: &'static str,
+                         clear_label: &'static str,
+                         id| {
+            let index = rows.len() + 1; // The first child is the settings title.
+            if reveal && invalid == Some(field) {
+                // The group may be visible for the first time, before the viewport has bounds.
+                self.settings.content_scroll.scroll_to_top_of_item(index);
+            }
             let input = form.input(field);
-            div()
+            focus_rows.push((index, input.focus.clone()));
+            let row = div()
+                .mt_3()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -317,7 +508,9 @@ impl Shell {
                         .px_2()
                         .rounded(px(6.0))
                         .border_1()
-                        .border_color(if input.focus.is_focused(window) {
+                        .border_color(if invalid == Some(field) {
+                            palette.danger
+                        } else if input.focus.is_focused(window) {
                             palette.info
                         } else {
                             palette.line
@@ -328,6 +521,8 @@ impl Shell {
                             row.child(
                                 self.navigation_tooltip(
                                     self.button(id, "")
+                                        .size(Self::COMPACT_ICON_SIZE)
+                                        .px_0()
                                         .child(icon("x", 14.0, palette.muted))
                                         .on_click(cx.listener(move |shell, _, window, cx| {
                                             if let Some(form) =
@@ -344,6 +539,10 @@ impl Shell {
                             )
                         }),
                 )
+                .when(invalid == Some(field), |row| {
+                    row.child(self.text(self.network_error(field, label), 13., palette.danger))
+                });
+            rows.push(SettingsRow(None, row.into_any_element()));
         };
         let sources = std::iter::once((self.tr("直连", "Direct"), ""))
             .chain(work_host::GITHUB_PREFIX_PRESETS.iter().copied())
@@ -355,13 +554,12 @@ impl Shell {
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(form) = &mut shell.settings.update_network_form {
                             form.github_prefix.set_value(url);
-                            form.error = None;
+                            form.invalid = None;
                             cx.notify();
                         }
                     }))
             });
-        let changed = form.changed(self.download_network());
-        div()
+        let presets = div()
             .flex()
             .flex_col()
             .gap_4()
@@ -374,48 +572,120 @@ impl Shell {
                 palette.muted,
             ))
             .child(self.text(self.tr("GitHub 加速源", "GitHub Accelerator"), 14.0, palette.text))
-            .child(div().flex().flex_wrap().gap_2().children(sources))
-            .child(field(
-                NetworkField::GitHubPrefix,
-                self.tr("加速源地址", "Accelerator URL"),
-                self.tr("清空加速源地址", "Clear accelerator URL"),
-                "clear-github-prefix",
-            ))
-            .child(field(
-                NetworkField::Proxy,
-                self.tr("代理地址", "Proxy URL"),
-                self.tr("清空代理地址", "Clear proxy URL"),
-                "clear-update-proxy",
-            ))
-            .child(self.text(
-                self.tr("代理留空时使用系统网络设置。", "Leave the proxy blank to use the default network settings."),
-                12.0,
+            .child(div().flex().flex_wrap().gap_2().children(sources));
+        rows.push(SettingsRow(None, presets.into_any_element()));
+        field(
+            &mut rows,
+            NetworkField::GitHubPrefix,
+            self.tr("加速源地址", "Accelerator URL"),
+            self.tr("清空加速源地址", "Clear accelerator URL"),
+            "clear-github-prefix",
+        );
+        field(
+            &mut rows,
+            NetworkField::Proxy,
+            self.tr("代理地址", "Proxy URL"),
+            self.tr("清空代理地址", "Clear proxy URL"),
+            "clear-update-proxy",
+        );
+        rows.push(SettingsRow(
+            None,
+            self.text(
+                self.tr(
+                    "代理留空时使用系统网络设置。",
+                    "Leave the proxy blank to use the default network settings.",
+                ),
+                12.,
                 palette.muted,
-            ))
-            .child(field(
-                NetworkField::Cdn,
-                self.tr("应用更新镜像根地址", "App update mirror base"),
-                self.tr("恢复默认镜像", "Restore default mirror"),
-                "clear-update-cdn",
-            ))
-            .child(div().child(self.setting_choice(
-                "download-url-settings", self.tr("下载与资源地址", "Download and resource URLs"), form.show_sources,
-            ).on_click(cx.listener(|shell, _, _, cx| {
-                if let Some(form) = &mut shell.settings.update_network_form {
-                    form.show_sources = !form.show_sources;
-                    cx.notify();
+            )
+            .mt_1()
+            .into_any_element(),
+        ));
+        field(
+            &mut rows,
+            NetworkField::Cdn,
+            self.tr("应用更新镜像根地址", "App update mirror base"),
+            self.tr("恢复默认镜像", "Restore default mirror"),
+            "clear-update-cdn",
+        );
+        for (index, group) in GROUPS.iter().enumerate() {
+            let expanded = form.expanded[index];
+            let custom = group
+                .sources
+                .iter()
+                .filter(|(key, _, _)| !form.urls[key].buffer.text.trim().is_empty())
+                .count();
+            let changed = group
+                .sources
+                .iter()
+                .filter(|(key, _, _)| {
+                    form.urls[key].buffer.text.trim()
+                        != self
+                            .download_network()
+                            .url_override(key)
+                            .map_or("", |url| url.as_str())
+                })
+                .count();
+            let mut summary = format!(
+                "{} {custom}/{}",
+                self.tr("已自定义", "Custom"),
+                group.sources.len()
+            );
+            if changed > 0 {
+                summary.push_str(&format!(" · {} {changed}", self.tr("未保存", "Unsaved")));
+            }
+            let header = self
+                .button(("download-group", index), "")
+                .w_full()
+                .mt_2()
+                .gap_2()
+                .tab_index(0)
+                .h(px(if self.settings.compact { 44. } else { 36. }))
+                .focus(|b| b.bg(palette.hover))
+                .child(icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    15.,
+                    palette.muted,
+                ))
+                .child(
+                    self.text(self.tr(group.zh, group.en), 14., palette.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_1(),
+                )
+                .child(self.text(
+                    summary,
+                    12.,
+                    if invalid.and_then(source_group) == Some(index) {
+                        palette.danger
+                    } else {
+                        palette.muted
+                    },
+                ))
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    if let Some(form) = &mut shell.settings.update_network_form {
+                        form.expanded[index] = !form.expanded[index];
+                        cx.notify();
+                    }
+                }));
+            rows.push(SettingsRow(None, header.into_any_element()));
+            if expanded {
+                for &(key, zh, en) in group.sources {
+                    field(
+                        &mut rows,
+                        NetworkField::Source(key),
+                        self.tr(zh, en),
+                        self.tr("恢复默认地址", "Restore default URL"),
+                        key,
+                    );
                 }
-            }))))
-            .when(form.show_sources, |body| body.children(SOURCES.iter().map(|&(key, zh, en)| {
-                field(NetworkField::Source(key), self.tr(zh, en), self.tr("恢复默认地址", "Restore default URL"), key)
-            })))
-            .when_some(form.error.as_deref(), |body, error| body.child(self.text(error.to_owned(), 13.0, palette.danger)))
-            .child(div().flex().justify_end().child(
-                self.dialog_button("save-update-network", self.tr("保存", "Save"), changed, true)
-                    .when(changed, |button| button.tab_index(0).on_click(cx.listener(|shell, _, window, cx| {
-                        shell.save_update_network(window, cx);
-                    })))
-            ))
+            }
+        }
+        self.settings.focus_rows.extend(focus_rows);
+        rows
     }
 
     pub(super) fn confirm_app_update(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -757,7 +1027,7 @@ impl Shell {
                     can_choose,
                     false,
                 )
-                .h(px(if self.settings.compact { 44.0 } else { 34.0 }))
+                .h(self.settings_choice_height())
                 .when(
                     !can_install && self.settings.target == Some(Field::HostUpdate),
                     |button| button.track_focus(&self.settings.target_focus),
@@ -810,5 +1080,47 @@ impl Shell {
                     ),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::*;
+
+    #[test]
+    fn every_download_override_has_one_group_and_can_be_reset() {
+        let keys: std::collections::BTreeSet<_> = sources().map(|s| s.0).collect();
+        assert_eq!(keys.len(), 27);
+        assert_eq!(keys.len(), sources().count());
+        for (index, group) in GROUPS.iter().enumerate() {
+            for &(key, zh, en) in group.sources {
+                assert_eq!(source_group(NetworkField::Source(key)), Some(index));
+                assert!(!zh.is_empty() && !en.is_empty());
+            }
+        }
+        assert_eq!(
+            parse_network_fields(|_| "").unwrap(),
+            NetworkSettings::direct()
+        );
+    }
+
+    #[test]
+    fn invalid_urls_follow_the_visible_field_order_including_collapsed_groups() {
+        use NetworkField::*;
+        let invalid = |field| match field {
+            Source("RPI_WORK_UPDATE_RELEASES_URL" | "RPI_WORK_MCP_GUIDE_URL") => "invalid",
+            _ => "",
+        };
+        assert_eq!(
+            parse_network_fields(invalid),
+            Err(Source("RPI_WORK_UPDATE_RELEASES_URL"))
+        );
+        assert_eq!(parse_network_fields(|_| "invalid"), Err(GitHubPrefix));
+        let mcp = Source("RPI_WORK_MCP_GUIDE_URL");
+        assert_eq!(
+            parse_network_fields(|field| if field == mcp { "bad-url" } else { "" }),
+            Err(mcp)
+        );
+        assert_eq!(GROUPS[source_group(mcp).unwrap()].zh, "帮助");
     }
 }
