@@ -59,7 +59,7 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
       'image/jpeg' => 'jpg',
       _ => throw unavailable,
     };
-    if (data == null || data.isEmpty || data.length > 1398104) {
+    if (data == null || data.isEmpty) {
       throw unavailable;
     }
     try {

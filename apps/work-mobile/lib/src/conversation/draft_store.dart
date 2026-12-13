@@ -111,7 +111,6 @@ class DraftStore {
             throw const FormatException();
           }
           final payload = File('${dir.path}/$key/$digest');
-          if (await payload.length() > 1048576) throw const FormatException();
           final bytes = await payload.readAsBytes();
           if (sha256.convert(bytes).toString() != digest) {
             throw const FormatException();

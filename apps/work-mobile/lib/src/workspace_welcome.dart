@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
+import 'conversation/attachment_tile.dart';
+import 'conversation/draft_attachment.dart';
 import 'conversation/runtime_panel.dart';
 import 'node/work_node.dart';
 import 'runtime_defaults.dart';
@@ -65,6 +67,9 @@ class WorkspaceWelcome extends StatelessWidget {
     required this.online,
     required this.busy,
     required this.onInput,
+    required this.onAttach,
+    required this.onRemove,
+    required this.files,
     required this.onConfigure,
     this.options,
     this.selection = const RuntimeDefaults(),
@@ -77,6 +82,9 @@ class WorkspaceWelcome extends StatelessWidget {
   final bool online;
   final bool busy;
   final VoidCallback onInput;
+  final VoidCallback onAttach;
+  final ValueChanged<DraftAttachment> onRemove;
+  final List<DraftAttachment> files;
   final ValueChanged<RuntimePicker> onConfigure;
   final Future<WelcomeOptions>? options;
   final RuntimeDefaults selection;
@@ -149,17 +157,21 @@ class WorkspaceWelcome extends StatelessWidget {
       listenable: Listenable.merge([draft, focus]),
       builder: (context, _) {
         final focused = online && focus.hasFocus;
+        final ready =
+            online &&
+            !busy &&
+            (draft.text.trim().isNotEmpty || files.isNotEmpty);
         final send = WorkComposerAction(
           tooltip: context.tr('发送消息', 'Send message'),
           onPressed: busy ? null : onSend,
-          primary: online && !busy && draft.text.trim().isNotEmpty,
+          primary: ready,
           icon: LucideIcons300.arrowUp,
         );
         return Material(
           color: theme.colorScheme.surface,
           elevation: 2,
           shadowColor: Colors.black26,
-          shape: focused
+          shape: focused || files.isNotEmpty
               ? RoundedRectangleBorder(
                   borderRadius: workComposerRadius,
                   side: BorderSide(color: theme.colorScheme.onSurfaceVariant),
@@ -168,18 +180,36 @@ class WorkspaceWelcome extends StatelessWidget {
                   side: BorderSide(color: theme.colorScheme.outlineVariant),
                 ),
           child: Padding(
-            padding: EdgeInsetsDirectional.fromSTEB(focused ? 12 : 20, 3, 6, 3),
+            padding: const EdgeInsetsDirectional.fromSTEB(4, 3, 6, 3),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (files.isNotEmpty)
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final file in files)
+                          AttachmentTile(
+                            file: file,
+                            onRemove: busy ? null : () => onRemove(file),
+                          ),
+                      ],
+                    ),
+                  ),
                 Row(
                   children: [
+                    TextFieldTapRegion(
+                      child: IconButton(
+                        tooltip: context.tr('添加附件', 'Add attachment'),
+                        icon: const Icon(LucideIcons300.paperclip, size: 19),
+                        onPressed: busy ? null : onAttach,
+                      ),
+                    ),
                     Expanded(
                       child: WorkComposerKeyboard(
                         controller: draft,
-                        onSend: online && !busy && draft.text.trim().isNotEmpty
-                            ? onSend
-                            : null,
+                        onSend: ready ? onSend : null,
                         child: TextField(
                           key: const ValueKey('welcome-composer'),
                           controller: draft,

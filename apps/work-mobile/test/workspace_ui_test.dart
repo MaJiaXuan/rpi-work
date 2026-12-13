@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
+import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 // Keep widget tests on the same Material theme as WorkMobileApp.
@@ -1394,6 +1396,80 @@ void main() {
       expect(store.saved.containsKey(key), isFalse);
     },
   );
+
+  testWidgets(
+    'welcome paperclip works before focus and sends an attachment alone',
+    (tester) async {
+      _setViewport(tester, const Size(360, 700));
+      final previous = FileSelectorPlatform.instance;
+      FileSelectorPlatform.instance = _WelcomePicker();
+      addTearDown(() => FileSelectorPlatform.instance = previous);
+      final node = _Node(_catalog())..commands = {'prompt'};
+      final draft = TextEditingController();
+      addTearDown(draft.dispose);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            draftStore: _Drafts(),
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final attach = find.byTooltip('添加附件');
+      expect(attach.hitTestable(), findsOneWidget);
+      await tester.tap(attach);
+      await tester.pumpAndSettle();
+      expect(find.text('note.txt'), findsOneWidget);
+      await tester.tap(find.byTooltip('移除 note.txt'));
+      await tester.pumpAndSettle();
+      expect(find.text('note.txt'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('welcome-composer')));
+      await tester.pumpAndSettle();
+      await tester.tap(attach);
+      await tester.pumpAndSettle();
+      expect(node.sessionProjects, isEmpty);
+      await tester.tap(find.byTooltip('发送消息'));
+      await tester.pumpAndSettle();
+      expect(node.prompts, [('new', '[附件：note.txt]\nhello')]);
+    },
+  );
+
+  testWidgets('welcome restores and transfers image-only drafts on first send', (
+    tester,
+  ) async {
+    const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD1sAAAAASUVORK5CYII=';
+    final image = await tester.runAsync(
+      () => DraftAttachment.fromBytes('pixel.png', base64Decode(png)),
+    );
+    final store = _Drafts();
+    store.saved[draftKey('alpha', null)] = DraftSnapshot('', files: [image!]);
+    final node = _ImageNode(_catalog())..commands = {'prompt'};
+    final draft = TextEditingController();
+    addTearDown(draft.dispose);
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkspaceScreen(
+          node: node,
+          welcomeDraft: draft,
+          draftStore: store,
+          disconnect: (_) {},
+          authorizationLost: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('pixel.png'), findsOneWidget);
+    await tester.tap(find.byTooltip('发送消息'));
+    await tester.pumpAndSettle();
+    expect(node.images.single['data'], png);
+    expect(node.prompts, isEmpty);
+    expect(store.saved, isEmpty);
+  });
 
   testWidgets('welcome drafts follow their own project and flush on pause', (
     tester,
@@ -3401,5 +3477,36 @@ class _DelayedPromptNode extends _Node {
     beforePrompt();
     prompts.add((id, text));
     await receipt.future;
+  }
+}
+
+class _WelcomePicker extends FileSelectorPlatform {
+  @override
+  Future<List<XFile>> openFiles({
+    List<XTypeGroup>? acceptedTypeGroups,
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => [XFile.fromData(utf8.encode('hello'), path: 'note.txt')];
+}
+
+class _ImageNode extends _Node {
+  _ImageNode(super.data);
+  final images = <Json>[];
+  @override
+  Future<SessionAccess> access(String id) async => SessionAccess(
+    commands: commands,
+    snapshotLimit: false,
+    dialogReply: false,
+    imagePrompts: true,
+  );
+  @override
+  Future<void> promptWithImages(
+    String id,
+    String text,
+    List<Json> files,
+  ) async {
+    expect(id, 'new');
+    expect(text, isEmpty);
+    images.addAll(files);
   }
 }

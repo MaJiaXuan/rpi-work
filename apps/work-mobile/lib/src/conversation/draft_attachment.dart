@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 import 'dart:ui' as ui;
 
@@ -15,7 +16,10 @@ const _invalidFile = DraftAttachmentException(
 );
 const _maxAttachments = 8;
 const _maxTextBytes = 32768;
-const _maxImageBytes = 1048576;
+// The node's contentBlocks v1 transport limits apply only to the sent copy.
+const _wireImageBytes = 1024 * 1024;
+const _wireTotalBytes = 2 * _wireImageBytes;
+const _wireImageSide = 2000;
 
 class DraftAttachmentException extends FormatException {
   const DraftAttachmentException(super.message, this.englishMessage);
@@ -29,9 +33,11 @@ class DraftAttachment {
     this.bytes,
     this._englishName, {
     this.mime,
+    this._imageSide = 0,
     this.text,
   });
 
+  final int _imageSide;
   final String name;
   final Uint8List bytes;
   final String? mime;
@@ -69,14 +75,17 @@ class DraftAttachment {
 
   static Future<DraftAttachment> _readFile(XFile file) async {
     final buffer = BytesBuilder(copy: false);
+    var checked = false;
     await for (final chunk in file.openRead()) {
-      if (buffer.length + chunk.length > _maxImageBytes) {
-        throw const DraftAttachmentException(
-          '单个附件超过 1 MiB。',
-          'An attachment exceeds the 1 MiB limit.',
-        );
-      }
       buffer.add(chunk);
+      if (!checked && buffer.length > _maxTextBytes) {
+        final prefix = buffer.takeBytes();
+        if (_imageMime(prefix) == null) {
+          throw _textTooLarge(file.name, file.name);
+        }
+        buffer.add(prefix);
+        checked = true;
+      }
     }
     return fromBytes(file.name, buffer.takeBytes());
   }
@@ -97,22 +106,17 @@ class DraftAttachment {
     final displayName = englishName ?? (name.isEmpty ? 'Attachment' : label);
     final mime = _imageMime(bytes);
     if (mime != null) {
-      if (bytes.length > _maxImageBytes) {
-        throw DraftAttachmentException(
-          '$label 超过单张图片 1 MiB 上限。',
-          '$displayName exceeds the 1 MiB per-image limit.',
-        );
-      }
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       try {
         final image = await ui.ImageDescriptor.encoded(buffer);
         try {
-          if (image.width > 2000 || image.height > 2000) {
-            throw DraftAttachmentException(
-              '$label 的宽高须在 2000 像素以内。',
-              '$displayName must be at most 2,000 pixels wide and tall.',
-            );
-          }
+          return DraftAttachment._(
+            label,
+            bytes,
+            displayName,
+            mime: mime,
+            imageSide: math.max(image.width, image.height),
+          );
         } finally {
           image.dispose();
         }
@@ -126,9 +130,9 @@ class DraftAttachment {
       } finally {
         buffer.dispose();
       }
-      return DraftAttachment._(label, bytes, displayName, mime: mime);
     }
 
+    if (bytes.length > _maxTextBytes) throw _textTooLarge(label, displayName);
     final String content;
     try {
       content = utf8.decode(bytes);
@@ -143,14 +147,16 @@ class DraftAttachment {
         ).hasMatch(label)) {
       throw _invalidFile;
     }
-    if (bytes.length > _maxTextBytes) {
-      throw DraftAttachmentException(
-        '$label 超过文本附件 32 KiB 上限。',
-        '$displayName exceeds the 32 KiB text attachment limit.',
-      );
-    }
     return DraftAttachment._(label, bytes, displayName, text: content);
   }
+
+  static DraftAttachmentException _textTooLarge(
+    String label,
+    String displayName,
+  ) => DraftAttachmentException(
+    '$label 超过文本附件 32 KiB 上限。',
+    '$displayName exceeds the 32 KiB text attachment limit.',
+  );
 
   static String? _imageMime(Uint8List bytes) {
     const png = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -185,12 +191,6 @@ class DraftAttachment {
         'You can add up to 4 images.',
       );
     }
-    if (images.fold(0, (sum, image) => sum + image.bytes.length) > 2097152) {
-      throw const DraftAttachmentException(
-        '图片合计超过 2 MiB。',
-        'The images exceed the combined 2 MiB limit.',
-      );
-    }
   }
 
   static String promptText(String text, List<DraftAttachment> files) {
@@ -206,6 +206,86 @@ class DraftAttachment {
       );
     }
     return result;
+  }
+
+  // Allocate small images first so they can pass through unchanged. Restore
+  // the original order when constructing the content blocks.
+  static Future<List<Map<String, Object>>> imageBlocks(
+    Iterable<DraftAttachment> images,
+  ) async {
+    final ordered = images.toList();
+    validateCount(ordered);
+    final indices = List.generate(ordered.length, (i) => i)
+      ..sort(
+        (a, b) => ordered[a].bytes.length.compareTo(ordered[b].bytes.length),
+      );
+    final blocks = List<Map<String, Object>>.filled(ordered.length, const {});
+    var remaining = _wireTotalBytes;
+    for (final (position, index) in indices.indexed) {
+      final image = ordered[index];
+      final budget = math.min(
+        _wireImageBytes,
+        remaining ~/ (ordered.length - position),
+      );
+      if (image.bytes.length <= budget && image._imageSide <= _wireImageSide) {
+        blocks[index] = image.imageBlock();
+        remaining -= image.bytes.length;
+      } else {
+        final scaled = await image._scaledPng(budget);
+        blocks[index] = {
+          'type': 'image',
+          'mimeType': 'image/png',
+          'data': base64Encode(scaled),
+        };
+        remaining -= scaled.length;
+      }
+    }
+    return blocks;
+  }
+
+  Future<Uint8List> _scaledPng(int budget) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    try {
+      final descriptor = await ui.ImageDescriptor.encoded(buffer);
+      try {
+        var side = math.min(_imageSide, _wireImageSide);
+        final wide = descriptor.width >= descriptor.height;
+        while (side > 0) {
+          final codec = await descriptor.instantiateCodec(
+            targetWidth: wide ? side : null,
+            targetHeight: wide ? null : side,
+          );
+          try {
+            final frame = await codec.getNextFrame();
+            try {
+              final png = await frame.image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              if (png == null) break;
+              if (png.lengthInBytes <= budget) {
+                return Uint8List.sublistView(png);
+              }
+              side = (side * math.sqrt(budget / png.lengthInBytes) * 0.95)
+                  .floor();
+            } finally {
+              frame.image.dispose();
+            }
+          } finally {
+            codec.dispose();
+          }
+        }
+        throw const FormatException();
+      } finally {
+        descriptor.dispose();
+      }
+    } on Exception {
+      throw DraftAttachmentException(
+        '$name 无法缩放，请重新选择图片。',
+        '$englishName could not be resized. Choose another image.',
+      );
+    } finally {
+      buffer.dispose();
+    }
   }
 
   Map<String, Object> imageBlock() => {

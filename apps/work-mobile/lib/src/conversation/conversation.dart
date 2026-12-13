@@ -21,6 +21,7 @@ import '../work_settings.dart';
 import '../work_theme.dart';
 import '../workspace_welcome.dart' show WorkComposerKeyboard;
 import 'draft_attachment.dart';
+import 'attachment_tile.dart';
 import 'draft_store.dart';
 import 'external_drop.dart';
 import 'execution_trace.dart';
@@ -35,6 +36,7 @@ import 'tool_icons.dart';
 import 'transcript.dart';
 
 typedef _ConversationText = (String, String);
+typedef _SessionShortcut = ({IconData icon, String label, VoidCallback? open});
 typedef _StatusAction = ({String label, IconData icon, VoidCallback run});
 
 class SessionSubmission extends ChangeNotifier {
@@ -235,6 +237,14 @@ class SessionSubmission extends ChangeNotifier {
   void changeDraft(String value) {
     if (draft == value) return;
     draft = value;
+    draftRevision++;
+    refresh();
+  }
+
+  void importWelcomeDraft(DraftSnapshot snapshot) {
+    draft = snapshot.text;
+    _attachments.addAll(snapshot.files);
+    _missingFiles = snapshot.missingFiles;
     draftRevision++;
     refresh();
   }
@@ -955,6 +965,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (files.isEmpty) return false;
       DraftAttachment.validateCount([...submission._attachments, ...files]);
       submission._attachments.addAll(files);
+      submission.draftRevision++;
       if (mounted) _actionError = null;
     } on FormatException catch (error) {
       if (mounted) _actionError = _attachmentError(error);
@@ -1299,12 +1310,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
   }
 
-  // Welcome currently submits text only. Files added while the new session
-  // binds were never part of that first send.
   bool _sameFirstDraft(int revision) =>
-      revision == _submission.draftRevision &&
-      !_submission._readingAttachments &&
-      _submission._attachments.isEmpty;
+      revision == _submission.draftRevision && !_submission._readingAttachments;
 
   void _finishEntry() {
     if (!_caughtUp) return;
@@ -1409,11 +1416,19 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (images.isEmpty) {
       await widget.node.prompt(_id, text);
     } else {
-      await widget.node.promptWithImages(
-        _id,
-        text,
-        images.map((image) => image.imageBlock()).toList(),
-      );
+      final node = widget.node;
+      final id = _id;
+      final List<Json> blocks;
+      try {
+        blocks = await DraftAttachment.imageBlocks(images);
+      } on DraftAttachmentException catch (error) {
+        throw NodeException(
+          mounted
+              ? context.tr(error.message, error.englishMessage)
+              : error.message,
+        );
+      }
+      await node.promptWithImages(id, text, blocks);
     }
   }
 
@@ -1809,12 +1824,6 @@ class _ConversationScreenState extends State<ConversationScreen>
             'This device could not attach the returned image.',
           ),
         };
-        if (image.data.length > 1398104) {
-          throw const DraftAttachmentException(
-            '退回的图片超过单张图片 1 MiB 上限。',
-            'The returned image exceeds the 1 MiB per-image limit.',
-          );
-        }
         final attachment = await DraftAttachment.fromBytes(
           '退回的图片 ${index + 1}.$extension',
           base64Decode(image.data),
@@ -2860,6 +2869,62 @@ class _ConversationScreenState extends State<ConversationScreen>
     ),
   );
 
+  Future<void> _showShortcuts(List<_SessionShortcut> shortcuts) async {
+    FocusScope.of(context).unfocus();
+    final action = await showWorkPanel<VoidCallback>(
+      context,
+      title: '会话操作',
+      englishTitle: 'Session actions',
+      builder: (context) => LayoutBuilder(
+        builder: (context, constraints) {
+          final large = MediaQuery.textScalerOf(context).scale(12) > 16;
+          final columns = (constraints.maxWidth / (large ? 132 : 92))
+              .floor()
+              .clamp(1, 4);
+          return Wrap(
+            runSpacing: 8,
+            children: [
+              for (final item in shortcuts)
+                SizedBox(
+                  width: constraints.maxWidth / columns,
+                  child: TextButton(
+                    onPressed: item.open == null
+                        ? null
+                        : () => Navigator.pop(context, item.open),
+                    style: TextButton.styleFrom(
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: workControlRadius,
+                      ),
+                      foregroundColor: Theme.of(context).colorScheme.onSurface,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 10,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(item.icon, size: 22),
+                        const SizedBox(height: 6),
+                        Text(
+                          item.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted) action?.call();
+  }
+
   @override
   Widget build(BuildContext context) {
     final transcript = _transcript;
@@ -2876,11 +2941,6 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
     final viewport = MediaQuery.sizeOf(context);
     final width = viewport.width - MediaQuery.paddingOf(context).horizontal;
-    final menuHeight =
-        viewport.height -
-        MediaQuery.viewPaddingOf(context).vertical -
-        (theme.appBarTheme.toolbarHeight ?? kToolbarHeight) -
-        16;
     final compactActions = width < 680 || scaler.scale(14) > 20;
     final toggle = widget.toggleSidebar;
     final leadingCount =
@@ -2898,6 +2958,72 @@ class _ConversationScreenState extends State<ConversationScreen>
     final hasQuestions =
         _hasNativeHistory ||
         transcript?.messages.any((message) => message.role == 'user') == true;
+    _SessionShortcut shortcut(
+      IconData icon,
+      String label,
+      VoidCallback open, {
+      bool enabled = true,
+    }) => (icon: icon, label: label, open: enabled ? open : null);
+    final shortcuts = [
+      if (nodeInMenu)
+        shortcut(workNodeIcon, sessionNodeLabel, _showSessionNode),
+      if (compactActions)
+        shortcut(
+          LucideIcons300.search,
+          context.tr('搜索消息', 'Search messages'),
+          _searchMessages,
+          enabled: canSearch,
+        ),
+      if (widget.openProject case final openProject?)
+        shortcut(
+          LucideIcons300.folderOpen,
+          context.tr('项目文件和变更', 'Project files and changes'),
+          openProject,
+        ),
+      if (hasQuestions)
+        shortcut(
+          LucideIcons300.history,
+          context.tr('提问历史', 'Question history'),
+          _showQuestionHistory,
+        ),
+      if (transcript != null)
+        shortcut(
+          LucideIcons300.activity,
+          context.tr('执行轨迹', 'Execution trace'),
+          _showTrace,
+        ),
+      if (widget.aggregateTools && hasTools)
+        for (final expand in [true, false])
+          shortcut(
+            expand ? Icons.unfold_more : Icons.unfold_less,
+            expand
+                ? context.tr('展开全部工具过程', 'Expand all tool groups')
+                : context.tr('折叠全部工具过程', 'Collapse all tool groups'),
+            () => setState(() {
+              _submission._expandActivities = expand;
+              _submission._activityOverrides.clear();
+            }),
+          ),
+      if (compactActions)
+        shortcut(
+          LucideIcons300.terminal,
+          context.tr('工具记录', 'Tool history'),
+          _showTools,
+          enabled: hasTools,
+        ),
+      if (compactActions)
+        shortcut(
+          LucideIcons300.refreshCw,
+          context.tr('重新同步', 'Resync'),
+          _sync,
+          enabled: !_loading,
+        ),
+      shortcut(
+        LucideIcons300.settings,
+        context.tr('设置', 'Settings'),
+        widget.showSettings ?? () => showWorkSettings(context),
+      ),
+    ];
     final sessionStatus = _sessionStatus;
     final sessionLabel = sessionStatusLabel(sessionStatus, context: context);
     final stoppingLabel = context.tr('正在停止…', 'Stopping…');
@@ -3161,114 +3287,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                       setState(() => _showHistoryRail = !_showHistoryRail),
                   icon: const Icon(LucideIcons300.listOrdered, size: 18),
                 ),
-                PopupMenuButton<VoidCallback>(
+                IconButton(
                   tooltip: context.tr('会话操作', 'Session actions'),
-                  icon: const Icon(LucideIcons300.ellipsis, size: 19),
-                  position: PopupMenuPosition.under,
-                  offset: const Offset(0, 12),
-                  constraints: BoxConstraints(
-                    minWidth: 112,
-                    maxWidth: 280,
-                    maxHeight: menuHeight.clamp(0, double.infinity),
-                  ),
-                  onOpened: () => FocusScope.of(context).unfocus(),
-                  onSelected: (open) => open(),
-                  itemBuilder: (menuContext) {
-                    PopupMenuItem<VoidCallback> shortcut(
-                      IconData icon,
-                      String label,
-                      VoidCallback open, {
-                      bool enabled = true,
-                    }) => PopupMenuItem(
-                      value: open,
-                      enabled: enabled,
-                      child: Row(
-                        children: [
-                          Icon(icon, size: 18),
-                          const SizedBox(width: 12),
-                          Flexible(child: Text(label)),
-                        ],
-                      ),
-                    );
-
-                    final shortcuts = [
-                      if (nodeInMenu)
-                        shortcut(
-                          workNodeIcon,
-                          sessionNodeLabel,
-                          _showSessionNode,
-                        ),
-                      if (compactActions)
-                        shortcut(
-                          LucideIcons300.search,
-                          menuContext.tr('搜索消息', 'Search messages'),
-                          _searchMessages,
-                          enabled: canSearch,
-                        ),
-                      if (widget.openProject case final openProject?)
-                        shortcut(
-                          LucideIcons300.folderOpen,
-                          menuContext.tr(
-                            '项目文件和变更',
-                            'Project files and changes',
-                          ),
-                          openProject,
-                        ),
-                      if (hasQuestions)
-                        shortcut(
-                          LucideIcons300.history,
-                          menuContext.tr('提问历史', 'Question history'),
-                          _showQuestionHistory,
-                        ),
-                      if (transcript != null)
-                        shortcut(
-                          LucideIcons300.activity,
-                          menuContext.tr('执行轨迹', 'Execution trace'),
-                          _showTrace,
-                        ),
-                      if (widget.aggregateTools && hasTools)
-                        for (final expand in [true, false])
-                          shortcut(
-                            expand ? Icons.unfold_more : Icons.unfold_less,
-                            expand
-                                ? menuContext.tr(
-                                    '展开全部工具过程',
-                                    'Expand all tool groups',
-                                  )
-                                : menuContext.tr(
-                                    '折叠全部工具过程',
-                                    'Collapse all tool groups',
-                                  ),
-                            () => setState(() {
-                              _submission._expandActivities = expand;
-                              _submission._activityOverrides.clear();
-                            }),
-                          ),
-                      if (compactActions)
-                        shortcut(
-                          LucideIcons300.terminal,
-                          menuContext.tr('工具记录', 'Tool history'),
-                          _showTools,
-                          enabled: hasTools,
-                        ),
-                      if (compactActions)
-                        shortcut(
-                          LucideIcons300.refreshCw,
-                          menuContext.tr('重新同步', 'Resync'),
-                          _sync,
-                          enabled: !_loading,
-                        ),
-                    ];
-                    return [
-                      ...shortcuts,
-                      if (shortcuts.isNotEmpty) const PopupMenuDivider(),
-                      shortcut(
-                        LucideIcons300.settings,
-                        menuContext.tr('设置', 'Settings'),
-                        widget.showSettings ?? () => showWorkSettings(context),
-                      ),
-                    ];
-                  },
+                  icon: const Icon(LucideIcons300.layoutGrid, size: 19),
+                  onPressed: () => _showShortcuts(shortcuts),
                 ),
                 const SizedBox(width: 4),
               ],
@@ -4114,60 +4136,16 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
-  Widget _attachmentTile(DraftAttachment file) => Padding(
-    padding: const EdgeInsetsDirectional.only(end: 8),
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Padding(
-        padding: const EdgeInsetsDirectional.only(start: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (file.mime == null)
-              const Icon(LucideIcons300.fileText, size: 18)
-            else
-              Image.memory(
-                file.bytes,
-                width: 32,
-                height: 32,
-                cacheWidth: 96,
-                cacheHeight: 96,
-                fit: BoxFit.cover,
-                errorBuilder: (_, _, _) =>
-                    const Icon(LucideIcons300.image, size: 18),
-              ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 140),
-                child: Text(
-                  file.displayName(context: context),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: context.tr(
-                '移除 ${file.name}',
-                'Remove ${file.displayName(context: context)}',
-              ),
-              onPressed: _submission.sending
-                  ? null
-                  : () {
-                      _submission._attachments.remove(file);
-                      _actionError = null;
-                      _submission.refresh();
-                    },
-              icon: const Icon(LucideIcons300.x, size: 16),
-            ),
-          ],
-        ),
-      ),
-    ),
+  Widget _attachmentTile(DraftAttachment file) => AttachmentTile(
+    file: file,
+    onRemove: _submission.sending
+        ? null
+        : () {
+            _submission._attachments.remove(file);
+            _submission.draftRevision++;
+            _actionError = null;
+            _submission.refresh();
+          },
   );
 
   Future<void> _showAttachments() => showWorkPanel<void>(

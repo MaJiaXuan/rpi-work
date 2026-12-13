@@ -1,5 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
@@ -24,6 +27,60 @@ void main() {
     store = at('a');
   });
   tearDown(() => root.delete(recursive: true));
+
+  test(
+    'large originals survive draft restore and fit the image protocol on send',
+    () async {
+      const width = 2400, height = 300;
+      final random = Random(17);
+      final pixels = Uint8List(width * height * 4);
+      for (var i = 0; i < pixels.length; i++) {
+        pixels[i] = i % 4 == 3 ? 255 : random.nextInt(256);
+      }
+      final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+      addTearDown(buffer.dispose);
+      final descriptor = ui.ImageDescriptor.raw(
+        buffer,
+        width: width,
+        height: height,
+        pixelFormat: ui.PixelFormat.rgba8888,
+      );
+      addTearDown(descriptor.dispose);
+      final codec = await descriptor.instantiateCodec();
+      addTearDown(codec.dispose);
+      final image = (await codec.getNextFrame()).image;
+      addTearDown(image.dispose);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      final bytes = Uint8List.sublistView(data!);
+      expect(bytes.length, greaterThan(1024 * 1024));
+      final file = await DraftAttachment.fromBytes('wide.png', bytes);
+      final writer = open(store, 'alpha', null)
+        ..update(DraftSnapshot('', files: [file]));
+      expect(await writer.flush(), isTrue);
+      final saved = await open(store, 'alpha', null).restore();
+      expect(saved.missingFiles, isFalse);
+      final original = saved.files.single;
+      final blocks = await DraftAttachment.imageBlocks([
+        original,
+        original,
+        original,
+      ]);
+      var total = 0;
+      for (final block in blocks) {
+        final payload = base64Decode(block['data'] as String);
+        expect(payload.length, lessThanOrEqualTo(1024 * 1024));
+        total += payload.length;
+        final encoded = await ui.ImmutableBuffer.fromUint8List(payload);
+        addTearDown(encoded.dispose);
+        final scaled = await ui.ImageDescriptor.encoded(encoded);
+        addTearDown(scaled.dispose);
+        expect(scaled.width, lessThanOrEqualTo(2000));
+        expect(scaled.width / scaled.height, closeTo(width / height, 0.1));
+      }
+      expect(total, lessThanOrEqualTo(2 * 1024 * 1024));
+      expect(original.bytes, bytes);
+    },
+  );
 
   test(
     'scopes by node, project and session, including a separate welcome draft',

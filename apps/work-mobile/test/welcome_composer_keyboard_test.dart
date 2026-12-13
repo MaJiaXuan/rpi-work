@@ -17,6 +17,9 @@ void main() {
           child: MaterialApp(
             home: Scaffold(
               body: WorkspaceWelcome(
+                onAttach: () {},
+                onRemove: (_) {},
+                files: const [],
                 draft: draft,
                 focus: focus,
                 keyboardOpen: true,

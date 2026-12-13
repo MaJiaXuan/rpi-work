@@ -120,7 +120,7 @@ class MainActivity : FlutterActivity() {
                         runOnUiThread { result.success(items) }
                     } catch (error: Exception) {
                         val message = if (error is AttachmentTooLarge) {
-                            "单个附件超过 1 MiB，或剪贴板附件总大小超出限制。"
+                            "文本附件超过 32 KiB 上限。"
                         } else {
                             "无法读取剪贴板中的文件。请重新复制后再试。"
                         }
@@ -215,16 +215,9 @@ class MainActivity : FlutterActivity() {
         return true
     }
 
-    private fun readAttachments(uris: List<Uri>): List<Map<String, Any>> {
-        var remaining = 2 * 1024 * 1024 + 32 * 1024
-        return uris.map { uri ->
-            val item = readAttachment(uri, remaining)
-            remaining -= (item.getValue("bytes") as ByteArray).size
-            item
-        }
-    }
+    private fun readAttachments(uris: List<Uri>) = uris.map(::readAttachment)
 
-    private fun readAttachment(uri: Uri, remaining: Int): Map<String, Any> {
+    private fun readAttachment(uri: Uri): Map<String, Any> {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             ?: when (contentResolver.getType(uri)) {
@@ -232,15 +225,23 @@ class MainActivity : FlutterActivity() {
                 "image/jpeg" -> "粘贴图片.jpg"
                 else -> uri.lastPathSegment ?: "粘贴附件"
             }
-        val limit = minOf(1024 * 1024, remaining)
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
+            var checked = false
             while (true) {
                 val count = input.read(buffer)
                 if (count == -1) break
-                if (output.size() + count > limit) throw AttachmentTooLarge()
                 output.write(buffer, 0, count)
+                if (!checked && output.size() > 32 * 1024) {
+                    val prefix = output.toByteArray()
+                    val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+                    val jpeg = byteArrayOf(-1, -40, -1)
+                    if (!prefix.copyOf(8).contentEquals(png) && !prefix.copyOf(3).contentEquals(jpeg)) {
+                        throw AttachmentTooLarge()
+                    }
+                    checked = true
+                }
             }
             output.toByteArray()
         } ?: throw IOException("Clipboard item has no readable content")

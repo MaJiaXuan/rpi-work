@@ -11,6 +11,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
@@ -921,9 +922,7 @@ void main() {
     expect(node.prompts, isEmpty);
   });
 
-  testWidgets('the overflow menu fits below the toolbar on a short screen', (
-    t,
-  ) async {
+  testWidgets('the session shortcut grid scrolls on a short screen', (t) async {
     _display(t, const Size(390, 340), scale: 2);
     t.view.padding = const FakeViewPadding(top: 24, bottom: 16);
     t.view.viewPadding = t.view.padding;
@@ -938,7 +937,9 @@ void main() {
     expect(_editor(t).focusNode.hasFocus, isTrue);
 
     final more = find.byTooltip('会话操作');
-    final search = find.widgetWithText(PopupMenuItem<VoidCallback>, '搜索消息');
+    expect(find.byIcon(LucideIcons300.ellipsis), findsNothing);
+    expect(find.byIcon(LucideIcons300.layoutGrid), findsOneWidget);
+    final search = find.widgetWithText(TextButton, '搜索消息');
     await t.tap(more);
     await t.pumpAndSettle();
     expect(_editor(t).focusNode.hasFocus, isFalse);
@@ -949,13 +950,15 @@ void main() {
       greaterThanOrEqualTo(t.getRect(find.byType(AppBar)).bottom),
     );
     expect(rect.bottom, lessThanOrEqualTo(324));
-    final settings = find.widgetWithText(PopupMenuItem<VoidCallback>, '设置');
+    final settings = find.widgetWithText(TextButton, '设置');
     await t.scrollUntilVisible(settings, 100, scrollable: menu);
     expect(settings.hitTestable(), findsOneWidget);
 
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     await t.tap(more);
+    await t.pumpAndSettle();
+    await t.ensureVisible(search);
     await t.pumpAndSettle();
     await t.tap(search);
     await t.pumpAndSettle();

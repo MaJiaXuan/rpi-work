@@ -13,6 +13,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import 'conversation/conversation.dart';
 import 'conversation/draft_store.dart';
+import 'conversation/draft_attachment.dart';
 import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
 import 'conversation/transcript.dart' show Transcript;
@@ -83,6 +84,59 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   final _submissions = <(String?, String), SessionSubmission>{};
   Set<String> _savedKeys = {};
   DraftWriter? _welcomeWriter;
+  List<DraftAttachment> _welcomeFiles = const [];
+  bool _pickingWelcome = false;
+  bool _missingWelcomeFiles = false;
+
+  DraftSnapshot get _welcomeSnapshot => DraftSnapshot(
+    widget.welcomeDraft!.text,
+    files: _welcomeFiles,
+    missingFiles: _missingWelcomeFiles,
+  );
+
+  void _setWelcomeFiles(List<DraftAttachment> files) {
+    setState(() => _welcomeFiles = files);
+    _welcomeChanged();
+  }
+
+  Future<void> _pickWelcomeFiles() async {
+    if (_pickingWelcome ||
+        _restoringWelcome ||
+        !await _ensureWelcomeConnection() ||
+        !mounted) {
+      return;
+    }
+    final project = _welcomeProject?.id;
+    final node = widget.node;
+    setState(() => _pickingWelcome = true);
+    try {
+      final files = await DraftAttachment.pickFiles();
+      if (!mounted ||
+          files.isEmpty ||
+          node != widget.node ||
+          project != _welcomeProject?.id ||
+          _selected != null) {
+        return;
+      }
+      final next = [..._welcomeFiles, ...files];
+      DraftAttachment.validateCount(next);
+      _setWelcomeFiles(next);
+    } on DraftAttachmentException catch (error) {
+      if (mounted) _snack(context.tr(error.message, error.englishMessage));
+    } on Exception {
+      if (mounted) {
+        _snack(
+          context.tr(
+            '无法读取附件，请重新选择文件。',
+            'Could not read the attachments. Select the files again.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingWelcome = false);
+    }
+  }
+
   String? _boundProject;
   bool _restoringWelcome = false;
   bool _warnedAboutStorage = false;
@@ -133,7 +187,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _welcomeChanged() {
     if (!_restoringWelcome) {
-      _welcomeWriter?.update(DraftSnapshot(widget.welcomeDraft!.text));
+      _welcomeWriter?.update(_welcomeSnapshot);
     }
   }
 
@@ -147,7 +201,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _boundProject == project) {
       return;
     }
-    final initial = _boundProject == null ? controller.text : '';
+    final initial = _boundProject == null
+        ? _welcomeSnapshot
+        : DraftSnapshot('');
+    _welcomeFiles = const [];
+    _missingWelcomeFiles = false;
     unawaited(_welcomeWriter?.flush());
     _boundProject = project;
     _restoringWelcome = true;
@@ -168,16 +226,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Future<void> _restoreWelcome(
     DraftWriter writer,
     TextEditingController controller,
-    String initial,
+    DraftSnapshot initial,
   ) async {
-    var text = initial;
+    var text = initial.text;
+    var files = initial.files;
+    var missing = initial.missingFiles;
     try {
       final saved = await writer.restore();
       if (saved.text.isNotEmpty) {
-        text = initial.isEmpty || initial == saved.text
+        text = initial.text.isEmpty || initial.text == saved.text
             ? saved.text
-            : '${saved.text}\n\n$initial';
+            : '${saved.text}\n\n${initial.text}';
       }
+      files = [...saved.files, ...initial.files];
+      missing = missing || saved.missingFiles;
     } catch (_) {
       _storageError();
     }
@@ -186,8 +248,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    setState(() => _restoringWelcome = false);
-    if (initial.isNotEmpty) _welcomeChanged();
+    setState(() {
+      _welcomeFiles = files;
+      _missingWelcomeFiles = missing;
+      _restoringWelcome = false;
+    });
+    if (missing) {
+      _snack(
+        context.tr(
+          '部分草稿附件未能恢复，请重新添加。',
+          'Some draft attachments are missing. Please add them again.',
+        ),
+      );
+    }
+    if (!initial.empty) _welcomeChanged();
   }
 
   final _uncertainBranches = <String>{};
@@ -234,6 +308,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (preferences?.preferences.restoreLastSession != true ||
         _selected != null ||
         _welcomeFocus.hasFocus ||
+        _welcomeFiles.isNotEmpty ||
+        _pickingWelcome ||
         widget.welcomeDraft?.text.isNotEmpty == true) {
       return;
     }
@@ -638,9 +714,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   Future<void> _startWelcomeConversation() async {
-    if (_restoringWelcome || _configuringWelcome) return;
+    if (_restoringWelcome || _configuringWelcome || _pickingWelcome) return;
     final draft = widget.welcomeDraft!;
-    if (draft.text.trim().isEmpty) {
+    if (draft.text.trim().isEmpty && _welcomeFiles.isEmpty) {
       await _focusWelcome();
       return;
     }
@@ -669,6 +745,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     final projectId = visibleProjectId ?? _welcomeProject!.id;
+    final snapshot = _welcomeSnapshot;
     bool sameDestination() =>
         widget.node == sourceNode &&
         sourceWriter == _welcomeWriter &&
@@ -676,22 +753,38 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _selected == null &&
         projectId == _welcomeProject?.id;
     final text = draft.text;
-    if (!sameDestination() || _busy || text.trim().isEmpty) return;
+    if (!sameDestination() ||
+        _busy ||
+        (text.trim().isEmpty && snapshot.files.isEmpty)) {
+      return;
+    }
     if (sourceWriter != null) {
       await sourceWriter.flush();
-      if (!mounted || !sameDestination() || _busy || text != draft.text) return;
+      if (!mounted ||
+          !sameDestination() ||
+          !snapshot.matches(_welcomeSnapshot) ||
+          _busy) {
+        return;
+      }
     }
     await _mutate(() async {
       final id = await node.createSession(projectId);
       if (!mounted || widget.node != node) return;
       final submission = _submission(projectId, id, created: true);
-      submission.changeDraft(text);
+      submission.importWelcomeDraft(snapshot);
       // Publish the destination before removing the original project draft.
       final moved = await submission.flushDraft();
-      if (!mounted || !sameDestination() || draft.text != text) return;
+      if (!mounted ||
+          !sameDestination() ||
+          !snapshot.matches(_welcomeSnapshot)) {
+        return;
+      }
       if (moved) {
         _welcomeSelections.remove(visibleProjectId);
+        _welcomeFiles = const [];
+        _missingWelcomeFiles = false;
         draft.clear();
+        _welcomeChanged();
         await sourceWriter?.flush();
         if (!mounted || !sameDestination()) return;
         submission.prepareFirstPrompt(text, selection: selection);
@@ -1488,7 +1581,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final colors = theme.colorScheme;
     final project = _welcomeProject;
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final busy = _busy || _checkingInput || _restoringWelcome;
+    final busy =
+        _busy || _checkingInput || _restoringWelcome || _pickingWelcome;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: theme.appBarTheme.systemOverlayStyle!,
       child: Scaffold(
@@ -1619,6 +1713,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     online: _online && !_restoringWelcome,
                     busy: busy,
                     onInput: _focusWelcome,
+                    files: _welcomeFiles,
+                    onAttach: _pickWelcomeFiles,
+                    onRemove: (file) =>
+                        _setWelcomeFiles([..._welcomeFiles]..remove(file)),
                     options: _welcomeOptions,
                     selection:
                         _welcomeSelections[project?.id] ??

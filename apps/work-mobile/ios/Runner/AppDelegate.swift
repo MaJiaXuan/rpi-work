@@ -105,10 +105,8 @@ import UniformTypeIdentifiers
     guard indexes.count <= 8 else {
       throw ClipboardReadError(message: "最多可添加 8 个附件。")
     }
-    var remaining = 2 * 1024 * 1024 + 32 * 1024
     return try indexes.map { index in
       let itemSet = IndexSet(integer: index)
-      let limit = min(1024 * 1024, remaining)
       let name: String
       let data: Data
       if itemTypes[index].contains(fileURL),
@@ -119,9 +117,10 @@ import UniformTypeIdentifiers
         name = url.lastPathComponent
         let opened = url.startAccessingSecurityScopedResource()
         defer { if opened { url.stopAccessingSecurityScopedResource() } }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        data = try file.read(upToCount: limit + 1) ?? Data()
+        guard let bytes = try readAttachment(url) else {
+          throw ClipboardReadError(message: "文本附件超过 32 KiB 上限。")
+        }
+        data = bytes
       } else {
         let imageType = itemTypes[index].contains(png) ? png : jpeg
         guard let bytes = pasteboard.data(forPasteboardType: imageType, inItemSet: itemSet)?.first else {
@@ -130,13 +129,24 @@ import UniformTypeIdentifiers
         name = imageType == png ? "粘贴图片.png" : "粘贴图片.jpg"
         data = bytes
       }
-      guard data.count <= limit else {
-        throw ClipboardReadError(message: "单个附件超过 1 MiB，或剪贴板附件总大小超出限制。")
-      }
-      remaining -= data.count
       return ["name": name, "bytes": FlutterStandardTypedData(bytes: data)]
     }
   }
+}
+
+private func readAttachment(_ url: URL) throws -> Data? {
+  let file = try FileHandle(forReadingFrom: url)
+  defer { try? file.close() }
+  let prefix = try file.read(upToCount: 8) ?? Data()
+  if prefix.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) || prefix.starts(with: [255, 216, 255]) {
+    return try Data(contentsOf: url, options: .mappedIfSafe)
+  }
+  var text = prefix
+  while let chunk = try file.read(upToCount: 32769 - text.count), !chunk.isEmpty {
+    text.append(chunk)
+    if text.count > 32768 { return nil }
+  }
+  return text
 }
 
 private final class AttachmentDrop: NSObject, UIDropInteractionDelegate {
@@ -215,22 +225,13 @@ private final class AttachmentDrop: NSObject, UIDropInteractionDelegate {
 
   private final class DropBatch {
     private let lock = NSLock()
-    private var remaining = 2 * 1024 * 1024 + 32 * 1024
     private(set) var items = [Int: [String: Any]]()
 
     func read(_ url: URL, name: String?, index: Int) throws {
       lock.lock()
       defer { lock.unlock() }
       guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return }
-      let file = try FileHandle(forReadingFrom: url)
-      defer { try? file.close() }
-      let limit = min(1024 * 1024, remaining)
-      var data = Data()
-      while let chunk = try file.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
-        data.append(chunk)
-        if data.count > limit { return }
-      }
-      remaining -= data.count
+      guard let data = try readAttachment(url) else { return }
       items[index] = ["name": name ?? url.lastPathComponent, "bytes": FlutterStandardTypedData(bytes: data)]
     }
   }
