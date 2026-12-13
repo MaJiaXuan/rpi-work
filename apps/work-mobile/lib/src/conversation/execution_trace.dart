@@ -55,16 +55,97 @@ class ExecutionDuration {
   }
 }
 
+/// Retained by the workspace for one session. No subscriptions, timers, tool
+/// output or message bodies survive a screen switch here.
+class SessionTurnTiming {
+  SessionTurnTiming({Duration Function()? monotonicNow})
+    : _now = monotonicNow ?? _stopwatch();
+
+  final Duration Function() _now;
+  int _cursor = -1;
+  String? _sessionId;
+  Duration? _start;
+  bool _joined = false;
+  _Run? _run;
+  (String?, String?, Object?)? _settlement;
+  String? _entry;
+  ExecutionDuration? _finished;
+
+  static (String?, String?, Object?)? _identityOf(Json? data) {
+    final request = data?['requestId'];
+    final identity = (
+      _identity(data?['runId']),
+      _identity(data?['executionId']),
+      request is int ? request : _identity(request),
+    );
+    return identity == (null, null, null) ? null : identity;
+  }
+
+  // A fresh snapshot can omit the start but still report an intervening
+  // settlement. Never carry time through a new turn or a reset event stream.
+  bool _resume(SessionSnapshot snapshot, Json? latest) {
+    final previous = _cursor;
+    _cursor = snapshot.lastSeq;
+    final settlement = _identityOf(latest);
+    var same = _sessionId == snapshot.sessionId && _cursor >= previous;
+    _sessionId = snapshot.sessionId;
+    WireEvent? lastEnd;
+    for (final event in snapshot.events.reversed) {
+      final seq = event.seq;
+      if (seq == null ||
+          seq > _cursor ||
+          event.data['lane'] != null && event.data['lane'] != 'main') {
+        continue;
+      }
+      if (event.type == 'agent_settled') {
+        lastEnd = event;
+        if (seq > previous) same = false;
+        break;
+      }
+      if (seq > previous &&
+          (event.type == 'operation_accepted' ||
+              event.type == 'agent_start' &&
+                  (_joined || _run?.started != false))) {
+        same = false;
+      }
+    }
+    if (lastEnd == null &&
+        _cursor > previous &&
+        settlement != null &&
+        settlement != _settlement) {
+      same = false;
+    }
+    _settlement =
+        _identityOf(lastEnd?.data) ?? settlement ?? (same ? _settlement : null);
+    return same;
+  }
+
+  void _clearFinished() {
+    _entry = null;
+    _finished = null;
+  }
+
+  ExecutionDuration? finishedFor(String? entry) =>
+      entry == _entry ? _finished : null;
+
+  void record(String entry, Duration elapsed) {
+    _entry = entry;
+    _finished = ExecutionDuration(elapsed, ExecutionDurationSource.recorded);
+  }
+}
+
 /// One conversation's bounded, read-only projection. The conversation owns the
 /// snapshot, cursor and subscription. Keep this instance for the panel's lifetime.
 class ExecutionTrace extends ChangeNotifier {
-  ExecutionTrace({Duration Function()? monotonicNow})
-    : _monotonicNow = monotonicNow ?? _stopwatch();
+  ExecutionTrace({Duration Function()? monotonicNow, SessionTurnTiming? timing})
+    : _timing = timing ?? SessionTurnTiming(monotonicNow: monotonicNow);
+
+  final SessionTurnTiming _timing;
+  Duration _monotonicNow() => _timing._now();
 
   static const maxRuns = 20;
   static const maxTools = 120;
 
-  final Duration Function() _monotonicNow;
   final _runs = <_Run>[];
   final _tools = <String, _Tool>{};
   int _cursor = 0;
@@ -114,7 +195,13 @@ class ExecutionTrace extends ChangeNotifier {
 
   /// Rebinds to the snapshot. Replay supplies status and recorded metadata only.
   /// Optionally supply displayed tool rows for legacy history with sparse events.
-  void replace(SessionSnapshot snapshot, {Iterable<ChatMessage>? messages}) {
+  void replace(
+    SessionSnapshot snapshot, {
+    Iterable<ChatMessage>? messages,
+    Json? latestSettlement,
+    String? replyEntry,
+    bool cached = false,
+  }) {
     _firstSeen = null;
     _runs.clear();
     _tools.clear();
@@ -163,12 +250,53 @@ class ExecutionTrace extends ChangeNotifier {
         _activeRun = null;
       }
     }
+    // A cached snapshot is only a placeholder while the authoritative read
+    // is pending. It may describe a much older turn.
+    if (!cached) {
+      final same = _timing._resume(
+        snapshot,
+        latestSettlement ?? snapshot.latestSettlement,
+      );
+      final active = _activeRun;
+      if (active != null) {
+        final previous = _timing._run;
+        final start = _timing._start;
+        if (same &&
+            start != null &&
+            (previous == null || active.compatibleWith(previous))) {
+          if (_timing._joined) {
+            _firstSeen = start;
+          } else {
+            active.startedAt = start;
+            _firstSeen = null;
+          }
+          if (previous != null) active.inheritIdentity(previous);
+        }
+        _saveRunning();
+      } else {
+        _timing._start = null;
+        _timing._run = null;
+        if (!same || _timing._entry != replyEntry) _timing._clearFinished();
+      }
+    }
     notifyListeners();
+  }
+
+  void _saveRunning() {
+    _timing._clearFinished();
+    _timing._start = _activeRun?.startedAt ?? _firstSeen;
+    _timing._joined = joinedInProgress;
+    _timing._run = _activeRun;
   }
 
   /// Call for all accepted stream events, including non-trace events. Set [live]
   /// only for events received after the subscription has caught up with replay.
-  void observe(WireEvent event, {bool live = false, bool running = false}) {
+  void observe(
+    WireEvent event, {
+    bool live = false,
+    bool running = false,
+    String? replyEntry,
+  }) {
     if (const {
       'resync_required',
       'host_closed',
@@ -193,6 +321,16 @@ class ExecutionTrace extends ChangeNotifier {
     changed |= _project(event, live && seq != null ? _monotonicNow() : null);
     if (running && _activeRun?.startedAt == null) {
       _firstSeen ??= _monotonicNow();
+    }
+    _timing._cursor = _cursor;
+    if (event.type == 'agent_settled') {
+      _timing._settlement = SessionTurnTiming._identityOf(event.data);
+      _timing._start = null;
+      _timing._run = null;
+      _timing._entry = replyEntry;
+      _timing._finished = latestRunDuration;
+    } else if (_activeRun != null || running) {
+      _saveRunning();
     }
     if (changed) {
       notifyListeners();
@@ -359,6 +497,20 @@ class _Run {
   String? lane;
   Duration? startedAt;
   ExecutionDuration? duration;
+
+  bool compatibleWith(_Run other) =>
+      _compatible(executionId, other.executionId) &&
+      _compatible(requestId, other.requestId) &&
+      _compatible(runId, other.runId) &&
+      _compatible(lane, other.lane);
+
+  void inheritIdentity(_Run other) {
+    started |= other.started;
+    executionId ??= other.executionId;
+    requestId ??= other.requestId;
+    runId ??= other.runId;
+    lane ??= other.lane;
+  }
 
   bool matches(Json end) =>
       _compatible(executionId, end['executionId']) &&

@@ -23,6 +23,178 @@ SessionSnapshot snapshot({
 );
 
 void main() {
+  test('running session keeps the original clock through other screens and cached replay', () {
+    var now = Duration.zero;
+    final timing = SessionTurnTiming(monotonicNow: () => now);
+    final first = ExecutionTrace(timing: timing)..replace(snapshot());
+    first.observe(event(1, 'agent_start', {'runId': 'run-a'}), live: true);
+    now = const Duration(seconds: 5);
+    first.dispose();
+    now = const Duration(seconds: 70);
+    final again = ExecutionTrace(timing: timing)
+      ..replace(snapshot(), cached: true)
+      ..replace(
+        snapshot(
+          status: 'running',
+          events: [
+            event(1, 'agent_start', {'runId': 'run-a'}),
+            event(2, 'message_update'),
+          ],
+        ),
+      );
+    addTearDown(again.dispose);
+    expect(again.runningDuration, now);
+    expect(again.joinedInProgress, isFalse);
+    now += const Duration(seconds: 3);
+    again.observe(
+      event(3, 'agent_settled', {'runId': 'run-a'}),
+      live: true,
+      replyEntry: 'a',
+    );
+    expect(timing.finishedFor('a')?.elapsed, now);
+    final finished = ExecutionTrace(timing: timing)
+      ..replace(
+        snapshot(
+          events: [
+            event(3, 'agent_settled', {'runId': 'run-a'}),
+          ],
+        ),
+        replyEntry: 'a',
+      );
+    addTearDown(finished.dispose);
+    expect(timing.finishedFor('a')?.elapsed, now);
+    timing.record('a', const Duration(seconds: 72));
+    finished.replace(
+      snapshot(
+        events: [
+          event(3, 'agent_settled', {'runId': 'run-a'}),
+        ],
+      ),
+      replyEntry: 'a',
+    );
+    expect(timing.finishedFor('a')?.elapsed, const Duration(seconds: 72));
+    expect(timing.finishedFor('a')?.source, ExecutionDurationSource.recorded);
+    finished.observe(event(4, 'operation_accepted'), live: true);
+    expect(timing.finishedFor('a'), isNull);
+    expect(finished.runningDuration, Duration.zero);
+  });
+
+  test(
+    'a joined turn keeps first sighting without inventing a completed time',
+    () {
+      var now = Duration.zero;
+      final timing = SessionTurnTiming(monotonicNow: () => now);
+      final first = ExecutionTrace(timing: timing)
+        ..replace(snapshot(status: 'running'));
+      first.dispose();
+      now = const Duration(seconds: 45);
+      final again = ExecutionTrace(timing: timing)
+        ..replace(
+          snapshot(
+            status: 'awaiting_input',
+            events: [event(1, 'tool_execution_start')],
+          ),
+        );
+      addTearDown(again.dispose);
+      expect(again.runningDuration, now);
+      expect(again.joinedInProgress, isTrue);
+      again.observe(event(2, 'agent_settled'), live: true, replyEntry: 'new');
+      expect(again.runningDuration, isNull);
+      expect(timing.finishedFor('new'), isNull);
+    },
+  );
+
+  test('settlement, changed run identity and cursor rollback invalidate a saved start', () {
+    for (final next in [
+      snapshot(
+        status: 'running',
+        events: [event(2, 'agent_settled'), event(3, 'agent_start')],
+      ),
+      snapshot(
+        status: 'running',
+        events: [
+          event(1, 'agent_start', {'runId': 'second'}),
+        ],
+      ),
+      snapshot(status: 'running'),
+      const SessionSnapshot(
+        sessionId: 'session',
+        status: 'running',
+        lastSeq: 20,
+        messages: [],
+        events: [],
+        pendingDialogs: [],
+        hasMore: true,
+        latestSettlement: {'runId': 'first'},
+      ),
+    ]) {
+      var now = Duration.zero;
+      final timing = SessionTurnTiming(monotonicNow: () => now);
+      final first = ExecutionTrace(timing: timing)..replace(snapshot());
+      first.observe(event(1, 'agent_start', {'runId': 'first'}), live: true);
+      first.dispose();
+      now = const Duration(seconds: 30);
+      final trace = ExecutionTrace(timing: timing)..replace(next);
+      expect(trace.runningDuration, Duration.zero);
+      expect(trace.joinedInProgress, isTrue);
+      trace.dispose();
+    }
+  });
+
+  test('a later turn or a different session cannot inherit an old start', () {
+    var now = Duration.zero;
+    final timing = SessionTurnTiming(monotonicNow: () => now);
+    final trace = ExecutionTrace(timing: timing)
+      ..replace(snapshot(status: 'running'));
+    addTearDown(trace.dispose);
+    now = const Duration(seconds: 12);
+    trace.replace(
+      snapshot(
+        status: 'running',
+        events: [
+          event(5, 'agent_start', {'runId': 'next'}),
+        ],
+      ),
+    );
+    expect(trace.runningDuration, Duration.zero);
+    now += const Duration(seconds: 5);
+    trace.replace(
+      const SessionSnapshot(
+        sessionId: 'other',
+        status: 'running',
+        lastSeq: 6,
+        messages: [],
+        events: [],
+        pendingDialogs: [],
+        hasMore: false,
+      ),
+    );
+    expect(trace.runningDuration, Duration.zero);
+  });
+
+  test('leaving during a turn never measures the return time as its end', () {
+    var now = Duration.zero;
+    final timing = SessionTurnTiming(monotonicNow: () => now);
+    final trace = ExecutionTrace(timing: timing)..replace(snapshot());
+    addTearDown(trace.dispose);
+    trace.observe(event(1, 'agent_start'), live: true);
+    now = const Duration(hours: 1);
+    trace.replace(
+      snapshot(events: [event(20, 'agent_settled')]),
+      replyEntry: 'reply',
+    );
+    expect(trace.runningDuration, isNull);
+    expect(timing.finishedFor('reply'), isNull);
+    timing.record('reply', const Duration(seconds: 19));
+    expect(timing.finishedFor('reply')?.elapsed, const Duration(seconds: 19));
+    trace.replace(
+      snapshot(events: [event(21, 'agent_settled')]),
+      replyEntry: 'new',
+    );
+    expect(timing.finishedFor('reply'), isNull);
+    expect(timing.finishedFor('new'), isNull);
+  });
+
   test('group elapsed spans live calls, includes gaps and rejects incomplete intervals', () {
     var now = Duration.zero;
     final trace = ExecutionTrace(monotonicNow: () => now)..replace(snapshot());

@@ -2342,6 +2342,60 @@ void main() {
   );
 
   testWidgets(
+    'switching A to B and back retains the live and settled footer clock',
+    (t) async {
+      final node = _TimingNode(
+        _catalog(
+          sessions: [_session('a', 'First work'), _session('b', 'Second work')],
+        ),
+      );
+      await _show(t, node);
+      await t.tap(find.text('First work'));
+      await t.pumpAndSettle();
+      Future<void> switchTo(String id) async {
+        await t.tap(find.byTooltip('切换会话'));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(ValueKey('switch-$id')));
+        await t.pumpAndSettle();
+      }
+
+      Finder clock(String prefix) => find.byWidgetPredicate(
+        (w) => w is Tooltip && w.message?.startsWith(prefix) == true,
+      );
+      node.emit('agent_start', 1, {'runId': 'first'});
+      await t.pumpAndSettle();
+      expect(clock('本轮耗时（本机观测）'), findsOneWidget);
+      node.aStatus = 'running';
+      node.seq = 1;
+      await switchTo('b');
+      expect(clock('暂无本轮计时记录'), findsOneWidget);
+      await switchTo('a');
+      expect(clock('本轮耗时（本机观测）'), findsOneWidget);
+      node.emit('message_end', 2, {'message': _TimingNode.answer});
+      node.emit('agent_settled', 3, {'runId': 'first', 'outcome': 'completed'});
+      await t.pumpAndSettle();
+      final finished = clock('最近一轮耗时（本机观测）');
+      expect(finished, findsOneWidget);
+      final local = t.widget<Tooltip>(finished).message!;
+      node.aStatus = 'idle';
+      node.seq = 3;
+      await switchTo('b');
+      expect(clock('暂无本轮计时记录'), findsOneWidget);
+      await switchTo('a');
+      expect(find.byTooltip(local), findsOneWidget);
+      await switchTo('b');
+      node.recorded = const Duration(seconds: 73);
+      await switchTo('a');
+      expect(find.byTooltip('最近一轮耗时（节点记录） · 1:13'), findsOneWidget);
+      final reads = node.reads;
+      await switchTo('b');
+      await switchTo('a');
+      expect(find.byTooltip('最近一轮耗时（节点记录） · 1:13'), findsOneWidget);
+      expect(node.reads, reads);
+    },
+  );
+
+  testWidgets(
     'switching conversations keeps the list state and marks the current session',
     (tester) async {
       final semantics = tester.ensureSemantics();
@@ -3452,6 +3506,40 @@ class _Node extends Fake implements WorkNode {
     if (onSubscribed != null) scheduleMicrotask(onSubscribed);
     return _stream.stream;
   }
+}
+
+class _TimingNode extends _Node {
+  _TimingNode(super.data);
+  static const answer = {
+    'role': 'assistant',
+    'entryId': 'answer',
+    'content': 'done',
+  };
+  String aStatus = 'idle';
+  int seq = 0;
+  Duration? recorded;
+  int reads = 0;
+  @override
+  Future<Duration?> runTiming(String id, String entry) async {
+    expect((id, entry), ('a', 'answer'));
+    reads++;
+    return recorded;
+  }
+
+  @override
+  Future<SessionSnapshot> snapshot(String id, {int? limit}) async =>
+      SessionSnapshot(
+        sessionId: id,
+        status: id == 'a' ? aStatus : 'idle',
+        lastSeq: id == 'a' ? seq : 0,
+        messages: [if (id == 'a' && seq == 3) answer],
+        events: const [],
+        pendingDialogs: const [],
+        hasMore: false,
+        latestSettlement: id == 'a' && seq == 3
+            ? const {'outcome': 'completed', 'runId': 'first'}
+            : null,
+      );
 }
 
 class _RuntimeNode extends _Node {

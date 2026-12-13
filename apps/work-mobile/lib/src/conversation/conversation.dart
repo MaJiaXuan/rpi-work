@@ -48,6 +48,7 @@ enum _AttachmentRead { empty, added, failed }
 class SessionSubmission extends ChangeNotifier {
   SessionSubmission({this._writer});
   final DraftWriter? _writer;
+  final _turnTiming = SessionTurnTiming();
   bool _restoring = false;
   bool _checkDelivery = false;
   bool _missingFiles = false;
@@ -409,7 +410,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   final _scroll = ScrollController(keepScrollOffset: false);
   final _toolUpdates = ValueNotifier(0);
   final _queueUpdates = ValueNotifier(0);
-  final _trace = ExecutionTrace();
+  late final _trace = ExecutionTrace(timing: _submission._turnTiming);
   late final _scaffold = widget.scaffoldKey ?? GlobalKey<ScaffoldState>();
   late final Future<Uint8List> Function(String)? _loadProjectImage =
       widget.session.projectId == null ? null : _projectImage;
@@ -518,7 +519,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _transcript = projection;
       _lastSync = snapshot.syncedAt;
     });
-    _trace.replace(snapshot, messages: projection.messages);
+    _trace.replace(snapshot, messages: projection.messages, cached: true);
     widget.previewChanged?.call(projection.latestPreview);
   }
 
@@ -774,18 +775,18 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
       if (!_current(generation)) return;
       final projection = Transcript.fromSnapshot(snapshot);
+      final settlement =
+          snapshot.latestSettlement ??
+          (snapshot.lastSeq >= widget.session.lastSeq
+              ? widget.session.latestSettlement
+              : null);
       setState(() {
         _transcript = projection;
         _lastSync = snapshot.syncedAt ?? DateTime.now();
         _reconcilePrompts(projection);
         _runtimeStatus = snapshot.status;
         _pendingResume = snapshot.pendingResume;
-        _setSettlement(
-          snapshot.latestSettlement ??
-              (snapshot.lastSeq >= widget.session.lastSeq
-                  ? widget.session.latestSettlement
-                  : null),
-        );
+        _setSettlement(settlement);
         _access = access;
         if (_isAcp && _backend == 'rpi') _backend = 'ACP';
         _targetSeq = snapshot.lastSeq;
@@ -808,7 +809,12 @@ class _ConversationScreenState extends State<ConversationScreen>
         unawaited(_readForkCapability(generation));
       }
       _reportSessionStatus();
-      _trace.replace(snapshot, messages: projection.messages);
+      _trace.replace(
+        snapshot,
+        messages: projection.messages,
+        latestSettlement: settlement,
+        replyEntry: projection.latestReplyEntry,
+      );
       _toolUpdates.value++;
       unawaited(_refreshRuntimeSummary());
       if (_hasRuntime &&
@@ -902,7 +908,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   String? _timingEntry;
-  Duration? _recordedTurn;
   bool _completedTurn = false;
 
   Future<void> _readTurnTiming(int generation) async {
@@ -915,12 +920,17 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     final entry = transcript.latestReplyEntry;
-    if (entry == null || entry == _timingEntry) return;
+    if (entry == null ||
+        entry == _timingEntry ||
+        _submission._turnTiming.finishedFor(entry)?.source ==
+            ExecutionDurationSource.recorded) {
+      return;
+    }
     _timingEntry = entry;
     try {
       final duration = await widget.node.runTiming(_id, entry);
       if (_current(generation) && _timingEntry == entry && duration != null) {
-        setState(() => _recordedTurn = duration);
+        setState(() => _submission._turnTiming.record(entry, duration));
       }
     } on NodeException catch (error) {
       // Older nodes may not expose persisted timings.
@@ -937,7 +947,6 @@ class _ConversationScreenState extends State<ConversationScreen>
         (outcome == null &&
             (_runtimeStatus == 'idle' || _runtimeStatus == 'ready'));
     _timingEntry = null;
-    _recordedTurn = null;
     const failures = {'failed', 'error', 'interrupted'};
     _runInterrupted = failures.contains(outcome ?? _runtimeStatus);
     _canContinueRun =
@@ -1007,7 +1016,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         _cancelRequested = false;
       }
     });
-    _trace.observe(event, live: live, running: projection.running);
+    _trace.observe(
+      event,
+      live: live,
+      running: projection.running,
+      replyEntry: event.type == 'agent_settled'
+          ? projection.latestReplyEntry
+          : null,
+    );
     if (event.type == 'agent_settled' || (!wasCaughtUp && _caughtUp)) {
       unawaited(_readTurnTiming(generation));
     }
@@ -3115,12 +3131,10 @@ class _ConversationScreenState extends State<ConversationScreen>
                     _TurnClock(
                       trace: _trace,
                       running: _online && _trace.runningDuration != null,
-                      recorded:
-                          _online &&
-                              _transcript?.running == false &&
-                              _timingEntry != null &&
-                              _transcript?.latestReplyEntry == _timingEntry
-                          ? _recordedTurn
+                      finished: _transcript?.running == false
+                          ? _submission._turnTiming.finishedFor(
+                              _transcript?.latestReplyEntry,
+                            )
                           : null,
                       metric: (detail, value) =>
                           metric(LucideIcons300.timer, detail, value: value),
@@ -4548,12 +4562,12 @@ class _TurnClock extends StatefulWidget {
   const _TurnClock({
     required this.trace,
     required this.running,
-    required this.recorded,
+    required this.finished,
     required this.metric,
   });
   final ExecutionTrace trace;
   final bool running;
-  final Duration? recorded;
+  final ExecutionDuration? finished;
   final Widget Function(String, String) metric;
 
   @override
@@ -4597,8 +4611,7 @@ class _TurnClockState extends State<_TurnClock> {
   Widget build(BuildContext context) {
     final trace = widget.trace;
     final running = widget.running ? trace.runningDuration : null;
-    final elapsed =
-        running ?? widget.recorded ?? trace.latestRunDuration?.elapsed;
+    final elapsed = running ?? widget.finished?.elapsed;
     final detail = switch (elapsed) {
       null => context.tr('暂无本轮计时记录', 'No timing for this turn'),
       _ when running != null && trace.joinedInProgress => context.tr(
@@ -4609,10 +4622,8 @@ class _TurnClockState extends State<_TurnClock> {
         '本轮耗时（本机观测）',
         'Current turn duration (observed locally)',
       ),
-      _ when widget.recorded != null => context.tr(
-        '最近一轮耗时（节点记录）',
-        'Latest turn duration (recorded by node)',
-      ),
+      _ when widget.finished?.source == ExecutionDurationSource.recorded =>
+        context.tr('最近一轮耗时（节点记录）', 'Latest turn duration (recorded by node)'),
       _ => context.tr(
         '最近一轮耗时（本机观测）',
         'Latest turn duration (observed locally)',
