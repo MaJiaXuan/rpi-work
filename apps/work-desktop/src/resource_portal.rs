@@ -15,6 +15,44 @@ use work_core::api::{
     newer_resource_version,
 };
 
+fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String {
+    use work_client::{ClientError, LocalError};
+    use work_core::api::portal_failure as failure;
+
+    let reason = match error {
+        ClientError::PortalAcquisitionFailed(message) => message.as_str(),
+        ClientError::Local(LocalError::PortalUnavailable(message)) => *message,
+        _ => return error.to_string(),
+    };
+    if !chinese {
+        return reason.to_owned();
+    }
+    match reason {
+        failure::MANIFEST_MISSING => "找不到此版本的发行清单（HTTP 404）。请刷新目录后核对版本。",
+        failure::ARCHIVE_MISSING => "找不到此平台的安装包（HTTP 404）。请核对该版本的发布文件。",
+        failure::MIRROR_MISS_TIMEOUT => {
+            "镜像缺少发布文件（HTTP 404），备用下载也已超时。请检查节点的「下载网络」设置后重试。"
+        }
+        failure::MIRROR_MISS_NETWORK => {
+            "镜像缺少发布文件（HTTP 404），备用源也无法连接。请检查节点的代理设置。"
+        }
+        failure::TIMEOUT => "资源下载超时。请检查节点的「下载网络」设置后重试。",
+        failure::NETWORK => "无法连接下载源。请检查节点的网络和代理设置。",
+        failure::INTEGRITY => "安装包校验失败，已停止安装。请核对发布文件或更换下载源。",
+        failure::TARGET => "此版本没有适用于当前节点平台的安装包。请选择兼容的版本。",
+        failure::DENIED => "下载源拒绝访问（HTTP 401/403）。请检查节点的下载设置。",
+        failure::INVALID_RELEASE => "发行清单无效或与所选资源不匹配。请刷新目录后核对版本。",
+        failure::UNKNOWN => {
+            "获取资源失败，尚未安装。请查看节点 artifacts/portal 目录中本次下载的 installer.log。"
+        }
+        _ if reason.starts_with("prebuilt acquisition failed (") => {
+            "节点未能获取安装包。请查看节点 artifacts/portal 目录中本次下载的 installer.log。"
+        }
+        _ => reason,
+    }
+    .to_owned()
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     online: bool,
@@ -1642,10 +1680,19 @@ impl Shell {
                 {
                     (InstallFeedback::Success, format!("{verb}成功 · {release}"))
                 }
-                Some(Err(error)) if resource_install_rejected(error) => (
-                    InstallFeedback::Failed,
-                    format!("{verb}失败 · {release}\n{error}"),
-                ),
+                Some(Err(error)) if resource_install_rejected(error) => {
+                    let title = if chinese {
+                        format!("{verb}失败")
+                    } else if target.copying {
+                        "Copy failed".to_owned()
+                    } else if target.update.is_some() {
+                        "Update failed".to_owned()
+                    } else {
+                        "Installation failed".to_owned()
+                    };
+                    let detail = acquisition_detail(error, chinese);
+                    (InstallFeedback::Failed, format!("{title} · {release}\n{detail}"))
+                }
                 _ => (
                     InstallFeedback::Unconfirmed,
                     format!("{verb}结果待确认 · {release}。请刷新已安装目录。"),
@@ -2220,6 +2267,23 @@ fn matches_release(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_and_remote_acquisition_failures_explain_both_download_attempts() {
+        use work_client::{ClientError, LocalError};
+        use work_core::api::portal_failure;
+        let reason = portal_failure::MIRROR_MISS_TIMEOUT;
+        for error in [
+            ClientError::PortalAcquisitionFailed(reason.into()),
+            ClientError::Local(LocalError::PortalUnavailable(reason)),
+        ] {
+            let detail = acquisition_detail(&error, true);
+            assert!(
+                detail.contains("404") && detail.contains("备用下载") && detail.contains("超时")
+            );
+            assert_eq!(acquisition_detail(&error, false), reason);
+        }
+    }
 
     #[test]
     fn batch_activity_is_pending_until_every_release_is_finished() {

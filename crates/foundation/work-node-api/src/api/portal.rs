@@ -8,6 +8,28 @@ use super::{NativeCopySource, NativeKind, NativeReceipt, NativeResource, NativeS
 /// The node rejected Portal acquisition before committing a resource write.
 pub const PORTAL_ACQUISITION_FAILED: &str = "portal_acquisition_failed";
 
+/// Stable, public download diagnoses shared with localized clients. Never pass
+/// through subprocess output, which may contain credentials or node-local paths.
+pub mod portal_failure {
+    pub const MANIFEST_MISSING: &str =
+        "Release manifest not found (HTTP 404). Check the published version.";
+    pub const ARCHIVE_MISSING: &str =
+        "Release archive not found (HTTP 404). Check the published platform files.";
+    pub const TIMEOUT: &str = "Resource download timed out. Check the node's network and retry.";
+    pub const MIRROR_MISS_TIMEOUT: &str = "The CDN returned HTTP 404 and the fallback download timed out. Check the node's download settings and retry.";
+    pub const MIRROR_MISS_NETWORK: &str = "The CDN returned HTTP 404 and the fallback could not connect. Check the node's proxy settings.";
+    pub const NETWORK: &str =
+        "Could not connect to the resource server. Check the node's proxy and network.";
+    pub const INTEGRITY: &str = "The downloaded archive failed verification. Check the release or change the download source.";
+    pub const TARGET: &str =
+        "This release has no archive for the node's platform. Choose a compatible version.";
+    pub const DENIED: &str =
+        "The download source denied access (HTTP 401/403). Check the node's download settings.";
+    pub const INVALID_RELEASE: &str =
+        "Release metadata is invalid or does not match the requested package.";
+    pub const UNKNOWN: &str = "Resource acquisition failed before installation. See installer.log under the node's artifacts/portal directory.";
+}
+
 /// Portal operations on the existing node owner. The caller supplies an
 /// authenticated principal for download operations. The owner scopes each
 /// download to that principal and validates installation targets.
