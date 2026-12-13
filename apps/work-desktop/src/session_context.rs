@@ -114,11 +114,11 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
 
 fn format_turn_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
-    let tenths = duration.subsec_millis() / 100;
     if seconds < 60 {
+        let tenths = duration.subsec_millis() / 100;
         format!("{seconds}.{tenths} s")
     } else {
-        format!("{}:{:02}.{tenths}", seconds / 60, seconds % 60)
+        format!("{}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_duration_uses_tenths_even_below_one_second_and_above_one_minute() {
+    fn turn_duration_uses_tenths_only_below_one_minute() {
         for (millis, expected) in [
             (0, "0.0 s"),
             (99, "0.0 s"),
@@ -1136,8 +1136,9 @@ mod tests {
             (1000, "1.0 s"),
             (1999, "1.9 s"),
             (59_999, "59.9 s"),
-            (60_000, "1:00.0"),
-            (61_999, "1:01.9"),
+            (60_000, "1:00"),
+            (61_999, "1:01"),
+            (544_300, "9:04"),
         ] {
             assert_eq!(
                 format_turn_duration(Duration::from_millis(millis)),
