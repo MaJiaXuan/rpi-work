@@ -195,17 +195,35 @@ impl Shell {
         );
     }
 
-    pub(in crate::shell) fn reveal_source_line(
+    pub(super) fn request_source_focus(&mut self, window: &mut Window) {
+        // Keep focus in the panel while the node reads the file. If the user
+        // moves elsewhere before the response arrives, leave that focus alone.
+        self.layout.inspector_focus.focus(window);
+        self.files.focus_source_on_load = true;
+    }
+
+    pub(in crate::shell) fn reveal_source_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.files.source_line.is_none() || self.active_document().is_none() {
+        if !matches!(self.files.result, Some(Ok(Contents::Source(_))))
+            || (!self.files.focus_source_on_load && self.files.source_line.is_none())
+        {
             return;
         }
-        let Some(line) = self.files.source_line.take() else {
+        let focus = std::mem::take(&mut self.files.focus_source_on_load);
+        let line = self.files.source_line.take();
+        let Some((document, id)) = self.active_document() else {
             return;
         };
+        if !self.project_keyboard_enabled() || self.text_preview_mode(&id.path).is_some() {
+            return;
+        }
+        if focus && self.layout.inspector_focus.is_focused(window) {
+            document.input.focus_handle(cx).focus(window);
+        }
+        let Some(line) = line else { return };
         let sequence = self.files.sequence;
         // The editor needs one layout pass before it can scroll to the cursor.
         cx.on_next_frame(window, move |shell, window, cx| {
@@ -219,6 +237,10 @@ impl Shell {
             let Some((document, _)) = shell.active_document() else {
                 return;
             };
+            // set_cursor_position also focuses the input.
+            if !document.input.focus_handle(cx).is_focused(window) {
+                return;
+            }
             let last_line = document.value.bytes().filter(|byte| *byte == b'\n').count() as u32;
             let position = Position::new(line.saturating_sub(1).min(last_line), 0);
             document.input.update(cx, |input, cx| {
@@ -819,6 +841,7 @@ impl Shell {
         Some(
             div()
                 .id("sidebar-code-editor")
+                .debug_selector(|| "sidebar-code-editor".into())
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1051,4 +1074,111 @@ mod exit_tests {
         next.base = digest("new base");
         assert!(next != edit);
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        Workbench,
+        data::{Node, Snapshot},
+    };
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            Shell::new(
+                Snapshot::fixture().column_catalog(),
+                Some(Node::column_test_node()),
+                window.appearance(),
+                cx,
+            )
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let source = "let a = 1;\n// 中文";
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            shell.project = Some(0);
+            shell.files.file_write_capabilities = Some(
+                serde_json::from_value(serde_json::json!({
+                    "protocol": "test", "supportedActions": [PROJECT_FILE_SAVE_ACTION]
+                }))
+                .unwrap(),
+            );
+            let project = shell.snapshot.projects[0].id.clone();
+            shell.open_tool_source(&project, "test.rs", None, window, cx);
+            shell.files.pending = None;
+            shell.files.result = Some(Ok(Contents::Source(work_client::FileContent {
+                path: "test.rs".into(),
+                content: source.into(),
+            })));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(source)
+        )
+    });
+    let text = |cx: &gpui::App| view.read(cx).source_editor_text().unwrap();
+    cx.simulate_keystrokes("secondary-x");
+    cx.update(|_, cx| assert_eq!(text(cx).as_ref(), ""));
+    cx.simulate_keystrokes("secondary-z");
+    cx.update(|_, cx| assert_eq!(text(cx).as_ref(), source));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-y"
+    });
+    cx.update(|_, cx| assert_eq!(text(cx).as_ref(), ""));
+    cx.simulate_keystrokes("secondary-v");
+    cx.update(|_, cx| assert_eq!(text(cx).as_ref(), source));
+
+    // A slow file read must not take focus back from the composer.
+    cx.update(|window, cx| {
+        view.update(cx, |shell, cx| {
+            shell.open_source("other.rs", window, cx);
+            shell.files.pending = None;
+            shell.focus_composer(window);
+            shell.files.file_write_capabilities = None;
+            shell.files.result = Some(Ok(Contents::Source(work_client::FileContent {
+                path: "other.rs".into(),
+                content: "read only".into(),
+            })));
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(view.read(cx).composer.inputs.focus.is_focused(window)));
+
+    // After clicking into a read-only file, copy works but edits stay blocked.
+    let bounds = cx.debug_bounds("sidebar-code-editor").unwrap();
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.simulate_keystrokes("secondary-a secondary-v secondary-x secondary-c");
+    cx.update(|_, cx| {
+        assert_eq!(text(cx).as_ref(), "read only");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("read only")
+        );
+    });
 }

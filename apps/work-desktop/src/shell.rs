@@ -704,7 +704,7 @@ impl Render for Shell {
             Theme::change(mode, None, cx);
         }
         self.sync_source_editor(window, cx);
-        self.reveal_source_line(window, cx);
+        self.reveal_source_editor(window, cx);
         self.sync_file_preview(cx);
         let workbench = self.workbench_view(window, cx);
         self.desktop_plugins.end_frame();

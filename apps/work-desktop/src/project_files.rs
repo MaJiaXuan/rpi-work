@@ -324,6 +324,7 @@ pub(super) struct Panel {
     open_error: Option<String>,
     sequence: u64,
     pub(super) source_line: Option<u32>,
+    focus_source_on_load: bool,
     pending: Option<Pending>,
     result: Option<Result<Contents, String>>,
     changes: Option<GitStatus>,
@@ -595,9 +596,10 @@ impl Shell {
             } else {
                 cx.notify();
             }
-            return;
+        } else {
+            self.read_project(Some(Route::Source(path.to_owned())), cx);
         }
-        self.read_project(Some(Route::Source(path.to_owned())), cx);
+        self.request_source_focus(window);
     }
 
     pub(super) fn desktop_documents(
@@ -704,6 +706,7 @@ impl Shell {
             {
                 let next = tabs.active.clone().map(Route::Source);
                 shell.read_project(next, cx);
+                shell.files.focus_source_on_load = shell.files.route.is_some();
             } else {
                 cx.notify();
             }
@@ -714,6 +717,7 @@ impl Shell {
         if matches!(self.files.result, Some(Err(_))) && self.files.route.is_some() {
             let line = self.files.source_line;
             self.read_project(self.files.route.clone(), cx);
+            self.files.focus_source_on_load = matches!(self.files.route, Some(Route::Source(_)));
             self.files.source_line = line;
         }
     }
@@ -726,6 +730,7 @@ impl Shell {
         self.files.preview = None;
         self.files.open_error = None;
         self.files.source_line = None;
+        self.files.focus_source_on_load = false;
         self.files.change_target = None;
         self.files.diff_scroll = ScrollHandle::new();
         self.files.diff_hunk = None;

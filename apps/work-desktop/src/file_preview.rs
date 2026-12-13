@@ -188,14 +188,17 @@ impl Shell {
                         .when(shows_source == source, |button| {
                             button.bg(self.palette.hover)
                         })
-                        .on_click(cx.listener(move |shell, _, _, cx| {
-                            if source {
-                                shell.files.show_source.insert(id.clone());
-                            } else {
-                                shell.files.show_source.remove(&id);
-                            }
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                if source {
+                                    shell.files.show_source.insert(id.clone());
+                                    shell.request_source_focus(window);
+                                } else {
+                                    shell.files.show_source.remove(&id);
+                                }
+                                cx.notify();
+                            },
+                        ))
                     }),
                 )
                 .into_any_element(),
