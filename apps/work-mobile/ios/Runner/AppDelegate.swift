@@ -9,6 +9,19 @@ import UniformTypeIdentifiers
   private let attachmentDrop = AttachmentDrop()
   private let taskNotifications = TaskNotifications()
   private let replySpeech = ReplySpeech()
+  private var deliveryTask = UIBackgroundTaskIdentifier.invalid
+  private var deliveryToken: Int?
+  private var deliveryReply: FlutterResult?
+
+  private func endDelivery() {
+    let task = deliveryTask
+    let reply = deliveryReply
+    deliveryTask = .invalid
+    deliveryToken = nil
+    deliveryReply = nil
+    if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+    reply?(nil)
+  }
 
   override func application(
     _ application: UIApplication,
@@ -26,6 +39,24 @@ import UniformTypeIdentifiers
     appInfo.setMethodCallHandler { call, result in
       guard call.method == "version" else { result(FlutterMethodNotImplemented); return }
       result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    }
+    let delivery = FlutterMethodChannel(name: "rpi_work/follow_up_delivery", binaryMessenger: engineBridge.applicationRegistrar.messenger())
+    delivery.setMethodCallHandler { [weak self] call, result in
+      guard let self = self, let token = call.arguments as? Int else { result(nil); return }
+      switch call.method {
+      case "start":
+        self.endDelivery()
+        self.deliveryToken = token
+        self.deliveryReply = result
+        self.deliveryTask = UIApplication.shared.beginBackgroundTask(withName: "Send follow-up") { [weak self] in
+          if self?.deliveryToken == token { self?.endDelivery() }
+        }
+        if self.deliveryTask == .invalid { self.endDelivery() }
+      case "end":
+        if self.deliveryToken == token { self.endDelivery() }
+        result(nil)
+      default: result(FlutterMethodNotImplemented)
+      }
     }
     taskNotifications.register(with: engineBridge.applicationRegistrar.messenger())
     replySpeech.register(with: engineBridge.applicationRegistrar.messenger())

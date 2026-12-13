@@ -16,6 +16,7 @@ import java.io.IOException
 import kotlin.concurrent.thread
 
 class MainActivity : FlutterActivity() {
+    private var deliveryChannel: MethodChannel? = null
     private var taskNotifications: TaskNotifications? = null
     private var replySpeech: ReplySpeech? = null
     private var dropChannel: MethodChannel? = null
@@ -39,6 +40,9 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 } else result.notImplemented()
             }
+        }
+        deliveryChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/follow_up_delivery").also {
+            FollowUpService.register(applicationContext, it)
         }
         taskNotifications = TaskNotifications(this,
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/task_notifications"),
@@ -168,6 +172,9 @@ class MainActivity : FlutterActivity() {
         dropChannel = null
         dropTarget = null
         findViewById<View>(FLUTTER_VIEW_ID)?.setOnDragListener(null)
+        FollowUpService.stop(applicationContext)
+        deliveryChannel?.setMethodCallHandler(null)
+        deliveryChannel = null
         taskNotifications?.close()
         taskNotifications = null
         replySpeech?.close()

@@ -21,6 +21,7 @@ import '../work_preferences.dart';
 import '../work_settings.dart';
 import '../work_theme.dart';
 import '../workspace_welcome.dart' show WorkComposerKeyboard;
+import 'delivery_window.dart';
 import 'draft_attachment.dart';
 import 'attachment_tile.dart';
 import 'draft_store.dart';
@@ -131,6 +132,7 @@ class SessionSubmission extends ChangeNotifier {
   Set<String>? _priorQueueIds;
   final _priorityQueue = <PriorityMessage>[];
   bool _savingFollowUp = false;
+  bool _transferringPriority = false;
   List<LocalFollowUp> get _localFollowUps => [
     for (final entry in _priorityQueue) ?entry.local,
   ];
@@ -190,6 +192,21 @@ class SessionSubmission extends ChangeNotifier {
   bool get hasDraft => _hasContent || _reclaimedImages.isNotEmpty;
   bool get hasUnsentContent =>
       hasDraft || _priorityQueue.any((item) => item.local != null);
+  // Only already requested work may keep a session alive. Unsent drafts,
+  // recovered/paused items and ambiguous writes must never trigger a retry.
+  bool get needsDelivery =>
+      sending ||
+      _savingFollowUp ||
+      _transferringPriority ||
+      (!unknown &&
+          _unverifiedRuntimeChoice == null &&
+          !queueOutcomeUnknown &&
+          switch (_priorityQueue.firstOrNull?.stage) {
+            PriorityMessageStage.waiting ||
+            PriorityMessageStage.sending => true,
+            _ => false,
+          });
+
   bool get _waitingLocal {
     final first = _priorityQueue.firstOrNull;
     return first?.local != null && first?.stage != PriorityMessageStage.paused;
@@ -497,6 +514,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _submissionChanged() {
     if (!mounted) return;
+    _finishBackgroundDelivery();
     if (_stopReceipt != _submission._stopReceipt) {
       _stopReceipt = _submission._stopReceipt;
       _queueUpdates.value++;
@@ -525,6 +543,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       readingEntry.remove();
       unawaited(_setReadingSystemUi(false));
     }
+    _delivery.end();
     WidgetsBinding.instance.removeObserver(this);
     _retry?.cancel();
     _receiptTimer?.cancel();
@@ -541,24 +560,54 @@ class _ConversationScreenState extends State<ConversationScreen>
     super.dispose();
   }
 
+  bool _hidden = false;
+  late final _delivery = DeliveryWindow(() {
+    if (mounted && _hidden) _pauseConversation();
+  });
+
+  void _finishBackgroundDelivery() {
+    if (!_delivery.held || _submission.needsDelivery) return;
+    _delivery.end();
+    if (_hidden) _pauseConversation();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && !_active) {
+    if (state == AppLifecycleState.resumed) {
+      _hidden = false;
+      _delivery.end();
+      if (_active) return;
       _active = true;
       unawaited(_sync());
-    } else if (state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused) {
-      if (!_active) return;
-      _active = false;
-      _firstPromptRevision = null;
-      _trace.interrupt();
-      stopAutoRead(sessionId: _id);
-      _generation++;
-      _retry?.cancel();
-      _receiptTimer?.cancel();
-      _cancelLive();
-      setState(() => _online = false);
+      return;
     }
+    if (state == AppLifecycleState.detached) {
+      _delivery.end();
+      _pauseConversation();
+      return;
+    }
+    if (!_active) return;
+    // Request background time while the activity is still visible. A normal
+    // conversation with nothing to deliver still suspends on screen lock.
+    if (!_hidden && _submission.needsDelivery) _delivery.start();
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _hidden = true;
+      _firstPromptRevision = null;
+      stopAutoRead(sessionId: _id);
+      if (!_delivery.held) _pauseConversation();
+    }
+  }
+
+  void _pauseConversation() {
+    if (!_active) return;
+    _active = false;
+    _trace.interrupt();
+    _generation++;
+    _retry?.cancel();
+    _receiptTimer?.cancel();
+    _cancelLive();
+    setState(() => _online = false);
   }
 
   bool _current(int generation) =>
@@ -840,7 +889,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _checkReadback();
     }
     _schedulePendingWork();
-    if (nearEnd) _scrollToEnd();
+    if (!_hidden && nearEnd) _scrollToEnd();
   }
 
   Future<void> _subscriptionReady(int generation) async {
@@ -2392,6 +2441,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       commands: commands,
       canMutate: () => _canMutateQueue,
       prioritize: submission._prioritize,
+      onPriorityTransfer: (active) {
+        submission._transferringPriority = active;
+        if (mounted) _finishBackgroundDelivery();
+      },
       removePriority: submission._removePriority,
       keepCopy: submission._keepQueueCopy,
       priority: submission._priorityQueue,

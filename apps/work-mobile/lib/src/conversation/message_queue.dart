@@ -42,6 +42,7 @@ class MessageQueuePanel extends StatefulWidget {
     required this.restoreDraft,
     required this.priority,
     required this.prioritize,
+    this.onPriorityTransfer,
     required this.removePriority,
     required this.keepCopy,
     required this.authorizationLost,
@@ -61,6 +62,7 @@ class MessageQueuePanel extends StatefulWidget {
   final void Function(PriorityMessage)? restoreLocal;
   final List<PriorityMessage> priority;
   final void Function(PriorityMessage) prioritize;
+  final ValueChanged<bool>? onPriorityTransfer;
   final void Function(PriorityMessage) removePriority;
   final void Function(PriorityMessage) keepCopy;
   final VoidCallback authorizationLost;
@@ -173,6 +175,10 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
     final restore = widget.restoreDraft;
     final prioritize = widget.prioritize;
     final keepCopy = widget.keepCopy;
+    final transfer = action == _QueueAction.send
+        ? widget.onPriorityTransfer
+        : null;
+    transfer?.call(true);
     setState(() {
       _writing = true;
       if (action == _QueueAction.send) _sendingEntryId = item.entryId;
@@ -230,6 +236,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
       });
       if (error.authorizationLost) widget.authorizationLost();
     } finally {
+      transfer?.call(false);
       if (mounted) {
         setState(() {
           _writing = false;

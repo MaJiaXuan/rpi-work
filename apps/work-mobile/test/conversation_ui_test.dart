@@ -1755,6 +1755,175 @@ void main() {
     });
   }
 
+  testWidgets(
+    'screen lock delivers local follow-ups in order and releases after the last one',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final writer = _TestWriter();
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+        ..frame = _snapshot(status: 'running')
+        ..imagePrompts = true;
+      await _open(t, node, writer: writer, draft: '检查截图');
+      _clipboard(
+        t,
+        () => [
+          {'name': 'clip.png', 'bytes': base64Decode(_pixel)},
+        ],
+      );
+      await _pasteImage(t, shortcut: true);
+      final save = _icon('保存在本机，空闲后发送');
+      await t.tap(save);
+      await t.pumpAndSettle();
+      await t.enterText(_input, '第二条');
+      await t.pump();
+      await t.tap(save);
+      await t.pumpAndSettle();
+      expect(writer.latest.followUps, hasLength(2));
+      window.lock();
+      await t.pump();
+      node.emit('agent_settled', 8);
+      await t.pump();
+      await t.pump();
+      final (caption, images) = node.imageRequests.single;
+      expect(caption, '检查截图');
+      expect(images.single['data'], _pixel);
+      expect(node.prompts, isEmpty);
+      expect(writer.latest.followUps.single.text, '第二条');
+      expect(window.calls, ['start']);
+      node.emit('agent_start', 9);
+      node.emit('agent_settled', 10);
+      await t.pump();
+      await t.pump();
+      expect(node.prompts, ['第二条']);
+      expect(writer.latest.followUps, isEmpty);
+      expect(window.calls, ['start', 'end']);
+      node.frame = _snapshot(seq: 10);
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(node.imageRequests, hasLength(1));
+      expect(node.prompts, ['第二条']);
+    },
+  );
+
+  for (final expired in [false, true]) {
+    testWidgets(
+      'screen lock preserves a waiting follow-up (expired: $expired)',
+      (t) async {
+        final window = _DeliveryHost(t);
+        final writer = _TestWriter();
+        final node = _Node()
+          ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+          ..frame = _snapshot(status: 'running');
+        await _open(t, node, writer: writer, draft: '检查');
+        _picker('notes.md', '内容');
+        await t.tap(_icon('添加附件'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('选择文件'));
+        await t.pumpAndSettle();
+        await t.tap(_icon('保存在本机，空闲后发送'));
+        await t.pumpAndSettle();
+        await t.enterText(_input, '稍后再发');
+        expect(writer.latest.followUps, hasLength(1));
+        window.lock();
+        await t.pump();
+        expect(window.calls, ['start']);
+        if (expired) {
+          window.expire();
+          await t.pump();
+          expect(node.stream!.hasListener, isFalse);
+        }
+        node.frame = _snapshot(seq: 8);
+        if (!expired) node.emit('agent_settled', 8);
+        await t.pump(const Duration(seconds: 2));
+        await t.pump();
+        const followUp = '检查\n[附件：notes.md]\n内容';
+        expect(node.prompts, expired ? isEmpty : [followUp]);
+        expect(writer.latest.followUps, expired ? hasLength(1) : isEmpty);
+        if (!expired) expect(window.calls, ['start', 'end']);
+        window.unlock();
+        await t.pumpAndSettle();
+        expect(node.prompts, [followUp]);
+        expect(writer.latest.followUps, isEmpty);
+        expect(_editor(t).controller.text, '稍后再发');
+      },
+    );
+  }
+
+  testWidgets('locking during queue preflight hands text to the node once', (
+    t,
+  ) async {
+    final window = _DeliveryHost(t);
+    final node = _Node()
+      ..commands = {'prompt', 'queue_message', 'get_queue', 'abort'}
+      ..frame = _snapshot(status: 'running');
+    final submission = await _open(t, node, draft: '排队');
+    await t.pumpAndSettle();
+    final preflight = node.pendingQueueRead = Completer<List<QueuedMessage>>();
+    await t.tap(_icon('加入消息队列'));
+    await t.pump();
+    expect(node.queuedTexts, isEmpty);
+    window.lock();
+    await t.pump();
+    node.pendingQueueRead = null;
+    preflight.complete([]);
+    await t.pump();
+    await t.pump();
+    expect(node.queuedTexts, ['排队']);
+    expect(window.calls, ['start', 'end']);
+    expect(submission.draft, isEmpty);
+    window.unlock();
+    await t.pumpAndSettle();
+    expect(node.queuedTexts, ['排队']);
+    expect(node.prompts, isEmpty);
+  });
+
+  testWidgets(
+    'locking during a priority withdrawal retains the handoff until sent',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final node = _Node()
+        ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+        ..frame = _snapshot(status: 'running')
+        ..queueItems = [_QueueItem('q1', '优先发送')]
+        ..cancelRequest = Completer<void>();
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('立即发送'));
+      await t.pump();
+      window.lock();
+      await t.pump();
+      expect(window.calls, ['start']);
+      node.cancelRequest!.complete();
+      await t.pump();
+      expect(node.prompts, isEmpty);
+      node.emit('agent_settled', 8);
+      await t.pump();
+      await t.pump();
+      expect(window.calls, ['start', 'end']);
+      expect(node.prompts, ['优先发送']);
+      node.frame = _snapshot(seq: 8);
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(node.cancelledEntries, ['q1']);
+      expect(node.prompts, ['优先发送']);
+    },
+  );
+
+  testWidgets('a draft alone never starts background work on lock', (t) async {
+    final window = _DeliveryHost(t);
+    final node = _Node()..frame = _snapshot(status: 'running');
+    await _open(t, node, draft: '草稿');
+    window.lock();
+    await t.pump();
+    expect(window.calls, isEmpty);
+    expect(node.stream!.hasListener, isFalse);
+    window.unlock();
+    await t.pumpAndSettle();
+    expect(_editor(t).controller.text, '草稿');
+    expect(node.prompts, isEmpty);
+  });
+
   for (final saved in [true, false]) {
     testWidgets(
       'Local attachment queue publishes before clearing (saved: $saved)',
@@ -2192,6 +2361,46 @@ void _display(WidgetTester t, Size size, {required double scale}) {
   addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
 }
 
+class _DeliveryHost {
+  _DeliveryHost(this.t) {
+    const channel = MethodChannel('rpi_work/follow_up_delivery');
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'start') {
+        token = call.arguments as int;
+        await _done.future;
+      } else {
+        expect(call.arguments, token);
+        expire();
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      if (t.binding.lifecycleState == AppLifecycleState.paused) unlock();
+    });
+  }
+
+  final WidgetTester t;
+  final calls = <String>[];
+  final _done = Completer<void>();
+  int? token;
+
+  void expire() => _done.complete();
+  void lock() {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+  }
+
+  void unlock() {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  }
+}
+
 class _TestWriter implements DraftWriter {
   DraftSnapshot latest = DraftSnapshot('');
   bool succeeds = true;
@@ -2411,8 +2620,10 @@ class _Node extends Fake implements WorkNode {
     selectedLevel = level;
   }
 
+  Completer<List<QueuedMessage>>? pendingQueueRead;
   @override
-  Future<List<QueuedMessage>> getQueue(String id) async => List.of(queueItems);
+  Future<List<QueuedMessage>> getQueue(String id) async =>
+      pendingQueueRead?.future ?? List.of(queueItems);
 
   @override
   Future<QueueCancellation> cancelQueued(String id, String entryId) async {
