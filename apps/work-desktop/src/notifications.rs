@@ -1,27 +1,86 @@
-//! Delivery of task results through the desktop notification service.
+//! Only localized status text goes to the system, never prompts or dialog contents.
 
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, Task};
 
-pub(crate) fn show(message: &'static str, _background: &BackgroundExecutor) {
-    #[cfg(target_os = "windows")]
-    crate::windows_tray::notify(message);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Submitted,
+    Failed,
     #[cfg(target_os = "macos")]
-    crate::macos::notify(message);
-    #[cfg(target_os = "linux")]
-    _background
-        .spawn(async move {
-            let _ = std::process::Command::new("notify-send")
-                .args([
-                    "--app-name",
-                    crate::PRODUCT_NAME,
-                    "--",
-                    crate::PRODUCT_NAME,
-                    message,
-                ])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+    Denied,
+    #[cfg(target_os = "macos")]
+    Authorized,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn request_permission(background: &BackgroundExecutor) -> Option<Task<Delivery>> {
+    let result = crate::macos::notify(None)?;
+    Some(background.spawn(async move {
+        match result.await {
+            Ok(Delivery::Submitted) => Delivery::Authorized,
+            Ok(other) => other,
+            Err(_) => Delivery::Failed,
+        }
+    }))
+}
+
+pub(crate) fn show(message: &'static str, background: &BackgroundExecutor) -> Task<Delivery> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = background;
+        Task::ready(if crate::windows_tray::notify(message) {
+            Delivery::Submitted
+        } else {
+            Delivery::Failed
         })
-        .detach();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(result) = crate::macos::notify(Some(message)) {
+            return background.spawn(async move { result.await.unwrap_or(Delivery::Failed) });
+        }
+        // A bare executable launched by Cargo has no bundle for UserNotifications.
+        // Pass the message as an argument, never as AppleScript source.
+        let mut command = std::process::Command::new("/usr/bin/osascript");
+        command.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title \"WorkrPi\"",
+            "-e",
+            "end run",
+            "--",
+            message,
+        ]);
+        submit(command, background)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut command = std::process::Command::new("notify-send");
+        command.args([
+            "--app-name",
+            crate::PRODUCT_NAME,
+            "--",
+            crate::PRODUCT_NAME,
+            message,
+        ]);
+        submit(command, background)
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn submit(mut command: std::process::Command, background: &BackgroundExecutor) -> Task<Delivery> {
+    use std::process::Stdio;
+    background.spawn(async move {
+        let result = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if result.is_ok_and(|status| status.success()) {
+            Delivery::Submitted
+        } else {
+            Delivery::Failed
+        }
+    })
 }

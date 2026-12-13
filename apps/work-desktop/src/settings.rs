@@ -49,6 +49,7 @@ use super::{
 };
 use crate::{
     icons::icon,
+    notifications::{self, Delivery},
     theme::{self, CustomThemes, Palette},
     updates::{HostStatus, Status as UpdateStatus, Updates, VERSION},
 };
@@ -911,11 +912,21 @@ settings_fields! {
         section: Notifications,
         labels: ("任务结果与审批提醒", "Task and approval alerts"),
         description: (
-            "在工作台内显示任务结果与审批提示。窗口失去焦点时，以系统通知显示任务结果。",
-            "Show task and approval alerts in the workbench, and send system notifications for task results when the window is inactive.",
+            "在工作台内提醒你查看任务结果、审批请求和待回复的问题。切到后台后同时发送系统通知。",
+            "Show task results, approvals and questions in the workbench. Also send system notifications when it’s in the background.",
         ),
-        terms: "通知 提醒 完成 失败 停止 notification",
+        terms: "通知 提醒 完成 失败 停止 问题 回复 notification question reply",
         control: "settings-notify-finish",
+    },
+    TestNotification {
+        section: Notifications,
+        labels: ("测试系统通知", "Test system notifications"),
+        description: (
+            "发送一条测试通知，不会改变提醒开关。若未看到通知，请检查系统通知权限和勿扰模式。",
+            "Send a test without changing your alert preferences. If it doesn't appear, check notification permissions and Do Not Disturb.",
+        ),
+        terms: "通知 权限 测试 notification permission test",
+        control: "settings-test-notification",
     },
     UpdateNotices {
         section: Notifications,
@@ -1068,6 +1079,8 @@ pub(super) struct Panel {
     pub(super) content_scroll: ScrollHandle,
     selected_desktop_actions: std::collections::BTreeSet<&'static str>,
     save_status: SaveStatus,
+    notification_check: Option<Task<()>>,
+    notification_status: Option<Delivery>,
     git_draft: git_draft::Controls,
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
@@ -1159,6 +1172,8 @@ impl Panel {
             content_scroll: ScrollHandle::new(),
             selected_desktop_actions: Default::default(),
             save_status: SaveStatus::Idle,
+            notification_check: None,
+            notification_status: None,
             git_draft: Default::default(),
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
@@ -4469,7 +4484,37 @@ impl Shell {
             .collect()
     }
 
+    fn check_notification(&mut self, delivery: Task<Delivery>, cx: &mut Context<Self>) {
+        self.settings.notification_status = None;
+        self.settings.notification_check = Some(cx.spawn(async move |shell, cx| {
+            let result = delivery.await;
+            let _ = shell.update(cx, |shell, cx| {
+                shell.settings.notification_check = None;
+                shell.settings.notification_status = Some(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn notification_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
+        let checking = self.settings.notification_check.is_some();
+        let status = self
+            .settings
+            .notification_status
+            .map(|result| match result {
+                Delivery::Submitted => self.tr("已提交给系统", "Submitted to the system"),
+                Delivery::Failed => {
+                    self.tr("系统通知服务不可用", "Notification service unavailable")
+                }
+                #[cfg(target_os = "macos")]
+                Delivery::Authorized => self.tr("已获得通知权限", "Notifications allowed"),
+                #[cfg(target_os = "macos")]
+                Delivery::Denied => self.tr(
+                    "请在系统设置的「通知」中允许 WorkrPi 发送通知",
+                    "Allow WorkrPi notifications in System Settings",
+                ),
+            });
         vec![
             self.settings_heading(self.tr("工作台提示", "Workbench Alerts"), false),
             self.settings_row(
@@ -4477,12 +4522,51 @@ impl Shell {
                 self.setting_switch("settings-notify-finish", self.preferences.notify_finish)
                     .on_click(cx.listener(|shell, _, window, cx| {
                         shell.preferences.notify_finish = !shell.preferences.notify_finish;
+                        shell.settings.notification_check = None;
+                        shell.settings.notification_status = None;
                         if !shell.preferences.notify_finish {
                             shell.finish_notice = None;
                             shell.clear_session_alert();
                         }
+                        #[cfg(target_os = "macos")]
+                        if shell.preferences.notify_finish
+                            && let Some(permission) =
+                                notifications::request_permission(cx.background_executor())
+                        {
+                            shell.check_notification(permission, cx);
+                        }
                         shell.save_preferences(window, cx);
                     })),
+            ),
+            self.settings_row(
+                Field::TestNotification,
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        self.setting_choice(
+                            "settings-test-notification",
+                            if checking {
+                                self.tr("正在检查…", "Checking…")
+                            } else {
+                                self.tr("发送测试通知", "Send test notification")
+                            },
+                            false,
+                        )
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            if shell.settings.notification_check.is_none() {
+                                let message =
+                                    shell.tr("这是一条测试通知", "This is a test notification");
+                                let test = notifications::show(message, cx.background_executor());
+                                shell.check_notification(test, cx);
+                            }
+                        })),
+                    )
+                    .when_some(status, |control, status| {
+                        control.child(self.text(status, 12.0, self.palette.muted))
+                    }),
             ),
             self.settings_row(
                 Field::UpdateNotices,
@@ -4514,6 +4598,7 @@ impl Shell {
         let stacked = matches!(
             field,
             Field::Theme
+                | Field::TestNotification
                 | Field::AgentBackend
                 | Field::GitCommitInstructions
                 | Field::GitCommitModel
@@ -4703,6 +4788,16 @@ mod tests {
             ("简体中文", Section::General, Some(Field::Language)),
             ("English", Section::General, Some(Field::Language)),
             ("通知", Section::Notifications, None),
+            (
+                "测试系统通知",
+                Section::Notifications,
+                Some(Field::TestNotification),
+            ),
+            (
+                "Task and approval alerts",
+                Section::Notifications,
+                Some(Field::NotifyFinish),
+            ),
             ("FONT SIZE", Section::Appearance, Some(Field::FontSize)),
             (
                 "消息区域宽度",

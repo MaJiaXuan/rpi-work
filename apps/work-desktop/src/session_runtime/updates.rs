@@ -34,16 +34,12 @@ impl Shell {
         let Some(result) = session_filter::ResultLabel::from_outcome(outcome) else {
             return;
         };
-        let message = self.task_result_message(result);
-        self.notify_task_result(message, cx);
         if result != session_filter::ResultLabel::Interrupted {
-            self.show_workbench_notice(message, Duration::from_secs(3), cx);
-        }
-    }
-
-    pub(super) fn notify_task_result(&self, message: &'static str, cx: &Context<Self>) {
-        if self.preferences.notify_finish && !self.window_active {
-            crate::notifications::show(message, cx.background_executor());
+            self.show_workbench_notice(
+                self.task_result_message(result),
+                Duration::from_secs(3),
+                cx,
+            );
         }
     }
 
@@ -130,6 +126,14 @@ impl Shell {
             }
         } else if frame.event == "connection_online" {
             self.clear_offline_error();
+        }
+        // Keep the catalog as the single source of system alerts, even if the
+        // live event and a periodic refresh arrive together.
+        if matches!(
+            frame.event.as_str(),
+            "ui_dialog_request" | "ui_dialog_closed"
+        ) {
+            self.request_session_catalog_refresh();
         }
         self.runtime.turn_timings.observe(index, frame);
         self.runtime.tool_timings.observe(frame);

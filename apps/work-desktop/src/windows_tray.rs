@@ -93,15 +93,16 @@ pub(crate) fn set_menu_labels(open: &'static str, quit: &'static str) {
     TRAY.with_borrow_mut(|tray| tray.labels = (open, quit));
 }
 
-pub(crate) fn notify(message: &str) {
-    if let Some(owner) = ensure_icon() {
-        let mut data = icon_data(owner);
-        data.uFlags = NIF_INFO;
-        copy_utf16(&mut data.szInfoTitle, crate::PRODUCT_NAME);
-        copy_utf16(&mut data.szInfo, message);
-        // SAFETY: The Shell copies the notification text from the initialized struct.
-        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
-    }
+pub(crate) fn notify(message: &str) -> bool {
+    let Some(owner) = ensure_icon() else {
+        return false;
+    };
+    let mut data = icon_data(owner);
+    data.uFlags = NIF_INFO;
+    copy_utf16(&mut data.szInfoTitle, crate::PRODUCT_NAME);
+    copy_utf16(&mut data.szInfo, message);
+    // SAFETY: The Shell copies the notification text from the initialized struct.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() }
 }
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {

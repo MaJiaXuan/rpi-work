@@ -50,22 +50,62 @@ void work_mac_approve_termination(void) {
     approvedTermination = true;
 }
 
-void work_mac_notify(const char *bytes, size_t length) {
-    if (!NSBundle.mainBundle.bundleIdentifier.length) return;
-    NSString *message = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
-    if (!message) return;
+void work_mac_show_workbench(void);
 
+@interface WorkNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation WorkNotificationDelegate
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completion {
+    // A test notification can be requested while the settings window is active.
+    completion(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList);
+}
+
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+ didReceiveNotificationResponse:(UNNotificationResponse *)response
+         withCompletionHandler:(void (^)(void))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+            work_mac_show_workbench();
+        }
+        completion();
+    });
+}
+@end
+
+static WorkNotificationDelegate *notificationDelegate;
+
+void work_mac_install_notifications(void) {
+    if (!NSBundle.mainBundle.bundleIdentifier.length) return;
+    notificationDelegate = [WorkNotificationDelegate new];
+    UNUserNotificationCenter.currentNotificationCenter.delegate = notificationDelegate;
+}
+
+// A zero-length request asks for permission without sending a notification.
+// Returning false leaves ownership of context with the caller. Otherwise report once.
+bool work_mac_notify(const char *bytes, size_t length, void *context,
+                     void (*report)(void *, bool, bool)) {
+    if (!notificationDelegate) return false;
+    NSString *message = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
     [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL allowed, NSError *error) {
-        if (!allowed || error) return;
+        if (error || !allowed || !length) {
+            report(context, allowed && !error, !allowed && !error);
+            return;
+        }
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
         content.title = @"WorkrPi";
         content.body = message;
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
                                                                                 content:content
                                                                                 trigger:nil];
-        [center addNotificationRequest:request withCompletionHandler:nil];
+        [center addNotificationRequest:request withCompletionHandler:^(NSError *failure) {
+            report(context, !failure, false);
+        }];
     }];
+    return true;
 }
 
 double work_mac_double_click_interval(void) {

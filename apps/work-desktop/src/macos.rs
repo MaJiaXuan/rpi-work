@@ -3,7 +3,8 @@ use std::{cell::OnceCell, ffi::c_void, time::Duration};
 use gpui::{App, AsyncApp, KeyBinding, Menu, MenuItem, Window, actions};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::shell::workbench::Workbench;
+use crate::{notifications::Delivery, shell::workbench::Workbench};
+use tokio::sync::oneshot;
 
 const DOCK_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-macos-256.png");
 const MENU_ICON: &[u8] = include_bytes!("../../../assets/branding/rpi-256.png");
@@ -15,7 +16,10 @@ pub(crate) fn install_app_menu(cx: &mut App) {
         app.get_or_init(|| cx.to_async());
     });
     // SAFETY: Both callbacks run on the AppKit main thread for the app lifetime.
-    unsafe { work_mac_guard_termination(request_quit) };
+    unsafe {
+        work_mac_guard_termination(request_quit);
+        work_mac_install_notifications();
+    }
     cx.on_action(|_: &Quit, cx| crate::shell::exit_guard::quit(cx));
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     cx.set_menus(vec![Menu {
@@ -45,7 +49,13 @@ unsafe extern "C" {
     fn work_mac_enter_background(view: *mut c_void) -> bool;
     fn work_mac_hide_window(view: *mut c_void) -> bool;
     fn work_mac_double_click_interval() -> f64;
-    fn work_mac_notify(bytes: *const u8, length: usize);
+    fn work_mac_install_notifications();
+    fn work_mac_notify(
+        bytes: *const u8,
+        length: usize,
+        context: *mut c_void,
+        report: extern "C" fn(*mut c_void, bool, bool),
+    ) -> bool;
 }
 
 extern "C" fn request_quit() {
@@ -69,9 +79,38 @@ pub(crate) fn approve_termination() {
     unsafe { work_mac_approve_termination() };
 }
 
-pub(crate) fn notify(message: &str) {
-    // SAFETY: AppKit copies the UTF-8 bytes before this call returns.
-    unsafe { work_mac_notify(message.as_ptr(), message.len()) };
+pub(crate) fn notify(message: Option<&str>) -> Option<oneshot::Receiver<Delivery>> {
+    let message = message.unwrap_or_default();
+    let (tx, rx) = oneshot::channel::<Delivery>();
+    let context = Box::into_raw(Box::new(tx));
+    // SAFETY: AppKit copies the string synchronously. A successful handoff calls
+    // notification_result once, on a system queue. The sender is Send.
+    if unsafe {
+        work_mac_notify(
+            message.as_ptr(),
+            message.len(),
+            context.cast(),
+            notification_result,
+        )
+    } {
+        Some(rx)
+    } else {
+        // SAFETY: No callback was registered, so we still own this sender.
+        drop(unsafe { Box::from_raw(context) });
+        None
+    }
+}
+
+extern "C" fn notification_result(context: *mut c_void, submitted: bool, denied: bool) {
+    // SAFETY: This is the sole completion of work_mac_notify's successful handoff.
+    let tx = unsafe { Box::from_raw(context.cast::<oneshot::Sender<Delivery>>()) };
+    let _ = tx.send(if denied {
+        Delivery::Denied
+    } else if submitted {
+        Delivery::Submitted
+    } else {
+        Delivery::Failed
+    });
 }
 
 pub(crate) fn double_click_interval() -> Duration {

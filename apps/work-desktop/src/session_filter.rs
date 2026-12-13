@@ -134,7 +134,7 @@ impl ResultLabel {
             Self::Interrupted => "已停止",
             Self::Suspended => "已暂停",
             Self::Declined => "已拒绝",
-            Self::AwaitingApproval => "待审批",
+            Self::AwaitingApproval => "待处理",
         }
     }
 }
@@ -489,14 +489,8 @@ impl Shell {
             let visible = selected && self.window_active;
             let incoming = &session.catalog_run;
             let entry = self.session_filter.observed.entry(id.clone()).or_default();
-            if !selected
-                && activity == Some(SessionActivity::AwaitingApproval)
-                && entry.activity != Some(SessionActivity::AwaitingApproval)
-            {
-                approvals.push(id.clone());
-            }
-            if activity.is_some() {
-                entry.activity = activity;
+            if entry.entered_waiting(activity) && !visible {
+                approvals.push((id.clone(), index));
             }
             match entry.observe(incoming, archived) {
                 Observation::Result(label) => settled.push((id, label, visible)),
@@ -547,8 +541,11 @@ impl Shell {
         for (id, label, visible) in settled {
             self.record_session_result(&id, label, visible, cx);
         }
-        for id in approvals {
-            self.show_session_alert(id, ResultLabel::AwaitingApproval, cx);
+        for (id, index) in approvals {
+            self.notify_session_event(index, ResultLabel::AwaitingApproval, cx);
+            if self.session != Some(index) {
+                self.show_session_alert(id, ResultLabel::AwaitingApproval, cx);
+            }
         }
         (requests, pending)
     }
@@ -574,9 +571,27 @@ impl Shell {
         if let Some(entry) = self.session_filter.observed.get_mut(id) {
             entry.unread = Some(label);
         }
-        self.notify_task_result(self.task_result_message(label), cx);
+        self.notify_session_event(index, label, cx);
         self.show_session_alert(id.to_owned(), label, cx);
         cx.notify();
+    }
+
+    fn notify_session_event(&self, index: usize, label: ResultLabel, cx: &Context<Self>) {
+        if !self.preferences.notify_finish || self.window_active {
+            return;
+        }
+        let message = if label == ResultLabel::AwaitingApproval {
+            match self.session_attention(index) {
+                Some(Attention::Reply) => {
+                    self.tr("有问题等待你回复", "A question needs your reply")
+                }
+                Some(Attention::Approval) => self.tr("任务待审批", "Task awaiting approval"),
+                _ => self.task_result_message(label),
+            }
+        } else {
+            self.task_result_message(label)
+        };
+        crate::notifications::show(message, cx.background_executor()).detach();
     }
 
     pub(super) fn task_result_message(&self, label: ResultLabel) -> &'static str {
@@ -586,7 +601,10 @@ impl Shell {
             ResultLabel::Interrupted => self.tr("任务已停止", "Task stopped"),
             ResultLabel::Suspended => self.tr("任务已暂停", "Task paused"),
             ResultLabel::Declined => self.tr("任务已拒绝", "Task declined"),
-            ResultLabel::AwaitingApproval => self.tr("任务待审批", "Task awaiting approval"),
+            ResultLabel::AwaitingApproval => self.tr(
+                "有会话等待审批或回复",
+                "A session needs approval or a reply",
+            ),
         }
     }
 
@@ -798,6 +816,14 @@ impl CatalogEntry {
         self.visits = self.visits.wrapping_add(1);
     }
 
+    fn entered_waiting(&mut self, activity: Option<SessionActivity>) -> bool {
+        let Some(activity) = activity.filter(|value| *value != SessionActivity::Unknown) else {
+            return false;
+        };
+        let previous = self.activity.replace(activity);
+        activity == SessionActivity::AwaitingApproval && previous != Some(activity)
+    }
+
     fn observe(&mut self, incoming: &CatalogRun, archived: bool) -> Observation {
         if incoming.cursor < self.run.cursor {
             // A cold host has no live cursor. Rebase while retaining the last known settlement.
@@ -962,6 +988,25 @@ mod tests {
         assert!(entry.shows_unread_dot());
         entry.mark_read();
         assert!(!entry.shows_unread_dot());
+    }
+
+    #[test]
+    fn pending_input_alerts_only_on_a_new_wait() {
+        let waiting = Some(SessionActivity::AwaitingApproval);
+        let mut entry = CatalogEntry {
+            activity: waiting,
+            ..CatalogEntry::default()
+        };
+        // Startup, repeated polls and incomplete catalog responses must stay quiet.
+        assert!(!entry.entered_waiting(waiting));
+        assert!(!entry.entered_waiting(None));
+        assert!(!entry.entered_waiting(Some(SessionActivity::Unknown)));
+        assert!(!entry.entered_waiting(waiting));
+        assert!(!entry.entered_waiting(Some(SessionActivity::Running)));
+        assert!(entry.entered_waiting(waiting));
+        assert!(!entry.entered_waiting(waiting));
+        assert!(!entry.entered_waiting(Some(SessionActivity::Inactive)));
+        assert!(entry.entered_waiting(waiting));
     }
 
     #[test]
