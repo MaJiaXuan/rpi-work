@@ -681,6 +681,29 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(WorkPanel), findsNothing);
     expect(find.text('screenshot.png'), findsOneWidget);
+    await t.tap(find.byType(Image));
+    await t.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await t.tap(_icon('关闭图片'));
+    await t.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    await t.tap(_icon('添加附件'));
+    await t.pumpAndSettle();
+    await t.tap(
+      find.descendant(
+        of: find.byType(WorkPanel),
+        matching: find.text('screenshot.png'),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.byType(WorkPanel), findsOneWidget);
+    await t.tap(_icon('关闭'));
+    await t.pumpAndSettle();
+    expect(find.text('screenshot.png'), findsOneWidget);
     expect(submission.draft, '检查截图');
     expect(_send.hitTestable(), findsOneWidget);
     expect(node.imageRequests, isEmpty);

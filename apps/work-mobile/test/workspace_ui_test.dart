@@ -1425,6 +1425,13 @@ void main() {
       await tester.tap(attach);
       await tester.pumpAndSettle();
       expect(find.text('note.txt'), findsOneWidget);
+      await tester.tap(find.text('note.txt'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(SelectableText, 'hello'), findsOneWidget);
+      expect(node.sessionProjects, isEmpty);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.byType(WorkPanel), findsNothing);
       await tester.tap(find.byTooltip('移除 note.txt'));
       await tester.pumpAndSettle();
       expect(find.text('note.txt'), findsNothing);

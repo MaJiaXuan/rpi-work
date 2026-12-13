@@ -1,7 +1,15 @@
-part of 'transcript.dart';
+import 'dart:typed_data';
 
-class _MessageImage extends StatelessWidget {
-  const _MessageImage({
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons_300.dart';
+
+import '../work_language.dart';
+import '../work_theme.dart';
+
+class MessageImage extends StatelessWidget {
+  const MessageImage({
+    super.key,
     required this.bytes,
     required this.index,
     required this.multiple,
@@ -11,7 +19,11 @@ class _MessageImage extends StatelessWidget {
   final int index;
   final bool multiple;
 
-  Widget _image({bool fullscreen = false}) {
+  static Widget _image(
+    Uint8List bytes, {
+    bool fullscreen = false,
+    bool multiple = false,
+  }) {
     final side = fullscreen
         ? 2400
         : multiple
@@ -36,7 +48,7 @@ class _MessageImage extends StatelessWidget {
     );
   }
 
-  void _open(BuildContext context) {
+  static void showPreview(BuildContext context, Uint8List bytes) {
     showDialog<void>(
       context: context,
       builder: (context) => Dialog.fullscreen(
@@ -44,7 +56,10 @@ class _MessageImage extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            InteractiveViewer(maxScale: 6, child: _image(fullscreen: true)),
+            InteractiveViewer(
+              maxScale: 6,
+              child: _image(bytes, fullscreen: true),
+            ),
             SafeArea(
               child: Align(
                 alignment: AlignmentDirectional.topEnd,
@@ -73,7 +88,7 @@ class _MessageImage extends StatelessWidget {
     button: true,
     label: context.tr('查看图片 ${index + 1}', 'View image ${index + 1}'),
     child: GestureDetector(
-      onTap: () => _open(context),
+      onTap: () => showPreview(context, bytes),
       child: ClipRRect(
         borderRadius: workControlRadius,
         child: ConstrainedBox(
@@ -85,7 +100,7 @@ class _MessageImage extends StatelessWidget {
                   maxWidth: 280,
                   maxHeight: 240,
                 ),
-          child: _image(),
+          child: _image(bytes, multiple: multiple),
         ),
       ),
     ),

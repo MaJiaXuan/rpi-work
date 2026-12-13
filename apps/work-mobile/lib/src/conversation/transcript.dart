@@ -21,10 +21,10 @@ import '../work_theme.dart';
 import 'chat_previews.dart';
 import 'draft_attachment.dart';
 import 'live_questions.dart';
+import 'message_images.dart';
 import 'read_aloud.dart';
 import 'tool_icons.dart';
 
-part 'message_images.dart';
 part 'message_reading.dart';
 part 'structured_tools.dart';
 part 'tool_diff.dart';
@@ -942,7 +942,7 @@ class ChatMessageTile extends StatelessWidget {
                   children: [
                     for (final (index, image) in images.indexed)
                       if (image.bytes case final bytes?)
-                        _MessageImage(
+                        MessageImage(
                           bytes: bytes,
                           index: index,
                           multiple: images.length > 1,
