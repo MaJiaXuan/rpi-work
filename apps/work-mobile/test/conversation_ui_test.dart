@@ -747,6 +747,27 @@ void main() {
       {'type': 'image', 'mimeType': 'image/png', 'data': _pixel},
     ]);
     expect(find.text('clip.png'), findsNothing);
+    final thumbnail = find.descendant(
+      of: find.byType(ChatMessageTile),
+      matching: find.byType(Image),
+    );
+    expect(thumbnail, findsOneWidget);
+    expect(find.textContaining('[图片附件]'), findsNothing);
+    node.emit('agent_start', 8);
+    node.emit('message_end', 9, {
+      'message': {
+        'role': 'user',
+        'entryId': 'sent-image',
+        'content': [
+          {'type': 'text', 'text': text},
+          ...images,
+        ],
+      },
+    });
+    await t.pumpAndSettle();
+    expect(thumbnail, findsOneWidget);
+    expect(find.text(text), findsOneWidget);
+    expect(find.textContaining('[图片附件]'), findsNothing);
   });
 
   testWidgets('047 initial history loading gates refresh and send', (t) async {
@@ -1932,7 +1953,7 @@ void main() {
 }
 
 const _pixel =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD1sAAAAASUVORK5CYII=';
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==';
 
 Future<void> _pasteImage(WidgetTester t, {bool shortcut = false}) async {
   if (shortcut) {

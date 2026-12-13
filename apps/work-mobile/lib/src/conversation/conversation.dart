@@ -1220,10 +1220,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       if (!mounted || !_canFinishEnqueue) {
         return false;
       }
-      pending = _PendingPrompt(
-        ChatMessage.pendingPrompt(text, hasImage: false),
-        _transcript!,
-      )..consumeDraft = consumeDraft;
+      pending = _PendingPrompt(ChatMessage.pendingPrompt(text), _transcript!)
+        ..consumeDraft = consumeDraft;
       if (submission._writer != null) {
         await submission._beforeDelivery();
         if (!mounted) return false;
@@ -1441,7 +1439,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (text == null) return;
     final images = files.where((file) => file.mime != null);
     final revision = submission.draftRevision;
-    final pending = _showSentPrompt(text, hasImage: images.isNotEmpty)
+    final pending = _showSentPrompt(text, images)
       ..consumeDraft = () => submission._consume(revision, files);
     try {
       if (!continueRun && submission._writer != null) {
@@ -1537,7 +1535,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final images = files.where((file) => file.mime != null);
     message.stage = PriorityMessageStage.sending;
-    final pending = _showSentPrompt(text, hasImage: images.isNotEmpty);
+    final pending = _showSentPrompt(text, images);
     try {
       await _dispatch(text, images);
       pending.confirm();
@@ -1594,11 +1592,14 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (mounted) _scheduleReadback();
   }
 
-  _PendingPrompt _showSentPrompt(String text, {bool hasImage = false}) {
+  _PendingPrompt _showSentPrompt(
+    String text,
+    Iterable<DraftAttachment> images,
+  ) {
     final transcript = _transcript!;
     _readbackGeneration = null;
     final pending = _PendingPrompt(
-      ChatMessage.pendingPrompt(text, hasImage: hasImage),
+      ChatMessage.pendingPrompt(text, images: images),
       transcript,
     );
     setState(() {

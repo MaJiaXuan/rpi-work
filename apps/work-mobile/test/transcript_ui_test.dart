@@ -207,6 +207,90 @@ void main() {
     expect(launches, isEmpty);
   });
 
+  const pixel =
+      'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==';
+  const image = {'type': 'image', 'mimeType': 'image/png', 'data': pixel};
+
+  testWidgets('history renders the caption and image with a zoomable preview', (
+    tester,
+  ) async {
+    final transcript = _snapshot(
+      messages: [
+        _user([
+          {'type': 'text', 'text': '查看截图'},
+          image,
+        ]),
+      ],
+    );
+    await _render(tester, transcript, brightness: Brightness.dark);
+    final preview = tester.widget<Image>(find.byType(Image));
+    final imageContext = tester.element(find.byType(Image));
+    await tester.runAsync(() => precacheImage(preview.image, imageContext));
+    await tester.pumpAndSettle();
+    final pixels = tester.widget<RawImage>(find.byType(RawImage)).image;
+    expect(pixels?.width, 4);
+    expect(pixels?.height, 2);
+    expect(_text('查看截图'), findsOneWidget);
+    expect(_text('查看截图\n\n[图片附件]'), findsNothing);
+    expect(find.byType(Image), findsOneWidget);
+    expect(
+      tester.getRect(find.byType(Image)).top,
+      greaterThanOrEqualTo(tester.getRect(_text('查看截图')).bottom),
+    );
+    await tester.tap(find.byType(Image));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭图片'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('live and saved image-only messages show each attachment once', (
+    tester,
+  ) async {
+    final row = _user([
+      image,
+      {'type': 'image', 'mediaType': 'image/png', 'data': pixel},
+    ]);
+    final event = _event('message_end', 1, {'message': row});
+    for (final transcript in [
+      _snapshot()..apply(event),
+      _snapshot(messages: [row], events: [event], cursor: 1),
+    ]) {
+      await _render(tester, transcript);
+      expect(find.byType(Image), findsNWidgets(2));
+      expect(_text('[图片附件]'), findsNothing);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets(
+    'hidden, missing and malformed images never expose their payload',
+    (tester) async {
+      for (final part in [
+        {...image, 'redacted': true},
+        {...image, 'truncated': true},
+        {...image, 'data': 'invalid payload'},
+        {...image, 'data': null},
+        {...image, 'mimeType': 'image/jpeg'},
+      ]) {
+        await _render(
+          tester,
+          _snapshot(
+            messages: [
+              _user([part]),
+            ],
+          ),
+        );
+        expect(_text('[图片附件]'), findsOneWidget);
+        expect(find.byType(Image), findsNothing);
+        expect(find.textContaining(pixel), findsNothing);
+      }
+    },
+  );
+
   testWidgets('072 user image-only prompt renders one placeholder', (
     tester,
   ) async {

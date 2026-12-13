@@ -24,6 +24,7 @@ import 'live_questions.dart';
 import 'read_aloud.dart';
 import 'tool_icons.dart';
 
+part 'message_images.dart';
 part 'message_reading.dart';
 part 'structured_tools.dart';
 part 'tool_diff.dart';
@@ -524,8 +525,16 @@ class ChatMessage {
     this._usage,
   }) : _blocks = Map.unmodifiable(blocks);
 
-  ChatMessage.pendingPrompt(String text, {required bool hasImage})
-    : this._(id: null, role: 'user', blocks: {0: text}, hasImage: hasImage);
+  ChatMessage.pendingPrompt(
+    String text, {
+    Iterable<DraftAttachment> images = const [],
+  }) : this._(
+         id: null,
+         role: 'user',
+         blocks: {0: text},
+         hasImage: images.isNotEmpty,
+         images: images.map(_HistoryImage.local).toList(growable: false),
+       );
 
   bool matchesUserPrompt(ChatMessage prompt) =>
       role == 'user' &&
@@ -905,8 +914,13 @@ class ChatMessageTile extends StatelessWidget {
       ],
     );
     Widget prompt() {
-      final content = SelectableText(
-        text,
+      final images = message._incompleteDraft
+          ? const <_HistoryImage>[]
+          : message._images;
+      final hasPreview = images.any((image) => image.bytes != null);
+      final caption = hasPreview ? message._body.trimRight() : text;
+      final label = SelectableText(
+        caption,
         style: reading,
         contextMenuBuilder: (context, editor) => actions.selectionMenu(
           context,
@@ -915,6 +929,30 @@ class ChatMessageTile extends StatelessWidget {
           editor.hideToolbar,
         ),
       );
+      final content = !hasPreview
+          ? label
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (caption.isNotEmpty) ...[label, const SizedBox(height: 8)],
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final (index, image) in images.indexed)
+                      if (image.bytes case final bytes?)
+                        _MessageImage(
+                          bytes: bytes,
+                          index: index,
+                          multiple: images.length > 1,
+                        )
+                      else
+                        Text(context.tr('[图片附件]', '[Image attachment]')),
+                  ],
+                ),
+              ],
+            );
       return actions.region(
         context,
         fullWidth

@@ -1,6 +1,32 @@
 part of 'transcript.dart';
 
-typedef _HistoryImage = ({String? mime, String? data});
+class _HistoryImage {
+  _HistoryImage(this.mime, this._data) : _local = null;
+
+  _HistoryImage.local(DraftAttachment file)
+    : mime = file.mime,
+      _data = null,
+      _local = file.bytes;
+
+  final String? mime;
+  String? _data;
+  final Uint8List? _local;
+  late final Uint8List? bytes = _local ?? _decode();
+
+  Uint8List? _decode() {
+    // The transcript can outlive the visible tiles. Keep just one encoded copy.
+    final data = _data;
+    _data = null;
+    if (data == null) return null;
+    try {
+      final decoded = base64Decode(data);
+      final type = DraftAttachment.imageMime(decoded);
+      return type != null && (mime == null || mime == type) ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+}
 
 bool _hiddenPart(Json part) =>
     part['redacted'] == true ||
@@ -31,9 +57,9 @@ List<_HistoryImage> _historyImages(Object? content) {
   return [
     for (final part in content is List ? content : [content])
       if (part is Json && part['type'] == 'image')
-        (
-          mime: _string(part['mimeType'] ?? part['mediaType']),
-          data: _string(part['data']),
+        _HistoryImage(
+          _string(part['mimeType'] ?? part['mediaType']),
+          _string(part['data']),
         ),
   ];
 }
@@ -53,7 +79,7 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
   }
   final files = <DraftAttachment>[];
   for (final (index, image) in message._images.indexed) {
-    final data = image.data;
+    final data = image.bytes;
     final extension = switch (image.mime) {
       'image/png' => 'png',
       'image/jpeg' => 'jpg',
@@ -65,7 +91,7 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
     try {
       final file = await DraftAttachment.fromBytes(
         'image-${index + 1}.$extension',
-        base64Decode(data),
+        data,
       );
       if (file.mime != image.mime) throw unavailable;
       files.add(file);

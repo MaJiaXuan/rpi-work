@@ -80,7 +80,7 @@ class DraftAttachment {
       buffer.add(chunk);
       if (!checked && buffer.length > _maxTextBytes) {
         final prefix = buffer.takeBytes();
-        if (_imageMime(prefix) == null) {
+        if (imageMime(prefix) == null) {
           throw _textTooLarge(file.name, file.name);
         }
         buffer.add(prefix);
@@ -104,7 +104,7 @@ class DraftAttachment {
         ? '附件'
         : String.fromCharCodes(name.runes.take(160));
     final displayName = englishName ?? (name.isEmpty ? 'Attachment' : label);
-    final mime = _imageMime(bytes);
+    final mime = imageMime(bytes);
     if (mime != null) {
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       try {
@@ -158,7 +158,7 @@ class DraftAttachment {
     '$displayName exceeds the 32 KiB text attachment limit.',
   );
 
-  static String? _imageMime(Uint8List bytes) {
+  static String? imageMime(Uint8List bytes) {
     const png = [137, 80, 78, 71, 13, 10, 26, 10];
     if (bytes.length >= png.length &&
         Iterable<int>.generate(png.length).every((i) => bytes[i] == png[i])) {
