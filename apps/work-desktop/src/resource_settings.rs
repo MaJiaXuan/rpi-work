@@ -1203,6 +1203,17 @@ impl Shell {
         .child(self.resource_page_content(tab, compact, cx))
     }
 
+    fn resource_segments(&self, buttons: impl IntoIterator<Item = gpui::Stateful<Div>>) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(3.0))
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(self.palette.subtle)
+            .children(buttons)
+    }
+
     fn resource_segment(
         &self,
         id: impl Into<gpui::ElementId>,

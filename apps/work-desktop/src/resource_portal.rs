@@ -1302,7 +1302,7 @@ impl Shell {
             .when(editing && !updating, |body| {
                 let scope_control = div().flex().items_center().gap_2()
                     .child(self.text(self.tr("作用范围", "Install scope"), 13.0, palette.text).w(px(100.0)).flex_none())
-                    .children([
+                    .child(self.resource_segments([
                         (NativeScope::Project, self.tr("所选项目", "Selected Project")),
                         (NativeScope::Global, self.tr("节点全局", "Node Global")),
                     ].map(|(scope, label)| {
@@ -1314,7 +1314,7 @@ impl Shell {
                                     cx.notify();
                                 }
                             }))
-                    }));
+                    })));
                 let returns_to_editor = self.resource_settings.browsing_for.as_ref().is_some_and(|origin| {
                     target.as_ref().is_some_and(|t| origin.accepts_install(t.node,t.project))
                 });
