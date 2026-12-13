@@ -1464,9 +1464,12 @@ impl Element for InputElement {
                         if shell.resource_tab == Some(ResourceTab::Plugins) {
                             shell.tr("搜索插件", "Search plugins")
                         } else if shell.portal_open() {
-                            shell.tr("搜索官网目录", "Search the portal catalog")
+                            shell.tr(
+                                "搜索软件包名称、描述或作者",
+                                "Search by package name, description or author",
+                            )
                         } else {
-                            shell.tr("搜索资源", "Search resources")
+                            shell.tr("筛选已安装资源", "Filter installed resources")
                         }
                     })
                     .into()

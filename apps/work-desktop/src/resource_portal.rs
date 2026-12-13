@@ -176,8 +176,22 @@ enum ReviewState {
 }
 
 impl ResourceTab {
+    fn entry_kind(self, kind: &str) -> Option<NativeKind> {
+        let entry_tab = match kind {
+            "package" => Self::Packages,
+            "extension" => Self::Extensions,
+            "skill" => Self::Skills,
+            _ => return None,
+        };
+        if self != Self::All && self != entry_tab {
+            return None;
+        }
+        entry_tab.kind()
+    }
+
     fn portal_kind(self) -> Option<&'static str> {
         match self {
+            Self::All => Some(""),
             Self::Packages => Some("package"),
             Self::Extensions => Some("extension"),
             Self::Skills => Some("skill"),
@@ -191,17 +205,14 @@ impl Shell {
         self.resource_settings.portal.online && self.resource_tab.is_some()
     }
 
-    pub(super) fn switch_portal_tab(
-        &mut self,
-        online: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_portal_mode(online, cx);
-        self.resource_search.focus.focus(window);
+    pub(super) fn set_portal_mode(&mut self, online: bool, cx: &mut Context<Self>) {
+        self.resource_search.clear();
+        self.switch_portal_tab(online, cx);
     }
 
-    pub(super) fn set_portal_mode(&mut self, online: bool, cx: &mut Context<Self>) {
+    // Changing a user-facing filter keeps the search term. External entry points
+    // use set_portal_mode to begin a new search.
+    pub(super) fn switch_portal_tab(&mut self, online: bool, cx: &mut Context<Self>) {
         self.resource_settings.portal = Panel {
             online,
             ..Panel::default()
@@ -212,8 +223,9 @@ impl Shell {
         self.resource_settings
             .scroll
             .set_offset(point(px(0.0), px(0.0)));
-        self.resource_search.clear();
-        if online {
+        if self.resource_tab == Some(ResourceTab::Plugins) {
+            self.select_plugin_source(online, cx);
+        } else if online {
             self.search_portal(cx);
         }
         self.read_resource_offers(cx);
@@ -231,10 +243,16 @@ impl Shell {
         ) else {
             return;
         };
-        if available_updates(catalog, tab, offers).next().is_some() {
-            self.resource_settings.known_updates.insert((target, tab));
-        } else {
-            self.resource_settings.known_updates.remove(&(target, tab));
+        for kind in ResourceTab::NATIVE_TYPES {
+            if tab != ResourceTab::All && tab != kind {
+                continue;
+            }
+            let key = (target.clone(), kind);
+            if available_updates(catalog, kind, offers).next().is_some() {
+                self.resource_settings.known_updates.insert(key);
+            } else {
+                self.resource_settings.known_updates.remove(&key);
+            }
         }
     }
 
@@ -251,12 +269,12 @@ impl Shell {
             {
                 vec!["skill"]
             }
-            (Some(ResourceTab::Packages), Some(Ok(catalog))) => {
+            (Some(tab @ (ResourceTab::All | ResourceTab::Packages)), Some(Ok(catalog))) => {
                 let mut kinds = Vec::new();
                 for resource in &catalog.resources {
-                    if let Some(origin) = portal_origin(resource)
-                        .filter(|origin| origin.installed_kind() == NativeKind::Package)
-                        && !kinds.contains(&origin.catalog_kind())
+                    if let Some(origin) = portal_origin(resource).filter(|origin| {
+                        tab == ResourceTab::All || origin.installed_kind() == NativeKind::Package
+                    }) && !kinds.contains(&origin.catalog_kind())
                     {
                         kinds.push(origin.catalog_kind());
                     }
@@ -296,14 +314,17 @@ impl Shell {
     }
 
     pub(crate) fn search_portal(&mut self, cx: &mut Context<Self>) {
+        if !self.resource_search.buffer.is_committed() {
+            return;
+        }
+        self.resource_settings
+            .scroll
+            .set_offset(point(px(0.), px(0.)));
         if self.resource_tab == Some(ResourceTab::Plugins) {
             self.search_plugin_portal(cx);
             return;
         }
-        if !self.portal_open()
-            || self.resource_settings.portal.form.is_some()
-            || !self.resource_search.buffer.is_committed()
-        {
+        if !self.portal_open() || self.resource_settings.portal.form.is_some() {
             return;
         }
         self.read_portal(1, self.resource_search.buffer.text.trim().to_owned(), cx);
@@ -314,10 +335,17 @@ impl Shell {
     }
 
     pub(super) fn refresh_portal_catalog(&mut self, cx: &mut Context<Self>) {
-        if !self.portal_read_pending() {
-            let query = &self.resource_settings.portal.query;
-            self.read_portal(query.page, query.q.clone(), cx);
+        self.request_portal_page(self.resource_settings.portal.query.page, cx);
+    }
+
+    fn request_portal_page(&mut self, page: u32, cx: &mut Context<Self>) {
+        if !self.resource_search.buffer.is_committed() {
+            return;
         }
+        let previous = &self.resource_settings.portal.query.q;
+        let (page, text) =
+            super::catalog_request(previous, &self.resource_search.buffer.text, page);
+        self.read_portal(page, text, cx);
     }
 
     fn read_portal(&mut self, page: u32, text: String, cx: &mut Context<Self>) {
@@ -384,6 +412,7 @@ impl Shell {
         );
         Some(self.resource_filter_menu(
             "portal-category",
+            self.tr("分类", "Category"),
             options,
             panel.query.category.clone(),
             |shell, category, cx| {
@@ -414,7 +443,8 @@ impl Shell {
         let pages = catalog
             .meta
             .total
-            .div_ceil(u64::from(catalog.meta.per_page.max(1)));
+            .div_ceil(u64::from(catalog.meta.per_page.max(1)))
+            .max(1);
         if catalog.items.is_empty() {
             body = body.child(self.text("官网目录没有匹配的资源。", 14.0, palette.muted));
         }
@@ -436,7 +466,10 @@ impl Shell {
                 .gap(px(gap))
                 .children(catalog.items.iter().map(|entry| {
                     div()
-                        .id(gpui::SharedString::from(entry.name.clone()))
+                        .id(gpui::SharedString::from(format!(
+                            "{}:{}",
+                            entry.kind, entry.name
+                        )))
                         .flex()
                         .flex_col()
                         .min_w_0()
@@ -484,12 +517,11 @@ impl Shell {
     ) -> gpui::Stateful<Div> {
         self.catalog_action_button(id, label, direction, true)
             .on_click(cx.listener(move |shell, _, _, cx| {
-                let text = shell.resource_settings.portal.query.q.clone();
                 shell
                     .resource_settings
                     .scroll
                     .set_offset(point(px(0.0), px(0.0)));
-                shell.read_portal(page, text, cx);
+                shell.request_portal_page(page, cx);
             }))
     }
 
@@ -531,9 +563,11 @@ impl Shell {
                 .filter(|catalog| target.project.is_some() || catalog.manages_global_resources)
         });
         let offers = self.resource_settings.offers();
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
         catalog
             .into_iter()
             .flat_map(move |catalog| available_updates(catalog, tab, offers))
+            .filter(move |(resource, _)| self.matches_catalog_query(resource, &query))
     }
 
     pub(super) fn resource_update_all_button(
@@ -608,10 +642,10 @@ impl Shell {
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            self.tr("信任并更新全部？", "Trust and update all?"),
+            self.tr("信任并更新这些资源？", "Trust and update these resources?"),
             Some(&detail),
             &[
-                PromptButton::ok(self.tr("全部更新", "Update All")),
+                PromptButton::ok(self.tr("确认更新", "Update")),
                 PromptButton::cancel(self.tr("取消", "Cancel")),
             ],
             cx,
@@ -772,10 +806,9 @@ impl Shell {
                 .is_none();
         let entry = entry.clone();
         let resource = resource.clone();
-        self.catalog_action_button(
+        self.catalog_text_action(
             "update-installed-resource",
             self.tr("更新", "Update"),
-            "arrow-up",
             enabled,
         )
         .when(enabled, |button| {
@@ -842,10 +875,12 @@ impl Shell {
     fn portal_row(&self, entry: &PortalPackage, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let description = portal_description(entry, self.tr("zh", "en") == "zh");
-        let install_kind = self.resource_tab.and_then(ResourceTab::kind);
+        let install_kind = self
+            .resource_tab
+            .and_then(|tab| tab.entry_kind(&entry.kind));
+        let plugin = entry.kind == "plugin" && self.resource_tab == Some(ResourceTab::All);
         let installed = install_kind.and_then(|kind| self.portal_installed(entry, kind, None));
-        let available = entry.build_mode == "prebuilt"
-            && self.resource_tab.and_then(ResourceTab::portal_kind) == Some(entry.kind.as_str());
+        let available = entry.build_mode == "prebuilt" && install_kind.is_some();
         let update = self
             .resource_settings
             .catalog
@@ -871,21 +906,31 @@ impl Shell {
         let update_action = update
             .filter(|_| show_entry_actions)
             .map(|resource| self.portal_update_action(entry, resource, cx));
-        let install_action = show_entry_actions.then(|| {
-            let id = gpui::SharedString::from(format!("portal-install-{}", entry.name));
-            let (label, shape) = if installed.is_some() {
-                (self.tr("安装位置", "Locations"), "layers")
-            } else {
-                (self.tr("安装", "Install"), "plus")
-            };
-            let button = self.catalog_action_button(id, label, shape, can_install);
-            let entry = entry.clone();
-            button.when(can_install, |button| {
-                button.on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.review_portal(entry.clone(), false, window, cx);
-                }))
+        let install_action = if plugin {
+            let name = entry.name.clone();
+            Some(
+                self.catalog_text_action("open-plugin", self.tr("查看插件", "View plugin"), true)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.resource_search.set_value(&name);
+                        shell.change_catalog_view(ResourceTab::Plugins, true, false, cx);
+                    })),
+            )
+        } else {
+            show_entry_actions.then(|| {
+                let label = if installed.is_some() {
+                    self.tr("安装位置", "Locations")
+                } else {
+                    self.tr("安装", "Install")
+                };
+                let entry = entry.clone();
+                self.catalog_text_action("portal-install", label, can_install)
+                    .when(can_install, |button| {
+                        button.on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.review_portal(entry.clone(), false, window, cx);
+                        }))
+                    })
             })
-        });
+        };
         let progress = feedback.map(|feedback| {
             let entry = entry.clone();
             self.catalog_progress_button(
@@ -898,17 +943,10 @@ impl Shell {
             }))
         });
         let cancel = active.and_then(|job| self.portal_cancel_button(job, cx));
-        let remove: Vec<_> = [NativeScope::Project, NativeScope::Global]
-            .into_iter()
-            .filter(|_| install_kind == Some(NativeKind::Extension) && active.is_none())
-            .filter_map(|scope| self.portal_installed(entry, NativeKind::Extension, Some(scope)))
-            .filter_map(|resource| self.resource_remove_button(resource, cx))
-            .collect();
         let actions = (update_action.is_some()
             || install_action.is_some()
             || progress.is_some()
-            || cancel.is_some()
-            || !remove.is_empty())
+            || cancel.is_some())
         .then(|| {
             div()
                 .flex()
@@ -919,12 +957,19 @@ impl Shell {
                 .children(cancel)
                 .children(update_action)
                 .children(install_action)
-                .children(remove)
                 .into_any_element()
         });
+        let kind = match entry.kind.as_str() {
+            "extension" => self.tr("扩展", "Extension"),
+            "skill" => self.tr("技能", "Skill"),
+            "package" => self.tr("软件包", "Package"),
+            "plugin" => self.tr("插件", "Plugin"),
+            _ => entry.kind.as_str(),
+        };
         self.catalog_card(
             &entry.name,
             &entry.version,
+            Some(kind),
             installed.map(|resource| resource.facts["version"].as_str().unwrap_or_default()),
             actions,
         )
@@ -940,7 +985,7 @@ impl Shell {
                 ),
             )
         })
-        .when(!available && installed.is_none(), |card| {
+        .when(!available && !plugin && installed.is_none(), |card| {
             card.child(self.text(
                 self.tr("无在线安装包", "No online release"),
                 12.0,
@@ -1073,7 +1118,7 @@ impl Shell {
         let Some(tab) = self.resource_tab else {
             return;
         };
-        let Some(kind) = tab.kind() else {
+        let Some(kind) = tab.entry_kind(&entry.kind) else {
             return;
         };
         let install = &self.resource_settings.portal_install;
@@ -1081,9 +1126,6 @@ impl Shell {
             .active(&entry)
             .map(|job| &job.target)
             .or_else(|| install.result(&entry).map(|(target, _, _)| target));
-        if tab.portal_kind() != Some(entry.kind.as_str()) {
-            return;
-        }
         let update = if details {
             target.and_then(|target| {
                 Some((
@@ -1225,14 +1267,21 @@ impl Shell {
                 self.text(format!("{title} {}", form.entry.name), 23.0, palette.text)
                     .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(self.text(version, 14.0, palette.text))
+            .child(div().flex().flex_wrap().items_center().gap_3()
+                .child(self.text(version, 14.0, palette.text))
+                .when(!form.entry.author.trim().is_empty(), |row| {
+                    row.child(self.text(format!("{} · {}", self.tr("作者", "Author"), form.entry.author.trim()), 13., palette.muted))
+                }))
+            .when_some(portal_description(&form.entry, self.tr("zh", "en") == "zh"), |body, description| {
+                body.child(self.text(description.to_owned(), 14., palette.text).line_clamp(3))
+            })
             .child(self.text(form.entry.repository.clone(), 14.0, palette.muted))
             .when(updating && editing, |body| {
                 body.child(self.text(self.portal_update_location(form.scope), 13.0, palette.muted))
             })
             .when(editing && !updating, |body| {
                 let scope_control = div().flex().items_center().gap_2()
-                    .child(self.text(self.tr("安装范围", "Install Scope"), 13.0, palette.text).w(px(100.0)).flex_none())
+                    .child(self.text(self.tr("作用范围", "Install scope"), 13.0, palette.text).w(px(100.0)).flex_none())
                     .children([
                         (NativeScope::Project, self.tr("所选项目", "Selected Project")),
                         (NativeScope::Global, self.tr("节点全局", "Node Global")),
@@ -1784,7 +1833,7 @@ impl Shell {
                             NativeKind::Skill => ResourceTab::Skills,
                             NativeKind::Extension => ResourceTab::Extensions,
                         });
-                        shell.reload_resource_scope(true, cx);
+                        shell.read_resource_catalog(cx);
                         shell.set_portal_mode(false, cx);
                         shell.resource_search.buffer.replace(None, &name);
                         shell.focus_settings_title(window);
@@ -1852,12 +1901,14 @@ impl Shell {
     pub(super) fn portal_install_notice(&self, cx: &Context<Self>) -> Option<Div> {
         self.portal_install_status(
             |target| {
-                self.resource_tab
-                    .and_then(ResourceTab::kind)
-                    .is_some_and(|kind| {
-                        kind == target.kind
-                            || target.update.is_some() && kind == installed_kind(target.kind)
-                    })
+                (self.resource_tab == Some(ResourceTab::All)
+                    || self
+                        .resource_tab
+                        .and_then(ResourceTab::kind)
+                        .is_some_and(|kind| {
+                            kind == target.kind
+                                || target.update.is_some() && kind == installed_kind(target.kind)
+                        }))
                     && (!self.portal_open()
                         || !self
                             .resource_settings
@@ -2275,6 +2326,19 @@ mod tests {
     }
 
     #[test]
+    fn mixed_catalog_uses_the_entry_type_and_rejects_unsupported_installations() {
+        let all = ResourceTab::All;
+        assert_eq!(all.portal_kind(), Some(""));
+        assert_eq!(all.entry_kind("package"), Some(NativeKind::Package));
+        assert_eq!(all.entry_kind("extension"), Some(NativeKind::Extension));
+        assert_eq!(all.entry_kind("skill"), Some(NativeKind::Skill));
+        assert_eq!(all.entry_kind("plugin"), None);
+        assert_eq!(all.entry_kind("unknown"), None);
+        assert_eq!(ResourceTab::Packages.entry_kind("extension"), None);
+        assert_eq!(ResourceTab::Plugins.entry_kind("package"), None);
+    }
+
+    #[test]
     fn batch_updates_each_installed_scope_in_the_selected_tab() {
         let repository = "https://github.com/example/review-skills";
         let offer: PortalPackage = serde_json::from_value(json!({
@@ -2305,6 +2369,10 @@ mod tests {
             .map(|(resource, _)| resource.reference.as_str())
             .collect();
         assert_eq!(references, ["project-bundle", "global-bundle"]);
+        assert_eq!(
+            available_updates(&catalog, ResourceTab::All, &offers).count(),
+            2
+        );
         assert!(
             available_updates(&catalog, ResourceTab::Extensions, &offers)
                 .next()

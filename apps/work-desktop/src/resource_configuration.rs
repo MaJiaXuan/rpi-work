@@ -539,10 +539,9 @@ impl Shell {
     ) -> Option<Stateful<Div>> {
         self.resource_project_target()?;
         Some(
-            self.catalog_action_button(
+            self.catalog_text_action(
                 "project-resource-configuration",
-                self.tr("资源配置", "Resource Configuration"),
-                "settings",
+                self.tr("资源配置", "Resource settings"),
                 true,
             )
             .on_click(cx.listener(|shell, _, window, cx| {

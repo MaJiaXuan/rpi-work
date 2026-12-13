@@ -2383,6 +2383,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
+        if matches!(key.key.as_str(), "escape" | "tab") && self.dismiss_catalog_menu(window, cx) {
+            if key.key == "escape" {
+                cx.stop_propagation();
+                window.prevent_default();
+            }
+            return;
+        }
         match key.key.as_str() {
             "s" if self.settings.json_open
                 && super::primary_modifier(key.modifiers)
@@ -2433,6 +2440,11 @@ impl Shell {
                 ) && self.dismiss_resource_form(window, cx)
                 {
                     // The catalog form restores focus to its parent view.
+                } else if self.settings.section == Section::ResourceCatalog
+                    && self.resource_search.focus.is_focused(window)
+                    && !self.resource_search.buffer.text.is_empty()
+                {
+                    self.clear_catalog_search(window, cx);
                 } else if !self.search.buffer.text.is_empty() {
                     self.search.clear();
                     self.search.focus.focus(window);
@@ -3035,6 +3047,7 @@ impl Shell {
                 self.node_share.open && !self.node_share.is_background(),
                 |scrim| scrim.child(self.node_share_dialog(width, height, cx)),
             )
+            .children(self.catalog_menu_overlay())
             .children(self.provider_modal(width, height, cx))
             .children(self.settings_node_connection_modal((width, height), cx))
             .children(self.collaboration_modal((width, height), window, cx))

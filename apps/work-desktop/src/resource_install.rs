@@ -447,7 +447,7 @@ impl Shell {
         Ok(serde_json::json!({"status":"awaiting_confirmation","operation":operation}))
     }
 
-    fn begin_resource_install(
+    pub(super) fn begin_resource_install(
         &mut self,
         kind: NativeKind,
         window: &mut Window,
@@ -456,6 +456,8 @@ impl Shell {
         let fixed_project = matches!(self.resource_settings.editor, Some(Editor::Session(_)));
         let active_kind = if fixed_project {
             Some(NativeKind::Package)
+        } else if self.resource_tab == Some(ResourceTab::All) {
+            Some(kind)
         } else {
             self.resource_tab.and_then(ResourceTab::kind)
         };
@@ -649,33 +651,9 @@ impl Shell {
             && matches!(&self.resource_settings.catalog, Some(Ok(catalog)) if catalog.protects_saved_references)
     }
 
-    pub(super) fn resource_remove_button(
-        &self,
-        resource: &NativeResource,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        self.can_change_resource(resource, Action::Remove).then(|| {
-            let label = match resource.scope {
-                NativeScope::Project => self.tr("卸载（当前项目）", "Uninstall (Current Project)"),
-                NativeScope::Global => self.tr("卸载（节点全局）", "Uninstall (Node Global)"),
-            };
-            let resource = resource.clone();
-            self.catalog_action_button(
-                gpui::SharedString::from(format!("remove-catalog-resource/{}", resource.reference)),
-                label,
-                "trash",
-                true,
-            )
-            .on_click(cx.listener(move |shell, _, window, cx| {
-                shell.begin_resource_change(resource.clone(), Action::Remove, window, cx);
-            }))
-        })
-    }
-
     pub(super) fn resource_change_buttons(
         &self,
         resource: &NativeResource,
-        show_remove: bool,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let actions = [
@@ -685,7 +663,6 @@ impl Shell {
             Action::Remove,
         ]
         .into_iter()
-        .filter(|&action| show_remove || action != Action::Remove)
         .filter(|&action| self.can_change_resource(resource, action))
         .filter(|&action| {
             action != Action::Update || self.resource_update_offer(resource).is_none()
@@ -696,15 +673,18 @@ impl Shell {
                 .flex_wrap()
                 .gap_2()
                 .children(actions.map(|action| {
-                    let (label, shape) = match action {
-                        Action::Copy => (self.tr("复制到", "Copy To"), "copy"),
-                        Action::Update => (self.tr("更新", "Update"), "arrow-up"),
-                        Action::Reinstall => (self.tr("重装", "Reinstall"), "refresh-cw"),
-                        Action::Remove => (self.tr("卸载", "Uninstall"), "trash"),
-                        Action::Install => (self.tr("安装", "Install"), "plus"),
+                    let label = match action {
+                        Action::Copy => self.tr("复制到", "Copy to"),
+                        Action::Update => self.tr("更新", "Update"),
+                        Action::Reinstall => self.tr("重装", "Reinstall"),
+                        Action::Remove => self.tr("卸载", "Uninstall"),
+                        Action::Install => self.tr("安装", "Install"),
                     };
                     let resource = resource.clone();
-                    self.catalog_action_button(label, label, shape, true)
+                    self.catalog_text_action(label, label, true)
+                        .when(action == Action::Remove, |b| {
+                            b.text_color(self.palette.danger)
+                        })
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.begin_resource_change(resource.clone(), action, window, cx);
                         }))
@@ -755,7 +735,7 @@ impl Shell {
         self.resource_settings.install.pending.len() < MAX_RESOURCE_OPERATIONS
     }
 
-    fn can_install_resource(&self) -> bool {
+    pub(super) fn can_install_resource(&self) -> bool {
         self.node.is_some()
             && (!matches!(self.resource_settings.editor, Some(Editor::Session(_)))
                 || matches!(self.resource_settings.catalog, Some(Ok(_))))
@@ -1068,17 +1048,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         self.can_install_resource().then(|| {
-            self.catalog_action_button("install-resource", install_label(kind), "plus", true)
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.begin_resource_install(kind, window, cx)
-                }))
+            self.catalog_text_action(
+                "install-resource",
+                self.tr("手动安装", "Manual install"),
+                true,
+            )
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.begin_resource_install(kind, window, cx)
+            }))
         })
     }
 
     pub(super) fn resource_install_notice(&self, kind: Option<NativeKind>) -> Option<Div> {
         let project = self.resource_management_target();
         self.resource_install_notices(|_, target| {
-            (Some(target.kind) == kind
+            (self.resource_tab == Some(ResourceTab::All)
+                || Some(target.kind) == kind
                 || (kind == Some(NativeKind::Skill)
                     && target
                         .previous
@@ -1309,7 +1294,7 @@ impl Shell {
                                     if form.action == Action::Copy {
                                         "复制范围"
                                     } else {
-                                        "安装范围"
+                                        "作用范围"
                                     },
                                     13.0,
                                     palette.text,
@@ -1723,8 +1708,8 @@ fn valid_install_name(name: &str) -> bool {
 fn install_label(kind: NativeKind) -> &'static str {
     match kind {
         NativeKind::Skill => "安装技能",
-        NativeKind::Extension => "安装插件",
-        NativeKind::Package => "安装 Package",
+        NativeKind::Extension => "安装扩展",
+        NativeKind::Package => "安装软件包",
     }
 }
 

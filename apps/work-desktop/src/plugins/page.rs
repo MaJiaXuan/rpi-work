@@ -269,7 +269,7 @@ impl Shell {
         if page.installed {
             self.read_plugin_registrations(true, cx);
         } else {
-            self.read_plugin_portal(page.portal_page.max(1), page.portal_query.clone(), cx);
+            self.request_plugin_page(page.portal_page, cx);
         }
         self.read_official_plugins(cx);
     }
@@ -281,7 +281,12 @@ impl Shell {
     ) -> Stateful<Div> {
         let page = &self.resource_settings.plugins;
         let enabled = page.pending.is_none() && (page.installed || page.portal_read.is_none());
-        self.catalog_action_button("refresh-plugins", label, "refresh-cw", enabled)
+        self.button("refresh-plugins", "")
+            .gap_1()
+            .child(crate::icons::icon("refresh-cw", 14., self.palette.muted))
+            .child(self.text(label.to_owned(), 12., self.palette.muted))
+            .when(enabled, |button| button.tab_index(0))
+            .when(!enabled, |b| b.opacity(0.55).cursor_default())
             .when(enabled, |button| {
                 button.on_click(cx.listener(|shell, _, _, cx| shell.refresh_plugin_page(cx)))
             })
@@ -306,6 +311,19 @@ impl Shell {
         if !self.resource_settings.plugins.installed && self.resource_search.buffer.is_committed() {
             self.read_plugin_portal(1, self.resource_search.buffer.text.trim().to_owned(), cx);
         }
+    }
+
+    fn request_plugin_page(&mut self, number: u32, cx: &mut Context<Self>) {
+        if !self.resource_search.buffer.is_committed() {
+            return;
+        }
+        let page = &self.resource_settings.plugins;
+        let (number, text) = super::catalog_request(
+            &page.portal_query,
+            &self.resource_search.buffer.text,
+            number,
+        );
+        self.read_plugin_portal(number, text, cx);
     }
 
     fn read_plugin_portal(&mut self, number: u32, query: String, cx: &mut Context<Self>) {
@@ -499,8 +517,29 @@ impl Shell {
         .detach();
     }
 
+    pub(super) fn installed_plugin_count(&self, query: &str) -> usize {
+        let catalog = &self.desktop_plugins;
+        catalog
+            .archives
+            .records()
+            .iter()
+            .filter(|record| Self::matches_installed_plugin(record, query))
+            .count()
+            + catalog
+                .legacy()
+                .iter()
+                .filter(|plugin| matches_plugin_query(query, &[&plugin.name, &plugin.id]))
+                .count()
+    }
+
+    fn matches_installed_plugin(record: &Record, query: &str) -> bool {
+        let m = &record.manifest;
+        matches_plugin_query(query, &[&m.name, &m.id, &m.version])
+    }
+
     pub(super) fn plugin_update_all_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let page = &self.resource_settings.plugins;
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
         let count = page
             .index
             .as_ref()
@@ -510,7 +549,10 @@ impl Shell {
                     .archives
                     .records()
                     .iter()
-                    .filter(|record| index.update_for(record).is_some())
+                    .filter(|record| {
+                        Self::matches_installed_plugin(record, &query)
+                            && index.update_for(record).is_some()
+                    })
                     .count()
             });
         let enabled = count > 0
@@ -540,11 +582,13 @@ impl Shell {
         let Some(Ok(index)) = page.index.clone() else {
             return;
         };
+        let query = self.resource_search.buffer.text.trim().to_lowercase();
         let updates: Vec<_> = self
             .desktop_plugins
             .archives
             .records()
             .iter()
+            .filter(|record| Self::matches_installed_plugin(record, &query))
             .filter_map(|record| {
                 let (position, _) = index.update_for(record)?;
                 Some((record.clone(), position))
@@ -571,10 +615,10 @@ impl Shell {
         );
         let answer = window.prompt(
             PromptLevel::Warning,
-            self.tr("信任并更新全部插件？", "Trust and update all plugins?"),
+            self.tr("信任并更新这些插件？", "Trust and update these plugins?"),
             Some(&format!("{warning}\n\n{detail}")),
             &[
-                PromptButton::ok(self.tr("全部更新", "Update All")),
+                PromptButton::ok(self.tr("确认更新", "Update")),
                 PromptButton::cancel(self.tr("取消", "Cancel")),
             ],
             cx,
@@ -725,14 +769,14 @@ impl Shell {
                         .items_center()
                         .gap_3()
                         .child(
-                            self.catalog_action_button(
+                            self.catalog_text_action(
                                 "import-plugin-tar",
-                                self.tr("导入插件 TAR", "Import Plugin TAR"),
-                                "arrow-up",
+                                self.tr("导入插件 TAR", "Import plugin TAR"),
                                 !busy,
                             )
                             .on_click(cx.listener(|shell, _, _, cx| shell.pick_plugin(cx))),
                         )
+                        .children(self.plugin_update_all_button(cx))
                         .when(
                             busy && page.download.is_none() && page.batch_progress.is_none(),
                             |row| {
@@ -758,6 +802,7 @@ impl Shell {
                             self.catalog_card(
                                 &manifest.name,
                                 &manifest.version,
+                                None,
                                 None,
                                 Some(
                                     self.plugin_stage_button(
@@ -809,10 +854,7 @@ impl Shell {
             .archives
             .records()
             .iter()
-            .filter(|record| {
-                let manifest = &record.manifest;
-                matches_plugin_query(&query, &[&manifest.name, &manifest.id, &manifest.version])
-            })
+            .filter(|record| Self::matches_installed_plugin(record, &query))
             .peekable();
         let mut legacy = catalog
             .legacy()
@@ -1261,26 +1303,22 @@ impl Shell {
         let download = page.download.as_ref().filter(|job| job.key == entry.sha256);
         let action = (!exact && operation.is_none() && download.is_none()).then(|| {
             let can_open = page.pending.is_none();
-            let (label, shape) = if update {
-                (self.tr("更新", "Update"), "arrow-up")
+            let label = if update {
+                self.tr("更新", "Update")
             } else {
-                (self.tr("安装", "Install"), "plus")
+                self.tr("安装", "Install")
             };
-            self.catalog_action_button(
-                ("preview-official-plugin", position),
-                label,
-                shape,
-                can_open,
-            )
-            .when(can_open, |button| {
-                button.on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.preview_official_plugin(position, cx);
-                }))
-            })
+            self.catalog_text_action(("preview-official-plugin", position), label, can_open)
+                .when(can_open, |button| {
+                    button.on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.preview_official_plugin(position, cx);
+                    }))
+                })
         });
         self.catalog_card(
             portal.map_or(entry.id.as_str(), |p| self.portal_plugin_title(p)),
             &entry.version,
+            None,
             installed.map(|record| record.manifest.version.as_str()),
             Some(
                 div()
@@ -1313,12 +1351,11 @@ impl Shell {
     ) -> Stateful<Div> {
         self.catalog_action_button(id, label, direction, true)
             .on_click(cx.listener(move |shell, _, _, cx| {
-                let query = shell.resource_settings.plugins.portal_query.clone();
                 shell
                     .resource_settings
                     .scroll
                     .set_offset(point(px(0.0), px(0.0)));
-                shell.read_plugin_portal(page, query, cx);
+                shell.request_plugin_page(page, cx);
             }))
     }
 
@@ -1352,12 +1389,12 @@ impl Shell {
                     let entry = entry.clone();
                     let id =
                         gpui::SharedString::from(format!("plugin-verify-release/{}", entry.name));
-                    let (label, shape) = if update {
-                        (self.tr("更新", "Update"), "arrow-up")
+                    let label = if update {
+                        self.tr("更新", "Update")
                     } else {
-                        (self.tr("安装", "Install"), "plus")
+                        self.tr("安装", "Install")
                     };
-                    let button = self.catalog_action_button(id, label, shape, can_open);
+                    let button = self.catalog_text_action(id, label, can_open);
                     actions.child(button.when(can_open, |button| {
                         button.on_click(cx.listener(move |shell, _, _, cx| {
                             shell.preview_portal_plugin(entry.clone(), cx);
@@ -1370,6 +1407,7 @@ impl Shell {
         self.catalog_card(
             self.portal_plugin_title(entry),
             &entry.version,
+            None,
             installed.map(|r| r.manifest.version.as_str()),
             Some(actions.into_any_element()),
         )
