@@ -13,6 +13,7 @@ use crate::icons::icon;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
+    OpenInTab,
     Rename,
     Icon,
     Pin,
@@ -40,7 +41,8 @@ impl Locale {
 }
 
 impl Action {
-    const ITEMS: [Self; 14] = [
+    const ITEMS: [Self; 15] = [
+        Self::OpenInTab,
         Self::Rename,
         Self::Icon,
         Self::Pin,
@@ -64,6 +66,7 @@ impl Action {
         locale: Locale,
     ) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::OpenInTab => ("blocks", locale.text("在新标签打开", "Open in New Tab"), ""),
             Self::Rename => ("pencil", locale.text("重命名", "Rename"), "R"),
             Self::Icon => ("appearance", locale.text("更换图标", "Change Icon"), ""),
             Self::Pin => (
@@ -223,7 +226,9 @@ impl Shell {
                     && (self.session != Some(index) || self.can_abort(&self.session_controls()))
             }
             Action::Resources => self.node.is_some(),
-            Action::Icon | Action::Unread | Action::CopyId | Action::Status => true,
+            Action::OpenInTab | Action::Icon | Action::Unread | Action::CopyId | Action::Status => {
+                true
+            }
         }
     }
 
@@ -276,6 +281,7 @@ impl Shell {
             return;
         }
         match action {
+            Action::OpenInTab => self.open_session_in_tab(index, window, cx),
             Action::Rename => self.open_session_rename(index, window, cx),
             Action::Icon => self.open_navigation_icon_menu(
                 super::navigation::IconTarget::Session,

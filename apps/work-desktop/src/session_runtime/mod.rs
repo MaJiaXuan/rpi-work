@@ -164,6 +164,15 @@ impl Shell {
             return;
         }
         if changed {
+            let sessions = &self.snapshot.sessions;
+            self.session_tabs.follow_selection(
+                self.session
+                    .and_then(|index| sessions.get(index))
+                    .map(|session| session.id.as_str()),
+                session
+                    .and_then(|index| sessions.get(index))
+                    .map(|session| session.id.as_str()),
+            );
             if self.files.tab == project_files::Tab::Attachment {
                 self.show_project_tab(project_files::Tab::Files, cx);
             }

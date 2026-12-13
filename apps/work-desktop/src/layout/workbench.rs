@@ -495,6 +495,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .children(self.session_tab_strip(cx))
             .when(welcome, |area| {
                 area.overflow_y_scroll()
                     .py_4()

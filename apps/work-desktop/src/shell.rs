@@ -108,6 +108,8 @@ mod session_menu;
 mod session_runtime;
 #[path = "session_storage.rs"]
 mod session_storage;
+#[path = "session_tabs.rs"]
+mod session_tabs;
 #[path = "session_runtime/updates.rs"]
 mod session_updates;
 #[path = "settings.rs"]
@@ -261,6 +263,7 @@ pub struct Shell {
     question_drafts: question::QuestionDrafts,
     session_management: session_management::Panel,
     session_filter: session_filter::Panel,
+    session_tabs: session_tabs::Tabs,
     session_fork: session_fork::Panel,
     session_catalog_revision: u64,
     browser: browser::Tabs,
@@ -344,6 +347,7 @@ impl Shell {
             question_drafts: Default::default(),
             session_management: session_management::Panel::default(),
             session_filter: session_filter::Panel::new(cx),
+            session_tabs: session_tabs::Tabs::default(),
             session_fork: session_fork::Panel::default(),
             session_catalog_revision: 0,
             browser: browser::Tabs::default(),
