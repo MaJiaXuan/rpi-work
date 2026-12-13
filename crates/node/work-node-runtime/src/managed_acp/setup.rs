@@ -116,7 +116,15 @@ pub fn pi_providers(settings: &Path) -> Result<Option<PiSources>, WorkspaceError
         return Ok(None);
     }
     let dir = root(settings, "pi").ok_or_else(unavailable)?;
-    Ok(Some((selected(&dir)?, providers::pi_sources()?)))
+    let active = selected(&dir)?;
+    // Keep the independent-profile action available even when RPI settings
+    // are broken or the linked provider has been removed.
+    let choices = match providers::pi_sources() {
+        Ok(list) => list,
+        Err(_) if active.is_some() => Vec::new(),
+        Err(err) => return Err(err),
+    };
+    Ok(Some((active, choices)))
 }
 
 fn write_json(dir: &Path, name: &str, doc: &Value) -> Result<(), WorkspaceError> {

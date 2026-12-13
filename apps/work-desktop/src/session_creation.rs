@@ -64,6 +64,7 @@ pub(super) enum CreationError {
         review: String,
     },
     Readback {
+        backend: String,
         project: usize,
         id: String,
         message: String,
@@ -218,13 +219,19 @@ impl State {
         }
     }
 
-    fn complete(&mut self, project: usize, result: Option<Creation>) -> Option<SessionItem> {
+    fn complete(
+        &mut self,
+        project: usize,
+        backend: &str,
+        result: Option<Creation>,
+    ) -> Option<SessionItem> {
         let failure = match result {
             Some(Creation::Created(session)) => {
                 self.status = Status::Idle;
                 return Some(session);
             }
             Some(Creation::ReadFailed { id, error }) => CreationError::Readback {
+                backend: backend.to_owned(),
                 project,
                 id,
                 message: format!("节点已创建会话，读取详情失败：{error}"),
@@ -366,7 +373,10 @@ impl Shell {
         let Some(target) = self.creation.target(project, review) else {
             return;
         };
-        let backend = if matches!(source, SessionCreation::Help) {
+        let backend = if let Some(CreationError::Readback { backend, .. }) = self.creation.error() {
+            // A verification retry belongs to the original creation, even after changing defaults.
+            backend.clone()
+        } else if matches!(source, SessionCreation::Help) {
             "rpi".to_owned()
         } else {
             self.preferences.agent_backend.clone()
@@ -436,7 +446,7 @@ impl Shell {
             }
             return;
         }
-        let Some(session) = self.creation.complete(project, result) else {
+        let Some(session) = self.creation.complete(project, backend, result) else {
             if request.revision == self.navigation_revision
                 && let Some(error) = self.creation.error()
             {
@@ -581,12 +591,14 @@ mod tests {
         let mut state = State::default();
         state.complete(
             0,
+            "pi",
             Some(Creation::ReadFailed {
                 id: "created".into(),
                 error: ClientError::Protocol("disconnected".into()),
             }),
         );
         state.forget_project(1);
+        assert!(matches!(state.error(),Some(CreationError::Readback{backend,..}) if backend=="pi"));
         assert_eq!(state.target(1, false), None);
         assert_eq!(state.target(0, true), None);
         assert_eq!(
@@ -600,7 +612,7 @@ mod tests {
     #[test]
     fn lost_creation_result_blocks_duplicate_writes() {
         let mut state = State::default();
-        state.complete(0, None);
+        state.complete(0, "rpi", None);
         assert_eq!(state.target(0, false), None);
         assert_eq!(state.target(1, true), None);
     }

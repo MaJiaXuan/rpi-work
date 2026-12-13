@@ -80,7 +80,10 @@ pub(crate) async fn observe(client: &WorkspaceClient, id: &str) -> Result<Observ
             let backend = client
                 .session_agent_binding(id)
                 .await
-                .map_or_else(|_| "ACP".into(), |b| b.backend);
+                .ok()
+                .map(|b| b.backend)
+                .filter(|id| !id.trim().is_empty() && id != "rpi")
+                .unwrap_or_else(|| "ACP".into());
             (acp::runtime(&schema), backend)
         } else {
             (client.runtime_state(id).await?, "rpi".into())
@@ -361,13 +364,13 @@ impl Shell {
             return false;
         };
         let panel = &self.composer.config;
-        panel
-            .displayed_observation()
-            .is_some_and(|observed| field_supported(field, observed))
-            && !panel
-                .updates
-                .get(&index)
-                .is_some_and(|update| update.task.is_some() || update.recovery.is_some())
+        panel.displayed_observation().is_some_and(|observed| {
+            !(self.model_settings_open() && observed.schema.protocol == "acp")
+                && field_supported(field, observed)
+        }) && !panel
+            .updates
+            .get(&index)
+            .is_some_and(|update| update.task.is_some() || update.recovery.is_some())
             && (self.config_observation_target().is_some()
                 || panel.cached_choices[field_index(field)]
                     .as_ref()

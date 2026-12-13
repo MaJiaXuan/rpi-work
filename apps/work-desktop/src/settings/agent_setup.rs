@@ -225,7 +225,16 @@ impl Shell {
                         self.tr("管理供应商", "Manage providers"),
                         false,
                     )
-                    .on_click(cx.listener(|s, _, w, cx| s.open_provider_settings(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.select_settings_destination(
+                            Destination {
+                                section: Section::Configuration,
+                                field: None,
+                            },
+                            w,
+                            cx,
+                        )
+                    })),
                 )
             })
             .when(!shared, |a| {
@@ -334,6 +343,15 @@ impl Shell {
                             ),
                         ),
                 );
+            } else if selected.as_ref().is_some_and(|id| !sources.contains(id)) {
+                panel = panel.child(self.text(
+                    self.tr(
+                        "已选供应商不可用，请切换模型来源或检查本机配置。",
+                        "Selected provider unavailable. Check settings or choose another source.",
+                    ),
+                    12.,
+                    palette.danger,
+                ));
             } else if let Some(selected) = selected {
                 panel = panel.child(self.text(
                     format!(
