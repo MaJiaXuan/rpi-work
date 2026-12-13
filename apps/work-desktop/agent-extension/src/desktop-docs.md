@@ -68,6 +68,19 @@ Replace 7 with the returned tab ID.
 
 `browser.elements` returns visible controls, CSS selectors, labels, checked state and options. Query again after changes. Use `browser.read_text` for visible text or a unique element, `browser.click_element`, `browser.focus` or `browser.scroll_into_view` for a selector. `browser.wait_for` waits for visibility for 5 seconds by default (`timeout_ms` 1–10000). `browser.fill` requires `text` for regular fields, text areas and editable regions. Empty text clears. Use `browser.select_option` with `value` or `browser.set_checked` with `checked`. `browser.submit` requests submission with page validation. Check resulting controls or text for success.
 
+### Upload a local image
+
+Select the target tab or pane and click **Upload Local Image** in the right panel toolbar. Choose a PNG, JPEG, GIF, WebP or BMP file up to 16 MiB. Check the site, container and file, then click **Upload Image**. Some sites upload immediately. For multiple file inputs, use the site’s own upload button. Embedded uploads work on macOS, Windows and Linux/X11. Use the default browser on Linux/Wayland.
+
+Use `browser.upload_image` only with user authorization for the site and account. Set `selector` to one file input in the main document or omit it if there is exactly one. A `path` inside the current local project requests confirmation (`awaiting_confirmation`). Omit `path` for the native picker (`awaiting_user_input`). Wait for the user before checking the result. Do not repeat the request.
+
+```jsonl
+{"action":"browser.upload_image","arguments":{"id":7,"selector":"input[type=file]","path":"images/photo.png"}}
+{"action":"browser.upload_status","arguments":{"id":7}}
+```
+
+`browser.upload_status` reports the last request for the selected tab. Results include `pending`, `cancelled`, `failed` with a reason, or `idle` when no matching request exists. `attached` means the file input received the image. The tool does not submit a form. Check the page for the site’s result.
+
 ### Passwords
 
 Check the site, container, account and visible field first. Only supply `text` with explicit authorization for this site and account. Never request or repeat passwords. Empty text clears. Success returns `filled` and a tab ID without submitting. Omit `text` to focus and keep the previous value. On `awaiting_user_input`, pause for local entry and submission, then wait for confirmation. `null` is invalid.

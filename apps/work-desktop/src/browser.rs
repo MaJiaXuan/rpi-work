@@ -27,6 +27,8 @@ pub(in crate::shell) use system::build_embedded_child;
 
 #[path = "browser_interaction.rs"]
 mod interaction;
+#[path = "browser_upload.rs"]
+mod upload;
 pub(super) use interaction::{Interaction, Pending};
 
 const CONSOLE_SCRIPT: &str = include_str!("browser_console.js");
@@ -61,6 +63,7 @@ fn page_title(title: &str, url: Option<&str>) -> Option<String> {
 #[derive(Default)]
 pub(super) struct Tabs {
     next_id: u64,
+    upload: Option<upload::Upload>,
     items: Vec<(u64, Surface)>,
     pinned: HashSet<u64>,
     closed: Vec<(Profile, Option<String>)>,

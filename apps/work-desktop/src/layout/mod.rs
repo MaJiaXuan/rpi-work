@@ -572,6 +572,7 @@ impl Shell {
                     .gap(px(2.0))
                     .children(self.plugin_inspector_menu(cx))
                     .children(self.browser_manager_control(cx))
+                    .children(self.browser_upload_control(cx))
                     .children(self.browser_copy_control(cx))
                     .children(self.browser_devtools_control(cx))
                     .child(

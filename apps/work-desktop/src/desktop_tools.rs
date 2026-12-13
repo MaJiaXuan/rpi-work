@@ -83,6 +83,8 @@ actions! {
     ReadText => ("browser.read_text", "selector?, id?", "读取当前可见网页或匹配元素的文本", "Read text from the visible page or an element matching a CSS selector"),
     ClickElement => ("browser.click_element", "selector, id?", "点击当前可见网页中匹配 CSS 选择器的元素", "Click an element matching a CSS selector on the visible page"),
     Fill => ("browser.fill", "selector, text?, id?", "传 text 填写普通字段或经用户授权的密码框，空字符串清空。密码框省略 text 时仅聚焦并返回 awaiting_user_input。参数可能保留在会话记录中，不自动提交", "Supply text to fill ordinary fields or a user-authorized password field. Empty text clears. Omit text for local password entry (awaiting_user_input). Arguments may be recorded. Does not submit"),
+    UploadImage => ("browser.upload_image", "selector?, path?, id?", "在选中网页请求上传图片。path 仅限本机项目图片，省略时请用户选图。等待本机确认后用 browser.upload_status 核对，网站可能立即上传", "Request an image for a unique file input. Optional path is inside the local project, otherwise the user picks a file. Wait for local confirmation and check browser.upload_status. The site may upload immediately"),
+    UploadStatus => ("browser.upload_status", "id?", "查看当前网页最近一次选图结果。attached 仅表示已交给网页", "Check the last image request for the selected tab. attached means delivered to the page only"),
     SelectOption => ("browser.select_option", "selector, value, id?", "按值选择匹配的下拉框选项", "Choose an option by value in a matching select element"),
     SetChecked => ("browser.set_checked", "selector, checked, id?", "设置匹配控件的选中状态", "Set the checked state of a matching control"),
     Focus => ("browser.focus", "selector, id?", "将焦点移到匹配的网页元素", "Focus an element matching a CSS selector"),
@@ -644,6 +646,32 @@ impl Shell {
                     .collect();
                 json!({"tabs":tabs,"active":self.files.tab.browser_id(),"details":details})
             }
+            UploadImage => {
+                let id = self.target_browser(args)?;
+                let image = if let Some(path) = args["path"].as_str() {
+                    let root = &project.ok_or("No project selected")?.path;
+                    let relative =
+                        tool_files::project_path(path, root).ok_or("Invalid project path")?;
+                    Some(
+                        super::project_files::local_file(Path::new(root), &relative)
+                            .ok_or("Select an existing image inside this project")?,
+                    )
+                } else {
+                    None
+                };
+                let status = if image.is_some() {
+                    "awaiting_confirmation"
+                } else {
+                    "awaiting_user_input"
+                };
+                self.start_browser_upload(id, args["selector"].as_str(), image, true, window, cx)?;
+                json!({"id":id,"status":status,"next":"browser.upload_status"})
+            }
+            UploadStatus => {
+                let id = self.target_browser(args)?;
+                self.check_visible_browser(id, window)?;
+                self.browser_upload_status(id)
+            }
             Screenshot | ConsoleErrors | Click | Scroll | Elements | ReadText | ClickElement
             | Fill | SelectOption | SetChecked | Focus | WaitFor | ScrollIntoView | Submit => {
                 unreachable!("browser readback is dispatched asynchronously")
@@ -807,6 +835,26 @@ mod tests {
         );
         disabled.clear();
         assert_eq!(Action::catalog(&disabled).len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn image_upload_is_a_separate_permission_and_keeps_paths_out_of_dom_actions() {
+        let action = Action::parse("browser.upload_image").unwrap();
+        let args = json!({"id":1, "path":"images/photo.png", "selector":"#photo"});
+        assert!(action.validate(&args).is_ok());
+        assert!(action.dom_payload(&args).is_none());
+        assert!(action.validate(&json!({})).is_ok());
+        for invalid in [
+            json!({"selector":" "}),
+            json!({"path":null}),
+            json!({"id":0}),
+            json!({"data":"bytes"}),
+        ] {
+            assert!(action.validate(&invalid).is_err());
+        }
+        let disabled = BTreeSet::from([action.id().to_owned()]);
+        assert!(Action::resolve(action.id(), &disabled).is_err());
+        assert!(Action::UploadStatus.validate(&json!({"id":1})).is_ok());
     }
 
     #[test]

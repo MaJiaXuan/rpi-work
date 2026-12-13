@@ -7,7 +7,8 @@ const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const operation = fs.readFileSync(path.join(__dirname, '../../apps/work-desktop/src/browser_dom.js'), 'utf8');
 
-function exercise(run) {
+const upload = fs.readFileSync(path.join(__dirname, '../../apps/work-desktop/src/browser_upload.js'), 'utf8');
+function exercise(run, upload) {
     const $ = selector => document.querySelector(selector);
     const dom = (kind, selector, args) => JSON.parse(run({kind, selector, ...args}));
     function equal(actual, expected, issue) {
@@ -47,6 +48,42 @@ function exercise(run) {
     for (const id of ['#file', '#readonly', '#otp']) {
         equal(dom('fill', id, {text: 'delta'}).error, 'unsupported', 'protected fill ' + id);
     }
+    const file = $('#file');
+    const target = {url: location.href, token: 'unique'};
+    const image = {name: '头像.png', type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='};
+    const attach = () => upload({...target, image});
+    equal(upload({...target, selector: 'bad['}), 'selector', 'invalid upload selector');
+    equal(upload({...target, selector: '#missing'}), 'missing', 'missing file input');
+    equal(upload({...target, selector: '#field'}), 'unsupported', 'ordinary input');
+    equal(attach(), 'changed', 'no upload before selection');
+    const replacement = file.cloneNode();
+    file.after(replacement);
+    equal(upload(target), 'ambiguous', 'multiple upload fields');
+    replacement.remove();
+    file.disabled = true;
+    equal(upload(target), 'unsupported', 'disabled file input');
+    file.disabled = false;
+    equal(upload(target), 'ready', 'prepare image upload');
+    file.replaceWith(replacement);
+    equal(attach(), 'changed', 'replaced file control');
+    replacement.replaceWith(file);
+    file.accept = 'image/jpeg';
+    equal(upload(target), 'ready', 'prepare restrictive field');
+    equal(attach(), 'format', 'incompatible image type');
+    file.accept = 'image/*';
+    const fileEvents = [];
+    for (const type of ['input', 'change']) file.addEventListener(type, () => fileEvents.push(type));
+    equal(upload(target), 'ready', 'valid upload target');
+    equal(upload({...target, url: 'https://elsewhere.invalid/', image}), 'changed', 'different URL');
+    equal(file.files.length, 0, 'rejected uploads leave the input untouched');
+    equal(attach(), 'attached', 'image selected');
+    equal(file.files[0].name, image.name, 'image name');
+    equal(file.files[0].type, image.type, 'image MIME');
+    equal(file.files[0].size, atob(image.data).length, 'image size');
+    equal(fileEvents.join(','), 'input,change', 'upload event order');
+    equal(attach(), 'changed', 'cannot reuse selection');
+    equal(JSON.stringify(dom('elements', '#file')).includes(image.name), false, 'file name stays private');
+    file.value = '';
     equal('value' in account, false, 'ordinary input value omitted');
     for (const id of ['#field', '#editor', '#action']) {
         equal(dom('fill', id).error, 'text_required', 'missing ordinary text ' + id);
@@ -224,7 +261,7 @@ try {
         <div style="width:20px;white-space:pre;overflow:hidden">ok              PRIVATE</div>
         <button style="position:absolute;top:2000px" id="offscreen">PRIVATE</button>
         <div style="height:12px;overflow:hidden"><div style="margin-top:48px">PRIVATE</div></div>
-        <output id="outcome"></output><script>try { (${exercise})(${operation}); document.querySelector('#outcome').textContent='passed'; }
+        <output id="outcome"></output><script>try { (${exercise})(${operation}, ${upload}); document.querySelector('#outcome').textContent='passed'; }
         catch(e) { document.querySelector('#outcome').textContent=e.message; }</script>`);
     const chrome = process.env.CHROME_PATH || (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium');
     const document = execFileSync(chrome, ['--headless', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(directory, 'profile')}`, '--window-size=1200,800', '--dump-dom', pathToFileURL(html).href], {timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});

@@ -76,6 +76,19 @@
 
 `browser.fill` 填写普通输入框、文本区或可编辑区域时必须传入 `text`，空字符串可清空。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
 
+### 上传本地图片
+
+在右栏选中目标网页，点顶部的「上传本地图片」，选择一张 PNG、JPEG、GIF、WebP 或 BMP 图片（最大 16 MiB）。核对网站、容器和文件后点「上传图片」。网站可能在选图后立即上传。页面有多个文件框时，可直接点网页里的上传按钮。此功能支持 macOS、Windows 和 Linux/X11 的内嵌网页。Linux/Wayland 请在默认浏览器里操作。
+
+用户授权向当前网站和账号提供图片后，调用 `browser.upload_image`。可用 `selector` 指定主文档中唯一的文件框，省略时页面必须只有一个文件框。传 `path` 指定本机当前项目内的图片，返回 `awaiting_confirmation`。省略 `path` 会打开系统文件选择器，返回 `awaiting_user_input`。请等待用户在本机操作，不要重复请求。
+
+```jsonl
+{"action":"browser.upload_image","arguments":{"id":7,"selector":"input[type=file]","path":"images/photo.png"}}
+{"action":"browser.upload_status","arguments":{"id":7}}
+```
+
+`browser.upload_status` 查询选中标签的最近一次请求。`pending` 表示仍在处理，`cancelled` 表示已取消，`failed` 会附上原因，`idle` 表示当前页面没有对应记录。`attached` 只说明图片已交给文件框，工具不会提交表单。请在网页上核对上传结果。
+
 ### 在网页中填写密码
 
 先核对网址、容器和账号。用 `browser.elements` 找到 `type` 为 `password` 的控件。选择器必须唯一匹配当前选中网页视口内可编辑且未被遮挡的原生密码框。以下示例使用虚构的测试值。

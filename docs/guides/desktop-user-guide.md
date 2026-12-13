@@ -75,6 +75,8 @@ Check the URL and account before signing in. Enter sensitive passwords locally. 
 
 Open container management from the dropdown or grid button. Select containers in order. Use side by side for two, 2×2 for three or four, 3×2 for five or six and 3×3 for seven to nine. Unopened containers start blank. Expand the whole panel or an individual pane. Click a pane title to select the tool target, indicated by a check mark. Open developer tools for the selected page. macOS favors the Web Inspector console. Use the Console tab on Windows or Linux/X11.
 
+Select the target tab or pane and click **Upload Local Image** in the right panel toolbar. Choose a PNG, JPEG, GIF, WebP or BMP file up to 16 MiB. Check the site, container and file, then click **Upload Image**. Some sites upload immediately. For multiple file inputs, use the site’s own upload button. Embedded uploads work on macOS, Windows and Linux/X11. Use the default browser on Linux/Wayland.
+
 ### Clear browser data
 
 - Clear recently closed tabs to remove this window's restoration history. Opt out of future history to clear existing entries and keep logins. This persistent setting starts off and leaves open-tab navigation intact.

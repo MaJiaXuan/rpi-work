@@ -110,6 +110,28 @@ static id evaluate(WKWebView *page, NSString *script) {
     return value;
 }
 
+static void checkImageUpload(WorkBrowser *browser) {
+    assert([browser.page.UIDelegate respondsToSelector:@selector(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:)]);
+    evaluate(browser.page, @"(() => { const el = document.createElement('input'); el.type='file'; el.hidden=true;"
+        "el.id='upload-fixture'; el.accept='.png'; document.body.append(el); window.uploadEvents=[];"
+        "for(const type of ['input','change']) el.addEventListener(type, () => uploadEvents.push(type)); })()");
+    NSString *script = [NSString stringWithContentsOfFile:@"apps/work-desktop/src/browser_upload.js"
+        encoding:NSUTF8StringEncoding error:NULL];
+    assert(script);
+    for (NSString *expected in @[@"ready", @"attached"]) {
+        NSString *image = [expected isEqual:@"ready"] ? @"null" :
+            @"{name:'fixture.png',type:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='}";
+        NSString *call = [NSString stringWithFormat:@"%@({token:'test',url:location.href,selector:'#upload-fixture',image:%@})", script, image];
+        completed = NO;
+        work_browser_page_operation((__bridge void *)browser, call.UTF8String, NULL, finish);
+        waitFor(^BOOL { return completed; });
+        assert(succeeded && [captured isEqual:[expected dataUsingEncoding:NSUTF8StringEncoding]]);
+    }
+    assert([evaluate(browser.page, @"(() => { const el=document.querySelector('#upload-fixture');"
+        "const file=el.files[0]; el.remove(); return file.name==='fixture.png' && file.type==='image/png' && "
+        "file.size===68 && uploadEvents.join(',')==='input,change'; })()") boolValue]);
+}
+
 static void expectLogin(WKWebView *page, NSString *key, NSString *expected) {
     NSArray *state = evaluate(page, [NSString stringWithFormat:
         @"[document.cookie.split('; ').find(c => c.startsWith('%@=')) || '', localStorage.getItem('%@') || '']", key, key]);
@@ -297,6 +319,7 @@ int main(int argc, const char **argv) {
         work_browser_navigate(view, argv[2]);
         waitFor(^BOOL { return browser.hasLoadedPage; });
         assert(work_browser_page_size(view, &width, &height) && width == 640 && height == 440);
+        checkImageUpload(browser);
         checkAddressEditing(browser);
         work_browser_set_mobile(view, true);
         assert(work_browser_page_size(view, &width, &height) && width == 390 && height == 440);

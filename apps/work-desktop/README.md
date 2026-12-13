@@ -96,6 +96,8 @@ With `rpi-btw` loaded, use `/btw question` for a separate answer while work cont
 
 Use HTTP(S) addresses. The embedded browser supports back, forward, reload, mobile viewport and opening externally. macOS uses WebKit and supports adding selected elements to a draft as annotations. Windows needs WebView2 Runtime. Linux X11 uses WebKitGTK 4.1. On Debian or Ubuntu install `libwebkit2gtk-4.1-0` to run and `libwebkit2gtk-4.1-dev` to build. Use the default browser on Wayland.
 
+Select the target tab or pane and click **Upload Local Image** in the right panel toolbar. Choose a PNG, JPEG, GIF, WebP or BMP file up to 16 MiB. Check the site, container and file, then click **Upload Image**. Some sites upload immediately. For multiple file inputs, use the site’s own upload button. Embedded uploads work on macOS, Windows and Linux/X11. Use the default browser on Linux/Wayland.
+
 **+** opens a regular tab with the former Personal login. The dropdown offers legacy Work tabs when detected. These appear in container management only while open in this window. Create a named container per account using the dropdown. Named containers persist after closing tabs. Tabs share site data within each container.
 
 Check the URL and account before signing in. Enter sensitive passwords locally. An explicitly authorized assistant can fill a password without submitting the form. Tool arguments may remain in history.

@@ -462,6 +462,29 @@ static NSString *annotationScript(NSNumber *token) {
     return nil;
 }
 
+// WKWebView delegates native <input type=file> selection to its host on macOS.
+- (void)webView:(WKWebView *)page runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))complete {
+    NSURL *source = previewURL(frame.request.URL.absoluteString ?: @"");
+    if (!source || !self.window || self.hiddenOrHasHiddenAncestor || page.hidden ||
+        self.annotationToken || self.window.attachedSheet || parameters.allowsDirectories) {
+        complete(nil);
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = NO;
+    panel.canChooseFiles = YES;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    panel.message = [NSString stringWithFormat:@"选择要提供给 %@ 的文件", source.host];
+    WKNavigation *navigation = self.navigation;
+    NSWindow *owner = self.window;
+    [panel beginSheetModalForWindow:owner completionHandler:^(NSModalResponse result) {
+        BOOL current = self.window == owner && self.navigation == navigation &&
+            self.page == page && !page.hiddenOrHasHiddenAncestor;
+        complete(result == NSModalResponseOK && current ? panel.URLs : nil);
+    }];
+}
+
 - (void)webView:(WKWebView *)page didStartProvisionalNavigation:(WKNavigation *)navigation {
     [self cancelAnnotation];
     self.retryURL = nil;
