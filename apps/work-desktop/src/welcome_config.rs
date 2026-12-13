@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 use work_core::api::ProviderCatalog;
 
-use super::{Choice, Choices, ConfigField, Menu, Panel, Shell, field_index};
+use super::{Choice, Choices, ConfigField, Panel, Shell, field_index};
 use crate::shell::provider_settings::configured_model_options;
-use gpui::Context;
 
 #[derive(Default)]
 pub(super) struct Welcome {
@@ -34,7 +33,12 @@ impl Welcome {
         self.projects.remove(&project);
     }
 
-    fn options(&self, project: usize, catalog: &ProviderCatalog, field: ConfigField) -> Choices {
+    pub(super) fn options(
+        &self,
+        project: usize,
+        catalog: &ProviderCatalog,
+        field: ConfigField,
+    ) -> Choices {
         if field == ConfigField::Model {
             return configured_model_options(catalog)
                 .into_iter()
@@ -92,42 +96,8 @@ impl Panel {
 }
 
 impl Shell {
-    pub(super) fn welcome_menu(&mut self, field: ConfigField, cx: &mut Context<Self>) {
-        let Some((project, node)) = self.project.zip(self.node.as_ref()) else {
-            return;
-        };
-        let work = node.read_provider_catalog();
-        let revision = self.navigation_revision;
-        self.composer.config.menu = Some(Menu {
-            field,
-            choices: None,
-            dragging_level: None,
-        });
-        self.composer.config.catalog = Some(cx.spawn(async move |this, cx| {
-            let result = work
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|value| value.map_err(|error| error.to_string()));
-            let _ = this.update(cx, |shell, cx| {
-                if shell.session.is_some()
-                    || shell.project != Some(project)
-                    || shell.navigation_revision != revision
-                {
-                    return;
-                }
-                let panel = &mut shell.composer.config;
-                if let Some(menu) = panel.menu.as_mut().filter(|menu| menu.field == field) {
-                    menu.choices =
-                        Some(result.map(|catalog| panel.welcome.options(project, &catalog, field)));
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
     pub(super) fn composer_choice(&self, field: ConfigField) -> Option<&Choice> {
-        if self.session.is_none() {
+        if self.session.is_none() && self.preferences.agent_backend == "rpi" {
             self.composer.config.welcome.choice(self.project, field)
         } else {
             self.composer.config.pending_choice(self.session, field)

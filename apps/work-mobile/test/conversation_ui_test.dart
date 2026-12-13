@@ -2601,6 +2601,12 @@ class _RuntimeConfiguration extends Fake implements RuntimeConfiguration {
 
 class _Node extends Fake implements WorkNode {
   @override
+  Future<List<AgentBackend>> agentBackends() async => const [
+    AgentBackend.rpi,
+    AgentBackend('pi', 'Pi', true),
+  ];
+
+  @override
   bool get keepsHistory => false;
 
   @override

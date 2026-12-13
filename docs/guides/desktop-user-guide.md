@@ -11,7 +11,7 @@
 
 ## Choose an agent
 
-In Settings, open the extension feature controls and set the default backend for new conversations. Existing sessions keep their agent. Click the agent name below the composer to return to settings. Expand the installed agent, sign in and test it. If login is required, finish setup and resend the preserved draft. For agents other than RPI, connect and select a model to create a session and see the options it reports.
+In Settings, open the extension feature controls and set the default backend for new conversations. RPI is the initial default. Click the agent icon or model name in the composer to search agents, providers and models. Select an icon on the left to browse an agent or use the gear to open its settings. Confirm a new conversation to switch agents. This preserves the default and existing sessions and leaves your draft unsent. Expand the installed agent, sign in and test it. If login is required, finish setup and resend the preserved draft. Other agents report their available models and reasoning levels once connected.
 
 Managed local Pi supports its own login or a supported local custom provider. Confirm the model source to share its API key with newly launched Pi processes. Switch back to independent Pi configuration to stop sharing.
 
@@ -26,7 +26,7 @@ In **Settings → Models**, check the node first. Search by provider, model ID o
 
 On the RPI welcome screen, selections stay with the new draft for this node and project. Browsing creates no session. Sending the first message creates one and verifies the model, then the reasoning level. If verification fails, keep the draft and use **Verify New Conversation** before retrying.
 
-In a session, pick a model and click a level or drag the slider. This updates the corresponding node default. Other sessions keep their selections. During a run, settings wait until idle. Use **Discard pending settings** to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
+The panel lists the selected agent’s models on the right and marks the current one with a check. Click or drag the slider at the bottom to adjust reasoning. In an RPI session, changing the model or reasoning level also updates the corresponding node default. Other sessions keep their selections. During a run, settings wait until idle. Click the undo icon (**Discard pending settings**) to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
 
 ## Projects and conversations
 

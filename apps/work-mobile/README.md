@@ -18,7 +18,11 @@ Mobile uses HTTPS on App TLS port `13033` by default. For an untrusted system ce
 
 ## New conversations and drafts
 
-Open the top-left sidebar, filter sessions by project or search titles. Create projects and sessions here. Focus the welcome composer to search by provider, ID or name. Model and reasoning selections stay with the node and project draft. First send creates a session and verifies model then reasoning. A failed check preserves the draft. Manual in-session changes also update the node default. Existing sessions keep their selections. Choose whether new sessions follow the node or use a local override per node.
+Open the top-left sidebar, filter sessions by project or search titles. Create projects and sessions here. Focus the welcome composer and tap the RPI icon or model name. Search by agent, provider, model ID or name. Browse agents on the left, check the selected model on the right and tap or drag the slider below to adjust reasoning. Model and reasoning selections stay with the node and project draft. First send creates a session and verifies model then reasoning. A failed check preserves the draft.
+
+RPI is the default. To use another agent offered by the node, tap its icon and confirm a new conversation. The app verifies the binding and keeps your draft unsent. Existing sessions keep their agent. Other agents provide models and reasoning levels after connection. Changes to those options apply only to that session.
+
+In RPI sessions, manual changes also update the node default. Existing sessions keep their selections. Choose whether new sessions follow the node or use a local override per node.
 
 Drafts include text, images and text files in application storage per remembered node, project and session. Each project has a separate new draft. Backgrounding triggers a save. Find draft badges after reopening. Acknowledged sends or queue operations clear submitted content and retain later typing. Check history and queue before retrying an unknown outcome. Reattach any missing files. Drafts never resend automatically.
 

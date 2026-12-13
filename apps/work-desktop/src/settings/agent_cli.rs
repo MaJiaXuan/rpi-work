@@ -19,7 +19,7 @@ pub(in crate::shell) fn agent_name(id: &str) -> &str {
 }
 use work_host::managed_acp::{self, InstallError};
 
-const LOCAL_AGENTS: &[(&str, &str)] = &[
+pub(in crate::shell) const LOCAL_AGENTS: &[(&str, &str)] = &[
     ("rpi", "RPI"),
     ("claude", "Claude"),
     ("codex", "Codex"),

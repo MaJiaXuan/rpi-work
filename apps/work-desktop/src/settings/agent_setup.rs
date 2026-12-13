@@ -15,24 +15,6 @@ pub(crate) struct Setup {
 }
 
 impl Shell {
-    pub(in crate::shell) fn open_agent_settings(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let backend = if self.session.is_some() {
-            self.composer
-                .config
-                .observed
-                .as_ref()
-                .map(|obs| obs.backend.clone())
-        } else {
-            None
-        }
-        .unwrap_or_else(|| self.preferences.agent_backend.clone());
-        self.open_backend_settings(&backend, window, cx);
-    }
-
     pub(in crate::shell) fn open_backend_settings(
         &mut self,
         backend: &str,

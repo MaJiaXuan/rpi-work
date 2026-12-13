@@ -10,7 +10,11 @@ Save the local preference, then click the project's **+** or send your first wel
 
 The node workspace owns the agent process. Leaving the page keeps work running. Stop explicitly. Deleting removes the binding and managed process while agent-native history may remain. Local desktop and `work-node-service` share an owner. Check remote discovery, creation, configuration and reply capabilities. Unsupported requests fail without launching a client-side agent.
 
-Installed means the executable was found. Test connection creates a blank temporary ACP session without a prompt. Availability confirms the handshake only. Sign in or configure models if prompted, retest and manually resend the retained draft. Click the agent name below the composer to see settings. Connecting to select a model creates a session. ACP changes stay in that session and leave RPI defaults intact.
+Installed means the executable was found. Test connection creates a blank temporary ACP session without a prompt. Availability confirms the handshake only. Sign in or configure models if prompted, retest and manually resend the retained draft.
+
+Click the agent icon or model name in the composer to search agents, providers and models. Browse agents on the left, check the selected model on the right and adjust reasoning with the slider below. On desktop, the gear opens agent settings. New chats use RPI unless you set a different desktop default. Existing chats show the agent bound by the node.
+
+On desktop and mobile, switching agents requires confirmation to start a new chat. Your existing chat and default agent stay unchanged and your draft stays unsent. ACP agents provide their models and reasoning levels after connection. ACP changes stay in that session and leave RPI defaults intact.
 
 Recovery requires real load/resume support. Failures surface without inventing a replacement session. Workbench fork/clone is unavailable. Verify support for resources, queues, compaction, BTW restrictions and multimodal input independently.
 

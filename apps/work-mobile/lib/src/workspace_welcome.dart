@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'conversation/attachment_tile.dart';
 import 'conversation/draft_attachment.dart';
 import 'conversation/runtime_panel.dart';
+import 'conversation/agent_model_picker.dart';
 import 'node/work_node.dart';
 import 'runtime_defaults.dart';
 import 'work_controls.dart';
@@ -253,32 +254,42 @@ class WorkspaceWelcome extends StatelessWidget {
                         return Row(
                           children: [
                             Expanded(
-                              child: Align(
-                                alignment: AlignmentDirectional.centerStart,
-                                child: RuntimeComposerButton(
-                                  picker: RuntimePicker.model,
-                                  label:
-                                      info?.modelLabel(current.model) ??
-                                      current.model?.$2,
-                                  onPressed: busy
-                                      ? null
-                                      : () => onConfigure(RuntimePicker.model),
-                                ),
-                              ),
-                            ),
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 92),
-                              child: RuntimeComposerButton(
-                                picker: RuntimePicker.thinking,
-                                label: level == null
-                                    ? null
-                                    : runtimeThinkingLabel(
-                                        level,
-                                        context: context,
-                                      ),
-                                onPressed: busy
-                                    ? null
-                                    : () => onConfigure(RuntimePicker.thinking),
+                              child: Row(
+                                children: [
+                                  Flexible(
+                                    child: RuntimeComposerButton(
+                                      picker: RuntimePicker.model,
+                                      showArrow: false,
+                                      label:
+                                          info?.modelLabel(current.model) ??
+                                          current.model?.$2,
+                                      onPressed: busy
+                                          ? null
+                                          : () => onConfigure(
+                                              RuntimePicker.model,
+                                            ),
+                                    ),
+                                  ),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 92,
+                                    ),
+                                    child: RuntimeComposerButton(
+                                      picker: RuntimePicker.thinking,
+                                      label: level == null
+                                          ? null
+                                          : runtimeThinkingLabel(
+                                              level,
+                                              context: context,
+                                            ),
+                                      onPressed: busy
+                                          ? null
+                                          : () => onConfigure(
+                                              RuntimePicker.thinking,
+                                            ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                             send,
@@ -370,145 +381,101 @@ class WorkspaceWelcome extends StatelessWidget {
   }
 }
 
-Future<RuntimeDefaults?> showWelcomePicker(
+Future<({RuntimeDefaults? selection, String? agent})?> showWelcomePicker(
   BuildContext context, {
   required WorkNode node,
   required Future<WelcomeOptions> options,
   required RuntimeDefaults selection,
   required RuntimePicker picker,
+  required VoidCallback authorizationLost,
 }) {
-  final isModel = picker == RuntimePicker.model;
-  final pending = isModel
-      ? selection.model != null
-      : selection.thinking != null;
-  late final choices = options.then((info) async {
+  final choices = options.then((info) async {
     final current = info.defaults.overlay(selection);
-    final list = await RuntimeDefaults.available(
-      node,
-      picker,
-      catalog: info.catalog,
-      model: current.model,
+    var incomplete = false;
+    Future<List<RuntimeChoice>> load(RuntimePicker field) async {
+      try {
+        return await RuntimeDefaults.available(
+          node,
+          field,
+          catalog: info.catalog,
+          model: current.model,
+        );
+      } on NodeException catch (error) {
+        if (error.authorizationLost) rethrow;
+        incomplete = true;
+        return const [];
+      }
+    }
+
+    final result = await Future.wait([
+      load(RuntimePicker.model),
+      load(RuntimePicker.thinking),
+    ]);
+    return (
+      current,
+      result[0].whereType<ModelChoice>().map((e) => e.model),
+      result[1].whereType<ThinkingChoice>().map((e) => e.level),
+      incomplete,
     );
-    return (current, list);
   });
-  return showRuntimePickerSheet<RuntimeDefaults>(
+  return showRuntimePickerSheet<({RuntimeDefaults? selection, String? agent})>(
     context,
     picker,
-    Builder(
-      builder: (context) {
-        void select(RuntimeDefaults value) => Navigator.pop(context, value);
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      picker.titleFor(context),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
+    FutureBuilder(
+      future: choices,
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        void select(RuntimeDefaults value) =>
+            Navigator.pop(context, (selection: value, agent: null));
+        return AgentModelPicker(
+          node: node,
+          title: picker.titleFor(context),
+          loading: snapshot.connectionState != ConnectionState.done,
+          authorizationLost: () {
+            Navigator.pop(context);
+            authorizationLost();
+          },
+          startAgent: (id) =>
+              Navigator.pop(context, (selection: null, agent: id)),
+          notice: snapshot.hasError || data?.$4 == true
+              ? context.tr(
+                  '无法读取节点选项，请稍后重试。',
+                  'Could not load node options. Try again later.',
+                )
+              : null,
+          action: selection.isEmpty
+              ? null
+              : TextButton(
+                  onPressed: () => select(
+                    picker == RuntimePicker.thinking &&
+                            selection.thinking != null
+                        ? RuntimeDefaults(model: selection.model)
+                        : const RuntimeDefaults(),
                   ),
-                  if (pending)
-                    TextButton(
-                      onPressed: () => select(
-                        isModel
-                            ? const RuntimeDefaults()
-                            : RuntimeDefaults(model: selection.model),
-                      ),
-                      child: Text(context.tr('恢复默认', 'Reset')),
-                    ),
-                  IconButton(
-                    tooltip: context.tr('关闭', 'Close'),
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
-              ),
-            ),
-            if (MediaQuery.viewInsetsOf(context).bottom == 0)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    context.tr(
-                      '首次发送时，所选配置将成为节点默认值。',
-                      'Your selection becomes the node default on first send.',
-                    ),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+                  child: Text(context.tr('恢复默认', 'Reset')),
+                ),
+          models: [
+            if (data != null)
+              for (final m in data.$2)
+                PickerEntry(
+                  m.id,
+                  m.name,
+                  data.$1.model == (m.provider, m.id),
+                  () => select(RuntimeDefaults(model: (m.provider, m.id))),
+                  provider: m.provider,
+                ),
+          ],
+          levels: [
+            if (data != null)
+              for (final level in data.$3)
+                PickerEntry(
+                  level,
+                  runtimeThinkingLabel(level, context: context),
+                  data.$1.thinking == level,
+                  () => select(
+                    RuntimeDefaults(model: selection.model, thinking: level),
                   ),
                 ),
-              ),
-            Expanded(
-              child: FutureBuilder(
-                future: choices,
-                builder: (context, snapshot) {
-                  if (snapshot.hasError) {
-                    return Center(
-                      child: Text(
-                        context.tr(
-                          '无法读取节点选项，请稍后重试。',
-                          'Could not load node options. Try again later.',
-                        ),
-                      ),
-                    );
-                  }
-                  final data = snapshot.data;
-                  if (data == null) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
-                  final (current, list) = data;
-                  if (list.isEmpty) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          isModel
-                              ? context.tr(
-                                  '节点未提供模型列表，可直接使用默认模型发送。',
-                                  'No models reported. You can send with the default model.',
-                                )
-                              : context.tr(
-                                  '节点未提供此模型的思考等级，可在会话中查看。',
-                                  'No thinking levels reported for this model. Check in the conversation.',
-                                ),
-                        ),
-                      ),
-                    );
-                  }
-                  if (isModel) {
-                    return RuntimeChoices<RuntimeModel>(
-                      options: list
-                          .whereType<ModelChoice>()
-                          .map((c) => c.model)
-                          .toList(),
-                      label: (_, m) => m.name,
-                      detail: (m) => m.name == m.id ? null : m.id,
-                      groupBy: (m) => m.provider,
-                      searchTerms: (m) => m.id,
-                      selected: (m) => current.model == (m.provider, m.id),
-                      choose: (m) =>
-                          select(RuntimeDefaults(model: (m.provider, m.id))),
-                    );
-                  }
-                  return RuntimeChoices<String>(
-                    options: list
-                        .whereType<ThinkingChoice>()
-                        .map((c) => c.level)
-                        .toList(),
-                    label: (context, level) =>
-                        runtimeThinkingLabel(level, context: context),
-                    selected: (level) => current.thinking == level,
-                    choose: (level) => select(
-                      RuntimeDefaults(model: selection.model, thinking: level),
-                    ),
-                  );
-                },
-              ),
-            ),
           ],
         );
       },

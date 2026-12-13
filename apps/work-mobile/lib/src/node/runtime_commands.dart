@@ -131,8 +131,23 @@ class RuntimeOptionChoice {
   final String? description;
 }
 
+class AgentBackend {
+  const AgentBackend(this.id, this.name, this.available);
+  static const rpi = AgentBackend('rpi', 'RPI', true);
+  final String id;
+  final String name;
+  final bool available;
+}
+
 class RuntimeOption {
-  const RuntimeOption._(this.id, this.name, this.currentValue, this.choices);
+  const RuntimeOption._(
+    this.id,
+    this.name,
+    this.currentValue,
+    this.choices,
+    this.category,
+  );
+  final String? category;
 
   final String id;
   final String name;
@@ -262,6 +277,7 @@ RuntimeOption? _runtimeOption(Object? raw) {
     _runtimeText(raw['name']) ?? id,
     raw['currentValue'] is String ? raw['currentValue'] as String : null,
     List.unmodifiable(choices.values),
+    _runtimeText(raw['category']),
   );
 }
 

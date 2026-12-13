@@ -17,6 +17,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/project_browser.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
+import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
@@ -809,6 +810,51 @@ void main() {
       expect(node.providerReads, 1);
       expect(node.sessionProjects, isEmpty);
       expect(node.prompts, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'picker previews Pi and connects only on explicit creation without sending',
+    (t) async {
+      _setViewport(t, const Size(390, 820));
+      final node = _RuntimeNode(_catalog(sessions: []));
+      final draft = TextEditingController(text: 'Do not send');
+      addTearDown(draft.dispose);
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) {},
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('welcome-composer')));
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('选择模型'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('agent-tab-rpi')), findsOneWidget);
+      await t.enterText(find.byKey(const ValueKey('agent-model-search')), 'pi');
+      await t.pumpAndSettle();
+      await t.tap(find.text('Pi').first);
+      await t.pumpAndSettle();
+      expect(node.sessionProjects, isEmpty);
+      expect(draft.text, 'Do not send');
+      expect(find.text('First model').hitTestable(), findsNothing);
+      await t.tap(find.byKey(const ValueKey('new-agent-session')));
+      await t.pumpAndSettle();
+      expect(node.createdAgents, ['pi']);
+      expect(
+        find.byWidgetPredicate((w) => w is AgentIcon && w.id == 'pi'),
+        findsOneWidget,
+      );
+      expect(find.text('Pi model'), findsOneWidget);
+      expect(node.sessionProjects, ['alpha']);
+      expect(node.prompts, isEmpty);
+      expect(find.text('Do not send'), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );
@@ -3162,6 +3208,12 @@ class _RecentTestNodes extends Fake implements RecentNodes {
 
 class _Node extends Fake implements WorkNode {
   @override
+  Future<List<AgentBackend>> agentBackends() async => const [
+    AgentBackend.rpi,
+    AgentBackend('pi', 'Pi', true),
+  ];
+
+  @override
   bool get keepsHistory => false;
 
   @override
@@ -3377,6 +3429,21 @@ class _RuntimeNode extends _Node {
     };
   }
 
+  final createdAgents = <String>[];
+  @override
+  Future<SessionAccess> access(String id) async => SessionAccess(
+    commands: commands,
+    snapshotLimit: false,
+    dialogReply: false,
+    protocol: createdAgents.isEmpty ? 'rpi' : 'acp',
+  );
+  @override
+  Future<String> createAgentSession(String projectId, String backend) async {
+    createdAgents.add(backend);
+    commands = {'prompt', 'abort'};
+    return createSession(projectId);
+  }
+
   int providerReads = 0;
   @override
   Future<RuntimeCatalog> runtimeCatalog() async {
@@ -3399,7 +3466,11 @@ class _RuntimeNode extends _Node {
 
   @override
   Future<RuntimeConfiguration> runtimeConfiguration(String id) async =>
-      _TestConfiguration(commands);
+      createdAgents.isEmpty
+      ? _TestConfiguration(commands)
+      : _TestAcpConfiguration(commands);
+  @override
+  Future<String> sessionBackend(String id) async => createdAgents.last;
 
   @override
   Future<RuntimeSummary> runtimeSummary(String id) async =>
@@ -3442,6 +3513,32 @@ class _RuntimeNode extends _Node {
     settingsAtPrompt = (selectedModel.id, selectedLevel);
     await super.prompt(id, text);
   }
+}
+
+class _TestAcpConfiguration extends _TestConfiguration {
+  _TestAcpConfiguration(super.commands);
+  @override
+  String get protocol => 'acp';
+  @override
+  List<RuntimeOption> get options => [_TestAcpOption()];
+}
+
+class _TestAcpOption extends Fake implements RuntimeOption {
+  @override
+  String get id => 'private-model';
+  @override
+  String get category => 'model';
+  @override
+  String get currentValue => 'opaque-model';
+  @override
+  List<RuntimeOptionChoice> get choices => [_TestAcpModel()];
+}
+
+class _TestAcpModel extends Fake implements RuntimeOptionChoice {
+  @override
+  String get value => 'opaque-model';
+  @override
+  String get label => 'Pi model';
 }
 
 class _TestModel extends Fake implements RuntimeModel {

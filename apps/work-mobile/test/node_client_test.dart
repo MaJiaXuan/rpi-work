@@ -148,6 +148,111 @@ void main() {
       );
     },
   );
+
+  test(
+    'agent discovery, creation and readback keep ACP scoped to its backend',
+    () async {
+      String binding = 'pi';
+      final bodies = <Json>[];
+      final fixture = await _Fixture.start(
+        reply: (uri, body) {
+          switch (uri.path) {
+            case '/api/v1/sessions/$_sessionId/access':
+              return {
+                'descriptor': {
+                  'identity': {'protocol': 'acp'},
+                },
+                'supportedCommands': ['prompt', 'abort'],
+                'snapshotLimit': false,
+                'dialogReply': false,
+              };
+            case '/api/v1/agent-backends':
+              return {
+                'backends': [
+                  {'id': 'pi', 'name': 'Pi', 'available': true},
+                ],
+              };
+            case '/api/v1/sessions':
+              bodies.add(jsonDecode(body) as Json);
+              return {'sessionId': _sessionId};
+            case '/api/v1/sessions/$_sessionId/agent-binding':
+              return {'backend': binding};
+            case '/api/v1/sessions/$_sessionId/configuration':
+              if (body.isNotEmpty) {
+                bodies.add(jsonDecode(body) as Json);
+                return {'accepted': true};
+              }
+              return {
+                'protocol': 'acp',
+                'supportedCommands': <String>[],
+                'configOptions': [
+                  {
+                    'type': 'select',
+                    'id': 'private-id',
+                    'category': 'model',
+                    'currentValue': 'group/one',
+                    'options': [
+                      {
+                        'group': 'g',
+                        'options': [
+                          {'name': 'One', 'value': 'group/one'},
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              };
+          }
+          return null;
+        },
+      );
+      final node = await fixture.connect();
+      expect((await node.agentBackends()).single.id, 'pi');
+      expect((await node.access(_sessionId)).protocol, 'acp');
+      expect(await node.createAgentSession('p', 'pi'), _sessionId);
+      expect(bodies.single, {'projectId': 'p', 'backend': 'pi'});
+      final option = (await node.runtimeConfiguration(_sessionId))
+          .options
+          .single;
+      expect(option.category, 'model');
+      await node.setRuntimeOption(
+        _sessionId,
+        option.id,
+        option.choices.single.value,
+      );
+      expect(bodies.last, {'configId': 'private-id', 'value': 'group/one'});
+      binding = 'rpi';
+      await expectLater(
+        node.createAgentSession('p', 'pi'),
+        throwsA(
+          isA<NodeException>().having(
+            (e) => e.outcomeUnknown,
+            'readback',
+            true,
+          ),
+        ),
+      );
+      expect(bodies.length, 3);
+    },
+  );
+
+  test(
+    'legacy nodes only offer RPI and keep the original creation body',
+    () async {
+      final fixture = await _Fixture.start(
+        reply: (uri, body) {
+          if (uri.path == '/api/v1/sessions') {
+            expect(jsonDecode(body), {'projectId': 'p'});
+            return {'sessionId': _sessionId};
+          }
+          return null;
+        },
+      );
+      final node = await fixture.connect();
+      expect((await node.agentBackends()).single.id, 'rpi');
+      expect(await node.createSession('p'), _sessionId);
+    },
+  );
   test(
     'welcome lists configured providers and reads levels without a session',
     () async {
