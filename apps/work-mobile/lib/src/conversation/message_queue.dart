@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import '../node/work_node.dart';
 import '../work_controls.dart' show workNodeErrorTranslation;
 import '../work_language.dart';
+import '../work_theme.dart' show workControlRadius;
 
 import 'draft_store.dart';
 import 'skill_prompt.dart';
@@ -403,25 +404,52 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         if (count > 0) ...[
           const SizedBox(width: 8),
           Text('$count', style: theme.textTheme.labelSmall),
-          const SizedBox(width: 8),
-          Expanded(
-            child: _collapsed
-                ? Text(
-                    _preview(
-                      widget.priority.firstOrNull?.preview ?? _items.first.text,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : const SizedBox.shrink(),
-          ),
-          Icon(
-            _collapsed
-                ? LucideIcons300.chevronRight
-                : LucideIcons300.chevronDown,
-            size: 17,
-          ),
+          if (_collapsed) ...[
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _preview(
+                  widget.priority.firstOrNull?.preview ?? _items.first.text,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ],
+      ],
+    );
+    final header = Row(
+      children: [
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(start: 4),
+            child: heading,
+          ),
+        ),
+        if (widget.pendingResume)
+          TextButton(
+            onPressed: _writing ? null : widget.resume,
+            child: Text(context.tr('继续队列', 'Resume queue')),
+          ),
+        if (error != null)
+          _button(
+            '重新读取队列',
+            'Reload queue',
+            LucideIcons300.refreshCw,
+            _canRead && !_reading && !_writing ? _requestRefresh : null,
+          ),
+        // Align the disclosure with the last compact row action.
+        if (count > 0)
+          SizedBox(
+            width: 40,
+            child: Icon(
+              _collapsed
+                  ? LucideIcons300.chevronRight
+                  : LucideIcons300.chevronDown,
+              size: 17,
+            ),
+          ),
       ],
     );
     return Card(
@@ -432,34 +460,24 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: count == 0
-                      ? heading
-                      : TextButton(
-                          style: TextButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                          ),
-                          onPressed: () =>
-                              setState(() => _collapsed = !_collapsed),
-                          child: heading,
-                        ),
+            if (count == 0)
+              header
+            else
+              Semantics(
+                expanded: !_collapsed,
+                button: true,
+                child: InkWell(
+                  borderRadius: workControlRadius,
+                  onTap: () => setState(() => _collapsed = !_collapsed),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: DefaultTextStyle.merge(
+                      style: theme.textTheme.labelLarge,
+                      child: header,
+                    ),
+                  ),
                 ),
-                if (widget.pendingResume)
-                  TextButton(
-                    onPressed: _writing ? null : widget.resume,
-                    child: Text(context.tr('继续队列', 'Resume queue')),
-                  ),
-                if (error != null)
-                  _button(
-                    '重新读取队列',
-                    'Reload queue',
-                    LucideIcons300.refreshCw,
-                    _canRead && !_reading && !_writing ? _requestRefresh : null,
-                  ),
-              ],
-            ),
+              ),
             if (_reading || _writing) const LinearProgressIndicator(),
             if (error != null || notice != null)
               Semantics(

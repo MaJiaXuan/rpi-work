@@ -2432,6 +2432,41 @@ void main() {
     expect(node.prompts, ['原文']);
   });
 
+  for (final width in [320.0, 420.0, 800.0]) {
+    testWidgets('queue chevron stays at the end of the heading at $width', (
+      t,
+    ) async {
+      _display(t, Size(width, 850), scale: width == 320 ? 1.5 : 1);
+      final node = _Node()
+        ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+        ..frame = _snapshot(status: 'running')
+        ..queueItems = [_QueueItem('first', '一条很长的后续消息' * 20)];
+      await _open(t, node);
+      await t.pumpAndSettle();
+      final heading = find.text('后续消息');
+      final card = find
+          .ancestor(of: heading, matching: find.byType(Card))
+          .first;
+      Finder arrow(IconData icon) =>
+          find.descendant(of: card, matching: find.byIcon(icon));
+      final down = arrow(LucideIcons300.chevronDown);
+      final right = arrow(LucideIcons300.chevronRight);
+      final edge = t.getCenter(_icon('移除')).dx;
+      expect(t.getCenter(down).dx, closeTo(edge, 1));
+      expect(t.getCenter(down).dy, closeTo(t.getCenter(heading).dy, 1));
+      await t.tap(down);
+      await t.pumpAndSettle();
+      expect(_icon('移除'), findsNothing);
+      expect(t.getCenter(right).dx, closeTo(edge, 1));
+      expect(t.getCenter(right).dy, closeTo(t.getCenter(heading).dy, 1));
+      await t.tap(heading);
+      await t.pumpAndSettle();
+      expect(t.getCenter(down).dx, closeTo(edge, 1));
+      expect(_icon('移除'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('follow-ups can return to the composer or run next', (t) async {
     final node = _Node()
       ..commands = {
