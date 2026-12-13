@@ -95,7 +95,7 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送');
   controls(rust('transcript/render'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');
   controls(rust('session_action'), [...desktopGuides, desktop], '停止运行（Esc）');
-  assert(/Self::SendNow\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(source(rust('message_queue'))),
+  assert(/Self::SendNow\s*\{\s*via_files:\s*false\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(source(rust('message_queue'))),
     'message_queue.rs: verify the immediate send action and its tooltip');
   controls(rust('composer_error'), [...desktopGuides, sessions], '核对发送结果');
   controls(dart('conversation/conversation'), [mobile, sessions], '加入消息队列', '保存在本机，空闲后发送', '返回核对', '仍然发送');
