@@ -53,6 +53,7 @@ mod resources;
 mod session_selection;
 mod slash;
 mod usage;
+mod user_activity;
 use migration::{load_aliases, migrate_registries};
 
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +194,7 @@ struct Inner {
     portal_downloads: portal::Downloads,
     providers: providers::Store,
     session_selections: session_selection::Selections,
+    user_activity: user_activity::UserActivity,
     thinking_preference: tokio::sync::Mutex<()>,
     remote_operations: operations::RemoteOperations,
     components: work_component_api::host::Host,
@@ -391,6 +393,7 @@ impl LocalWorkspace {
                     portal_downloads: portal::Downloads::default(),
                     providers: providers::Store::new()?,
                     session_selections: session_selection::Selections::default(),
+                    user_activity: user_activity::UserActivity::load(&data),
                     thinking_preference: tokio::sync::Mutex::new(()),
                     remote_operations: operations::RemoteOperations::new().map_err(|_| {
                         LocalError::Initialization("remote operation entropy unavailable".into())
@@ -1013,6 +1016,7 @@ impl LocalWorkspace {
         if let Ok(registry) = Registry::load(service.config.registry.clone()) {
             self.apply_session_icons(&registry, &service.config.project, &mut listing.sessions);
         }
+        self.inner.user_activity.enrich(&mut listing.sessions);
         Ok(listing.sessions)
     }
 
@@ -1162,6 +1166,9 @@ impl LocalWorkspace {
             &service.config.project,
             std::slice::from_mut(&mut summary),
         );
+        self.inner
+            .user_activity
+            .enrich(std::slice::from_mut(&mut summary));
         Ok(summary)
     }
     pub async fn rename_session(
@@ -1436,6 +1443,7 @@ impl LocalWorkspace {
         let owner = service.live_session(session_id).await;
         let mut snapshot: Snapshot =
             decode(service::snapshot_with_options(&service, session_id.into(), options).await)?;
+        self.inner.user_activity.observe_history(&snapshot);
         if matches!(
             snapshot.status.as_deref(),
             Some("running" | "awaiting_input")
@@ -1489,6 +1497,7 @@ impl LocalWorkspace {
             }
             .into());
         }
+        self.inner.user_activity.observe_history(&snapshot);
         if matches!(
             snapshot.status.as_deref(),
             Some("running" | "awaiting_input")
@@ -1503,6 +1512,20 @@ impl LocalWorkspace {
             );
         }
         Ok(snapshot)
+    }
+
+    fn track_native_command<'a>(
+        &'a self,
+        root: &'a Path,
+    ) -> Result<NativeCommand<'a>, WorkspaceError> {
+        *local(self.lock())?
+            .native_commands
+            .entry(root.into())
+            .or_default() += 1;
+        Ok(NativeCommand {
+            state: &self.inner.state,
+            root,
+        })
     }
 
     pub async fn command<T: for<'de> Deserialize<'de>>(
@@ -1521,6 +1544,7 @@ impl LocalWorkspace {
         }
         let mut command: rpi_extcore::protocol::ApiCommand =
             local(serde_json::from_value(payload.clone()).map_err(LocalError::from))?;
+        let send = user_activity::Submission::begin(&command.kind);
         let remember_default = session_selection::changes_selection(&command.kind)
             && command.payload.remove("rememberDefault") == Some(Value::Bool(true));
         if !command_allowlist::allowed_commands().any(|allowed| allowed == command.kind) {
@@ -1547,15 +1571,7 @@ impl LocalWorkspace {
         }
         // Shutdown may interrupt an unresponsive request. Project removal instead
         // rejects commands already admitted to the selected native service.
-        let root = service.config.project.as_path();
-        *local(self.lock())?
-            .native_commands
-            .entry(root.into())
-            .or_default() += 1;
-        let _command = NativeCommand {
-            state: &self.inner.state,
-            root,
-        };
+        let _command = self.track_native_command(&service.config.project)?;
         if ordered {
             let profile = access::host_prompt_profile(&host.ready()["promptContent"]);
             access::validate_prompt_content(&payload, &profile)?;
@@ -1578,6 +1594,9 @@ impl LocalWorkspace {
                     message: "native ordered prompt unavailable".into(),
                 })
             })?;
+            self.inner
+                .user_activity
+                .confirm(session_id, send, &response);
             return local(serde_json::from_value(response).map_err(LocalError::from));
         }
         self.expand_skill_command(&host, &service, &mut command)
@@ -1613,6 +1632,9 @@ impl LocalWorkspace {
             }
             None => service::command(&service, session_id.into(), command).await,
         };
+        if reply.0 == ReplyKind::Success {
+            self.inner.user_activity.confirm(session_id, send, &reply.1);
+        }
         decode(reply)
     }
 
@@ -1794,15 +1816,8 @@ impl LocalWorkspace {
         if !host.supports_command("prompt") {
             return Err(unsupported("prompt", "native host"));
         }
-        let root = service.config.project.as_path();
-        *local(self.lock())?
-            .native_commands
-            .entry(root.into())
-            .or_default() += 1;
-        let _command = NativeCommand {
-            state: &self.inner.state,
-            root,
-        };
+        let _command = self.track_native_command(&service.config.project)?;
+        let send = user_activity::Submission::begin("prompt");
         let payload = json!({"type": "prompt", "message": message});
         let mut command = local(serde_json::from_value(payload).map_err(LocalError::from))?;
         self.expand_skill_command(&host, &service, &mut command)
@@ -1814,6 +1829,9 @@ impl LocalWorkspace {
             kind: ReplyKind::HostUnavailable,
             message: "native prompt was not confirmed".into(),
         })?;
+        self.inner
+            .user_activity
+            .confirm(session_id, send, &response);
         local(serde_json::from_value(response).map_err(LocalError::from))
     }
 

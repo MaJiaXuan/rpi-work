@@ -1540,6 +1540,7 @@ impl Shell {
                 match request.action {
                     Action::SendNow(_) => unreachable!("steer requires an entry ID"),
                     Action::Enqueue(submitted) => {
+                        self.request_session_catalog_refresh();
                         self.drafts
                             .edit(super::DraftKey::Session(index))
                             .clear_submitted(submitted);

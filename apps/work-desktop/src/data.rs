@@ -93,6 +93,7 @@ pub struct SessionItem {
     pub title: String,
     pub created_at: u64,
     pub updated_at: u64,
+    pub last_user_message_at: Option<u64>,
     pub archived: bool,
     // Keep the slot stable for drafts, navigation history and in-flight callbacks.
     pub(super) deleted: bool,
@@ -116,6 +117,10 @@ pub(super) struct SettlementReplay {
 }
 
 impl SessionItem {
+    pub(super) fn last_sent_at(&self) -> u64 {
+        self.last_user_message_at.unwrap_or(self.created_at)
+    }
+
     pub(super) fn visible(&self) -> bool {
         !self.archived && !self.deleted && !self.project_removed
     }
@@ -130,6 +135,7 @@ impl From<SessionSummary> for SessionItem {
             title: session.title.unwrap_or_default(),
             created_at: session.created_at,
             updated_at: session.updated_at,
+            last_user_message_at: session.last_user_message_at,
             archived: session.archived,
             deleted: false,
             project_removed: false,
@@ -237,6 +243,7 @@ impl Snapshot {
                     title: "为工作台添加深色模式".into(),
                     created_at: 1_792_910_000_000,
                     updated_at: 1_792_910_000_000,
+                    last_user_message_at: None,
                     archived: false,
                     deleted: false,
                     project_removed: false,
@@ -251,6 +258,7 @@ impl Snapshot {
                     title: "梳理 Agent 架构".into(),
                     created_at: 1_792_900_000_000,
                     updated_at: 1_792_900_000_000,
+                    last_user_message_at: None,
                     archived: false,
                     deleted: false,
                     project_removed: false,
@@ -265,6 +273,7 @@ impl Snapshot {
                     title: "检查手机端布局".into(),
                     created_at: 1_792_890_000_000,
                     updated_at: 1_792_890_000_000,
+                    last_user_message_at: None,
                     archived: false,
                     deleted: false,
                     project_removed: false,
@@ -279,6 +288,7 @@ impl Snapshot {
                     title: "验证 RPC 事件协议".into(),
                     created_at: 1_792_880_000_000,
                     updated_at: 1_792_880_000_000,
+                    last_user_message_at: None,
                     archived: false,
                     deleted: false,
                     project_removed: false,

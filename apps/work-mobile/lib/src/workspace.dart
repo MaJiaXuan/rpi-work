@@ -2358,7 +2358,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       color: colors.onSurfaceVariant,
     );
     final selected = session.id == _lastSessionId;
-    final time = compact ? null : _updatedLabel(session.updatedAt, now);
+    final time = compact ? null : _updatedLabel(session.lastSentAt, now);
     void menu([Offset? position]) =>
         _sessionActions(session, position, closeDrawer);
     return Column(
@@ -2540,12 +2540,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
 int _compareSessions(SessionSummary a, SessionSummary b) {
   if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-  if (!a.pinned) {
-    final priority = catalogSessionPriority(a)
-        .compareTo(catalogSessionPriority(b));
-    if (priority != 0) return priority;
-  }
-  return b.updatedAt.compareTo(a.updatedAt);
+  final bySent = b.lastSentAt.compareTo(a.lastSentAt);
+  return bySent != 0 ? bySent : a.id.compareTo(b.id);
 }
 
 bool _matchesSession(

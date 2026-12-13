@@ -428,6 +428,13 @@ pub struct SessionSummary {
     pub created_at: u64,
     #[serde(rename = "updatedAt")]
     pub updated_at: u64,
+    /// Node time in milliseconds of the latest accepted user prompt or follow-up.
+    #[serde(
+        default,
+        rename = "lastUserMessageAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_user_message_at: Option<u64>,
     #[serde(rename = "lastSeq")]
     pub last_seq: u64,
     #[serde(default)]

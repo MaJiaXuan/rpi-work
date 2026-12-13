@@ -44,13 +44,6 @@ SessionIssue? sessionIssue(SessionSummary session, {String? liveStatus}) {
   };
 }
 
-int catalogSessionPriority(SessionSummary session) =>
-    switch (catalogSessionStatus(session)) {
-      'awaiting_input' || 'waiting_for_input' => 0,
-      final status when activeSessionStatusLabel(status) != null => 1,
-      _ => 2,
-    };
-
 String? sessionStatusLabel(String? status, {BuildContext? context}) =>
     activeSessionStatusLabel(status, context: context) ??
     switch (status) {

@@ -600,7 +600,7 @@ fn initial_selection(snapshot: &Snapshot, fixture: bool) -> (Option<usize>, Opti
             .iter()
             .enumerate()
             .filter(|(_, session)| !session.archived)
-            .max_by_key(|(_, session)| session.updated_at)
+            .max_by_key(|(_, session)| session.last_sent_at())
             .map(|(index, _)| index)
     };
     let project = match session {

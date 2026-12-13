@@ -159,6 +159,7 @@ impl LocalWorkspace {
             }
         }
         let _: Value = decode(reply)?;
+        self.inner.user_activity.remove(id);
         match fs::remove_file(selection_path(service, id)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

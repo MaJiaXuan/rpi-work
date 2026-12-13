@@ -88,14 +88,14 @@ impl SessionOrder {
 
     pub(super) fn timestamp(self, session: &SessionItem) -> u64 {
         match self {
-            Self::Updated => session.updated_at,
+            Self::Updated => session.last_sent_at(),
             Self::Created => session.created_at,
         }
     }
 
     fn label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Updated => locale.text("最近更新", "Recently Updated"),
+            Self::Updated => locale.text("最近发送", "Last Sent"),
             Self::Created => locale.text("最近创建", "Recently Created"),
         }
     }
@@ -390,6 +390,21 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_sent_order_ignores_late_replies_and_preserves_creation_order_option() {
+        let mut sessions = crate::data::Snapshot::fixture().sessions;
+        let newer = sessions[0].created_at;
+        sessions[0].last_user_message_at = Some(newer + 1);
+        sessions[0].updated_at = newer + 100;
+        sessions[1].last_user_message_at = Some(newer + 2);
+        sessions[1].updated_at = newer + 3;
+        let order = SessionOrder::load(&serde_json::json!("updated"));
+        sessions.sort_by_key(|s| std::cmp::Reverse(order.timestamp(s)));
+        assert_eq!(sessions[0].id, "architecture");
+        sessions.sort_by_key(|s| std::cmp::Reverse(SessionOrder::Created.timestamp(s)));
+        assert_eq!(sessions[0].id, "dark");
+    }
 
     #[test]
     fn add_and_display_menus_keep_separate_keyboard_targets() {

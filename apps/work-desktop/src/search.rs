@@ -322,7 +322,7 @@ impl Shell {
                         );
                     if matches(title, &detail) {
                         sessions.push((
-                            session.updated_at,
+                            session.last_sent_at(),
                             ResultRow {
                                 target: Target::Session(owner, index),
                                 title: title.into(),

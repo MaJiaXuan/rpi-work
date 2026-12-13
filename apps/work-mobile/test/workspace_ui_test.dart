@@ -1846,7 +1846,7 @@ void main() {
     }
   });
 
-  testWidgets('recent sessions prioritize activity and show explicit issues', (
+  testWidgets('recent sessions use last send time and show explicit issues', (
     tester,
   ) async {
     _setViewport(tester, const Size(800, 900));
@@ -1862,7 +1862,13 @@ void main() {
               status: 'running',
             ),
             _session('pin-new', 'Newer pin', pinned: true, updated: 20),
-            _session('resume', 'Resume', updated: 10, pendingResume: true),
+            _session(
+              'resume',
+              'Resume',
+              updated: 10,
+              sent: 10,
+              pendingResume: true,
+            ),
             _session(
               'failed',
               'Interrupted',
@@ -1870,7 +1876,13 @@ void main() {
               error: 'Connection lost',
             ),
             _session('offline', 'Offline', updated: 8, status: 'offline'),
-            _session('running', 'Running', updated: 7, status: 'running'),
+            _session(
+              'running',
+              'Running',
+              updated: 100,
+              sent: 7,
+              status: 'running',
+            ),
             _session(
               'waiting',
               'Waiting',
@@ -1890,11 +1902,11 @@ void main() {
       for (final title in [
         'Newer pin',
         'Older pin',
-        'Waiting',
-        'Running',
         'Resume',
         'Interrupted',
         'Offline',
+        'Running',
+        'Waiting',
       ])
         tester.getTopLeft(find.text(title)).dy,
     ];
@@ -2819,6 +2831,7 @@ SessionSummary _session(
   String status = 'idle',
   String? activity,
   int updated = 0,
+  int? sent,
   int seq = 0,
   bool pinned = false,
   bool archived = false,
@@ -2832,6 +2845,7 @@ SessionSummary _session(
   status: status,
   activity: activity,
   updatedAt: updated,
+  lastUserMessageAt: sent,
   lastSeq: seq,
   pinned: pinned,
   archived: archived,

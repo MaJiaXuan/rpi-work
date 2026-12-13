@@ -143,6 +143,70 @@ async fn client(fixture: &Fixture) -> WorkClient {
 }
 
 #[tokio::test]
+async fn session_catalog_tracks_user_sends_independently_of_replies() {
+    let f = Fixture::new().await;
+    let remote = client(&f).await;
+    let [first, second] = &f.sessions;
+    let mut events = f.owner.subscribe(first, 0).await.unwrap();
+    assert!(
+        remote
+            .prompt(first, "first question")
+            .await
+            .unwrap()
+            .success
+    );
+    let sent = remote
+        .get_session(first)
+        .await
+        .unwrap()
+        .last_user_message_at
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while events.next().await.unwrap().unwrap().event_type != "agent_settled" {}
+    })
+    .await
+    .unwrap();
+    drop(events);
+    assert_eq!(
+        f.owner
+            .get_session(first)
+            .await
+            .unwrap()
+            .last_user_message_at,
+        Some(sent)
+    );
+    assert_eq!(
+        remote
+            .get_session(second)
+            .await
+            .unwrap()
+            .last_user_message_at,
+        None
+    );
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert!(
+        f.owner
+            .prompt(second, "next question")
+            .await
+            .unwrap()
+            .success
+    );
+    f.owner.rename_session(first, "renamed").await.unwrap();
+    let catalog = remote.sessions().await.unwrap();
+    let timestamp = |id: &String| {
+        catalog
+            .iter()
+            .find(|s| &s.session_id == id)
+            .unwrap()
+            .last_user_message_at
+            .unwrap()
+    };
+    assert_eq!(timestamp(first), sent);
+    assert!(timestamp(second) > timestamp(first));
+    f.finish().await;
+}
+
+#[tokio::test]
 async fn supervised_local_client_uses_the_same_owner_over_private_http_and_ws() {
     let f = Fixture::new().await;
     let capability = "private-client-integration-0123456789";

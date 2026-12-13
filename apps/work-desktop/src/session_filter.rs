@@ -763,13 +763,18 @@ impl Shell {
 
 pub(super) fn merge_catalog_metadata(current: &mut SessionItem, incoming: SessionItem) -> bool {
     let updated_at = current.updated_at.max(incoming.updated_at);
+    let last_user_message_at = current
+        .last_user_message_at
+        .max(incoming.last_user_message_at);
     let changed = current.title != incoming.title
+        || current.last_user_message_at != last_user_message_at
         || current.updated_at != updated_at
         || current.pinned != incoming.pinned
         || current.archived != incoming.archived
         || current.package_appearance != incoming.package_appearance;
     current.title = incoming.title;
     current.updated_at = updated_at;
+    current.last_user_message_at = last_user_message_at;
     current.pinned = incoming.pinned;
     current.archived = incoming.archived;
     current.package_appearance = incoming.package_appearance;
@@ -885,7 +890,26 @@ mod tests {
     }
 
     #[test]
-    fn catalog_moves_a_recently_updated_existing_session_ahead_of_its_peers() {
+    fn catalog_keeps_update_time_separate_from_send_order() {
+        let mut current = Snapshot::fixture().sessions.remove(0);
+        let created = current.created_at;
+        let mut incoming = Snapshot::fixture().sessions.remove(0);
+        incoming.updated_at = created + 100;
+        assert!(merge_catalog_metadata(&mut current, incoming));
+        assert_eq!(current.last_sent_at(), created);
+        let mut send = Snapshot::fixture().sessions.remove(0);
+        send.last_user_message_at = Some(created + 50);
+        assert!(merge_catalog_metadata(&mut current, send));
+        let mut reply = Snapshot::fixture().sessions.remove(0);
+        reply.updated_at = created + 200;
+        reply.last_user_message_at = Some(created + 10);
+        assert!(merge_catalog_metadata(&mut current, reply));
+        assert_eq!(current.last_sent_at(), created + 50);
+        assert_eq!(current.updated_at, created + 200);
+    }
+
+    #[test]
+    fn catalog_preserves_the_most_recent_update_timestamp() {
         let mut sidebar = Snapshot::fixture();
         let mut listed = Snapshot::fixture();
         let peer_updated_at = sidebar.sessions[0].updated_at;

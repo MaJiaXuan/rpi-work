@@ -329,6 +329,9 @@ impl Shell {
                     };
                     eprintln!("prompt acknowledgement: {label}");
                 }
+                if kind == "prompt" && matches!(outcome, Acknowledgement::Accepted(_)) {
+                    shell.request_session_catalog_refresh();
+                }
                 outcome.apply(index, &mut shell.drafts, &mut shell.queue);
                 shell.send_deferred_prompt(cx);
                 cx.notify();

@@ -724,6 +724,7 @@ impl Manager {
                 activity: None,
                 created_at: now(),
                 updated_at: now(),
+                last_user_message_at: None,
                 last_seq: 0,
                 error: None,
                 pending_resume: false,
@@ -1327,6 +1328,7 @@ impl PreparedAgent {
                     let completion = store.runtime[id].completion.subscribe();
                     store.transaction(id, |r| {
                         r.summary.status = "running".into();
+                        r.summary.last_user_message_at = Some(now());
                         r.assistant.clear();
                         vec![frame("agent_start", json!({"type":"agent_start"})),
                             frame("message_end", json!({"type":"message_end","message":{"role":"user","content":journal_content,"entryId":format!("{id}:user:{}",r.summary.last_seq+1)}}))]

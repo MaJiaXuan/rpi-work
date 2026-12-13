@@ -54,6 +54,8 @@ class SessionSummary {
     this.pendingResume = false,
     this.latestSettlement,
     this.projectId,
+    this.createdAt,
+    this.lastUserMessageAt,
     required this.updatedAt,
     required this.lastSeq,
     required this.pinned,
@@ -73,6 +75,10 @@ class SessionSummary {
           ? _object(json['latestSettlement'])
           : null,
       projectId: _optionalString(json['projectId']),
+      createdAt: json['createdAt'] == null ? null : _integer(json['createdAt']),
+      lastUserMessageAt: json['lastUserMessageAt'] == null
+          ? null
+          : _integer(json['lastUserMessageAt']),
       updatedAt: _integer(json['updatedAt']),
       lastSeq: _integer(json['lastSeq']),
       pinned: _boolean(json['pinned'] ?? false),
@@ -88,7 +94,10 @@ class SessionSummary {
   final bool pendingResume;
   final Json? latestSettlement;
   final String? projectId;
+  final int? createdAt;
+  final int? lastUserMessageAt;
   final int updatedAt;
+  int get lastSentAt => lastUserMessageAt ?? createdAt ?? updatedAt;
   final int lastSeq;
   final bool pinned;
   final bool archived;
