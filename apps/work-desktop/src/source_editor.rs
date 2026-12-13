@@ -1181,4 +1181,18 @@ fn sidebar_editor_shortcuts(cx: &mut gpui::TestAppContext) {
             Some("read only")
         );
     });
+
+    // Clicking back into the conversation must route ordinary text to its draft.
+    let bounds = cx.update(|_, cx| view.read(cx).test_composer_bounds());
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.simulate_keystrokes("x 3");
+    cx.update(|window, cx| {
+        let shell = view.read(cx);
+        assert!(shell.composer.inputs.focus.is_focused(window));
+        assert_eq!(
+            shell.drafts.get(&shell.draft_key()).unwrap().input.text,
+            "x3"
+        );
+        assert_eq!(text(cx).as_ref(), "read only");
+    });
 }

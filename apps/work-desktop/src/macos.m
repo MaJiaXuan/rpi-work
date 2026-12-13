@@ -5,10 +5,35 @@
 #include <stddef.h>
 
 static __weak NSWindow *workbenchWindow;
+static __weak NSView *workbenchView;
 static NSStatusItem *workbenchStatusItem;
 static NSApplicationActivationPolicy foregroundPolicy;
 static bool backgroundMode;
 static void (*openBackgroundMode)(void);
+
+// GPUI tracks focus within a single NSView. When a native child loses focus,
+// AppKit can leave the window itself as first responder even with a GPUI caret.
+static void install_workbench_focus(NSView *view) {
+    workbenchView = view;
+    static id monitor;
+    if (monitor) return;
+    monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskKeyDown
+        handler:^NSEvent *(NSEvent *event) {
+            NSView *host = workbenchView;
+            NSWindow *window = host.window;
+            if (!window || event.window != window || window.firstResponder == host) return event;
+            if (event.type == NSEventTypeLeftMouseDown) {
+                // Leave clicks inside native previews, web pages and address fields alone.
+                NSView *content = window.contentView;
+                NSPoint point = [content.superview convertPoint:event.locationInWindow fromView:nil];
+                if ([content hitTest:point] != host) return event;
+            } else if (window.firstResponder && window.firstResponder != window) {
+                return event;
+            }
+            [window makeFirstResponder:host];
+            return event;
+        }];
+}
 
 // The Dock and status menu send terminate: directly, bypassing GPUI actions.
 // Let AppKit wait for the editor guard's answer, including during logout.
@@ -191,6 +216,7 @@ bool work_mac_install_icons(
     NSWindow *window = ((__bridge NSView *)view).window;
     if (!window) return false;
     workbenchWindow = window;
+    install_workbench_focus((__bridge NSView *)view);
     openBackgroundMode = open_background_mode;
     if (workbenchStatusItem) return true;
 
