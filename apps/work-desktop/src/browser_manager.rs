@@ -18,6 +18,21 @@ pub(in crate::shell) fn tile_columns(count: usize) -> usize {
     }
 }
 
+// Ordinary and legacy tabs can participate in a layout while open. Only
+// user-created accounts stay in the list after their last tab closes.
+fn listed_profiles(
+    named: &[(Profile, String)],
+    open: impl Iterator<Item = Profile>,
+) -> Vec<Profile> {
+    let mut profiles: Vec<_> = named.iter().map(|(profile, _)| *profile).collect();
+    for profile in open {
+        if !matches!(profile, Profile::Named(_)) && !profiles.contains(&profile) {
+            profiles.push(profile);
+        }
+    }
+    profiles
+}
+
 #[derive(Default)]
 pub(super) struct Manager {
     selected: Vec<Profile>,
@@ -47,6 +62,18 @@ impl Tabs {
 }
 
 impl Shell {
+    pub(super) fn managed_profiles(&self) -> Vec<Profile> {
+        let named = if Profile::Work.check().is_ok() {
+            self.browser.named_profiles.as_slice()
+        } else {
+            &[]
+        };
+        listed_profiles(
+            named,
+            self.browser.items.iter().map(|(_, tab)| tab.profile()),
+        )
+    }
+
     pub(super) fn start_browser_manager(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(error) = self.refresh_browser_profiles() {
             self.browser_open_error(&error, window, cx);
@@ -253,8 +280,33 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(self.text(self.tr("管理容器", "Manage Containers"), 14., p.text))
+                    .gap_1()
+                    .child(
+                        self.text(self.tr("管理容器", "Manage Containers"), 14., p.text)
+                            .flex_1(),
+                    )
+                    .when(
+                        manager.confirm.is_none()
+                            && self.browser.cleaning.is_empty()
+                            && Profile::Work.check().is_ok(),
+                        |header| {
+                            header.child(
+                                self.button("new-managed-profile", "")
+                                    .gap_1()
+                                    .child(icon("plus", 14., p.muted))
+                                    .child(self.text(
+                                        self.tr("新建容器", "New Container"),
+                                        12.,
+                                        p.text,
+                                    ))
+                                    .on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.browser.manager = None;
+                                        shell.start_browser_profile_form(window, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         self.icon_button("dismiss-container-manager", "x", 24.)
                             .on_click(cx.listener(|shell, _, _, cx| {
@@ -275,6 +327,8 @@ impl Shell {
             return panel.child(self.cleanup_confirmation(request, cx));
         }
         let profiles = self.managed_profiles();
+        let empty = profiles.is_empty();
+        let can_tile = profiles.len() >= 2;
         let count = manager.selected.len();
         let list = div()
             .id("container-list")
@@ -284,43 +338,43 @@ impl Shell {
                 let position = manager.selected.iter().position(|p| *p == profile);
                 let name = self.browser_profile_name(profile);
                 let enabled = position.is_some() || count < MAX_TILES;
-                let row = self
-                    .button(("tile-container", index), "")
-                    .flex_1()
-                    .min_w_0()
-                    .justify_start()
-                    .gap_2()
-                    .h(px(34.))
-                    .when(!enabled, |button| button.opacity(0.5).cursor_default())
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(17.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(p.strong_line)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when_some(position, |box_, i| {
-                                box_.bg(p.text)
-                                    .child(self.text((i + 1).to_string(), 11., p.bg))
-                            }),
-                    )
-                    .child(
-                        self.text(name.clone(), 13., p.text)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(m) = &mut shell.browser.manager {
-                            m.toggle(profile);
-                            m.notice = None;
-                            m.error = None;
-                        }
-                        cx.notify();
-                    }));
+                let name = self.text(name, 13., p.text).flex_1().min_w_0().truncate();
+                let row = if !can_tile {
+                    name.px_2().into_any_element()
+                } else {
+                    self.button(("tile-container", index), "")
+                        .flex_1()
+                        .min_w_0()
+                        .justify_start()
+                        .gap_2()
+                        .h(px(34.))
+                        .when(!enabled, |button| button.opacity(0.5).cursor_default())
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(17.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(p.strong_line)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when_some(position, |box_, i| {
+                                    box_.bg(p.text)
+                                        .child(self.text((i + 1).to_string(), 11., p.bg))
+                                }),
+                        )
+                        .child(name)
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(m) = &mut shell.browser.manager {
+                                m.toggle(profile);
+                                m.notice = None;
+                                m.error = None;
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                };
                 div()
                     .flex()
                     .items_center()
@@ -337,15 +391,24 @@ impl Shell {
             _ => self.tr("九宫格 3×3", "Tile 3×3"),
         };
         panel
-            .child(self.text(
-                self.tr(
-                    "按顺序勾选 2 至 9 个容器",
-                    "Select 2 to 9 containers in display order",
-                ),
-                12.,
-                p.muted,
-            ))
-            .child(list)
+            .when(can_tile, |panel| {
+                panel.child(self.text(
+                    self.tr(
+                        "按顺序勾选 2 至 9 个容器",
+                        "Select 2 to 9 containers in display order",
+                    ),
+                    12.,
+                    p.muted,
+                ))
+            })
+            .when(empty, |panel| {
+                panel.child(self.text(
+                    self.tr("还没有创建容器。", "No saved containers yet."),
+                    12.,
+                    p.muted,
+                ))
+            })
+            .when(!empty, |panel| panel.child(list))
             .child(self.cleanup_controls(cx))
             .when_some(
                 manager.notice.as_ref().filter(|_| manager.error.is_none()),
@@ -356,35 +419,37 @@ impl Shell {
             .when_some(manager.error.as_ref(), |panel, error| {
                 panel.child(self.text(error.clone(), 12., p.danger).whitespace_normal())
             })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .when(!self.browser.tiles.is_empty(), |row| {
-                        row.child(
-                            self.dialog_button(
-                                "end-tiling",
-                                self.tr("退出并排", "Stop Tiling"),
-                                true,
-                                false,
+            .when(can_tile || !self.browser.tiles.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .when(!self.browser.tiles.is_empty(), |row| {
+                            row.child(
+                                self.dialog_button(
+                                    "end-tiling",
+                                    self.tr("退出并排", "Stop Tiling"),
+                                    true,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, _, cx| {
+                                        shell.browser.tiles.clear();
+                                        shell.browser.manager = None;
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    shell.browser.tiles.clear();
-                                    shell.browser.manager = None;
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        self.dialog_button("apply-tiling", label, count >= 2, true)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.tile_containers(window, cx)
-                            })),
-                    ),
-            )
+                        })
+                        .child(
+                            self.dialog_button("apply-tiling", label, count >= 2, true)
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.tile_containers(window, cx)
+                                })),
+                        ),
+                )
+            })
     }
 
     pub(super) fn tiled_browser_contents(&self, active: u64, cx: &Context<Self>) -> AnyElement {
@@ -471,6 +536,19 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_named_accounts_stay_listed_after_tabs_close() {
+        assert!(listed_profiles(&[], std::iter::empty()).is_empty());
+        let account = Profile::Named(uuid::Uuid::new_v4());
+        let saved = [(account, "工作".to_owned())];
+        let open = [Profile::Personal, account, Profile::Work, Profile::Personal];
+        assert_eq!(
+            listed_profiles(&saved, open.into_iter()),
+            [account, Profile::Personal, Profile::Work]
+        );
+        assert_eq!(listed_profiles(&saved, std::iter::empty()), [account]);
+    }
+
     #[test]
     fn tiles_follow_selection_order_without_duplicates_or_overflow() {
         let mut manager = Manager::default();

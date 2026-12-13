@@ -62,10 +62,7 @@ fn validate_name(input: &str) -> Result<&str, String> {
     if name.is_empty() || name.chars().count() > 128 {
         return Err("Browser profile names must contain 1 to 128 characters".into());
     }
-    if ["default", "personal", "work", "个人", "工作"]
-        .iter()
-        .any(|reserved| name.eq_ignore_ascii_case(reserved))
-    {
+    if name.eq_ignore_ascii_case("default") {
         return Err("This browser profile name is reserved".into());
     }
     Ok(name)
@@ -102,6 +99,12 @@ fn read_record(path: &Path) -> Result<(Profile, String), String> {
         return Err("Invalid browser profile record".into());
     }
     Ok((Profile::Named(record.id), record.name))
+}
+
+// Older versions did not register the Work store as a named account. Its
+// store lease leaves a file behind even after the last tab closes.
+pub(super) fn has_legacy_work_store() -> bool {
+    registry_directory().is_ok_and(|directory| directory.join("work.lock").is_file())
 }
 
 pub(super) fn list() -> Result<Vec<(Profile, String)>, String> {
@@ -355,9 +358,27 @@ mod tests {
     }
 
     #[test]
+    fn former_preset_names_are_independent_accounts_created_on_demand() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert!(list_in(dir).unwrap().is_empty());
+        for input in ["个人", "工作", "Personal", " Work "] {
+            let (profile, name) = create_in(dir, input).unwrap();
+            assert!(matches!(profile, Profile::Named(_)));
+            assert_eq!(name, input.trim());
+            assert_eq!(create_in(dir, &name).unwrap().0, profile);
+            assert_ne!(profile.store_uuid(), Profile::Work.store_uuid());
+            assert_ne!(profile.store_uuid(), Profile::Personal.store_uuid());
+            let cleanup = Cleanup::begin(dir.into(), profile, &name, Operation::Delete).unwrap();
+            cleanup.finish().unwrap();
+            assert!(list_in(dir).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn rejects_invalid_names_and_preserves_conflicting_records() {
         let root = tempfile::tempdir().unwrap();
-        for name in [" ", " x\t", "x\0y", "DEFAULT", " Work ", &"界".repeat(129)] {
+        for name in [" ", " x\t", "x\0y", "DEFAULT", &"界".repeat(129)] {
             assert!(create_in(root.path(), name).is_err());
         }
         assert!(list_in(root.path()).unwrap().is_empty());

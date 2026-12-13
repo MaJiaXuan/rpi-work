@@ -167,7 +167,10 @@ impl Shell {
                 let tab = Tab::Browser(id);
                 let title = page_title(&surface.title(), surface.current_url().as_deref())
                     .unwrap_or_else(|| self.tr("新网页", "New Webpage").to_owned());
-                let profile = self.browser_profile_name(surface.profile());
+                let label = match surface.profile() {
+                    Profile::Personal => title.clone(),
+                    profile => format!("{} · {title}", self.browser_profile_name(profile)),
+                };
                 let shell = cx.entity().downgrade();
                 let keyboard = self.project_keyboard_enabled();
                 let pinned = self.browser.pinned.contains(&id);
@@ -188,7 +191,7 @@ impl Shell {
                                     .flex_none(),
                             )
                             .child(
-                                self.text(format!("{profile} · {title}"), 12.0, palette.text)
+                                self.text(label, 12.0, palette.text)
                                     .max_w(px(150.0))
                                     .truncate(),
                             )
@@ -229,7 +232,7 @@ impl Shell {
                         self.icon_button("add-browser-tab", "plus", 24.0),
                         self.project_keyboard_enabled(),
                     ),
-                    self.tr("新建个人网页", "New Personal Tab"),
+                    self.tr("新建网页", "New Webpage"),
                 )
                 .on_click(cx.listener(|shell, _, window, cx| {
                     shell.add_browser_tab(None, window, cx);
@@ -339,21 +342,23 @@ impl Shell {
         if id.is_none() {
             actions.push((
                 BrowserTabAction::New(Profile::Personal),
-                self.tr("新建个人网页", "New Personal Tab").to_owned(),
+                self.tr("新建网页", "New Webpage").to_owned(),
                 true,
             ));
             let available = Profile::Work.check();
-            actions.push((
-                BrowserTabAction::New(Profile::Work),
-                available
-                    .err()
-                    .unwrap_or(self.tr("新建工作网页", "New Work Tab"))
-                    .to_owned(),
-                available.is_ok(),
-            ));
+            if available.is_ok() && profiles::has_legacy_work_store() {
+                actions.push((
+                    BrowserTabAction::New(Profile::Work),
+                    self.tr("打开旧版工作网页", "Open Legacy Work Tab")
+                        .to_owned(),
+                    true,
+                ));
+            }
             actions.push((
                 BrowserTabAction::CreateProfile,
-                self.tr("创建命名容器…", "Create Named Container…")
+                available
+                    .err()
+                    .unwrap_or(self.tr("创建命名容器…", "Create Named Container…"))
                     .to_owned(),
                 available.is_ok(),
             ));
@@ -747,20 +752,13 @@ impl Shell {
         Some(self.tool_surface(id).ok()?.profile().id())
     }
 
-    pub(super) fn browser_profiles(&self) -> Result<Vec<(String, String)>, String> {
-        let mut entries = vec![(
-            Profile::Personal.id(),
-            self.browser_profile_name(Profile::Personal),
-        )];
-        if Profile::Work.check().is_ok() {
-            entries.push((Profile::Work.id(), self.browser_profile_name(Profile::Work)));
-            entries.extend(
-                profiles::list()?
-                    .into_iter()
-                    .map(|(profile, name)| (profile.id(), name)),
-            );
-        }
-        Ok(entries)
+    pub(super) fn browser_profiles(&mut self) -> Result<Vec<(String, String)>, String> {
+        self.refresh_browser_profiles()?;
+        Ok(self
+            .managed_profiles()
+            .into_iter()
+            .map(|profile| (profile.id(), self.browser_profile_name(profile)))
+            .collect())
     }
 
     pub(super) fn create_browser_profile(
@@ -790,8 +788,8 @@ impl Shell {
 
     fn browser_profile_name(&self, profile: Profile) -> String {
         match profile {
-            Profile::Personal => self.tr("个人", "Personal").to_owned(),
-            Profile::Work => self.tr("工作", "Work").to_owned(),
+            Profile::Personal => self.tr("普通网页", "Regular Tabs").to_owned(),
+            Profile::Work => self.tr("旧版工作网页", "Legacy Work Tabs").to_owned(),
             Profile::Named(_) => self
                 .browser
                 .named_profiles

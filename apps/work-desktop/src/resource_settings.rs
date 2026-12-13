@@ -130,7 +130,7 @@ pub(super) struct Panel {
     editor: Option<configuration::Editor>,
     quick: bool,
     suggested: Option<portal::InstalledChoice>,
-    browsing_for: Option<configuration::EditTarget>,
+    browsing_for: Option<configuration::BrowseOrigin>,
     downloads: bool,
     updates_only: bool,
     known_updates: HashSet<(ManagementTarget, ResourceTab)>,
@@ -215,7 +215,7 @@ impl Shell {
             return (editor.target().node == node).then(|| editor.target().clone());
         }
         if let Some(origin) = &panel.browsing_for {
-            return (origin.project.node == node).then(|| origin.project.clone());
+            return (origin.target.project.node == node).then(|| origin.target.project.clone());
         }
         let project = self
             .snapshot
@@ -929,7 +929,7 @@ impl Shell {
             .child(links)
             .children(tools);
         if let Some(origin) = panel.browsing_for.clone()
-            && let Some(label) = origin.label(self)
+            && let Some(label) = origin.target.label(self)
         {
             return div()
                 .child(
@@ -941,16 +941,11 @@ impl Shell {
                         .mb_2()
                         .child(self.text(label, 13., palette.text).min_w_0().truncate())
                         .child(
-                            self.button(
-                                "resume-quick",
-                                self.tr("返回快捷设置", "Back to quick settings"),
-                            )
-                            .tab_index(0)
-                            .on_click(cx.listener(
-                                move |shell, _, window, cx| {
+                            self.button("resume-quick", origin.return_label(self))
+                                .tab_index(0)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.resume_resource_editor(origin.clone(), window, cx)
-                                },
-                            )),
+                                })),
                         ),
                 )
                 .child(nav);

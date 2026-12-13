@@ -1433,9 +1433,6 @@ impl Element for InputElement {
                     NetworkField::Proxy => "http://127.0.0.1:7890",
                     NetworkField::Cdn => "https://cdn.example.com/rpi-work/releases",
                     NetworkField::GitHubPrefix => "https://gh-proxy.org/",
-                    NetworkField::Source(_) => {
-                        shell.tr("留空使用默认地址", "Leave blank for the default")
-                    }
                 }
                 .into()
             } else if let InputField::ProviderSearch(field) = self.field {

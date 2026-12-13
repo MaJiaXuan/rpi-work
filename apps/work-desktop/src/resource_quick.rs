@@ -8,7 +8,7 @@ fn no_choices(catalog: &NativeCatalog, draft: &NativeSelection) -> bool {
         && !catalog.resources.iter().any(selectable)
 }
 
-const ROW_HEIGHT: f32 = 36.;
+pub(super) const ROW_HEIGHT: f32 = 36.;
 const ROW_GAP: f32 = 4.;
 
 // Keep the tabs and footer fixed when switching between uneven lists.
@@ -191,21 +191,7 @@ impl Shell {
             })
             .child(div().flex_1())
             .when(dirty, |row| {
-                row.child(
-                    self.button("undo-resource-edit", self.tr("撤销修改", "Revert"))
-                        .tab_index(0)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            // Reverting removes the focused button from the dialog.
-                            shell.focus_settings_title(window);
-                            if let Some(editor) = &mut shell.resource_settings.editor
-                                && let Some((_, saved)) = editor.baseline()
-                            {
-                                *editor.draft_mut() = saved;
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
+                row.child(self.revert_resource_button(cx)).child(
                     self.dialog_button("save-quick-resources", apply, block.is_none(), true)
                         .h(px(32.))
                         .px_3()
@@ -367,32 +353,17 @@ impl Shell {
             .into_iter()
             .zip(counts)
             .any(|(category, count)| category == kind && count > 0);
-        let (hint, action) = match kind {
-            NativeKind::Package => (
-                self.tr("选择一个主包", "Choose one package"),
-                self.tr("浏览主包", "Browse packages"),
-            ),
-            NativeKind::Skill => (
-                self.tr("可选择多个技能", "Select any skills"),
-                self.tr("浏览技能", "Browse skills"),
-            ),
-            NativeKind::Extension => (
-                self.tr("可选择多个扩展", "Select any extensions"),
-                self.tr("浏览扩展", "Browse extensions"),
-            ),
+        let hint = match kind {
+            NativeKind::Package => self.tr("选择一个主包", "Choose one package"),
+            NativeKind::Skill => self.tr("可选择多个技能", "Select any skills"),
+            NativeKind::Extension => self.tr("可选择多个扩展", "Select any extensions"),
         };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .children(self.resource_selection_preview(catalog, draft))
-            .child(
-                self.configuration_kind_tabs(kind, draft, cx)
-                    .bg(p.subtle)
-                    .p_1()
-                    .rounded_lg()
-                    .gap_1(),
-            )
+            .child(self.configuration_kind_tabs(kind, draft, cx))
             .child(
                 div()
                     .flex()
@@ -407,15 +378,7 @@ impl Shell {
                         12.,
                         p.muted,
                     ))
-                    .child(
-                        self.button("browse-resource-kind", action)
-                            .tab_index(0)
-                            .gap_1()
-                            .child(icon("arrow-up-right", 13., p.muted))
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.discover_resources(kind, window, cx)
-                            })),
-                    ),
+                    .child(self.browse_resources_button(kind, cx)),
             )
             .child(
                 div()
@@ -425,56 +388,6 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(self.configuration_choices(catalog, kind, draft, cx)),
             )
-    }
-
-    pub(super) fn quick_choice_row(
-        &self,
-        reference: &str,
-        kind: NativeKind,
-        name: String,
-        caption: String,
-        selected: bool,
-    ) -> Stateful<Div> {
-        let p = self.palette;
-        let radio = kind == NativeKind::Package;
-        let mark = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(15.))
-            .border_1()
-            .border_color(if selected { p.info } else { p.strong_line })
-            .rounded(px(if radio { 8. } else { 4. }))
-            .when(selected && radio, |m| {
-                m.child(div().size(px(8.)).bg(p.info).rounded_full())
-            })
-            .when(selected && !radio, |m| {
-                m.bg(p.info).child(icon("check", 12., p.bg))
-            });
-        self.navigation_tooltip(
-            self.button(gpui::SharedString::from(reference.to_owned()), "")
-                .w_full()
-                .h(px(ROW_HEIGHT))
-                .gap_2()
-                .tab_index(0)
-                .justify_start()
-                .when(selected, |row| row.bg(p.info.opacity(0.08)))
-                .focus(|row| row.bg(p.hover))
-                .child(mark)
-                .child(
-                    self.text(name.clone(), 13., p.text)
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                )
-                .child(
-                    self.text(caption.clone(), 12., p.muted)
-                        .max_w(px(132.))
-                        .truncate(),
-                ),
-            format!("{name} · {caption}"),
-        )
     }
 }
 

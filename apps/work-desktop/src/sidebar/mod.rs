@@ -81,7 +81,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.help = None;
         if self.creation.readback_project().is_some() {
             self.close_resource_catalog();
             self.dismiss_drawer(window);

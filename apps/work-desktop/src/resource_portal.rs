@@ -87,7 +87,7 @@ impl Install {
 
 #[derive(Clone)]
 struct InstallTarget {
-    origin: Option<super::configuration::EditTarget>,
+    origin: Option<super::configuration::BrowseOrigin>,
     installed_choice: Option<InstalledChoice>,
     node: String,
     project: Option<String>,
@@ -1316,7 +1316,7 @@ impl Shell {
                             }))
                     })));
                 let returns_to_editor = self.resource_settings.browsing_for.as_ref().is_some_and(|origin| {
-                    target.as_ref().is_some_and(|t| origin.accepts_install(t.node,t.project))
+                    target.as_ref().is_some_and(|t| origin.target.accepts_install(t.node,t.project))
                 });
                 let note = match (form.scope, returns_to_editor) {
                     (NativeScope::Global, false) => self.tr("此节点的所有项目都可选用。安装后不会自动修改项目或会话配置。", "Available to all projects on this node. Installing leaves project and conversation settings unchanged."),
@@ -1489,7 +1489,7 @@ impl Shell {
         }
         let target = InstallTarget {
             origin: panel.browsing_for.clone().filter(|origin| {
-                update.is_none() && origin.accepts_install(&node_key, project.as_deref())
+                update.is_none() && origin.target.accepts_install(&node_key, project.as_deref())
             }),
             installed_choice: None,
             node: node_key,
@@ -1805,13 +1805,13 @@ impl Shell {
             let mut actions = div().flex().flex_wrap().gap_2();
             if *feedback == InstallFeedback::Success
                 && let Some(origin) = target.origin.clone()
-                && let Some(label) = origin.label(self)
+                && let Some(label) = origin.target.label(self)
             {
                 let kind = installed_kind(target.kind);
                 let choice = target.installed_choice.clone();
                 row = row.child(self.text(label, 13., self.palette.text));
                 let action = if choice.is_none() {
-                    self.tr("返回快捷设置", "Back to quick settings")
+                    origin.return_label(self)
                 } else if kind == NativeKind::Package {
                     self.tr("选为主包并核对", "Review as main package")
                 } else {
@@ -1821,7 +1821,7 @@ impl Shell {
                     self.button(("configure-download", index), action)
                         .tab_index(0)
                         .on_click(cx.listener(move |shell, _, window, cx| {
-                            if origin.label(shell).is_none() {
+                            if origin.target.label(shell).is_none() {
                                 return;
                             }
                             shell.resume_resource_editor(origin.clone(), window, cx);

@@ -111,16 +111,6 @@ impl Shell {
     }
 
     pub(super) fn header_location(&self, available: f32, multiple_nodes: bool) -> Stateful<Div> {
-        if self.help.is_some() {
-            return div().id("header-location").min_w_0().child(
-                self.text(
-                    self.tr("使用帮助 · 本机临时会话", "Help · Temporary local chat"),
-                    14.,
-                    self.palette.text,
-                )
-                .truncate(),
-            );
-        }
         let title = self.title().to_owned();
         let mut ancestors = Vec::with_capacity(2);
         if self

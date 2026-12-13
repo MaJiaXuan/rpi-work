@@ -78,7 +78,7 @@ for (const [scenario, file, from, to, error] of [
     '「已安装 → 技能」', '「技能 → 已安装」', /resource_portal\.rs: obsolete control/],
   ['Web security removed from the Web page', 'apps/work-desktop/src/settings.rs',
     'self.browser_security(cx)', 'self.security_group(cx)', /Web 信任域名 belongs to the Web page/],
-  ['detached built-in guide', 'apps/work-desktop/src/help.rs', 'desktop-docs.md', 'old.md', /missing bundled/],
+  ['detached built-in guide', 'apps/work-desktop/agent-extension/src/lib.rs', 'desktop-docs.md', 'old.md', /missing bundled/],
 ]) {
   test(`product docs reject ${scenario}`, () => {
     const original = read(file);

@@ -374,7 +374,6 @@ impl Shell {
             inspector,
             inspector_width,
             inspector_limit,
-            composer_width,
             ..
         } = *geometry;
         let inspector_fullscreen = inspector == Inspector::Fullscreen;
@@ -391,12 +390,8 @@ impl Shell {
                 body.child(self.sidebar(navigation, window, cx))
             })
             .when(!inspector_fullscreen, |body| {
-                body.children(self.help_conversation(composer_width, window, cx))
+                body.child(self.conversation_body(geometry, welcome, window, cx))
             })
-            .children(
-                (!inspector_fullscreen && self.help.is_none())
-                    .then(|| self.conversation_body(geometry, welcome, window, cx)),
-            )
             .when(docked || inspector_fullscreen, |body| {
                 body.child(
                     div()

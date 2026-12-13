@@ -9,13 +9,16 @@ pub(super) struct Confirmation {
 }
 
 impl Shell {
-    pub(super) fn managed_profiles(&self) -> Vec<Profile> {
-        let mut profiles = vec![Profile::Personal];
+    // Clear all also covers data left by closed tabs, independent of the visible list.
+    fn cleanup_profiles(&self) -> Vec<Profile> {
+        let mut targets = vec![Profile::Personal];
         if Profile::Work.check().is_ok() {
-            profiles.push(Profile::Work);
-            profiles.extend(self.browser.named_profiles.iter().map(|(p, _)| *p));
+            if profiles::has_legacy_work_store() {
+                targets.push(Profile::Work);
+            }
+            targets.extend(self.browser.named_profiles.iter().map(|(p, _)| *p));
         }
-        profiles
+        targets
     }
 
     fn request_cleanup(
@@ -26,7 +29,7 @@ impl Shell {
     ) {
         let profiles = match (profile, operation) {
             (Some(p @ Profile::Named(_)), _) | (Some(p), Operation::Clear) => vec![p],
-            (None, Operation::Clear) => self.managed_profiles(),
+            (None, Operation::Clear) => self.cleanup_profiles(),
             _ => return,
         };
         let targets = profiles
@@ -143,14 +146,14 @@ impl Shell {
                 "clear-site-data",
                 "eraser",
                 self.tr(
-                    "清空网站数据，保留容器…",
-                    "Clear Website Data and Keep Container…",
+                    "清空网站数据，保留容器。网站需重新登录。",
+                    "Clear website data and keep the container. You’ll need to sign in again.",
                 ),
             ),
             Operation::Delete => (
                 "remove-profile",
                 "trash",
-                self.tr("删除容器…", "Delete Container…"),
+                self.tr("删除容器和网站数据…", "Delete Container and Website Data…"),
             ),
         };
         self.navigation_tooltip(
@@ -184,7 +187,7 @@ impl Shell {
         } else {
             format!(
                 "{} ({})",
-                self.tr("全部可用容器", "All available containers"),
+                self.tr("全部网页和容器", "All tabs and containers"),
                 request.targets.len()
             )
         };

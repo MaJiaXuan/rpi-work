@@ -40,6 +40,7 @@ impl WelcomeSend {
 
 pub(super) enum SessionCreation {
     New,
+    Help,
     Send(WelcomeSend),
     Review,
 }
@@ -299,7 +300,10 @@ impl Request {
         };
         Ok(Some(Selection {
             index,
-            move_draft: self.welcome && fresh && !review,
+            move_draft: self.welcome
+                && fresh
+                && !review
+                && !matches!(source, SessionCreation::Help),
             source,
         }))
     }
@@ -339,7 +343,12 @@ impl Shell {
                 Target::Verify(id) => Some(id),
             },
             review,
-            self.preferences.agent_backend.clone(),
+            if matches!(source, SessionCreation::Help) {
+                // Workbench tools are provided by the local native rpi launcher.
+                "rpi".into()
+            } else {
+                self.preferences.agent_backend.clone()
+            },
         );
         let request = Request {
             project,
@@ -411,7 +420,7 @@ impl Shell {
             self.composer.config.bind_welcome_choices(project, index);
         }
         match source {
-            SessionCreation::New => {}
+            SessionCreation::New | SessionCreation::Help => {}
             SessionCreation::Send(send) => {
                 self.creation.pending = Some((index, Pending::Send(send)))
             }
@@ -546,6 +555,10 @@ mod tests {
         let duplicate = merge(&mut sessions, send(), false).unwrap().unwrap();
         assert!(!duplicate.move_draft && matches!(duplicate.source, SessionCreation::New));
         assert_eq!(sessions.len(), 1);
+        let help = merge(&mut vec![], SessionCreation::Help, false)
+            .unwrap()
+            .unwrap();
+        assert!(!help.move_draft && matches!(help.source, SessionCreation::Help));
         assert!(merge(&mut sessions, SessionCreation::Review, false).is_err());
         assert!(merge(&mut vec![], SessionCreation::Review, true).is_err());
         let archived = merge(&mut vec![], send(), true).unwrap().unwrap();

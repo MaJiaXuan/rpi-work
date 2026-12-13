@@ -184,7 +184,7 @@ impl Shell {
                         false,
                         "session-back",
                         "history-back",
-                        self.help.is_some() || self.history_target(false).is_some(),
+                        self.history_target(false).is_some(),
                     ),
                     (
                         true,
@@ -271,9 +271,7 @@ impl Shell {
                             .and_then(|index| self.snapshot.projects.get(index))
                             .map(|project| self.project_icon(project))
                     })
-                    .filter(|shape| {
-                        self.help.is_none() && !matches!(*shape, "folder" | "message-circle")
-                    }),
+                    .filter(|shape| !matches!(*shape, "folder" | "message-circle")),
                 |title, shape| title.child(icon(shape, 14.0, palette.muted)),
             )
             // Reserve room for the icon and conversation/plugin menus.

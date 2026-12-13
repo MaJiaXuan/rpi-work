@@ -77,10 +77,6 @@ impl History {
         }
     }
 
-    pub(super) fn current(&self) -> Selection {
-        self.entries[self.position]
-    }
-
     fn select(&mut self, position: usize) -> Selection {
         self.position = position;
         self.entries[position]
@@ -148,10 +144,6 @@ impl Shell {
     }
 
     pub(super) fn step_history(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if !forward && self.help.is_some() {
-            self.close_help(cx);
-            return;
-        }
         let Some(position) = self.history_target(forward) else {
             return;
         };
@@ -161,7 +153,6 @@ impl Shell {
     }
 
     pub(super) fn change_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
-        self.help = None;
         if let Some(index) = session {
             self.queue.restore_local(&self.snapshot, index);
             self.visit_session_result(index);

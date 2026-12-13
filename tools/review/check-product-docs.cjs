@@ -144,11 +144,12 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   const local = limit(rust('message_queue'), 'MAX_DEFERRED_PROMPTS', [...desktopGuides, desktop, sessions], messages);
   assert.equal(limit(dart('conversation/draft_store'), 'maxLocalFollowUps', [mobile, sessions], messages),
     local, 'Desktop and mobile local queue limits differ');
-  for (const file of [rust('help'), 'apps/work-desktop/agent-extension/src/lib.rs']) {
-    const relative = path.posix.relative(path.posix.dirname(file), help);
-    assert(source(file).includes(`include_str!("${relative}")`), `${file}: missing bundled ${help}`);
-  }
-  return `PASS product docs: ${checked} control checks, ${docs.size} guides, 4 limits, 2 help consumers`;
+  const extension = 'apps/work-desktop/agent-extension/src/lib.rs';
+  const relative = path.posix.relative(path.posix.dirname(extension), help);
+  assert(source(extension).includes(`include_str!("${relative}")`), `${extension}: missing bundled ${help}`);
+  controls(rust('help'), [...desktopGuides, desktop], '临时项目');
+  assert(source(rust('help')).includes('SessionCreation::Help'), 'help.rs: verify saved local conversation creation');
+  return `PASS product docs: ${checked} control checks, ${docs.size} guides, 4 limits, bundled desktop help`;
 }
 
 if (require.main === module) console.log(checkProductDocs());

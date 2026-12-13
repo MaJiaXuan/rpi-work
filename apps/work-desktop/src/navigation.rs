@@ -2181,7 +2181,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn set_project_archived(
+    pub(super) fn set_project_archived(
         &mut self,
         node: String,
         id: &str,

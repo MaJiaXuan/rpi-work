@@ -94,7 +94,6 @@ impl NetworkSettings {
                 NetworkField::GitHubPrefix => {
                     "updateNetwork.githubPrefix 必须是有效的 HTTPS 加速地址。".into()
                 }
-                NetworkField::Source(_) => unreachable!("base network fields only"),
             }
         })?;
         if let Some(urls) = object.get("urls") {
@@ -146,7 +145,6 @@ pub enum NetworkField {
     Proxy,
     Cdn,
     GitHubPrefix,
-    Source(&'static str),
 }
 
 impl NetworkSettings {
@@ -177,6 +175,18 @@ impl NetworkSettings {
                 )
             },
         })
+    }
+
+    /// Update the shared connection settings without changing individual URL overrides.
+    pub fn with_connection(
+        &self,
+        proxy: &str,
+        cdn: &str,
+        github_prefix: &str,
+    ) -> Result<Self, NetworkField> {
+        let mut settings = Self::parse(proxy, cdn, github_prefix)?;
+        settings.urls.clone_from(&self.urls);
+        Ok(settings)
     }
 
     /// An empty field restores the process or bundled default.

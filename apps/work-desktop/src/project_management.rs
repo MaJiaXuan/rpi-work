@@ -159,6 +159,7 @@ impl Form {
 
 pub(crate) enum Registration {
     Register { name: String, path: String },
+    Scratch { name: String },
     Verify(Lookup),
 }
 
@@ -176,27 +177,40 @@ pub(crate) enum ResultState {
 
 impl Registration {
     pub(crate) async fn run(self, client: &WorkspaceClient) -> ResultState {
-        let lookup = match self {
-            Self::Register { name, path } => {
-                match bounded("添加项目", client.create_project(&name, Some(&path), false)).await
-                {
-                    Ok(project) if !project.id.is_empty() && !project.path.is_empty() => {
-                        return ResultState::Registered(project);
-                    }
-                    Err(ClientError::Local(work_client::LocalError::InvalidInput(_))) => {
-                        return ResultState::InvalidDirectory;
-                    }
-                    Err(ClientError::Api { status, .. }) if status.as_u16() == 400 => {
-                        return ResultState::InvalidDirectory;
-                    }
-                    Err(error) if rejected(&error) => {
-                        return ResultState::Rejected(error.to_string());
-                    }
-                    _ => Lookup { path },
+        let (name, path) = match self {
+            Self::Register { name, path } => (name, path),
+            Self::Scratch { name } => {
+                let Some(root) =
+                    work_client::native_config_directory().filter(|_| client.is_local())
+                else {
+                    return ResultState::Rejected("Local workbench directory unavailable".into());
+                };
+                match super::help::scratch_directory(&root) {
+                    Ok(path) => (name, path),
+                    Err(error) => return ResultState::Rejected(error.to_string()),
                 }
             }
-            Self::Verify(lookup) => lookup,
+            Self::Verify(lookup) => return lookup.verify(client).await,
         };
+        match bounded("添加项目", client.create_project(&name, Some(&path), false)).await {
+            Ok(project) if !project.id.is_empty() && !project.path.is_empty() => {
+                ResultState::Registered(project)
+            }
+            Err(ClientError::Local(work_client::LocalError::InvalidInput(_))) => {
+                ResultState::InvalidDirectory
+            }
+            Err(ClientError::Api { status, .. }) if status.as_u16() == 400 => {
+                ResultState::InvalidDirectory
+            }
+            Err(error) if rejected(&error) => ResultState::Rejected(error.to_string()),
+            _ => Lookup { path }.verify(client).await,
+        }
+    }
+}
+
+impl Lookup {
+    async fn verify(self, client: &WorkspaceClient) -> ResultState {
+        let lookup = self;
         let canonical = bounded("核对目录", client.project_folders(&lookup.path))
             .await
             .ok()
@@ -403,7 +417,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn project_registration_blocker(&self) -> Option<&'static str> {
+    pub(super) fn project_registration_blocker(&self) -> Option<&'static str> {
         if self.project_form.registering()
             || self.creation.in_flight()
             || self.session_fork.in_flight()
