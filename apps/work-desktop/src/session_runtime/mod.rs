@@ -14,7 +14,7 @@ use std::collections::HashMap;
 pub(super) struct State {
     #[cfg(unix)]
     preview: Option<(gpui::Task<()>, crate::data::AbortRead)>,
-    watcher: Option<(gpui::Task<()>, tokio::task::AbortHandle)>,
+    watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
     pub(super) actions: HashMap<usize, session_action::Request>,
     pub(super) next_action: u64,
@@ -38,9 +38,7 @@ impl State {
         self.tool_timings = Default::default();
         self.load_error = None;
         self.error_view = None;
-        if let Some((_, request)) = self.watcher.take() {
-            request.abort();
-        }
+        self.watcher.take();
     }
 }
 
@@ -110,7 +108,7 @@ impl Shell {
     }
 
     pub(super) fn select_session(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.snapshot.sessions[index].visible() {
+        if !self.snapshot.sessions[index].visible() || self.focus_session_column(index, cx) {
             return;
         }
         self.navigation.selected_in_project = false;
@@ -147,6 +145,11 @@ impl Shell {
         let Some(position) = self.history_target(forward) else {
             return;
         };
+        if let Some(index) = self.history.entries[position].1
+            && self.focus_session_column(index, cx)
+        {
+            return;
+        }
         let (project, session) = self.history.select(position);
         self.set_project(project, cx);
         self.change_session(session, cx);
@@ -154,8 +157,13 @@ impl Shell {
 
     pub(super) fn change_session(&mut self, session: Option<usize>, cx: &mut Context<Self>) {
         if let Some(index) = session {
+            if self.session != session {
+                self.take_column_session(index, cx);
+            }
             self.queue.restore_local(&self.snapshot, index);
             self.visit_session_result(index);
+        } else {
+            self.take_column_welcome_draft(cx);
         }
         let changed = self.session != session;
         if !changed && self.runtime.load_error.is_none() {
@@ -332,7 +340,7 @@ impl Shell {
                     next_stream_frame = Instant::now() + stream_interval;
                 }
             });
-            self.runtime.watcher = Some((display, cancel));
+            self.runtime.watcher = Some((display, crate::data::AbortRead(cancel)));
         }
     }
 }

@@ -59,6 +59,7 @@ pub(super) struct ConversationPreviewPage {
     pub(super) before: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ProjectItem {
     pub(super) package_appearance: Option<PackageAppearance>,
     pub id: String,
@@ -91,6 +92,7 @@ async fn read_sharing_after_web_start() -> work_host::http::Sharing {
     }
 }
 
+#[derive(Clone)]
 pub struct SessionItem {
     pub(super) package_appearance: Option<PackageAppearance>,
     pub id: String,
@@ -182,6 +184,21 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(super) fn column_catalog(&self) -> Self {
+        Self {
+            node: self.node.clone(),
+            node_id: self.node_id.clone(),
+            device_name: self.device_name.clone(),
+            mode: self.mode.clone(),
+            projects: self.projects.clone(),
+            sessions: self.sessions.clone(),
+            history: Arc::default(),
+            blocks: Vec::new(),
+            metrics: Metrics::default(),
+            context: Context::default(),
+        }
+    }
+
     pub(super) fn registered_projects(&self) -> impl Iterator<Item = (usize, &ProjectItem)> {
         self.projects
             .iter()
@@ -462,14 +479,29 @@ impl From<String> for NodeOpenError {
     }
 }
 
+#[derive(Clone)]
 pub struct Node {
     client: WorkspaceClient,
-    _connection: Option<work_host::node_client::Connection>,
+    _connection: Option<Arc<work_host::node_client::Connection>>,
     pub(super) certificate_pin: Option<String>,
-    runtime: tokio::runtime::Runtime,
+    runtime: Arc<tokio::runtime::Runtime>,
 }
 
 impl Node {
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn column_test_node() -> Self {
+        Self {
+            client: WorkspaceClient::new("http://127.0.0.1:0").unwrap(),
+            _connection: None,
+            certificate_pin: None,
+            runtime: Arc::new(Self::runtime().unwrap()),
+        }
+    }
+
+    pub(super) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.runtime, &other.runtime)
+    }
+
     pub fn connect(origin: &str, password: Option<&str>) -> Result<(Snapshot, Self), String> {
         let runtime = Self::runtime()?;
         let (client, connection) =
@@ -517,8 +549,8 @@ impl Node {
             snapshot,
             Self {
                 client,
-                runtime,
-                _connection: Some(connection),
+                runtime: Arc::new(runtime),
+                _connection: Some(Arc::new(connection)),
                 certificate_pin: None,
             },
         ))
@@ -549,7 +581,7 @@ impl Node {
             snapshot,
             Self {
                 client,
-                runtime,
+                runtime: Arc::new(runtime),
                 _connection: None,
                 certificate_pin: None,
             },
@@ -645,8 +677,8 @@ impl Node {
                     snapshot,
                     Self {
                         client,
-                        runtime,
-                        _connection: Some(connection),
+                        runtime: Arc::new(runtime),
+                        _connection: Some(Arc::new(connection)),
                         certificate_pin: pin,
                     },
                 )))

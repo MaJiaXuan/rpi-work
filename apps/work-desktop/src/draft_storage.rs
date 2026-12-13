@@ -117,6 +117,17 @@ struct Checkpoint {
 }
 
 impl Drafts {
+    pub(super) fn transfer(&mut self, from: DraftKey, destination: &mut Self, to: DraftKey) {
+        if let Some(draft) = self.items.remove(&from) {
+            destination.items.insert(to, draft);
+        }
+        if let (Some(source), Some(target)) = (&mut self.storage, &mut destination.storage)
+            && let Some(checkpoint) = source.entries.remove(&from)
+        {
+            target.entries.insert(to, checkpoint);
+        }
+    }
+
     pub(super) fn new(persistent: bool) -> Self {
         Self {
             storage: persistent

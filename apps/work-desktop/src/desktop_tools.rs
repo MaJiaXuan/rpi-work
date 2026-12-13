@@ -279,7 +279,12 @@ impl Shell {
             while events.recv().await.is_some() {
                 if cx
                     .update(|window, cx| {
-                        this.update(cx, |shell, cx| {
+                        let Some(owner) = this.upgrade() else { return };
+                        let target = Workbench::from_window(window, cx)
+                            .map(|workbench| workbench.read(cx).active())
+                            .filter(|active| Workbench::same_node(active, &owner, cx))
+                            .unwrap_or(owner);
+                        target.update(cx, |shell, cx| {
                             if let Err(error) =
                                 desktop_tools_protocol::serve(&root, |request, response| {
                                     shell.handle_desktop_request(request, response, window, cx)

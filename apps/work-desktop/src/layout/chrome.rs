@@ -352,6 +352,25 @@ impl Shell {
             .when(show_history, |actions| {
                 actions.child(self.user_history_button(cx))
             })
+            .when(
+                !focused && self.node.is_some() && self.session.is_some() && self.project.is_some(),
+                |actions| {
+                    actions.child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("header-new-column", "columns", 28.),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |_, _, window, cx| {
+                                    workbench::Workbench::new_column(cx.entity(), window, cx);
+                                },
+                            )),
+                            self.tr("在新分栏开始会话", "New Conversation in New Column"),
+                        ),
+                    )
+                },
+            )
             .when(!focused, |actions| {
                 actions.child(
                     self.navigation_tooltip(

@@ -1,21 +1,28 @@
-//! One desktop window with a separate workspace state for each connected node.
+//! One window, one sidebar entry per connected node, and a live shell per conversation column.
 
-use gpui::{App, Context, Entity, EntityId, Render, Window, prelude::*};
+use gpui::{App, Context, Entity, EntityId, Render, RenderOnce, Window, prelude::*};
 use gpui_component::Root;
 
 use super::Shell;
 
+#[path = "conversation_columns.rs"]
+mod columns;
+
 pub(crate) struct Workbench {
+    window: gpui::AnyWindowHandle,
     active: Entity<Shell>,
     nodes: Vec<Entity<Shell>>,
+    columns: columns::Columns,
 }
 
 impl Workbench {
     pub(crate) fn root(view: Entity<Shell>, window: &mut Window, cx: &mut Context<Root>) -> Root {
         let workbench = cx.new(|cx| {
             let mut workbench = Self {
+                window: window.window_handle(),
                 active: view.clone(),
                 nodes: Vec::new(),
+                columns: Default::default(),
             };
             workbench.add(view, cx);
             workbench
@@ -46,14 +53,23 @@ impl Workbench {
     }
 
     pub(super) fn add(&mut self, node: Entity<Shell>, cx: &mut Context<Self>) {
-        cx.observe(&node, |workbench, updated, cx| {
+        self.observe_view(&node, cx);
+        self.nodes.push(node);
+        App::notify(cx, self.active.entity_id());
+    }
+
+    fn observe_view(&self, node: &Entity<Shell>, cx: &mut Context<Self>) {
+        let workbench = cx.weak_entity();
+        node.update(cx, |shell, _| shell.workbench = Some(workbench));
+        cx.observe(node, |workbench, updated, cx| {
+            if workbench.columns.contains(&updated) {
+                cx.notify();
+            }
             if updated != workbench.active && workbench.nodes.contains(&updated) {
                 App::notify(cx, workbench.active.entity_id());
             }
         })
         .detach();
-        self.nodes.push(node);
-        App::notify(cx, self.active.entity_id());
     }
 
     pub(super) fn replace(
@@ -71,6 +87,7 @@ impl Workbench {
             };
             workbench.add(replacement.clone(), cx);
             workbench.nodes.swap_remove(index);
+            workbench.columns.replace(&previous, &replacement);
             workbench.active == previous
         });
         if was_active {
@@ -96,14 +113,15 @@ impl Workbench {
                 shell.persist_drafts(&executor);
                 shell.save_reading_state(&executor);
             });
-            if workbench.read(cx).active == target {
+            let removed = workbench.read(cx).node_views(&target, cx);
+            if removed.contains(&workbench.read(cx).active) {
                 let nodes = workbench.read(cx).nodes();
                 let next = nodes
                     .iter()
                     .find(|view| {
-                        *view != &target && view.read(cx).snapshot.node == "rpi-work://local"
+                        !removed.contains(view) && view.read(cx).snapshot.node == "rpi-work://local"
                     })
-                    .or_else(|| nodes.iter().find(|view| *view != &target))
+                    .or_else(|| nodes.iter().find(|view| !removed.contains(view)))
                     .cloned();
                 if let Some(next) = next {
                     Self::activate(&next, window, cx);
@@ -117,13 +135,17 @@ impl Workbench {
                         )
                     });
                     crate::prepare_node_view(&replacement, window, cx, false);
-                    Self::replace(target, replacement, window, cx);
+                    workbench.update(cx, |state, _| state.columns.remove(&removed));
+                    let current = workbench.read(cx).active();
+                    Self::replace(current, replacement, window, cx);
                     return;
                 }
             }
             workbench.update(cx, |workbench, cx| {
-                workbench.nodes.retain(|view| *view != target);
+                workbench.nodes.retain(|view| !removed.contains(view));
+                workbench.columns.remove(&removed);
                 App::notify(cx, workbench.active.entity_id());
+                cx.notify();
             });
         });
     }
@@ -136,20 +158,37 @@ impl Workbench {
         if &current == target {
             return true;
         }
-        if !workbench.read(cx).nodes.contains(target) {
+        if !workbench.read(cx).nodes.contains(target)
+            && !workbench.read(cx).columns.contains(target)
+        {
             return false;
         }
-        let (navigation_open, navigation_width) = current.update(cx, |shell, cx| {
-            shell.deactivate_node_view(window, cx);
-            (shell.layout.navigation_open, shell.layout.navigation_width)
-        });
+        let split = workbench.read(cx).columns.is_split();
+        let (navigation_open, navigation_width, inspector_width, overview_open) =
+            current.update(cx, |shell, cx| {
+                shell.deactivate_node_view(window, cx);
+                (
+                    shell.layout.navigation_open,
+                    shell.layout.navigation_width,
+                    shell.layout.inspector_width,
+                    shell.desktop_inspector_open(),
+                )
+            });
         workbench.update(cx, |workbench, cx| {
+            if split {
+                workbench.select_column(target, cx);
+            }
             workbench.active = target.clone();
             cx.notify();
         });
         target.update(cx, |shell, cx| {
             shell.layout.navigation_open = navigation_open;
             shell.layout.navigation_width = navigation_width;
+            if split {
+                shell.layout.inspector_width = inspector_width;
+                shell.layout.overview_open = overview_open;
+                shell.layout.auto_hide_empty_changes = false;
+            }
             shell.activate_node_view(window, cx);
         });
         true
@@ -171,7 +210,22 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.active.clone()
+        if self.columns.is_split() {
+            Surface(self.active.clone()).into_any_element()
+        } else {
+            self.active.clone().into_any_element()
+        }
+    }
+}
+
+// Keep the element path stable between pointer down and click when focus moves across columns.
+#[derive(IntoElement)]
+struct Surface(Entity<Shell>);
+
+impl RenderOnce for Surface {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0
+            .update(cx, |shell, cx| shell.render(window, cx).into_any_element())
     }
 }
 

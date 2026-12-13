@@ -440,6 +440,18 @@ struct Checkpoint {
 }
 
 impl Reading {
+    pub(super) fn transfer(&mut self, from: usize, destination: &mut Self, to: usize) {
+        if let Some(position) = self.positions.remove(&from) {
+            destination.positions.insert(to, position);
+        }
+        if let Some(open) = self.open.remove(&from) {
+            destination.open.insert(to, open);
+        }
+        if let Some(checkpoint) = self.checkpoints.remove(&from) {
+            destination.checkpoints.insert(to, checkpoint);
+        }
+    }
+
     pub(super) fn start_at_top() -> Self {
         Self {
             viewport: Rc::new(RefCell::new(Viewport {

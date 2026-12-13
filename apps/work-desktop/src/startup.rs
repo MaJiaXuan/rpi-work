@@ -311,6 +311,20 @@ impl Shell {
         });
     }
 
+    pub(super) fn transfer_local_runtime(
+        &mut self,
+        successor: &gpui::Entity<Shell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(recovery) = self.local_recovery.take() {
+            self.desktop_tools = None;
+            successor.update(cx, |shell, cx| {
+                shell.monitor_local_runtime(recovery.owner, window, cx)
+            });
+        }
+    }
+
     fn monitor_local_runtime(
         &mut self,
         owner: Arc<DesktopSetup>,
@@ -401,7 +415,7 @@ impl Shell {
                         Ok((_snapshot, node)) => {
                             recovery.state = RecoveryState::Online;
                             let owner = recovery.owner.clone();
-                            shell.node = Some(node);
+                            shell.replace_column_connection(node, cx);
                             shell.listen_desktop_tools(&owner, window, cx);
                             shell.rebind_session(cx);
                             shell.read_agent_backends(cx);

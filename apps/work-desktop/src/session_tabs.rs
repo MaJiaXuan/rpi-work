@@ -34,7 +34,7 @@ impl Tabs {
         }
     }
 
-    fn remove(&mut self, id: &str) -> Option<usize> {
+    pub(super) fn remove(&mut self, id: &str) -> Option<usize> {
         let index = self.ids.iter().position(|tab| tab == id)?;
         self.ids.remove(index);
         self.revealed.set(None);
@@ -49,6 +49,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.snapshot.sessions.get(index).is_some() && self.focus_session_column(index, cx) {
+            return;
+        }
         let Some(session) = self
             .snapshot
             .sessions

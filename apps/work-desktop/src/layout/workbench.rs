@@ -5,7 +5,10 @@ use super::{
     NavigationLayout, Overlay, READING_INSET, READING_WIDTH, Shell, Sidebar, WORKBENCH_RAIL_WIDTH,
     navigation_width_limit, project_files,
 };
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, px, relative};
+use crate::shell::{exit_guard, workbench::Workbench};
+use gpui::{
+    App, Context, Div, Entity, RenderOnce, Stateful, Window, div, prelude::*, px, relative,
+};
 use work_plugin_api::UiSlot;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +39,7 @@ impl Inspector {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Geometry {
     width: f32,
     height: f32,
@@ -49,6 +53,25 @@ struct Geometry {
     inset: f32,
     composer_width: f32,
     reading_width: f32,
+}
+
+#[derive(IntoElement)]
+struct SecondaryColumn {
+    view: Entity<Shell>,
+    geometry: Geometry,
+}
+
+impl RenderOnce for SecondaryColumn {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.view.update(cx, |shell, cx| {
+            shell.composer.inputs.repaint.read(cx);
+            shell.apply_appearance(window.appearance(), false);
+            shell.desktop_plugins.begin_frame();
+            let body = shell.column_body(self.geometry, false, window, cx);
+            shell.desktop_plugins.end_frame();
+            body
+        })
+    }
 }
 
 impl Shell {
@@ -391,7 +414,7 @@ impl Shell {
                 body.child(self.sidebar(navigation, window, cx))
             })
             .when(!inspector_fullscreen, |body| {
-                body.child(self.conversation_body(geometry, welcome, window, cx))
+                body.child(self.conversation_columns(geometry, welcome, window, cx))
             })
             .when(docked || inspector_fullscreen, |body| {
                 body.child(
@@ -475,10 +498,159 @@ impl Shell {
         })
     }
 
+    fn conversation_columns(
+        &mut self,
+        geometry: &Geometry,
+        welcome: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let dock = if geometry.inspector == Inspector::Docked {
+            geometry.inspector_width
+        } else {
+            0.
+        };
+        let available = geometry.width - geometry.rail - geometry.navigation - dock;
+        let Some(workbench) = Workbench::from_window(window, cx) else {
+            return self
+                .conversation_body(geometry, welcome, false, window, cx)
+                .into_any_element();
+        };
+        let Some((columns, scroll)) = workbench.read(cx).column_layout(available) else {
+            return self
+                .conversation_body(geometry, welcome, false, window, cx)
+                .into_any_element();
+        };
+        let mut strip = div()
+            .id("conversation-columns")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_x_scroll()
+            .track_scroll(&scroll);
+        for (index, (view, width)) in columns.into_iter().enumerate() {
+            let active = view.entity_id() == cx.entity_id();
+            let mut column = div()
+                .id(("conversation-column", view.entity_id()))
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h_full()
+                .w(px(width))
+                .overflow_hidden();
+            let inset = if width < 540. { 12. } else { geometry.inset };
+            let geometry = Geometry {
+                width,
+                inset,
+                ..*geometry
+            };
+            column = if active {
+                column.child(self.column_body(geometry, true, window, cx))
+            } else {
+                column.child(SecondaryColumn { view, geometry })
+            };
+            if index > 0 {
+                column = column.child(workbench.read(cx).column_divider(
+                    index - 1,
+                    available,
+                    self.palette.line,
+                    cx,
+                ));
+            }
+            strip = strip.child(column);
+        }
+        strip.into_any_element()
+    }
+
+    fn column_body(
+        &mut self,
+        mut geometry: Geometry,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let available = geometry.width - geometry.inset * 2.;
+        geometry.composer_width = self.preferences.message_width(available);
+        geometry.reading_width = geometry.composer_width;
+        let palette = self.palette;
+        let selected = cx.entity();
+        let close = cx.entity();
+        let title = self
+            .session
+            .and_then(|index| self.snapshot.sessions.get(index))
+            .map_or_else(
+                || self.tr("新会话", "New Conversation"),
+                |session| self.session_title(session),
+            )
+            .to_owned();
+        let tabs = self.session_tab_strip(cx);
+        let welcome = self.conversation_is_empty();
+        div()
+            .id("column-content")
+            .track_focus(&self.column_focus)
+            .tab_stop(false)
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .capture_any_mouse_down(move |_, window, cx| {
+                if !active {
+                    Workbench::activate(&selected, window, cx);
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .h(px(36.))
+                    .border_b_1()
+                    .border_color(if active { palette.text } else { palette.line })
+                    .when(active, |bar| bar.bg(palette.subtle))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .when(tabs.is_none(), |row| {
+                                row.child(
+                                    self.text(
+                                        title,
+                                        13.,
+                                        if active { palette.text } else { palette.muted },
+                                    )
+                                    .min_w_0()
+                                    .truncate()
+                                    .px_3(),
+                                )
+                            })
+                            .children(tabs),
+                    )
+                    .child(
+                        self.navigation_tooltip(
+                            self.navigation_control(
+                                self.icon_button("close-column", "x", 26.),
+                                true,
+                            ),
+                            self.tr("关闭分栏", "Close Column"),
+                        )
+                        .flex_none()
+                        .mr_1()
+                        .on_click(move |_, window, cx| {
+                            exit_guard::close_column(close.clone(), window, cx);
+                        }),
+                    ),
+            )
+            .child(self.conversation_body(&geometry, welcome, true, window, cx))
+    }
+
     fn conversation_body(
         &mut self,
         geometry: &Geometry,
         welcome: bool,
+        in_column: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -496,7 +668,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(self.session_tab_strip(cx))
+            .when(!in_column, |body| body.children(self.session_tab_strip(cx)))
             .when(welcome, |area| {
                 area.overflow_y_scroll()
                     .py_4()

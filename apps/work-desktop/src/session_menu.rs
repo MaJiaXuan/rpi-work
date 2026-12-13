@@ -14,6 +14,7 @@ use crate::icons::icon;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     OpenInTab,
+    OpenInColumn,
     PreviewBeside,
     Rename,
     Icon,
@@ -42,8 +43,9 @@ impl Locale {
 }
 
 impl Action {
-    const ITEMS: [Self; 16] = [
+    const ITEMS: [Self; 17] = [
         Self::OpenInTab,
+        Self::OpenInColumn,
         Self::PreviewBeside,
         Self::Rename,
         Self::Icon,
@@ -69,6 +71,11 @@ impl Action {
     ) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::OpenInTab => ("blocks", locale.text("在新标签打开", "Open in New Tab"), ""),
+            Self::OpenInColumn => (
+                "columns",
+                locale.text("在新分栏打开", "Open in New Column"),
+                "",
+            ),
             Self::PreviewBeside => (
                 "panel-right",
                 locale.text("在右侧预览", "Preview on the Right"),
@@ -227,9 +234,11 @@ impl Shell {
                     self.node.is_some() && !self.session_action_visible(index, Action::Stop)
                 }
             }
-            Action::PreviewBeside | Action::CopyLink | Action::Usage | Action::Approval => {
-                self.node.is_some()
-            }
+            Action::OpenInColumn
+            | Action::PreviewBeside
+            | Action::CopyLink
+            | Action::Usage
+            | Action::Approval => self.node.is_some(),
             Action::Stop => {
                 self.node.is_some()
                     && (self.session != Some(index) || self.can_abort(&self.session_controls()))
@@ -289,8 +298,29 @@ impl Shell {
         {
             return;
         }
+        if matches!(
+            action,
+            Action::Fork | Action::Stop | Action::Usage | Action::Approval
+        ) && let Some(owner) = self.session_column(session_id, cx)
+        {
+            let id = session_id.to_owned();
+            Workbench::switch_to(owner, window, cx, move |shell, window, cx| {
+                if let Some(index) = shell
+                    .snapshot
+                    .sessions
+                    .iter()
+                    .position(|item| item.id == id)
+                {
+                    shell.run_sidebar_session_action(index, &id, action, anchor, window, cx);
+                }
+            });
+            return;
+        }
         match action {
             Action::OpenInTab => self.open_session_in_tab(index, window, cx),
+            Action::OpenInColumn => {
+                Workbench::split(cx.entity(), session_id.to_owned(), window, cx);
+            }
             Action::PreviewBeside => {
                 self.open_conversation_preview(cx.entity(), session_id, window, cx);
             }
@@ -498,7 +528,9 @@ impl Shell {
                         item.disabled(!target.session_menu_enabled(index, action))
                             .on_click(move |_, window, cx| {
                                 let anchor = window.mouse_position();
-                                if action == Action::PreviewBeside {
+                                if action == Action::OpenInColumn {
+                                    Workbench::split(target_view.clone(), id.clone(), window, cx);
+                                } else if action == Action::PreviewBeside {
                                     let _ = source.update(cx, |shell, cx| {
                                         shell.open_conversation_preview(
                                             target_view.clone(),

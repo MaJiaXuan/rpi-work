@@ -2438,6 +2438,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(target) = self.project_column(index, cx) {
+            let id = self.snapshot.projects[index].id.clone();
+            Workbench::switch_to(target, window, cx, move |shell, window, cx| {
+                if let Some(project) = shell
+                    .project
+                    .filter(|&i| shell.snapshot.projects[i].id == id)
+                {
+                    shell.create_project_session(project, source, window, cx);
+                }
+            });
+            return;
+        }
         if self.creation.in_flight() {
             if self.project == Some(index) && self.session.is_none() {
                 self.focus_composer(window);
@@ -2465,6 +2477,13 @@ impl Shell {
     ) {
         self.navigation.project_menu = None;
         self.close_session_filter_menu();
+        if let Some(target) = self.project_column(index, cx) {
+            self.dismiss_drawer(window);
+            Workbench::switch_to(target, window, cx, |shell, window, _| {
+                shell.focus_composer(window)
+            });
+            return;
+        }
         let id = self.snapshot.projects[index].id.clone();
         self.navigation.open_projects.insert(id);
         self.select_project(index, cx);

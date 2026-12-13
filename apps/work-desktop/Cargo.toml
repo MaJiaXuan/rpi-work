@@ -11,6 +11,9 @@ rust-version = "1.92"
 publish = false
 description = "Native GPUI workbench for WorkrPi."
 
+[features]
+ui-tests = ["gpui/test-support"]
+
 # macOS with Command Line Tools only (no Xcode) cannot run `xcrun metal` at build
 # time, so this prototype compiles gpui shaders at runtime. Release builds should
 # use the default feature set and a full Xcode toolchain.

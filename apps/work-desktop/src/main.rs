@@ -216,6 +216,7 @@ fn prepare_node_view(
         })
         .detach();
     view.update(cx, |shell, cx| {
+        shell.observe_column_focus(window, cx);
         cx.observe_global::<updates::Updates>(|_, cx| cx.notify())
             .detach();
         shell.sync_update_network(cx);

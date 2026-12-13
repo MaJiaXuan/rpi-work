@@ -217,8 +217,16 @@ const CONVERSATION_AVATAR_SIZE: f32 = 26.0;
 const CONVERSATION_AVATAR_GAP: f32 = 8.0;
 const MESSAGE_ACTION_GROUP: &str = "transcript-message-actions";
 
+struct InitialColumn {
+    project: Option<usize>,
+    session: Option<usize>,
+    workbench: gpui::WeakEntity<workbench::Workbench>,
+}
+
 /// Workbench coordinator. Each panel owns the state that survives a render.
 pub struct Shell {
+    workbench: Option<gpui::WeakEntity<workbench::Workbench>>,
+    column_focus: FocusHandle,
     layout: layout::State,
     transcript: transcript::State,
     runtime: session_runtime::State,
@@ -289,15 +297,31 @@ impl Shell {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_selection(snapshot, node, None, appearance, cx)
+    }
+
+    fn with_selection(
+        snapshot: Snapshot,
+        node: Option<Node>,
+        column: Option<InitialColumn>,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let fixture = node.is_none();
         let load_plugins = !fixture || snapshot.node.is_empty();
-        let (project, session) = initial_selection(&snapshot, fixture);
+        let (project, session) = if let Some(column) = &column {
+            (column.project, column.session)
+        } else {
+            initial_selection(&snapshot, fixture)
+        };
         let (settings, preferences) = settings::Panel::new(cx);
         let navigation = navigation::Panel::new(
             cx,
             project.map(|index| snapshot.projects[index].id.as_str()),
         );
         let mut shell = Self {
+            workbench: column.map(|column| column.workbench),
+            column_focus: cx.focus_handle(),
             transcript: transcript::State::new(&snapshot, session.filter(|_| fixture), cx),
             layout: layout::State::new(cx),
             runtime: session_runtime::State::default(),

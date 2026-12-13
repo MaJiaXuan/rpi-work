@@ -577,7 +577,7 @@ impl Shell {
     }
 
     fn notify_session_event(&self, index: usize, label: ResultLabel, cx: &Context<Self>) {
-        if !self.preferences.notify_finish || self.window_active {
+        if !self.preferences.notify_finish || self.window_active || !self.represents_node(cx) {
             return;
         }
         let message = if label == ResultLabel::AwaitingApproval {

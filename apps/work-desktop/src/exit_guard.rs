@@ -13,6 +13,7 @@ use super::{
 use crate::updates::Updates;
 
 enum Action {
+    Column(AnyWindowHandle, Entity<Shell>),
     Node(AnyWindowHandle, NodeAction),
     Close(AnyWindowHandle),
     Quit,
@@ -47,6 +48,10 @@ pub(super) fn node_action(action: NodeAction, window: &Window, cx: &mut App) {
     request(Action::Node(window.window_handle(), action), cx);
 }
 
+pub(super) fn close_column(view: Entity<Shell>, window: &Window, cx: &mut App) {
+    request(Action::Column(window.window_handle(), view), cx);
+}
+
 pub(crate) fn close(window: &mut Window, cx: &mut App) -> bool {
     if cx.default_global::<Guard>().pending {
         return false;
@@ -56,8 +61,7 @@ pub(crate) fn close(window: &mut Window, cx: &mut App) -> bool {
     };
     if !workbench
         .read(cx)
-        .nodes()
-        .iter()
+        .all_views()
         .any(|node| node.read(cx).retained_edits().next().is_some())
     {
         return true;
@@ -107,7 +111,7 @@ fn label(shell: &Shell, edit: &Edit) -> String {
 impl Action {
     fn scan(&self, cx: &App) -> Option<Scope> {
         let windows = match self {
-            Self::Node(window, _) | Self::Close(window) => vec![*window],
+            Self::Node(window, _) | Self::Column(window, _) | Self::Close(window) => vec![*window],
             _ => cx.windows(),
         };
         let mut scope = Scope {
@@ -130,8 +134,10 @@ impl Action {
                 scope.locale = workbench.read(cx).active().read(cx).preferences.locale;
                 return Some(scope);
             }
-            for node in workbench.read(cx).nodes() {
-                if matches!(self, Self::Node(_, action) if action.target() != Some(node)) {
+            for node in workbench.read(cx).all_views() {
+                if matches!(self, Self::Column(_, target) if target != node)
+                    || matches!(self, Self::Node(_, action) if !action.target().is_some_and(|target| Workbench::same_node(target, node, cx)))
+                {
                     continue;
                 }
                 found = true;
@@ -148,7 +154,7 @@ impl Action {
                 }
             }
         }
-        if !found && matches!(self, Self::Node(..) | Self::Close(_)) {
+        if !found && matches!(self, Self::Node(..) | Self::Column(..) | Self::Close(_)) {
             return None;
         }
         scope.files.sort_by(|(a, x), (b, y)| {
@@ -167,7 +173,9 @@ impl Action {
                 locale.text("全部保存并断开", "Save All and Disconnect")
             }
             Self::Node(..) => locale.text("全部保存并移除", "Save All and Remove"),
-            Self::Close(_) => locale.text("全部保存并关闭", "Save All and Close"),
+            Self::Close(_) | Self::Column(..) => {
+                locale.text("全部保存并关闭", "Save All and Close")
+            }
             #[cfg(target_os = "macos")]
             Self::SystemQuit => locale.text("全部保存并退出", "Save All and Quit"),
             Self::Quit => locale.text("全部保存并退出", "Save All and Quit"),
@@ -179,6 +187,11 @@ impl Action {
 
     fn finish(self, cx: &mut App) {
         match self {
+            Self::Column(window, view) => {
+                let _ = window.update(cx, |_, window, cx| {
+                    Workbench::close_column(view, window, cx)
+                });
+            }
             Self::Node(window, action) => {
                 let _ = window.update(cx, |_, window, cx| action.finish(window, cx));
             }

@@ -796,6 +796,11 @@ impl Shell {
         }
     }
 
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn test_composer_bounds(&self) -> Bounds<Pixels> {
+        self.composer.inputs.layout.as_ref().unwrap().bounds
+    }
+
     fn input_layout(&self, field: InputField) -> Option<&Layout> {
         match field {
             InputField::Composer => self.composer.inputs.layout.as_ref(),
