@@ -107,6 +107,23 @@ Iterable<TextSpan> _spans(InlineSpan span) sync* {
 }
 
 void main() {
+  test(
+    'skill labels require an actual read with an explicit SKILL.md path',
+    () {
+      for (final (tool, args) in <(String, Object)>[
+        ('write', {'path': 'skills/foo/SKILL.md'}),
+        ('read', {'path': 'skills/foo/SKILL.md.bak'}),
+        ('read', {'path': 'foo.txt', 'filePath': 'skills/foo/SKILL.md'}),
+        ('read', {'description': 'read skills/foo/SKILL.md'}),
+        ('read', '{broken'),
+      ]) {
+        final transcript = _snapshot()
+          ..apply(_tool('end', 1, {'toolName': tool, 'arguments': args}));
+        expect(transcript.messages.single.skillName, isNull);
+      }
+    },
+  );
+
   testWidgets('tool cards show Web category and status icons', (tester) async {
     const cases = <(String, IconData)>[
       ('functions.READ_FILE', LucideIcons300.fileText),

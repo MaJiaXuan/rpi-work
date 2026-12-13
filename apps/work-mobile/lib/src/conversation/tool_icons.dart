@@ -27,8 +27,8 @@ IconData toolKindIcon(String? name, Object? arguments) =>
     switch (normalizeToolName(name)) {
       final tool when isShellTool(tool) => LucideIcons300.terminal,
       'delegate_task' => LucideIcons300.network,
-      'read' || 'read_file' || 'readfile' || 'cat' =>
-        _isSkillRead(arguments)
+      final tool when _readTools.contains(tool) =>
+        skillReadName(tool, arguments) != null
             ? LucideIcons300.bookOpen
             : LucideIcons300.fileText,
       'edit' ||
@@ -61,28 +61,34 @@ IconData toolKindIcon(String? name, Object? arguments) =>
       _ => LucideIcons300.wrench,
     };
 
-bool _isSkillRead(Object? arguments) {
+const _readTools = {'read', 'read_file', 'readfile', 'cat', 'view_file'};
+
+/// An explicit SKILL.md read is a display hint, not proof of activation.
+String? skillReadName(String? tool, Object? arguments) {
+  if (!_readTools.contains(normalizeToolName(tool))) return null;
   var record = arguments;
   if (record is String && record.trimLeft().startsWith('{')) {
     try {
       record = jsonDecode(record);
     } on FormatException {
-      return false;
+      return null;
     }
   }
-  if (record is! Map) return false;
-  for (final key in const ['path', 'filePath', 'file_path']) {
+  if (record is! Map) return null;
+  for (final key in const ['path', 'filePath', 'file_path', 'file']) {
     if (!record.containsKey(key)) continue;
     final path = record[key];
-    if (path is! String) return false;
+    if (path is! String || RegExp(r'[\r\n\x00]').hasMatch(path)) return null;
     final parts = path.split(RegExp(r'[/\\]'));
-    if (parts.length < 2 || parts.last != 'SKILL.md') return false;
-    final name = parts[parts.length - 2];
-    return name.trim().isNotEmpty &&
-        !RegExp(r'^(?:\.{1,2}|[a-z]:)$', caseSensitive: false).hasMatch(name) &&
-        !RegExp(r'[\r\n\x00]').hasMatch(name);
+    if (parts.last != 'SKILL.md') return null;
+    final name = parts.length < 2 ? '' : parts[parts.length - 2].trim();
+    if (name.isEmpty ||
+        RegExp(r'^(?:\.{1,2}|[a-z]:)$', caseSensitive: false).hasMatch(name)) {
+      return 'SKILL.md';
+    }
+    return name;
   }
-  return false;
+  return null;
 }
 
 class ToolStatusIcon extends StatelessWidget {

@@ -523,6 +523,81 @@ void main() {
     );
   });
 
+  testWidgets('skill reads remain visible between collapsed tool groups', (
+    t,
+  ) async {
+    _display(t, const Size(390, 780), scale: 1);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          _toolResult('a', 'read'),
+          _toolResult('b', 'edit'),
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'toolCall',
+                'id': 'skill',
+                'name': 'functions.read',
+                'arguments': {'path': '/long/path/skills/work-basics/SKILL.md'},
+              },
+            ],
+          },
+          _toolResult('skill', 'read'),
+          _toolResult('c', 'read'),
+          _toolResult('d', 'bash'),
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    final groups = find.text('工具过程 · 2 项');
+    expect(groups, findsNWidgets(2));
+    final skill = find.text('skills');
+    expect(skill.hitTestable(), findsOneWidget);
+    expect(find.text('work-basics').hitTestable(), findsOneWidget);
+    final before = find.text('读取文件 · 编辑文件');
+    final after = find.text('读取文件 · 运行命令');
+    expect(t.getCenter(skill).dy, greaterThan(t.getCenter(before).dy));
+    expect(t.getCenter(skill).dy, lessThan(t.getCenter(after).dy));
+    expect(find.text('read'), findsNothing);
+    await t.tap(skill);
+    await t.pumpAndSettle();
+    expect(find.text('工具输出 skill'), findsOneWidget);
+    expect(find.text('bash'), findsNothing);
+  });
+
+  testWidgets('live skill reads keep their name and distinguish failures', (
+    t,
+  ) async {
+    final node = _Node()
+      ..frame = _snapshot(messages: [_toolResult('a', 'read')]);
+    await _open(t, node);
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'b',
+      'toolName': 'functions.view_file',
+      'args': jsonEncode({'file': r'C:\skills\router\SKILL.md'}),
+    });
+    await t.pumpAndSettle();
+    expect(find.text('正在读取技能'), findsOneWidget);
+    expect(find.text('router'), findsOneWidget);
+    node.emit('tool_execution_end', 10, {'toolCallId': 'b', 'isError': true});
+    await t.pumpAndSettle();
+    expect(find.text('读取技能失败'), findsOneWidget);
+    expect(find.text('router'), findsOneWidget);
+    expect(find.text('skills'), findsNothing);
+    node.emit('tool_execution_start', 11, {
+      'toolCallId': 'c',
+      'toolName': 'read',
+      'arguments': {'path': 'SKILL.md'},
+    });
+    node.emit('tool_execution_end', 12, {'toolCallId': 'c', 'isError': false});
+    await t.pumpAndSettle();
+    expect(find.text('skills'), findsOneWidget);
+    expect(find.text('SKILL.md'), findsOneWidget);
+    expect(find.text('读取技能失败'), findsOneWidget);
+  });
+
   testWidgets('collapsed tool groups reveal their rows below the title', (
     t,
   ) async {

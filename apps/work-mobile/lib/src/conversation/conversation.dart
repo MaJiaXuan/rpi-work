@@ -4028,8 +4028,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final kinds = tools.map((tool) => tool.toolIcon).toSet();
     const listTools = {'ls', 'list', 'list_files', 'list_directory'};
     final categories = [
-      if (kinds.contains(LucideIcons300.fileText) ||
-          kinds.contains(LucideIcons300.bookOpen))
+      if (kinds.contains(LucideIcons300.fileText))
         context.tr('读取文件', 'Read files'),
       if (tools.any(
         (tool) => listTools.contains(normalizeToolName(tool.toolName)),

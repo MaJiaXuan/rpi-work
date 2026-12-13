@@ -51,7 +51,8 @@ Iterable<List<TranscriptRow>> transcriptActivityGroups(
 ) sync* {
   var tools = <TranscriptRow>[];
   for (final row in rows) {
-    if (row.message.isTool) {
+    // Keep skill reads visible even when surrounding tool activity is collapsed.
+    if (row.message.isTool && row.message.skillName == null) {
       tools.add(row);
     } else {
       if (tools.isNotEmpty) {
@@ -595,6 +596,7 @@ class ChatMessage {
   late final _ToolDiff? _diff = _ToolDiff.forMessage(this);
   final String? toolError;
   bool get isTool => role == 'tool';
+  late final String? skillName = skillReadName(toolName, rawToolArguments);
   IconData get toolIcon => toolKindIcon(toolName, rawToolArguments);
 
   String get toolStatusLabel => toolStatusLabelFor();
@@ -1137,7 +1139,17 @@ class ChatMessageTile extends StatelessWidget {
       'query',
       'url',
     ]);
+    final skill = message.skillName;
+    final title = skill == null
+        ? message.toolName ?? context.tr('工具', 'Tool')
+        : switch (message.toolStatus) {
+            'Running' || 'Pending' => context.tr('正在读取技能', 'Reading skill'),
+            'Failed' => context.tr('读取技能失败', 'Failed to read skill'),
+            'Completed' => 'skills',
+            _ => context.tr('读取技能', 'Read skill'),
+          };
     final summary =
+        skill ??
         structuredToolSummary(message, context: context) ??
         (target == null ? null : _toolSummaryLine(target));
     final status = message.toolStatusLabelFor(context: context);
@@ -1181,7 +1193,7 @@ class ChatMessageTile extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    message.toolName ?? context.tr('工具', 'Tool'),
+                    title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
