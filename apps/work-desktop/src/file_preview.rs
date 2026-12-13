@@ -52,12 +52,43 @@ pub(super) fn image_format(path: &str) -> Option<ImageFormat> {
     }
 }
 
+fn document_image_path(document: &str, source: &str) -> Option<String> {
+    let path = source.split(['?', '#']).next()?;
+    let decoded = percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()?;
+    if decoded.is_empty()
+        || decoded.starts_with('/')
+        || decoded.contains([':', '\\'])
+        || decoded.chars().any(char::is_control)
+        || image_format(&decoded).is_none()
+    {
+        return None;
+    }
+    let mut parts = document.split('/').collect::<Vec<_>>();
+    parts.pop();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => {
+                parts.pop()?;
+            }
+            name => parts.push(name),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 pub(crate) struct ImagePreview {
     pub(super) bytes: Arc<[u8]>,
     raster: Option<Arc<RenderImage>>,
 }
 
 impl ImagePreview {
+    pub(in crate::shell) fn into_parts(self) -> Option<(Arc<RenderImage>, Arc<[u8]>)> {
+        Some((self.raster?, self.bytes))
+    }
+
     pub(super) fn decode(bytes: Vec<u8>) -> Self {
         let raster = image::guess_format(&bytes)
             .ok()
@@ -99,9 +130,12 @@ impl Shell {
         }
         let sequence = self.files.sequence;
         let text = source.clone();
+        let path = file.path.clone();
         let work = cx.background_executor().spawn(async move {
             match format {
-                TextPreview::Markdown => markdown::present(&text),
+                TextPreview::Markdown => {
+                    markdown::present_document(&text, |source| document_image_path(&path, source))
+                }
                 TextPreview::Html => static_html::present(&text),
             }
         });
@@ -180,19 +214,37 @@ impl Shell {
         if view.nodes.is_empty() {
             return self.project_note(self.tr("没有可预览的内容。", "Nothing to preview."), false);
         }
+        let keyboard = self.project_keyboard_enabled();
+        let key = "project-rendered-text";
+        let content = match &self.files.route {
+            Some(Route::Source(path))
+                if matches!(TextPreview::for_path(path), Some(TextPreview::Markdown)) =>
+            {
+                self.preview_markdown(key, view, keyboard)
+                    .into_any_element()
+            }
+            _ => self
+                .render_markdown(key, view, false, keyboard)
+                .into_any_element(),
+        };
         div()
             .id("project-text-preview")
             .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()
-            .child(div().p_4().min_w_0().child(self.render_markdown(
-                "project-rendered-text",
-                view,
-                false,
-                self.project_keyboard_enabled(),
-            )))
+            .child(div().p_4().min_w_0().child(content))
             .into_any_element()
+    }
+
+    pub(in crate::shell) fn preview_image_source(&self, path: &str) -> Option<(String, u64)> {
+        image_format(path)?;
+        let id = self.active_document_id()?;
+        matches!(
+            self.text_preview_mode(&id.path),
+            Some(TextPreview::Markdown)
+        )
+        .then_some((id.project, self.files.sequence))
     }
 
     pub(super) fn image_preview(&self, image: &ImagePreview) -> AnyElement {
@@ -362,4 +414,108 @@ fn project_entry(root: &Path, relative: &str) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let entry = root.join(path).canonicalize().ok()?;
     entry.starts_with(&root).then_some(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use work_viewmodel::conversation::markdown::Node;
+
+    #[test]
+    fn document_images_stay_in_the_project() {
+        let resolve = |source| document_image_path("docs/intro.md", source);
+        assert_eq!(resolve("./demo.png").as_deref(), Some("docs/demo.png"));
+        assert_eq!(
+            resolve("../assets/界面%20示例.JPG?rev=4#preview").as_deref(),
+            Some("assets/界面 示例.JPG")
+        );
+        for source in [
+            "../../other.png",
+            "..%2f..%2fsecret.png",
+            "/root.png",
+            "//host/image.png",
+            "C:\\a.png",
+            "file:///a.png",
+            "data:image/png;base64,abc",
+            "https://user@host/a.png",
+            "bad%00.png",
+            "folder%5Csecret.png",
+            "note.md",
+        ] {
+            assert_eq!(resolve(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn only_document_previews_resolve_project_images() {
+        let text = "![WorkrPi 深色界面](../assets/screen.png)\n\n![变更面板](https://example.org/diff.png)";
+        let view =
+            markdown::present_document(text, |source| document_image_path("docs/guide.md", source));
+        let Node::Element { children, .. } = &view.nodes[0] else {
+            panic!()
+        };
+        assert!(
+            matches!(&children[0], Node::Image { href: None, project_path: Some(path), .. } if path == "assets/screen.png")
+        );
+        let Node::Element { children, .. } = &view.nodes[1] else {
+            panic!()
+        };
+        assert!(
+            matches!(&children[0], Node::Image { href: Some(url), project_path: None, .. } if url == "https://example.org/diff.png")
+        );
+        let serialized = serde_json::to_string(&view).unwrap();
+        assert!(!serialized.contains("screen.png") && !serialized.contains("diff.png"));
+        for message in [markdown::present(text), markdown::present_streaming(text)] {
+            let Node::Element { children, .. } = &message.nodes[0] else {
+                panic!()
+            };
+            assert!(matches!(
+                children[0],
+                Node::Image {
+                    href: None,
+                    project_path: None,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn relative_image_uses_the_project_reader_and_decodes_a_raster() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("project");
+        std::fs::create_dir_all(folder.join("assets")).unwrap();
+        image::RgbaImage::new(12, 8)
+            .save(folder.join("assets/demo.png"))
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = work_client::WorkspaceClient::local_rpc(
+                    root.path().join("unused"),
+                    root.path().join("node"),
+                )
+                .unwrap();
+                let project = client
+                    .create_project("fixture", folder.to_str(), false)
+                    .await
+                    .unwrap();
+                let path = document_image_path("doc/intro.md", "../assets/demo.png").unwrap();
+                let Contents::Image(preview) = Route::Source(path)
+                    .read(&client, &project.id)
+                    .await
+                    .unwrap()
+                else {
+                    panic!()
+                };
+                let (image, original) = preview.into_parts().unwrap();
+                assert_eq!((image.size(0).width.0, image.size(0).height.0), (12, 8));
+                assert_eq!(
+                    original.as_ref(),
+                    std::fs::read(folder.join("assets/demo.png")).unwrap()
+                );
+            });
+    }
 }

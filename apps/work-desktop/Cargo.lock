@@ -9904,6 +9904,7 @@ dependencies = [
  "libc",
  "markup5ever_rcdom",
  "notify",
+ "percent-encoding",
  "qrcodegen",
  "quircs",
  "raw-window-handle",

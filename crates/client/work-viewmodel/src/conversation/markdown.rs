@@ -40,6 +40,9 @@ pub enum Node {
         alt: String,
         #[serde(skip)]
         href: Option<String>,
+        /// Only an explicit document renderer may resolve an image inside a project.
+        #[serde(skip)]
+        project_path: Option<String>,
     },
     CodeBlock {
         code: String,
@@ -154,9 +157,16 @@ fn start_node(tag: Tag<'_>, stack: &[Node]) -> Node {
         Tag::Emphasis => Element::Em,
         Tag::Strong => Element::Strong,
         Tag::Strikethrough => Element::Del,
-        Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+        Tag::Link { dest_url, .. } => {
             return Node::Link {
                 href: safe_href(&dest_url),
+                children: Vec::new(),
+            };
+        }
+        Tag::Image { dest_url, .. } => {
+            // Keep the destination until the closing tag, when the alt text is available.
+            return Node::Link {
+                href: Some(dest_url.into_string()),
                 children: Vec::new(),
             };
         }
@@ -200,13 +210,25 @@ fn start_node(tag: Tag<'_>, stack: &[Node]) -> Node {
     Node::element(element)
 }
 
-fn finish_node(mut node: Node, end: TagEnd) -> Node {
+fn finish_node(
+    mut node: Node,
+    end: TagEnd,
+    resolve_image: &impl Fn(&str) -> Option<String>,
+) -> Node {
     if end == TagEnd::Image
         && let Node::Link { href, children } = node
     {
+        let source = href.as_deref().unwrap_or_default();
+        let href = safe_href(source);
+        let project_path = if href.is_none() {
+            resolve_image(source)
+        } else {
+            None
+        };
         return Node::Image {
             alt: copy_children(&children),
             href,
+            project_path,
         };
     }
     if let Node::CodeBlock {
@@ -277,16 +299,29 @@ fn fallback(source: &str) -> MarkdownView {
 /// renderer, heading attributes, math, diagrams, embeds or executable extensions.
 /// Excess complexity falls back to the full source, not truncated output.
 pub fn present(source: &str) -> MarkdownView {
-    parse(source, false)
+    parse(source, false, |_| None)
+}
+
+/// Resolve non-web image destinations only for an explicitly opened project document.
+/// Normal hyperlinks always go through `safe_href`.
+pub fn present_document(
+    source: &str,
+    resolve_image: impl Fn(&str) -> Option<String>,
+) -> MarkdownView {
+    parse(source, false, resolve_image)
 }
 
 /// Keep unfinished block delimiters from briefly taking up a line during a reply.
 #[must_use]
 pub fn present_streaming(source: &str) -> MarkdownView {
-    parse(source, true)
+    parse(source, true, |_| None)
 }
 
-fn parse(source: &str, streaming: bool) -> MarkdownView {
+fn parse(
+    source: &str,
+    streaming: bool,
+    resolve_image: impl Fn(&str) -> Option<String>,
+) -> MarkdownView {
     if source.len() > MAX_BYTES {
         return fallback(source);
     }
@@ -345,7 +380,7 @@ fn parse(source: &str, streaming: bool) -> MarkdownView {
                 if end == TagEnd::CodeBlock {
                     fence = None;
                 }
-                push(&mut stack, finish_node(node, end));
+                push(&mut stack, finish_node(node, end, &resolve_image));
             }
             Event::Text(text) => {
                 if let Some(Node::CodeBlock { code, .. }) = stack.last_mut() {

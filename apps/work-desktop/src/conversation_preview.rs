@@ -418,7 +418,13 @@ impl Shell {
                                     .border_b_1()
                                     .border_color(palette.line)
                                     .child(self.text(label, 12.0, palette.muted))
-                                    .child(self.render_markdown(row.key(), view, false, keyboard))
+                                    .child(if matches!(row, Row::Assistant { .. }) {
+                                        self.preview_markdown(row.key(), view, keyboard)
+                                            .into_any_element()
+                                    } else {
+                                        self.render_markdown(row.key(), view, false, keyboard)
+                                            .into_any_element()
+                                    })
                                     .when(!attachments.is_empty(), |row| {
                                         row.child(self.preview_attachment_cards(
                                             &history.messages,

@@ -15,6 +15,7 @@ use work_viewmodel::conversation::{
 
 use super::{
     Shell,
+    message_attachments::ImagePolicy,
     text_selection::{
         LinkTarget, SelectableRegion, SelectionFragments, TextBlock, highlight_selection,
     },
@@ -30,12 +31,21 @@ pub(super) const CODE_FONT: &str = "DejaVu Sans Mono";
 
 enum MarkdownStyle {
     Answer,
+    Preview,
     Body,
     Progress,
     Reasoning,
 }
 
 impl MarkdownStyle {
+    fn images(&self) -> ImagePolicy {
+        match self {
+            Self::Answer => ImagePolicy::Answer,
+            Self::Preview => ImagePolicy::Public,
+            Self::Body | Self::Progress | Self::Reasoning => ImagePolicy::LinksOnly,
+        }
+    }
+
     fn reply(progress: bool) -> Self {
         if progress { Self::Progress } else { Self::Body }
     }
@@ -95,6 +105,22 @@ impl Shell {
         )
     }
 
+    pub(super) fn preview_markdown(
+        &self,
+        key: &str,
+        view: &MarkdownView,
+        keyboard: bool,
+    ) -> impl IntoElement {
+        self.render_markdown_with_code(
+            key,
+            view,
+            MarkdownStyle::Preview,
+            keyboard,
+            LinkTarget::External,
+            None,
+        )
+    }
+
     pub(super) fn render_reasoning(&self, key: &str, source: &str) -> impl IntoElement {
         let view = work_viewmodel::conversation::markdown::present(source);
         self.render_markdown_with_code(
@@ -140,7 +166,7 @@ impl Shell {
                 keyboard_focus: self.transcript.reading_keyboard_focus,
                 spacing,
                 fragments: fragments.with_link_target(link_target),
-                preview_images: matches!(style, MarkdownStyle::Answer),
+                preview_images: style.images(),
                 code_outlet,
                 code_index: &index,
             };
@@ -152,7 +178,9 @@ impl Shell {
             .id(SharedString::from(key.to_owned()))
             .min_w_0()
             .text_color(match style {
-                MarkdownStyle::Body | MarkdownStyle::Answer => self.palette.text,
+                MarkdownStyle::Body | MarkdownStyle::Answer | MarkdownStyle::Preview => {
+                    self.palette.text
+                }
                 MarkdownStyle::Progress | MarkdownStyle::Reasoning => self.palette.muted,
             })
             .text_size(px(font_size))
@@ -389,7 +417,7 @@ struct Markdown<'a> {
     code_numbers: bool,
     keyboard: bool,
     keyboard_focus: bool,
-    preview_images: bool,
+    preview_images: ImagePolicy,
     spacing: f32,
     fragments: SelectionFragments,
     code_outlet: Option<&'a CodeOutlet<'a>>,
@@ -439,12 +467,12 @@ impl Markdown<'_> {
 
     fn block(&self, node: &Node) -> Option<AnyElement> {
         let (tag, children, start) = match node {
-            Node::Image { href: Some(_), .. } if self.preview_images => {
+            Node::Image { .. } if self.preview_images != ImagePolicy::LinksOnly => {
                 return super::message_attachments::markdown_link(
                     std::slice::from_ref(node),
                     self.palette,
                     self.keyboard,
-                    true,
+                    self.preview_images,
                 )
                 .map(IntoElement::into_any_element);
             }
@@ -472,10 +500,10 @@ impl Markdown<'_> {
         let block = match tag {
             Tag::Div => self.blocks(children, self.spacing),
             Tag::P
-                if self.preview_images
+                if self.preview_images != ImagePolicy::LinksOnly
                     && children
                         .iter()
-                        .any(|node| matches!(node, Node::Image { href: Some(_), .. })) =>
+                        .any(|node| matches!(node, Node::Image { .. })) =>
             {
                 self.blocks(children, 4.0)
             }
@@ -1021,7 +1049,7 @@ impl Inline {
             }
             Node::Text { text } => self.write(text, style),
             Node::Task { checked } => self.write(if *checked { "☑ " } else { "☐ " }, style),
-            Node::Image { alt, href } => {
+            Node::Image { alt, href, .. } => {
                 let start = self.text.len();
                 if let Some(url) = href {
                     style.highlight.color = Some(palette.info);
@@ -1181,6 +1209,19 @@ impl Inline {
 mod tests {
     use super::*;
     use work_viewmodel::conversation::markdown;
+
+    #[test]
+    fn inspector_previews_load_public_images_without_enabling_other_messages() {
+        assert_eq!(MarkdownStyle::Preview.images(), ImagePolicy::Public);
+        assert_eq!(MarkdownStyle::Answer.images(), ImagePolicy::Answer);
+        for style in [
+            MarkdownStyle::Body,
+            MarkdownStyle::Progress,
+            MarkdownStyle::Reasoning,
+        ] {
+            assert_eq!(style.images(), ImagePolicy::LinksOnly);
+        }
+    }
 
     #[test]
     fn code_colors_match_between_messages_and_tool_files() {

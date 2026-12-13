@@ -103,6 +103,7 @@ fn nodes(handle: &Handle, depth: usize, remaining: &mut usize, allow_links: bool
                 "img" => Node::Image {
                     alt: attr("alt").unwrap_or_default(),
                     href: None,
+                    project_path: None,
                 },
                 _ => {
                     let kind = match tag {

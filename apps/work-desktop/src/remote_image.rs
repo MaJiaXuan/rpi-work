@@ -1,4 +1,4 @@
-//! Inline raster previews for links in assistant replies. Fetch without browser
+//! Inline raster previews for assistant replies and the inspector. Fetch without browser
 //! credentials, node headers or ambient proxies, and validate every redirect.
 use super::*;
 use futures_util::{FutureExt, future::Shared};
@@ -23,6 +23,7 @@ const MAX_HEIGHT: f32 = 288.0;
 
 struct Entry {
     url: String,
+    allow_local: bool,
     started: Instant,
     load: Load,
 }
@@ -33,9 +34,13 @@ struct Entry {
 pub(super) struct Cache(RefCell<VecDeque<Entry>>);
 
 impl Cache {
-    fn get(&self, url: &str, node: &crate::data::Node, cx: &App) -> Load {
+    fn get(&self, url: &str, node: &crate::data::Node, allow_local_share: bool, cx: &App) -> Load {
+        // Never reuse a local agent's LAN preview for a document or a different node.
+        let allow_local = allow_local_share && node.is_local();
         let mut entries = self.0.borrow_mut();
-        if let Some(i) = entries.iter().position(|entry| entry.url == url)
+        if let Some(i) = entries
+            .iter()
+            .position(|entry| entry.url == url && entry.allow_local == allow_local)
             && let Some(entry) = entries.remove(i)
             && !(matches!(entry.load.peek(), Some(None))
                 && entry.started.elapsed() > Duration::from_secs(30))
@@ -46,7 +51,7 @@ impl Cache {
         }
         let task = node
             .provider_request_runtime()
-            .spawn(fetch(url.to_owned(), node.is_local()));
+            .spawn(fetch(url.to_owned(), allow_local));
         let abort = crate::data::AbortRead(task.abort_handle());
         let load = cx
             .background_executor()
@@ -58,6 +63,7 @@ impl Cache {
         entries.truncate(CACHE_ENTRIES - 1);
         entries.push_front(Entry {
             url: url.to_owned(),
+            allow_local,
             started: Instant::now(),
             load: load.clone(),
         });
@@ -181,49 +187,13 @@ async fn download(source: &str, local: bool) -> Option<Arc<[u8]>> {
     None
 }
 
-#[derive(IntoElement)]
-pub(super) struct Card {
-    pub(super) label: String,
-    pub(super) url: String,
-    pub(super) palette: Palette,
-    pub(super) keyboard: bool,
-}
-
-impl RenderOnce for Card {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            label,
-            url,
-            palette,
-            keyboard,
-        } = self;
-        let state = window.use_keyed_state(SharedString::from(url.clone()), cx, |window, cx| {
-            let shell = owner(window, cx)?;
-            let shell = shell.read(cx);
-            let load = shell
-                .attachment_panel
-                .images
-                .get(&url, shell.node.as_ref()?, cx);
-            let waiting = load.clone();
-            let task = cx.spawn(async move |this, cx| {
-                waiting.await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            });
-            Some((load, task))
-        });
-        let Some(picture) = state
-            .read(cx)
-            .as_ref()
-            .and_then(|(load, _)| load.peek())
-            .and_then(Option::as_ref)
-        else {
-            return link_card(Kind::Image, &label, url, palette, keyboard);
-        };
-        let image = picture.image.clone();
+impl Picture {
+    fn preview(&self, label: &str, keyboard: bool) -> (impl IntoElement + use<>, f32) {
+        let image = self.image.clone();
         let size = image.size(0);
         let aspect = size.width.0 as f32 / size.height.0 as f32;
         let width = (MAX_HEIGHT * aspect).min(420.0);
-        let title = label.clone();
+        let title = label.to_owned();
         let preview = PreviewLink {
             button: div()
                 .id("remote-image")
@@ -247,6 +217,145 @@ impl RenderOnce for Card {
                 );
             },
         };
+        (preview, width)
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct ProjectCard {
+    pub(super) label: String,
+    pub(super) path: String,
+    pub(super) palette: Palette,
+    pub(super) keyboard: bool,
+}
+
+impl RenderOnce for ProjectCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::shell::project_files::{Contents, Route};
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let Self {
+            label,
+            path,
+            palette,
+            keyboard,
+        } = self;
+        let fallback = || div().text_color(palette.muted).child(label.clone());
+        let Some(shell) = owner(window, cx) else {
+            return fallback();
+        };
+        let Some((project, revision)) = shell.read(cx).preview_image_source(&path) else {
+            return fallback();
+        };
+        let key = SharedString::from(format!(
+            "{:?}:{revision}:{project}:{path}",
+            shell.entity_id()
+        ));
+        let state = window.use_keyed_state(key, cx, |_, cx| {
+            let task = cx.spawn(async move |this, cx| {
+                let Ok(_slot) = SLOTS.acquire().await else {
+                    return;
+                };
+                let Ok(Some(work)) = shell.read_with(cx, |shell, _| {
+                    shell
+                        .node
+                        .as_ref()
+                        .map(|node| node.read_project(project, Route::Source(path)))
+                }) else {
+                    return;
+                };
+                let _abort = crate::data::AbortRead(work.abort_handle());
+                let picture = match work.await {
+                    Ok(Ok(Contents::Image(preview))) => preview
+                        .into_parts()
+                        .map(|(image, original)| Picture { image, original }),
+                    _ => None,
+                };
+                let _ = this.update(cx, |state: &mut (Option<Picture>, Task<()>), cx| {
+                    state.0 = picture;
+                    cx.notify();
+                });
+            });
+            (None, task)
+        });
+        let Some(picture) = &state.read(cx).0 else {
+            return fallback();
+        };
+        let (preview, width) = picture.preview(&label, keyboard);
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .max_w_full()
+            .gap_1()
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .w(px(width.max(176.)))
+                    .max_w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.muted)
+                            .child(label),
+                    )
+                    .child(CopyButton::image(
+                        picture.original.clone(),
+                        palette,
+                        keyboard,
+                    )),
+            )
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct Card {
+    pub(super) label: String,
+    pub(super) url: String,
+    pub(super) allow_local_share: bool,
+    pub(super) palette: Palette,
+    pub(super) keyboard: bool,
+}
+
+impl RenderOnce for Card {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            label,
+            url,
+            allow_local_share,
+            palette,
+            keyboard,
+        } = self;
+        let key = SharedString::from(format!("{allow_local_share}:{url}"));
+        let state = window.use_keyed_state(key, cx, |window, cx| {
+            let shell = owner(window, cx)?;
+            let shell = shell.read(cx);
+            let load = shell.attachment_panel.images.get(
+                &url,
+                shell.node.as_ref()?,
+                allow_local_share,
+                cx,
+            );
+            let waiting = load.clone();
+            let task = cx.spawn(async move |this, cx| {
+                waiting.await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            });
+            Some((load, task))
+        });
+        let Some(picture) = state
+            .read(cx)
+            .as_ref()
+            .and_then(|(load, _)| load.peek())
+            .and_then(Option::as_ref)
+        else {
+            return link_card(Kind::Image, &label, url, palette, keyboard);
+        };
+        let (preview, width) = picture.preview(&label, keyboard);
         let copy_link = CopyButton::link(url.clone(), palette, keyboard);
         // Keep controls outside the raster, including the quiet zone around QR codes.
         div()

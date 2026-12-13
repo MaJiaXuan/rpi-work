@@ -1388,18 +1388,46 @@ fn link_card(kind: Kind, label: &str, url: String, palette: Palette, keyboard: b
         .child(copy)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ImagePolicy {
+    LinksOnly,
+    Public,
+    Answer,
+}
+
 /// Preserve ordinary links in prose and give standalone downloads a card.
 pub(super) fn markdown_link(
     children: &[Node],
     palette: Palette,
     keyboard: bool,
-    preview_images: bool,
+    preview_images: ImagePolicy,
 ) -> Option<Div> {
+    if let [
+        Node::Image {
+            alt,
+            project_path: Some(path),
+            ..
+        },
+    ] = children
+        && preview_images == ImagePolicy::Public
+    {
+        return Some(div().min_w_0().child(remote_image::ProjectCard {
+            label: if alt.trim().is_empty() {
+                path.clone()
+            } else {
+                alt.clone()
+            },
+            path: path.clone(),
+            palette,
+            keyboard,
+        }));
+    }
     let (kind, label, url) = markdown_attachment(children)?;
-    if preview_images && kind == Kind::Image {
+    if preview_images != ImagePolicy::LinksOnly && kind == Kind::Image {
         return Some(div().min_w_0().child(remote_image::Card {
             label: label.to_owned(),
             url: url.to_owned(),
+            allow_local_share: preview_images == ImagePolicy::Answer,
             palette,
             keyboard,
         }));
@@ -1412,6 +1440,7 @@ fn markdown_attachment(children: &[Node]) -> Option<(Kind, &str, &str)> {
         Node::Image {
             alt,
             href: Some(url),
+            ..
         },
     ] = children
     {
