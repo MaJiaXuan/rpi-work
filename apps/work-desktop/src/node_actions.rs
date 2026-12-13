@@ -343,7 +343,7 @@ impl Shell {
 
     fn node_connect_button(&self) -> gpui::Stateful<Div> {
         self.navigation_tooltip(
-            self.navigation_control(self.icon_button("node-connect", "refresh-cw", 24.0), true),
+            self.navigation_control(self.icon_button("node-connect", "plug", 24.0), true),
             self.tr("重新连接", "Reconnect"),
         )
     }
