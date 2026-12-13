@@ -26,7 +26,7 @@ pub(super) struct Picker {
     agents: Vec<AgentBackendOption>,
     models: Options,
     pub(super) levels: Menu,
-    defaults: RuntimeState,
+    pub(super) defaults: RuntimeState,
     rows: Vec<Row>,
     cursor: Option<usize>,
     scroll: UniformListScrollHandle,
@@ -876,27 +876,22 @@ impl Shell {
             });
         let next = selected.map_or(0, |index| (index + 1) % options.len());
         let choice = options[next].0.clone();
-        let hint = if self.composer_backend() == "rpi" {
-            self.tr(
-                "思考等级 · 应用后同时更新全局默认值",
-                "Thinking level · Applying also updates the global default",
-            )
+        let width = if self.preferences.locale == crate::shell::settings::Locale::ZhCn {
+            40.
         } else {
-            self.tr("思考等级", "Thinking level")
+            72.
         };
         body.child(
-            self.navigation_tooltip(
-                self.button("picker-level", "")
-                    .px_0()
-                    .w(px(52.))
-                    .justify_start()
-                    .tab_index(0)
-                    .child(self.text(label.to_owned(), 13., p.text).truncate())
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.choose_composer_config(choice.clone(), window, cx)
-                    })),
-                hint,
-            ),
+            self.button("picker-level", "")
+                .debug_selector(|| "picker-level".into())
+                .w(px(width))
+                .h(px(24.))
+                .px(px(4.))
+                .tab_index(0)
+                .child(self.text(label.to_owned(), 12., p.text).truncate())
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.choose_composer_config(choice.clone(), window, cx)
+                })),
         )
         .child(self.thinking_track(options, selected, cx))
     }
@@ -1080,7 +1075,7 @@ mod tests {
                 shell.composer_choice(ConfigField::Thinking)
                     == Some(&Choice::Thinking("medium".into()))
             );
-            assert!(!shell.composer.config.menu_open());
+            assert!(shell.composer.config.menu_open());
             assert!(shell.session.is_none() && !shell.creation.in_flight());
             assert_eq!(
                 shell.drafts.get(&shell.draft_key()).unwrap().input.text,
@@ -1088,16 +1083,29 @@ mod tests {
             );
         });
         for (stop, level) in [("picker-stop-0", "low"), ("picker-stop-2", "high")] {
-            open(cx);
             let bounds = cx.debug_bounds(stop).unwrap();
             cx.simulate_click(bounds.center(), Default::default());
             cx.run_until_parked();
             cx.update(|_, cx| {
+                assert!(view.read(cx).composer.config.menu_open());
                 assert!(
                     view.read(cx).composer_choice(ConfigField::Thinking)
                         == Some(&Choice::Thinking(level.into()))
                 );
             });
         }
+        let label = cx.debug_bounds("picker-level").unwrap();
+        cx.simulate_click(label.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(view.read(cx).composer.config.menu_open());
+            assert!(
+                view.read(cx).composer_choice(ConfigField::Thinking)
+                    == Some(&Choice::Thinking("low".into()))
+            );
+        });
+        cx.simulate_click(gpui::point(px(4.), px(4.)), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!view.read(cx).composer.config.menu_open()));
     }
 }

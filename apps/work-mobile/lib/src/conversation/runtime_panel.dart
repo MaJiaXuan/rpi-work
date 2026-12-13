@@ -177,6 +177,8 @@ Future<void> showRuntimePanel(
   required bool Function() canChoose,
   required ValueChanged<RuntimeChoice> choose,
   required Map<RuntimePicker, RuntimeChoice> pendingChoices,
+  Listenable? updates,
+  RuntimeSummary? Function()? currentSummary,
   VoidCallback? discardPending,
   VoidCallback? authorizationLost,
   VoidCallback? changed,
@@ -194,6 +196,8 @@ Future<void> showRuntimePanel(
     canChoose: canChoose,
     choose: choose,
     pendingChoices: pendingChoices,
+    updates: updates,
+    currentSummary: currentSummary,
     discardPending: discardPending,
     authorizationLost: authorizationLost,
     changed: changed,
@@ -242,6 +246,8 @@ class _RuntimePanel extends StatefulWidget {
     required this.canChoose,
     required this.choose,
     required this.pendingChoices,
+    this.updates,
+    this.currentSummary,
     this.discardPending,
     this.authorizationLost,
     this.changed,
@@ -259,6 +265,8 @@ class _RuntimePanel extends StatefulWidget {
   final bool Function() canChoose;
   final ValueChanged<RuntimeChoice> choose;
   final Map<RuntimePicker, RuntimeChoice> pendingChoices;
+  final Listenable? updates;
+  final RuntimeSummary? Function()? currentSummary;
   final VoidCallback? discardPending;
   final VoidCallback? authorizationLost;
   final VoidCallback? changed;
@@ -300,6 +308,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
   final _errors = <_RuntimeRead, NodeException>{};
   RuntimeConfiguration? _config;
   RuntimeSummary? _summary;
+  RuntimeSummary? _summaryAtRead;
   List<RuntimeModel>? _models;
   List<String>? _levels;
   RuntimeToolCatalog? _tools;
@@ -369,6 +378,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
 
   Future<void> _refresh() async {
     if (_reading || _expired) return;
+    _summaryAtRead = widget.currentSummary?.call();
     setState(() {
       _reading = true;
       _errors.clear();
@@ -462,24 +472,32 @@ class _RuntimePanelState extends State<_RuntimePanel> {
       _supports(picker.setCommand) &&
       widget.canChoose();
 
+  // The sheet keeps its own initial read. Prefer a newer session readback
+  // once the composer finishes applying a choice while the sheet stays open.
+  RuntimeSummary? get _selectionSummary {
+    final current = widget.currentSummary?.call();
+    return identical(current, _summaryAtRead) ? _summary : current ?? _summary;
+  }
+
   bool _isCurrentModel(RuntimeModel model) {
     final pending = widget.pendingChoices[RuntimePicker.model];
     return pending is ModelChoice
         ? pending.model.provider == model.provider &&
               pending.model.id == model.id
-        : ModelChoice(model).matches(_summary);
+        : ModelChoice(model).matches(_selectionSummary);
   }
 
   bool _isCurrentLevel(String level) {
     final pending = widget.pendingChoices[RuntimePicker.thinking];
     return pending is ThinkingChoice
         ? pending.level == level
-        : ThinkingChoice(level).matches(_summary);
+        : ThinkingChoice(level).matches(_selectionSummary);
   }
 
   void _select(RuntimeChoice choice) {
     if (!_canChoose(choice.picker)) return;
     widget.choose(choice);
+    if (choice is ThinkingChoice && widget.picker != null) return;
     if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
   }
 
@@ -689,6 +707,7 @@ class _RuntimePanelState extends State<_RuntimePanel> {
             _canEdit()
                 ? () async {
                     await _setOption(option, c);
+                    if (picker == RuntimePicker.thinking) return;
                     if (mounted &&
                         _notice == null &&
                         _errors.isEmpty &&
@@ -766,7 +785,14 @@ class _RuntimePanelState extends State<_RuntimePanel> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.picker case final picker?) return _buildPicker(picker);
+    if (widget.picker case final picker?) {
+      final updates = widget.updates;
+      if (updates == null) return _buildPicker(picker);
+      return ListenableBuilder(
+        listenable: updates,
+        builder: (context, _) => _buildPicker(picker),
+      );
+    }
     final summary = _summary;
     final models = _models;
     final levels = _levels;

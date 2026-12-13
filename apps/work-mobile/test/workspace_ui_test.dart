@@ -933,6 +933,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('高'));
       await tester.pumpAndSettle();
+      final slider = find.byKey(const ValueKey('thinking-slider'));
+      expect(tester.widget<Slider>(slider).value, 1);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(slider, findsNothing);
       expect(node.selectedLevel, 'low');
       expect(node.openedSessions, isEmpty);
       expect(node.sessionProjects, isEmpty);

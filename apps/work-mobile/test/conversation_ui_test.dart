@@ -390,6 +390,37 @@ void main() {
     },
   );
 
+  testWidgets(
+    'idle thinking slider stays open across writes until barrier tap',
+    (t) async {
+      final node = _Node()
+        ..commands = {
+          'prompt',
+          'get_state',
+          'get_available_thinking_levels',
+          'set_thinking_level',
+        };
+      final submission = await _open(t, node, draft: 'preserved');
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('选择思考等级'));
+      await t.pumpAndSettle();
+      final slider = find.byKey(const ValueKey('thinking-slider'));
+      await t.drag(slider, const Offset(300, 0));
+      await t.pumpAndSettle();
+      expect(t.widget<Slider>(slider).value, 1);
+      expect(node.configWrites, ['high']);
+      await t.tap(find.text('低').last);
+      await t.pumpAndSettle();
+      expect(t.widget<Slider>(slider).value, 0);
+      expect(node.configWrites, ['high', 'low']);
+      await t.tapAt(const Offset(10, 10));
+      await t.pumpAndSettle();
+      expect(slider, findsNothing);
+      expect(submission.draft, 'preserved');
+      expect(node.prompts, isEmpty);
+    },
+  );
+
   for (final applied in [true, false]) {
     testWidgets('running settings apply in order with readback ($applied)', (
       t,
@@ -416,6 +447,11 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('高'));
       await t.pumpAndSettle();
+      final slider = find.byKey(const ValueKey('thinking-slider'));
+      expect(t.widget<Slider>(slider).value, 1);
+      await t.tapAt(const Offset(10, 10));
+      await t.pumpAndSettle();
+      expect(slider, findsNothing);
       expect(node.configWrites, isEmpty);
       expect(submission.draft, '保留的草稿');
 

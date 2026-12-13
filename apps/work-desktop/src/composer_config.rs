@@ -331,7 +331,12 @@ impl Panel {
     }
 
     pub fn reset_observation(&mut self) {
-        self.menu = None;
+        self.close_menu();
+        self.clear_observation();
+    }
+
+    // A settings write refreshes the current session without dismissing its picker.
+    fn clear_observation(&mut self) {
         self.observed = None;
         self.settings_levels = None;
         self.levels_task = None;
@@ -462,7 +467,7 @@ impl Shell {
     }
 
     pub(super) fn observe_config(&mut self, cx: &mut Context<Self>) {
-        self.composer.config.reset_observation();
+        self.composer.config.clear_observation();
         let Some((node, id)) = self.config_observation_target() else {
             return;
         };
@@ -472,6 +477,9 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 shell.composer.config.observation = None;
                 if let Some(observed) = observed.as_ref() {
+                    if let Some(menu) = &mut shell.composer.config.menu {
+                        menu.defaults = observed.runtime.clone();
+                    }
                     shell.composer.config.last_observed = Some(observed.clone());
                 }
                 shell.composer.config.observed = observed;
@@ -517,7 +525,12 @@ impl Shell {
         }
         self.creation.cancel_first_prompt(index);
         let panel = &mut self.composer.config;
-        panel.close_menu();
+        if choices
+            .iter()
+            .any(|choice| choice.field() == ConfigField::Model)
+        {
+            panel.close_menu();
+        }
         let update = panel.updates.entry(index).or_default();
         update.notice = None;
         for choice in choices {
@@ -569,7 +582,22 @@ impl Shell {
             evidence,
         );
         if self.session == Some(index) {
-            self.composer.config.reset_observation();
+            let panel = &mut self.composer.config;
+            match &choice {
+                Choice::Thinking(level)
+                | Choice::Agent {
+                    thinking: true,
+                    value: level,
+                    ..
+                } => {
+                    panel.clear_observation();
+                    if let Some(menu) = &mut panel.menu {
+                        // Keep the thumb at the released stop until the session reports its value.
+                        menu.defaults.thinking_level = Some(level.clone());
+                    }
+                }
+                _ => panel.reset_observation(),
+            }
         }
         let update = self.composer.config.updates.entry(index).or_default();
         update.notice = None;
@@ -1095,8 +1123,10 @@ impl Shell {
             if self.can_start_welcome_session()
                 && let Some(project) = self.project
             {
+                if choice.field() == ConfigField::Model {
+                    self.composer.config.close_menu();
+                }
                 self.composer.config.welcome.select(project, choice);
-                self.composer.config.close_menu();
                 cx.notify();
             }
         } else {

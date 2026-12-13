@@ -388,7 +388,8 @@ Future<({RuntimeDefaults? selection, String? agent})?> showWelcomePicker(
   required RuntimeDefaults selection,
   required RuntimePicker picker,
   required VoidCallback authorizationLost,
-}) {
+}) async {
+  RuntimeDefaults? preview;
   final choices = options.then((info) async {
     final current = info.defaults.overlay(selection);
     var incomplete = false;
@@ -418,67 +419,82 @@ Future<({RuntimeDefaults? selection, String? agent})?> showWelcomePicker(
       incomplete,
     );
   });
-  return showRuntimePickerSheet<({RuntimeDefaults? selection, String? agent})>(
-    context,
-    picker,
-    FutureBuilder(
-      future: choices,
-      builder: (context, snapshot) {
-        final data = snapshot.data;
-        void select(RuntimeDefaults value) =>
-            Navigator.pop(context, (selection: value, agent: null));
-        return AgentModelPicker(
-          node: node,
-          title: picker.titleFor(context),
-          loading: snapshot.connectionState != ConnectionState.done,
-          authorizationLost: () {
-            Navigator.pop(context);
-            authorizationLost();
+  final result =
+      await showRuntimePickerSheet<
+        ({RuntimeDefaults? selection, String? agent})
+      >(
+        context,
+        picker,
+        FutureBuilder(
+          future: choices,
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            void select(RuntimeDefaults value) =>
+                Navigator.pop(context, (selection: value, agent: null));
+            return StatefulBuilder(
+              builder: (context, setPreview) {
+                final selected = preview ?? selection;
+                return AgentModelPicker(
+                  node: node,
+                  title: picker.titleFor(context),
+                  loading: snapshot.connectionState != ConnectionState.done,
+                  authorizationLost: () {
+                    Navigator.pop(context);
+                    authorizationLost();
+                  },
+                  startAgent: (id) =>
+                      Navigator.pop(context, (selection: null, agent: id)),
+                  notice: snapshot.hasError || data?.$4 == true
+                      ? context.tr(
+                          '无法读取节点选项，请稍后重试。',
+                          'Could not load node options. Try again later.',
+                        )
+                      : null,
+                  action: selected.isEmpty
+                      ? null
+                      : TextButton(
+                          onPressed: () => select(
+                            picker == RuntimePicker.thinking &&
+                                    selected.thinking != null
+                                ? RuntimeDefaults(model: selection.model)
+                                : const RuntimeDefaults(),
+                          ),
+                          child: Text(context.tr('恢复默认', 'Reset')),
+                        ),
+                  models: [
+                    if (data != null)
+                      for (final m in data.$2)
+                        PickerEntry(
+                          m.id,
+                          m.name,
+                          data.$1.model == (m.provider, m.id),
+                          () => select(
+                            RuntimeDefaults(model: (m.provider, m.id)),
+                          ),
+                          provider: m.provider,
+                        ),
+                  ],
+                  levels: [
+                    if (data != null)
+                      for (final level in data.$3)
+                        PickerEntry(
+                          level,
+                          runtimeThinkingLabel(level, context: context),
+                          (preview?.thinking ?? data.$1.thinking) == level,
+                          () => setPreview(() {
+                            preview = RuntimeDefaults(
+                              model: selection.model,
+                              thinking: level,
+                            );
+                          }),
+                        ),
+                  ],
+                );
+              },
+            );
           },
-          startAgent: (id) =>
-              Navigator.pop(context, (selection: null, agent: id)),
-          notice: snapshot.hasError || data?.$4 == true
-              ? context.tr(
-                  '无法读取节点选项，请稍后重试。',
-                  'Could not load node options. Try again later.',
-                )
-              : null,
-          action: selection.isEmpty
-              ? null
-              : TextButton(
-                  onPressed: () => select(
-                    picker == RuntimePicker.thinking &&
-                            selection.thinking != null
-                        ? RuntimeDefaults(model: selection.model)
-                        : const RuntimeDefaults(),
-                  ),
-                  child: Text(context.tr('恢复默认', 'Reset')),
-                ),
-          models: [
-            if (data != null)
-              for (final m in data.$2)
-                PickerEntry(
-                  m.id,
-                  m.name,
-                  data.$1.model == (m.provider, m.id),
-                  () => select(RuntimeDefaults(model: (m.provider, m.id))),
-                  provider: m.provider,
-                ),
-          ],
-          levels: [
-            if (data != null)
-              for (final level in data.$3)
-                PickerEntry(
-                  level,
-                  runtimeThinkingLabel(level, context: context),
-                  data.$1.thinking == level,
-                  () => select(
-                    RuntimeDefaults(model: selection.model, thinking: level),
-                  ),
-                ),
-          ],
-        );
-      },
-    ),
-  );
+        ),
+      );
+  // A barrier tap returns null. Retain the last explicit level on dismissal.
+  return result ?? (preview == null ? null : (selection: preview, agent: null));
 }

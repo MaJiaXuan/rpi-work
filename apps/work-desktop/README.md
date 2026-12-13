@@ -43,7 +43,7 @@ In **Settings → Models**, check the node first. Search by provider, model ID o
 
 On the RPI welcome screen, selections stay with the new draft for this node and project. Browsing creates no session. Sending the first message creates one and verifies the model, then the reasoning level. If verification fails, keep the draft and use **Verify New Conversation** before retrying.
 
-In a session, pick a model and click a level or drag the slider. This updates the corresponding node default. Other sessions keep their selections. During a run, settings wait until idle. Use **Discard pending settings** to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
+In a session, click a level or drag the slider to update the corresponding node default. The picker stays open while you adjust the level. Click outside or press Esc to dismiss it. Other sessions keep their selections. During a run, settings wait until idle. Use **Discard pending settings** to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
 
 ## Projects and conversations
 
