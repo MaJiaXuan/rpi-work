@@ -23,6 +23,7 @@ import 'draft_attachment.dart';
 import 'live_questions.dart';
 import 'message_images.dart';
 import 'read_aloud.dart';
+import 'runtime_usage.dart';
 import 'tool_icons.dart';
 
 part 'message_reading.dart';
@@ -104,14 +105,30 @@ class Transcript {
   final _toolPositions = <String, int>{};
   final _dialogs = <String, PendingDialog>{};
   late final List<ChatMessage> messages = UnmodifiableListView(_messages);
-  Iterable<Json> get recentReplyUsage sync* {
-    for (final message in _messages.reversed) {
-      if (message.role == 'assistant' &&
-          message._complete &&
-          message._usage != null) {
-        yield message._usage;
+  MessageUsage? _usage;
+  MessageUsage get usage => _usage ??= _collectUsage();
+
+  MessageUsage _collectUsage() {
+    final usage = MessageUsage(partial: hasMore);
+    for (final message in _messages) {
+      if (message.role == 'compaction') usage.compact();
+      if (message.role == 'assistant' && message._complete) {
+        usage.add(message._usage ?? const {}, successful: message._successful);
       }
     }
+    return usage;
+  }
+
+  String? get latestReplyEntry {
+    for (final message in _messages.reversed) {
+      if (message.role == 'user' || message.role == 'compaction') break;
+      if (message.role == 'assistant' &&
+          message._complete &&
+          message.text.trim().isNotEmpty) {
+        return message.entryId ?? message.id;
+      }
+    }
+    return null;
   }
 
   List<ChatMessage> get displayMessages => [
@@ -225,7 +242,7 @@ class Transcript {
           previous: replayTools[id],
           historyCall: historyCalls[id],
         );
-      } else if (role == 'compaction') {
+      } else if (role == 'compaction' || role == 'compactionSummary') {
         _addCompaction(data);
       } else if (role == 'user' || role == 'assistant') {
         _applyMessage({'message': data}, 'message_end');
@@ -321,6 +338,7 @@ class Transcript {
   }
 
   void _addCompaction(Json data, {int? seq}) {
+    _usage = null;
     final summary = _string(data['summary']);
     final count = data['tokensBefore'];
     _messages.add(
@@ -406,6 +424,10 @@ class Transcript {
       images: images,
       complete: type == 'message_end',
       timestamp: message['timestamp'] ?? previous?._timestamp,
+      successful: !const {
+        'error',
+        'aborted',
+      }.contains(message['stopReason'] ?? message['stop_reason']),
       usage: message['usage'] is Json
           ? message['usage'] as Json
           : previous?._usage,
@@ -419,6 +441,7 @@ class Transcript {
     final projectedId = projected.id;
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;
     if (role == 'assistant') {
+      if (type == 'message_end' || previous?._complete == true) _usage = null;
       if (type == 'message_end' && previous?._complete != true) {
         _justCompletedReply = projected;
       }
@@ -522,6 +545,7 @@ class ChatMessage {
     this._hasImage = false,
     this._complete = false,
     this._timestamp,
+    this._successful = true,
     this._usage,
   }) : _blocks = Map.unmodifiable(blocks);
 
@@ -558,6 +582,7 @@ class ChatMessage {
       _restoreDraft(this);
   final bool _complete;
   final Object? _timestamp;
+  final bool _successful;
   final Json? _usage;
   (String, String, Object?) get _historyKey => (role, text, _timestamp);
   final String? toolName;

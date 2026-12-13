@@ -171,6 +171,8 @@ void main() {
 class _Model extends Fake implements RuntimeModel {
   _Model(this.provider);
   @override
+  int? get contextWindow => null;
+  @override
   final String provider;
   @override
   String get name => 'Model $provider';

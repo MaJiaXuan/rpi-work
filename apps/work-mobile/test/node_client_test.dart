@@ -100,6 +100,55 @@ class _CannotSave extends Fake implements FlutterSecureStorage {
 void main() {
   setUpAll(loadNodeNetwork);
   test(
+    'reads model window and pages timings for the requested reply only',
+    () async {
+      final fixture = await _Fixture.start(
+        reply: (uri, body) {
+          if (uri.path.endsWith('/commands')) {
+            return {
+              'type': 'response',
+              'command': 'get_available_models',
+              'success': true,
+              'data': {
+                'models': [
+                  {'id': 'm', 'provider': 'p', 'contextWindow': 128000},
+                ],
+              },
+            };
+          }
+          final query = jsonDecode(body) as Json;
+          final done = query['cursor'] == 'next';
+          return {
+            'scannedBytes': done ? 20 : 10,
+            'totalBytes': 20,
+            'complete': done,
+            'cursor': done ? null : 'next',
+            'timings': [
+              if (done) {'finalEntryId': 'reply', 'elapsedMs': 1234},
+            ],
+          };
+        },
+      );
+      final node = await fixture.connect();
+      expect((await node.runtimeModels('new')).single.contextWindow, 128000);
+      expect(
+        await node.runTiming('new', 'reply'),
+        const Duration(milliseconds: 1234),
+      );
+      final request = fixture.requests.last;
+      expect(request.path, '/api/v1/sessions/new/run-timings/query');
+      expect(request.method, 'POST');
+      expect(jsonDecode(request.body), {
+        'entryIds': ['reply'],
+        'cursor': 'next',
+      });
+      await expectLater(
+        node.runTiming('new', 'other'),
+        throwsA(isA<NodeException>()),
+      );
+    },
+  );
+  test(
     'welcome lists configured providers and reads levels without a session',
     () async {
       final fixture = await _Fixture.start(

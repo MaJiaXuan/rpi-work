@@ -215,7 +215,7 @@ void main() {
   });
 
   testWidgets(
-    'the footer shows the latest assistant usage without runtime stats',
+    'the footer aggregates assistant usage and estimates the latest context',
     (t) async {
       final node = _Node()
         ..frame = _snapshot(
@@ -223,7 +223,12 @@ void main() {
             {
               'role': 'assistant',
               'content': 'Earlier answer',
-              'usage': {'input': 99},
+              'usage': {
+                'input': 90,
+                'output': 5,
+                'cacheRead': 0,
+                'cacheWrite': 0,
+              },
             },
             {
               'role': 'assistant',
@@ -240,18 +245,19 @@ void main() {
         );
       await _open(t, node);
       await t.pumpAndSettle();
-      final input = find.byTooltip('输入 510 Token');
-      final output = find.byTooltip('输出 25 Token');
-      final cache = find.byTooltip('缓存 Prompt cache\n缓存命中率 78.4%');
-      final contextUsage = find.byTooltip('上下文用量未报告');
-      expect(find.text('510'), findsOneWidget);
-      expect(find.text('25'), findsOneWidget);
-      expect(find.text('78%'), findsOneWidget);
+      final input = find.byTooltip('会话累计 · 输入 600 Token');
+      final output = find.byTooltip('会话累计 · 输出 30 Token');
+      final cache = find.byTooltip('会话累计 · 缓存命中 67%\n缓存读取 / 含缓存的总输入');
+      final contextUsage = find.byTooltip('当前上下文占用（估算） 535 / — Token (—)');
+      expect(find.text('600'), findsOneWidget);
+      expect(find.text('30'), findsOneWidget);
+      expect(find.text('67%'), findsOneWidget);
       for (final metric in [input, output, cache, contextUsage]) {
         expect(metric.hitTestable(), findsOneWidget);
         expect(t.getCenter(metric).dy, t.getCenter(input).dy);
       }
-      expect(find.text('缓存 Prompt cache'), findsNothing);
+      expect(find.text('≈535 / — (—)'), findsOneWidget);
+      expect(find.byTooltip('暂无本轮计时记录 · —'), findsOneWidget);
     },
   );
 
@@ -268,11 +274,68 @@ void main() {
     expect(timing, findsNothing);
     node.emit('agent_start', 8);
     await t.pump();
+    await t.pump(const Duration(milliseconds: 150));
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && w.message?.startsWith('本轮耗时（本机观测） · ') == true,
+      ),
+      findsOneWidget,
+    );
     node.emit('agent_settled', 9, {'outcome': 'completed'});
     await t.pumpAndSettle();
     expect(timing, findsOneWidget);
     expect(t.widget<Tooltip>(timing).message, contains('本机观测'));
     expect(t.getRect(timing).top, greaterThan(t.getRect(_send).bottom));
+  });
+
+  testWidgets('a loaded page identifies partial totals and recorded time', (
+    t,
+  ) async {
+    final node = _Node()
+      ..timing = Future.value(const Duration(seconds: 73))
+      ..frame = _snapshot(
+        hasMore: true,
+        messages: [
+          {
+            'role': 'assistant',
+            'entryId': 'final',
+            'content': 'done',
+            'usage': {'totalTokens': 2100, 'output': 100},
+          },
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    expect(node.timingRequests, ['final']);
+    expect(find.byTooltip('已加载消息的部分统计 · 输入 2,000 Token'), findsOneWidget);
+    expect(find.text('2.0k'), findsOneWidget);
+    expect(find.byTooltip('最近一轮耗时（节点记录） · 1:13'), findsOneWidget);
+  });
+
+  testWidgets('late timing from a previous reply cannot replace a new turn', (
+    t,
+  ) async {
+    final timing = Completer<Duration?>();
+    final node = _Node()
+      ..timing = timing.future
+      ..frame = _snapshot(
+        messages: [
+          {'role': 'assistant', 'entryId': 'old', 'content': 'old reply'},
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    expect(node.timingRequests, ['old']);
+    node.emit('operation_accepted', 8);
+    await t.pump();
+    timing.complete(const Duration(seconds: 123));
+    node.emit('message_end', 9, {
+      'message': {'role': 'user', 'content': 'next question'},
+    });
+    node.emit('agent_settled', 10, {'outcome': 'completed'});
+    await t.pumpAndSettle();
+    expect(node.timingRequests, ['old']);
+    expect(find.text('2:03'), findsNothing);
   });
 
   testWidgets(
@@ -1428,7 +1491,7 @@ void main() {
       t.view.viewInsets = const FakeViewPadding(bottom: 248);
       await t.pumpAndSettle();
       expect(
-        t.getRect(find.byTooltip('输入 Token 未报告')).top,
+        t.getRect(find.byTooltip('会话累计 · 输入 — Token')).top,
         greaterThanOrEqualTo(t.getRect(_send).bottom),
       );
       expect(_editor(t).focusNode.hasFocus, isTrue);
@@ -2497,6 +2560,8 @@ class _QueueItem extends Fake implements QueuedMessage {
 }
 
 class _RuntimeModel extends Fake implements RuntimeModel {
+  @override
+  int? get contextWindow => null;
   _RuntimeModel(this.provider, this.name);
 
   @override
@@ -2547,6 +2612,14 @@ class _Node extends Fake implements WorkNode {
   StreamController<WireEvent>? stream;
   Completer<void>? nextStreamCleanup;
   final afterSequences = <int>[];
+  Future<Duration?>? timing;
+  final timingRequests = <String>[];
+  @override
+  Future<Duration?> runTiming(String id, String entry) async {
+    timingRequests.add(entry);
+    return timing;
+  }
+
   final snapshotLimits = <int?>[];
   final prompts = <String>[];
   final imageRequests = <(String, List<Json>)>[];

@@ -410,7 +410,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   late final Future<Uint8List> Function(String)? _loadProjectImage =
       widget.session.projectId == null ? null : _projectImage;
   RuntimeSummary? _runtimeSummary;
-  Map<(String, String), String> _runtimeModelNames = const {};
+  Map<(String, String), RuntimeModel> _runtimeModels = const {};
   int _runtimeRevision = 0;
   static const _latestDistance = 120.0;
   bool _showLatest = false;
@@ -703,7 +703,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       _trace.replace(snapshot, messages: projection.messages);
       _toolUpdates.value++;
       unawaited(_refreshRuntimeSummary());
-      if (_hasRuntime && RuntimePicker.model.supportedBy(access?.commands)) {
+      if (_hasRuntime &&
+          access?.commands.contains(RuntimePicker.model.listCommand) == true) {
         unawaited(_refreshRuntimeModels(generation));
       }
       widget.previewChanged?.call(projection.latestPreview);
@@ -772,8 +773,43 @@ class _ConversationScreenState extends State<ConversationScreen>
     return projection.running ? 'running' : _runtimeStatus;
   }
 
+  String? _timingEntry;
+  Duration? _recordedTurn;
+  bool _completedTurn = false;
+
+  Future<void> _readTurnTiming(int generation) async {
+    final transcript = _transcript;
+    if (!_caughtUp ||
+        !_completedTurn ||
+        _pendingResume ||
+        transcript == null ||
+        transcript.running) {
+      return;
+    }
+    final entry = transcript.latestReplyEntry;
+    if (entry == null || entry == _timingEntry) return;
+    _timingEntry = entry;
+    try {
+      final duration = await widget.node.runTiming(_id, entry);
+      if (_current(generation) && _timingEntry == entry && duration != null) {
+        setState(() => _recordedTurn = duration);
+      }
+    } on NodeException catch (error) {
+      // Older nodes may not expose persisted timings.
+      if (_current(generation) && error.authorizationLost) {
+        widget.authorizationLost();
+      }
+    }
+  }
+
   void _setSettlement(Json? settlement) {
     final outcome = settlement?['outcome'];
+    _completedTurn =
+        outcome == 'completed' ||
+        (outcome == null &&
+            (_runtimeStatus == 'idle' || _runtimeStatus == 'ready'));
+    _timingEntry = null;
+    _recordedTurn = null;
     const failures = {'failed', 'error', 'interrupted'};
     _runInterrupted = failures.contains(outcome ?? _runtimeStatus);
     _canContinueRun =
@@ -843,7 +879,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         _cancelRequested = false;
       }
     });
-    _trace.observe(event, live: live);
+    _trace.observe(event, live: live, running: projection.running);
+    if (event.type == 'agent_settled' || (!wasCaughtUp && _caughtUp)) {
+      unawaited(_readTurnTiming(generation));
+    }
     _reportSessionStatus();
     if (event.type.startsWith('tool_execution_')) {
       _toolUpdates.value++;
@@ -911,6 +950,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         _online = true;
         _connectionError = null;
       });
+      unawaited(_readTurnTiming(generation));
       if (restored) _reportSessionStatus();
       _finishEntry();
       _checkReadback();
@@ -2499,8 +2539,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       final models = await widget.node.runtimeModels(_id);
       if (!_current(generation)) return;
       setState(() {
-        _runtimeModelNames = {
-          for (final model in models) (model.provider, model.id): model.name,
+        _runtimeModels = {
+          for (final model in models) (model.provider, model.id): model,
         };
       });
     } on NodeException catch (error) {
@@ -2646,6 +2686,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       discardPending: _discardRuntimeChoices,
       authorizationLost: widget.authorizationLost,
       changed: () => unawaited(_refreshRuntimeSummary()),
+      messageUsage: _transcript?.usage,
       lastCompactionSummary: _transcript?.latestCompactionSummary,
       picker: picker,
     );
@@ -2752,25 +2793,27 @@ class _ConversationScreenState extends State<ConversationScreen>
   );
 
   Widget _footer(List<_StatusAction> actions) {
+    final summary = _runtimeSummary;
     final usage = RuntimeUsage(
-      _runtimeSummary,
-      recentReplies: _transcript?.recentReplyUsage ?? const [],
+      summary,
+      messages: _transcript?.usage,
+      modelWindow:
+          _runtimeModels[(summary?.provider, summary?.modelId)]?.contextWindow,
     );
     final theme = Theme.of(context);
     final color = theme.colorScheme.onSurfaceVariant;
     final style = theme.textTheme.labelSmall?.copyWith(color: color);
-    final input = usage.input ?? usage.nativeInput;
-    final output = usage.output;
-    final cacheName = usage.cacheName;
-    final cachePercent = usage.cachePercent;
-    final tokens = usage.tokens;
-    final window = usage.window;
-    final contextSize = tokens == null || window == null || window <= 0
-        ? context.tr('上下文用量未报告', 'Context usage was not reported')
-        : context.tr(
-            '上下文 ${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} Token',
-            'Context: ${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} tokens',
-          );
+    final scope = usage.scope.label(context);
+    final cache = usage.cachePercent == null
+        ? '—'
+        : '${usage.cachePercent!.round()}%';
+    final percent = usage.percent == null
+        ? '—'
+        : '${usage.percent!.toStringAsFixed(1)}%';
+    final estimate = usage.estimated && usage.tokens != null ? '≈' : '';
+    final contextLabel = usage.estimated
+        ? context.tr('当前上下文占用（估算）', 'Current context usage (estimated)')
+        : context.tr('当前上下文占用', 'Current context usage');
 
     Widget metric(
       IconData icon,
@@ -2814,9 +2857,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
     }
 
-    String percent(num? value) =>
-        value == null ? '—' : '${value.toStringAsFixed(0)}%';
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
@@ -2831,64 +2871,49 @@ class _ConversationScreenState extends State<ConversationScreen>
                 child: Row(
                   spacing: 12,
                   children: [
-                    metric(
-                      LucideIcons300.arrowDownLeft,
-                      input == null
-                          ? context.tr(
-                              '输入 Token 未报告',
-                              'Input tokens were not reported',
-                            )
-                          : context.tr(
-                              '输入 ${formatRuntimeNumber(input)} Token',
-                              'Input: ${formatRuntimeNumber(input)} tokens',
-                            ),
-                      value: input == null ? '—' : _compactTokens(input),
-                    ),
-                    metric(
-                      LucideIcons300.arrowUpRight,
-                      output == null
-                          ? context.tr(
-                              '输出 Token 未报告',
-                              'Output tokens were not reported',
-                            )
-                          : context.tr(
-                              '输出 ${formatRuntimeNumber(output)} Token',
-                              'Output: ${formatRuntimeNumber(output)} tokens',
-                            ),
-                      value: output == null ? '—' : _compactTokens(output),
-                    ),
+                    for (final (icon, label, count) in [
+                      (
+                        LucideIcons300.arrowUp,
+                        context.tr('输入', 'Input'),
+                        usage.input,
+                      ),
+                      (
+                        LucideIcons300.arrowDown,
+                        context.tr('输出', 'Output'),
+                        usage.output,
+                      ),
+                    ])
+                      metric(
+                        icon,
+                        '$scope · $label ${formatRuntimeNumber(count)} Token',
+                        value: _compactTokens(count),
+                      ),
                     metric(
                       LucideIcons300.database,
-                      [
-                        cacheName == null
-                            ? context.tr(
-                                '节点未报告缓存名称',
-                                'The node did not report a cache name',
-                              )
-                            : context.tr('缓存 $cacheName', 'Cache: $cacheName'),
-                        if (cachePercent != null)
-                          context.tr(
-                            '缓存命中率 ${formatRuntimeNumber(cachePercent)}%',
-                            'Cache hit rate: ${formatRuntimeNumber(cachePercent)}%',
-                          ),
-                      ].join('\n'),
-                      value: percent(cachePercent),
+                      '$scope · ${context.tr('缓存命中', 'Cache hit')} $cache\n${context.tr('缓存读取 / 含缓存的总输入', 'Cache reads / Total input including cache')}',
+                      value: cache,
                     ),
                     if (WorkPreferences.of(context).showContextUsage)
                       metric(
-                        LucideIcons300.chartPie,
-                        usage.percent == null
-                            ? contextSize
-                            : '$contextSize (${percent(usage.percent)})',
-                        value: percent(usage.percent),
+                        LucideIcons300.gauge,
+                        '$contextLabel ${formatRuntimeNumber(usage.tokens)} / ${formatRuntimeNumber(usage.window)} Token ($percent)',
+                        value:
+                            '$estimate${_compactTokens(usage.tokens)} / ${_compactTokens(usage.window)} ($percent)',
                         onTap: _hasRuntime ? _showRuntime : null,
                       ),
-                    if (_trace.latestRunDuration case final duration?)
-                      metric(
-                        LucideIcons300.timer,
-                        '${context.tr('最近一轮耗时', 'Last run duration')} ${duration.labelFor(context: context)}',
-                        value: duration.timeLabelFor(context: context),
-                      ),
+                    _TurnClock(
+                      trace: _trace,
+                      running: _online && _trace.runningDuration != null,
+                      recorded:
+                          _online &&
+                              _transcript?.running == false &&
+                              _timingEntry != null &&
+                              _transcript?.latestReplyEntry == _timingEntry
+                          ? _recordedTurn
+                          : null,
+                      metric: (detail, value) =>
+                          metric(LucideIcons300.timer, detail, value: value),
+                    ),
                   ],
                 ),
               ),
@@ -3922,7 +3947,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
       null =>
         isModel
-            ? _runtimeModelNames[(summary?.provider, summary?.modelId)] ??
+            ? _runtimeModels[(summary?.provider, summary?.modelId)]?.name ??
                   summary?.modelId
             : switch (summary?.thinkingLevel) {
                 final String level => runtimeThinkingLabel(
@@ -4267,7 +4292,91 @@ class _ConversationScreenState extends State<ConversationScreen>
   );
 }
 
-String _compactTokens(num tokens) {
+class _TurnClock extends StatefulWidget {
+  const _TurnClock({
+    required this.trace,
+    required this.running,
+    required this.recorded,
+    required this.metric,
+  });
+  final ExecutionTrace trace;
+  final bool running;
+  final Duration? recorded;
+  final Widget Function(String, String) metric;
+
+  @override
+  State<_TurnClock> createState() => _TurnClockState();
+}
+
+class _TurnClockState extends State<_TurnClock> {
+  Timer? _timer;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateTimer();
+  }
+
+  @override
+  void didUpdateWidget(_TurnClock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _updateTimer();
+  }
+
+  void _updateTimer() {
+    if (widget.running && TickerMode.valuesOf(context).enabled) {
+      _timer ??= Timer.periodic(
+        const Duration(milliseconds: 100),
+        (_) => setState(() {}),
+      );
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final trace = widget.trace;
+    final running = widget.running ? trace.runningDuration : null;
+    final elapsed =
+        running ?? widget.recorded ?? trace.latestRunDuration?.elapsed;
+    final detail = switch (elapsed) {
+      null => context.tr('暂无本轮计时记录', 'No timing for this turn'),
+      _ when running != null && trace.joinedInProgress => context.tr(
+        '本轮耗时（从手机看到任务运行起）',
+        'Current turn duration (since first seen running)',
+      ),
+      _ when running != null => context.tr(
+        '本轮耗时（本机观测）',
+        'Current turn duration (observed locally)',
+      ),
+      _ when widget.recorded != null => context.tr(
+        '最近一轮耗时（节点记录）',
+        'Latest turn duration (recorded by node)',
+      ),
+      _ => context.tr(
+        '最近一轮耗时（本机观测）',
+        'Latest turn duration (observed locally)',
+      ),
+    };
+    final value = elapsed == null
+        ? '—'
+        : elapsed.inSeconds < 60
+        ? '${elapsed.inSeconds}.${elapsed.inMilliseconds ~/ 100 % 10} s'
+        : elapsed.compactToolTime;
+    return widget.metric('$detail · $value', value);
+  }
+}
+
+String _compactTokens(num? tokens) {
+  if (tokens == null) return '—';
   if (tokens >= 1000000) return '${(tokens / 1000000).toStringAsFixed(1)}M';
   if (tokens >= 1000) {
     return '${(tokens / 1000).toStringAsFixed(tokens >= 10000 ? 0 : 1)}k';

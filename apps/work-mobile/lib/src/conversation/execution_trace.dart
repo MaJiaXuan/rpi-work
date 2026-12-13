@@ -70,6 +70,13 @@ class ExecutionTrace extends ChangeNotifier {
   bool _clipped = false;
   _Run? _activeRun;
 
+  Duration? _firstSeen;
+  bool get joinedInProgress => _activeRun?.startedAt == null;
+  Duration? get runningDuration {
+    final start = _activeRun?.startedAt ?? _firstSeen;
+    return start == null ? null : _monotonicNow() - start;
+  }
+
   ExecutionDuration? get latestRunDuration => _runs.lastOrNull?.duration;
 
   ExecutionDuration? toolDuration(String? toolCallId) =>
@@ -80,6 +87,7 @@ class ExecutionTrace extends ChangeNotifier {
   /// Rebinds to the snapshot. Replay supplies status and recorded metadata only.
   /// Optionally supply displayed tool rows for legacy history with sparse events.
   void replace(SessionSnapshot snapshot, {Iterable<ChatMessage>? messages}) {
+    _firstSeen = null;
     _runs.clear();
     _tools.clear();
     _activeRun = null;
@@ -118,6 +126,7 @@ class ExecutionTrace extends ChangeNotifier {
       'stopping',
     }.contains(snapshot.status)) {
       if (_activeRun == null) _addRun(_Run(partial: true));
+      _firstSeen = _monotonicNow();
     } else {
       _interruptOpen();
       final settlement = snapshot.latestSettlement;
@@ -131,7 +140,7 @@ class ExecutionTrace extends ChangeNotifier {
 
   /// Call for all accepted stream events, including non-trace events. Set [live]
   /// only for events received after the subscription has caught up with replay.
-  void observe(WireEvent event, {bool live = false}) {
+  void observe(WireEvent event, {bool live = false, bool running = false}) {
     if (const {
       'resync_required',
       'host_closed',
@@ -153,8 +162,11 @@ class ExecutionTrace extends ChangeNotifier {
       }
       _cursor = seq;
     }
-    if (_project(event, live && seq != null ? _monotonicNow() : null) ||
-        changed) {
+    changed |= _project(event, live && seq != null ? _monotonicNow() : null);
+    if (running && _activeRun?.startedAt == null) {
+      _firstSeen ??= _monotonicNow();
+    }
+    if (changed) {
       notifyListeners();
     }
   }
@@ -165,6 +177,7 @@ class ExecutionTrace extends ChangeNotifier {
   }
 
   bool _interruptOpen() {
+    _firstSeen = null;
     final active = _activeRun;
     if (active != null) active.partial = true;
     _activeRun = null;
@@ -189,7 +202,7 @@ class ExecutionTrace extends ChangeNotifier {
       case 'operation_accepted':
         // Acceptance can also bound a run which has no agent_start in replay.
         _interruptOpen();
-        _addRun(_Run());
+        _addRun(_Run()..startedAt = now);
         return true;
       case 'agent_start':
         final active = _activeRun;
@@ -199,7 +212,7 @@ class ExecutionTrace extends ChangeNotifier {
         final run = _activeRun ?? _addRun(_Run());
         if (!run.started) {
           run.started = true;
-          run.startedAt = now;
+          if (_firstSeen == null) run.startedAt ??= now;
           run.executionId = _identity(data['executionId']);
           run.requestId = _identity(data['requestId']);
           run.runId = _identity(data['runId']);
@@ -207,6 +220,7 @@ class ExecutionTrace extends ChangeNotifier {
         }
         return true;
       case 'agent_settled':
+        _firstSeen = null;
         final active = _activeRun;
         if (active != null && !active.matches(data)) _interruptOpen();
         final run = _activeRun ?? _addRun(_Run(partial: true));

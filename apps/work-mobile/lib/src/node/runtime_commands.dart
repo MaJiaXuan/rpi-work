@@ -34,7 +34,9 @@ class RuntimeSummary {
 }
 
 class RuntimeModel {
-  const RuntimeModel._(this.id, this.provider, this.name);
+  const RuntimeModel._(this.id, this.provider, this.name, [this.contextWindow]);
+
+  final int? contextWindow;
 
   final String id;
   final String provider;

@@ -3445,6 +3445,8 @@ class _RuntimeNode extends _Node {
 }
 
 class _TestModel extends Fake implements RuntimeModel {
+  @override
+  int? get contextWindow => null;
   _TestModel(this.id, this.name);
 
   @override

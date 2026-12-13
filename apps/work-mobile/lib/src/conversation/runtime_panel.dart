@@ -9,6 +9,9 @@ import '../node/work_node.dart';
 import '../work_controls.dart'
     show workNodeErrorLabel, workNodeErrorTranslation;
 import '../work_language.dart';
+import 'runtime_usage.dart';
+
+export 'runtime_usage.dart';
 
 enum RuntimePicker {
   model('选择模型', 'Select model', 'get_available_models', 'set_model'),
@@ -144,6 +147,7 @@ Future<void> showRuntimePanel(
   VoidCallback? discardPending,
   VoidCallback? authorizationLost,
   VoidCallback? changed,
+  MessageUsage? messageUsage,
   String? lastCompactionSummary,
   RuntimePicker? picker,
 }) async {
@@ -158,6 +162,7 @@ Future<void> showRuntimePanel(
     discardPending: discardPending,
     authorizationLost: authorizationLost,
     changed: changed,
+    messageUsage: messageUsage,
     lastCompactionSummary: lastCompactionSummary,
     picker: picker,
   );
@@ -207,6 +212,7 @@ class _RuntimePanel extends StatefulWidget {
     this.discardPending,
     this.authorizationLost,
     this.changed,
+    this.messageUsage,
     this.lastCompactionSummary,
     this.picker,
   });
@@ -221,6 +227,7 @@ class _RuntimePanel extends StatefulWidget {
   final VoidCallback? discardPending;
   final VoidCallback? authorizationLost;
   final VoidCallback? changed;
+  final MessageUsage? messageUsage;
   final String? lastCompactionSummary;
   final RuntimePicker? picker;
 
@@ -843,7 +850,21 @@ class _RuntimePanelState extends State<_RuntimePanel> {
                     subtitle: Text(_runtimeReadError(context, entry.value)),
                   ),
                 ...settings,
-                if (summary != null) _RuntimeUsage(summary: summary),
+                if (summary != null)
+                  _RuntimeUsage(
+                    usage: RuntimeUsage(
+                      summary,
+                      messages: widget.messageUsage,
+                      modelWindow: models
+                          ?.where(
+                            (m) =>
+                                m.provider == summary.provider &&
+                                m.id == summary.modelId,
+                          )
+                          .firstOrNull
+                          ?.contextWindow,
+                    ),
+                  ),
                 if (_supports('compact')) ...[
                   const Divider(),
                   ListTile(title: Text(context.tr('压缩上下文', 'Compact context'))),
@@ -1119,126 +1140,34 @@ String _runtimeReadError(BuildContext context, NodeException error) {
   return workNodeErrorLabel(context, error);
 }
 
-class RuntimeUsage {
-  RuntimeUsage(
-    RuntimeSummary? summary, {
-    Iterable<Json> recentReplies = const [],
-  }) : tokens = _number(summary?.context ?? const {}, ['tokens']),
-       window = _number(summary?.context ?? const {}, ['window']),
-       threshold = _number(summary?.context ?? const {}, ['threshold']) {
-    final reportedPercent = _number(summary?.context ?? const {}, ['percent']);
-    percent =
-        reportedPercent ??
-        (tokens != null && window != null && window! > 0
-            ? tokens! / window! * 100
-            : null);
-
-    var stats = summary?.stats ?? const <String, Object?>{};
-    const inputKeys = ['inputTokens', 'input_tokens', 'input', 'promptTokens'];
-    const outputKeys = [
-      'outputTokens',
-      'output_tokens',
-      'output',
-      'completionTokens',
-    ];
-    const readKeys = [
-      'cachedTokens',
-      'cacheReadTokens',
-      'cache_read_tokens',
-      'cacheRead',
-      'cache_read',
-    ];
-    const writeKeys = [
-      'cacheWriteTokens',
-      'cache_write_tokens',
-      'cacheWrite',
-      'cache_write',
-    ];
-    const totalKeys = ['totalTokens', 'total_tokens'];
-    const uncachedKeys = ['uncachedTokens', 'uncached_tokens'];
-    final usageKeys = [
-      inputKeys,
-      outputKeys,
-      readKeys,
-      writeKeys,
-      totalKeys,
-      uncachedKeys,
-    ];
-    bool hasUsage(Json data) =>
-        usageKeys.any((keys) => (_number(data, keys) ?? 0) > 0);
-    final reportedCacheName = stats['cacheName'] ?? stats['cache_name'];
-    if (!hasUsage(stats)) {
-      // Some nodes report usage only on assistant messages.
-      for (final reply in recentReplies) {
-        if (!hasUsage(reply)) continue;
-        stats = {
-          ...reply,
-          'cacheReadTokens': _number(reply, readKeys) ?? 0,
-          'cacheWriteTokens': _number(reply, writeKeys) ?? 0,
-        };
-        break;
-      }
-    }
-    final nativeInput = _number(stats, inputKeys);
-    final read = _number(stats, readKeys);
-    final written = _number(stats, writeKeys);
-    final uncached =
-        _number(stats, uncachedKeys) ??
-        (nativeInput != null && (read != null || written != null)
-            ? nativeInput + (written ?? 0)
-            : null);
-    final input = uncached == null ? nativeInput : uncached + (read ?? 0);
-    final total = _number(stats, totalKeys);
-    final output =
-        _number(stats, outputKeys) ??
-        (total != null && input != null && total >= input
-            ? total - input
-            : null);
-    final ratio = _number(stats, ['cacheHitRatio', 'cache_hit_ratio']);
-    cachePercent = ratio != null && ratio <= 1
-        ? ratio * 100
-        : input != null && read != null && input > 0 && read <= input
-        ? read / input * 100
-        : null;
-    final name = stats['cacheName'] ?? stats['cache_name'] ?? reportedCacheName;
-    cacheName = name is String && name.trim().isNotEmpty ? name.trim() : null;
-    this.nativeInput = nativeInput;
-    this.read = read;
-    this.written = written;
-    this.input = input;
-    this.output = output;
-    this.total = total;
-  }
-
-  final num? tokens;
-  final num? window;
-  final num? threshold;
-  late final num? percent;
-  late final num? nativeInput;
-  late final num? input;
-  late final num? output;
-  late final num? read;
-  late final num? written;
-  late final num? total;
-  late final num? cachePercent;
-  late final String? cacheName;
+extension UsageLabel on UsageScope {
+  String label(BuildContext context) => switch (this) {
+    UsageScope.session => context.tr('会话累计', 'Session total'),
+    UsageScope.loaded => context.tr(
+      '已加载消息的部分统计',
+      'Partial totals from loaded messages',
+    ),
+    UsageScope.lastRequest => context.tr(
+      '最近一次有用量的请求',
+      'Last request reporting usage',
+    ),
+  };
 }
 
 class _RuntimeUsage extends StatelessWidget {
-  const _RuntimeUsage({required this.summary});
+  const _RuntimeUsage({required this.usage});
 
-  final RuntimeSummary summary;
+  final RuntimeUsage usage;
 
   @override
   Widget build(BuildContext context) {
-    final usage = RuntimeUsage(summary);
     final RuntimeUsage(:tokens, :window, :threshold, :percent, :cachePercent) =
         usage;
     final fields = {
       if (usage.read != null || usage.written != null)
         context.tr('输入（含缓存）', 'Input (including cache)'): usage.input
       else
-        context.tr('输入（节点计数）', 'Input (node count)'): usage.nativeInput,
+        context.tr('输入（节点计数）', 'Input (node count)'): usage.input,
       context.tr('输出', 'Output'): usage.output,
       context.tr('缓存读取', 'Cache read'): usage.read,
       context.tr('缓存写入', 'Cache write'): usage.written,
@@ -1257,8 +1186,8 @@ class _RuntimeUsage extends StatelessWidget {
             if (tokens != null || window != null)
               Text(
                 context.tr(
-                  '${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} Token',
-                  '${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} tokens',
+                  '${usage.estimated && tokens != null ? '≈' : ''}${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} Token',
+                  '${usage.estimated && tokens != null ? '≈' : ''}${formatRuntimeNumber(tokens)} / ${formatRuntimeNumber(window)} tokens',
                 ),
               ),
             if (percent != null) ...[
@@ -1280,7 +1209,7 @@ class _RuntimeUsage extends StatelessWidget {
                 cachePercent != null) ...[
               const SizedBox(height: 8),
               Text(
-                context.tr('会话累计 Token', 'Session token totals'),
+                usage.scope.label(context),
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               for (final entry in fields.entries)
@@ -1316,15 +1245,6 @@ class _RuntimeUsage extends StatelessWidget {
       ),
     );
   }
-}
-
-num? _number(Json source, List<String> keys) {
-  final usage = source['usage'];
-  for (final key in keys) {
-    final value = source[key] ?? (usage is Json ? usage[key] : null);
-    if (value is num && value.isFinite && value >= 0) return value;
-  }
-  return null;
 }
 
 String formatRuntimeNumber(num? value) {

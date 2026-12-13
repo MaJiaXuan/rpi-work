@@ -178,9 +178,12 @@ void main() {
       final node = _Node();
       await _open(t, node);
       expect(t.getSize(find.byType(WorkComposerFrame)).width, 600 - 24);
-      expect(find.byTooltip('Context usage was not reported'), findsNothing);
-      expect(find.byTooltip('Input tokens were not reported'), findsOneWidget);
-      expect(find.byTooltip('Output tokens were not reported'), findsOneWidget);
+      expect(
+        find.byTooltip('Current context usage — / — Token (—)'),
+        findsNothing,
+      );
+      expect(find.byTooltip('Session total · Input — Token'), findsOneWidget);
+      expect(find.byTooltip('Session total · Output — Token'), findsOneWidget);
       final field = find.byType(TextField);
       await t.enterText(field, 'draft');
       await t.pump();

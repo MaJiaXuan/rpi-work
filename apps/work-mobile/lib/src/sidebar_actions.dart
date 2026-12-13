@@ -587,7 +587,7 @@ extension _SidebarActions on _WorkspaceScreenState {
       );
       usage = RuntimeUsage(
         summary,
-        recentReplies: Transcript.fromSnapshot(snapshot).recentReplyUsage,
+        messages: Transcript.fromSnapshot(snapshot).usage,
       );
     }
     if (!mounted || !current()) return;

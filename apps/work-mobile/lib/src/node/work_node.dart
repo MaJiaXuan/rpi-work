@@ -598,6 +598,53 @@ class WorkNode {
     decode: (value) => RuntimeCatalog._fromJson(_object(value)),
   );
 
+  /// Read only the latest reply, with the same four-page bound as work-client.
+  Future<Duration?> runTiming(String id, String entry) async {
+    if (entry.isEmpty || utf8.encode(entry).length > 256) return null;
+    String? cursor;
+    int? scanned;
+    for (var page = 0; page < 4; page++) {
+      final result = await _request(
+        'POST',
+        [..._session(id, 'run-timings'), 'query'],
+        body: {
+          'entryIds': [entry],
+          'cursor': ?cursor,
+        },
+        decode: (value) {
+          final data = _object(value);
+          final bytes = _integer(data['scannedBytes']);
+          if (bytes > _integer(data['totalBytes'])) {
+            throw const FormatException();
+          }
+          final timings = _array(data['timings'], (item) {
+            final record = _object(item);
+            final ms = _integer(record['elapsedMs']);
+            if (record['finalEntryId'] != entry ||
+                ms > 0x7fffffffffffffff ~/ 1000) {
+              throw const FormatException();
+            }
+            return Duration(milliseconds: ms);
+          });
+          if (timings.length > 1) throw const FormatException();
+          final next = _boolean(data['complete']) || timings.isNotEmpty
+              ? null
+              : _string(data['cursor']);
+          if (next != null && utf8.encode(next).length > 128) {
+            throw const FormatException();
+          }
+          return (timings.firstOrNull, next, bytes);
+        },
+      );
+      if (result.$1 != null || result.$2 == null || scanned == result.$3) {
+        return result.$1;
+      }
+      cursor = result.$2;
+      scanned = result.$3;
+    }
+    return null;
+  }
+
   /// Call after session access has advertised `get_state`.
   Future<RuntimeSummary> runtimeSummary(String id) =>
       _runtimeCommand(id, 'get_state', const {}, decode: RuntimeSummary._);
@@ -615,7 +662,13 @@ class WorkNode {
         if (id == null || provider == null || !seen.add((provider, id))) {
           return null;
         }
-        return RuntimeModel._(id, provider, _runtimeText(model['name']) ?? id);
+        final window = model['contextWindow'] ?? model['context_window'];
+        return RuntimeModel._(
+          id,
+          provider,
+          _runtimeText(model['name']) ?? id,
+          window is int && window > 0 ? window : null,
+        );
       });
       return List.unmodifiable(models.whereType<RuntimeModel>());
     },

@@ -23,6 +23,30 @@ SessionSnapshot snapshot({
 );
 
 void main() {
+  test(
+    'turn clock starts at acceptance and never saves a partial observation',
+    () {
+      var now = Duration.zero;
+      final trace = ExecutionTrace(monotonicNow: () => now)
+        ..replace(snapshot());
+      addTearDown(trace.dispose);
+      trace.observe(event(1, 'operation_accepted'), live: true);
+      now = const Duration(seconds: 1);
+      trace.observe(event(2, 'agent_start'), live: true);
+      expect(trace.runningDuration, now);
+      expect(trace.joinedInProgress, isFalse);
+      trace.observe(event(3, 'agent_settled'), live: true);
+      expect(trace.latestRunDuration?.elapsed, now);
+      trace.replace(snapshot(status: 'running'));
+      now += const Duration(milliseconds: 500);
+      expect(trace.runningDuration, const Duration(milliseconds: 500));
+      expect(trace.joinedInProgress, isTrue);
+      trace.observe(event(1, 'agent_settled'), live: true);
+      expect(trace.runningDuration, isNull);
+      expect(trace.latestRunDuration, isNull);
+    },
+  );
+
   test('replay uses explicit finished timing and ignores unrelated fields', () {
     final trace = ExecutionTrace()
       ..replace(
