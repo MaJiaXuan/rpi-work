@@ -23,7 +23,7 @@ use work_core::api::{
     realtime::{OperationOutcome, OperationRef, OperationStatus},
 };
 use work_core::{ConnectionState, RunPhase, SettlementOutcome};
-use work_viewmodel::conversation::markdown;
+use work_viewmodel::conversation::{markdown, skill_prompt};
 use work_viewmodel::session_controls::{
     ComposerDraft, DraftAction, PendingRequests, SessionControls,
 };
@@ -436,6 +436,7 @@ struct ImmediateMessage {
 
 impl ImmediateMessage {
     fn new(id: &str, text: &str) -> Self {
+        let text = skill_prompt::preview(text);
         Self {
             id: id.to_owned(),
             row: Row::User {
@@ -443,8 +444,8 @@ impl ImmediateMessage {
                 durable_key: false,
                 entry_id: None,
                 sent_time: None,
-                text: text.to_owned(),
-                view: Rc::new(markdown::present(text)),
+                view: Rc::new(markdown::present(&text)),
+                text: text.into_owned(),
                 attachments: Vec::new(),
             },
         }
@@ -2070,10 +2071,14 @@ impl Shell {
                 first.filter(|_| self.queue.collapsed),
                 |heading, preview| {
                     heading.child(
-                        self.text(preview.to_owned(), 12.0, palette.muted)
-                            .min_w_0()
-                            .line_clamp(1)
-                            .truncate(),
+                        self.text(
+                            skill_prompt::preview(preview).into_owned(),
+                            12.0,
+                            palette.muted,
+                        )
+                        .min_w_0()
+                        .line_clamp(1)
+                        .truncate(),
                     )
                 },
             );
@@ -2199,7 +2204,7 @@ impl Shell {
                                             cx,
                                         ))
                                         .child(
-                                            self.text(text.to_owned(), 13.0, palette.text)
+                                            self.text(skill_prompt::preview(text).into_owned(), 13.0, palette.text)
                                                 .flex_1()
                                                 .min_w_0()
                                                 .line_clamp(1)

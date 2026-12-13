@@ -92,17 +92,45 @@ pub fn is_read(name: &str) -> bool {
 /// A presentation hint for an actual file-read call, not proof that the model
 /// followed the skill. Never infer activation from a catalog, text or directory.
 pub fn is_skill_read(name: &str, args: &str) -> bool {
+    skill_read_name_json(name, args).is_some()
+}
+
+pub(super) fn skill_read_name_json(name: &str, args: &str) -> Option<String> {
     if !is_read(name) {
-        return false;
+        return None;
     }
-    let Ok(Value::Object(value)) = serde_json::from_str::<Value>(args) else {
-        return false;
-    };
-    ["path", "filePath", "file_path", "file"]
+    let value: Value = serde_json::from_str(args).ok()?;
+    skill_path(&value)
+}
+
+pub(super) fn skill_read_name(name: &str, args: Option<&Value>) -> Option<String> {
+    if !is_read(name) {
+        return None;
+    }
+    match args? {
+        Value::String(json) => skill_read_name_json(name, json),
+        value => skill_path(value),
+    }
+}
+
+fn skill_path(value: &Value) -> Option<String> {
+    let path = ["path", "filePath", "file_path", "file"]
         .iter()
-        .find_map(|key| value.get(*key))
-        .and_then(Value::as_str)
-        .is_some_and(|path| path.rsplit(['/', '\\']).next() == Some("SKILL.md"))
+        .find_map(|key| value.get(*key))?
+        .as_str()?;
+    let mut parts = path.rsplit(['/', '\\']);
+    if path.contains(['\r', '\n', '\0']) || parts.next()? != "SKILL.md" {
+        return None;
+    }
+    let parent = parts.next().unwrap_or_default().trim();
+    Some(
+        if matches!(parent, "" | "." | "..") || parent.ends_with(':') {
+            "SKILL.md"
+        } else {
+            parent
+        }
+        .to_owned(),
+    )
 }
 
 pub fn skill_read_action(label: &str, failed: bool) -> &'static str {

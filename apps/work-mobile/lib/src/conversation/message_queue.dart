@@ -11,6 +11,7 @@ import '../work_controls.dart' show workNodeErrorTranslation;
 import '../work_language.dart';
 
 import 'draft_store.dart';
+import 'skill_prompt.dart';
 
 enum PriorityMessageStage { waiting, sending, paused, recallUnconfirmed }
 
@@ -269,7 +270,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
   );
 
   String _preview(String text) {
-    final line = text.trimLeft().split('\n').first.trimRight();
+    final line = skillPreview(text).trimLeft().split('\n').first.trimRight();
     return line.isEmpty ? context.tr('非文本消息', 'Non-text message') : line;
   }
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
+import 'package:work_mobile/src/conversation/skill_prompt.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -107,6 +108,71 @@ Iterable<TextSpan> _spans(InlineSpan span) sync* {
 }
 
 void main() {
+  const expanded =
+      '<skill name="router" location="/Users/test/a&amp;b/router/SKILL.md">\n'
+      'References are relative to /Users/test/a&b/router.\n\n'
+      '# Master Skills Router\n\n```bash\necho private\n```\n</skill>';
+
+  testWidgets(
+    'skill prompt bubble and restored draft show only the command and instructions',
+    (tester) async {
+      const input = '$expanded\n\n检查布局\n  保留缩进';
+      final transcript = _snapshot(messages: [_user(input)]);
+      const expected = '/skill:router 检查布局\n  保留缩进';
+      await _render(tester, transcript);
+      expect(find.widgetWithText(SelectableText, expected), findsOneWidget);
+      expect(find.textContaining('Master Skills Router'), findsNothing);
+      expect(find.textContaining('/Users/test'), findsNothing);
+      expect(transcript.latestPreview, '/skill:router 检查布局');
+      expect((await transcript.messages.single.restoreDraft()).text, expected);
+      expect(skillPreview(expanded.substring(0, 52)), '/skill:router');
+    },
+  );
+
+  test(
+    'live skill expansion respects role, block order and malformed examples',
+    () {
+      final transcript = _snapshot()
+        ..apply(
+          _event('message_end', 1, {
+            'message': _user([
+              {'type': 'text', 'text': expanded},
+              {'type': 'text', 'text': '\nattachment caption'},
+            ]),
+          }),
+        );
+      expect(
+        transcript.messages.single.text,
+        '/skill:router\nattachment caption',
+      );
+      expect(
+        _snapshot(messages: [_assistant(expanded)]).messages.single.text,
+        expanded,
+      );
+      expect(
+        _snapshot(
+          messages: [
+            _user([
+              {'type': 'text', 'text': 'example\n'},
+              {'type': 'text', 'text': expanded},
+            ]),
+          ],
+        ).messages.single.text,
+        'example\n$expanded',
+      );
+      for (final literal in [
+        'quote $expanded',
+        '$expanded example',
+        expanded.replaceFirst('</skill>', ''),
+        expanded.replaceFirst('SKILL.md', 'notes.md'),
+        expanded.replaceFirst('a&b', 'other'),
+        expanded.replaceFirst('router', 'bad:name'),
+      ]) {
+        expect(displaySkillPrompt(literal), literal);
+      }
+    },
+  );
+
   test(
     'skill labels require an actual read with an explicit SKILL.md path',
     () {

@@ -35,6 +35,7 @@ import 'read_aloud.dart';
 import 'runtime_panel.dart';
 import 'agent_model_picker.dart';
 import 'session_actions.dart';
+import 'skill_prompt.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
 
@@ -3905,7 +3906,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             id: question.entryId,
             preview: question.preview.isEmpty
                 ? context.tr('图片附件', 'Image attachment')
-                : question.preview,
+                : skillPreview(question.preview),
           ),
       ...questions,
     ];

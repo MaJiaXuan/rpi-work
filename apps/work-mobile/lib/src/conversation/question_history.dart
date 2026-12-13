@@ -10,6 +10,7 @@ import '../node/work_node.dart';
 import '../project_browser.dart' show projectFileLink;
 import '../work_language.dart';
 import 'transcript.dart';
+import 'skill_prompt.dart';
 
 const _questionPageSize = 10;
 const _contextPageSize = 48;
@@ -467,7 +468,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
                     .runes
                     .take(140),
               )
-            : question!.preview;
+            : skillPreview(question!.preview);
         final hasImages = question?.hasImages ?? false;
         final text = preview.trim().isEmpty
             ? (hasImages

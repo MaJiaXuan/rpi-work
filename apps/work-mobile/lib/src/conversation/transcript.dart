@@ -24,6 +24,7 @@ import 'live_questions.dart';
 import 'message_images.dart';
 import 'read_aloud.dart';
 import 'runtime_usage.dart';
+import 'skill_prompt.dart';
 import 'tool_icons.dart';
 
 part 'message_reading.dart';
@@ -400,6 +401,9 @@ class Transcript {
       blocks[slot] = (blocks[slot] ?? '') + text;
     } else {
       blocks.addAll(_textBlocks(content));
+      if (role == 'user' && blocks.containsKey(0)) {
+        blocks[0] = displaySkillPrompt(blocks[0]!);
+      }
       final placeholder = content == '' || (content is List && content.isEmpty);
       if (content == null || (placeholder && type != 'message_end')) {
         blocks.addAll(previous?._blocks ?? const {});

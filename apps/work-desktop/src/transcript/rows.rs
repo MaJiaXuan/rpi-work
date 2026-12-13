@@ -733,6 +733,66 @@ mod activity_tests {
     }
 
     #[test]
+    fn live_skill_reads_have_a_name_before_a_result_exists() {
+        let block = MessageBlock::ToolCall {
+            id: "read-skill".into(),
+            name: "functions.view_file".into(),
+            arguments: json!({"file": r"C:\skills\router\SKILL.md"}).to_string(),
+            output: String::new(),
+            status: work_core::ToolStatus::Running,
+        };
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "live",
+            &[],
+            &[block],
+            None,
+            PendingRequests::default(),
+            &[],
+        );
+        let [Row::Activity { items, .. }] = rows.as_slice() else {
+            panic!("missing live activity")
+        };
+        assert!(
+            matches!(items.as_slice(), [ActivityItem::Tool { block, .. }] if block.skill_name.as_deref() == Some("router") && block.status == "running")
+        );
+    }
+
+    #[test]
+    fn skill_commands_and_read_cards_are_compact_in_the_desktop_timeline() {
+        let expanded = "<skill name=\"router\" location=\"/home/router/SKILL.md\">\nReferences are relative to /home/router.\n\n# Master Skills Router\n</skill>\n\ncheck this";
+        let history = [
+            json!({"entryId":"prompt","role":"user","content":expanded}),
+            json!({"entryId":"reply","role":"assistant","content":[
+                {"type":"toolCall","id":"a","name":"read","arguments":{"path":"a.md"}},
+                {"type":"toolCall","id":"b","name":"functions.read","arguments":{"path":"/home/router/SKILL.md"}},
+                {"type":"toolCall","id":"c","name":"bash","arguments":{}}
+            ]}),
+            json!({"role":"toolResult","toolCallId":"b","isError":false,"content":"# Master Skills Router"}),
+        ];
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "fixture",
+            &history,
+            &[],
+            None,
+            PendingRequests::default(),
+            &[],
+        );
+        let [Row::User { text, view, .. }, Row::Activity { items, .. }] = rows.as_slice() else {
+            panic!("missing skill invocation or activity");
+        };
+        assert_eq!(text, "/skill:router check this");
+        assert_eq!(view.copy_text, *text);
+        let sections: Vec<_> = activity_sections(items).collect();
+        assert!(matches!(sections.as_slice(), [
+            [ActivityItem::Tool { block: before, .. }],
+            [ActivityItem::Tool { block: skill, .. }],
+            [ActivityItem::Tool { block: after, .. }],
+        ] if before.id == "a" && skill.skill_name.as_deref() == Some("router") && skill.status == "completed" && after.id == "c"));
+    }
+
+    #[test]
     fn reasoning_splits_tool_groups_in_transcript_order() {
         let history = [json!({"entryId":"reply","role":"assistant","content":[
             {"type":"thinking","thinking":"before tools"},

@@ -78,6 +78,8 @@ pub struct ToolView {
     pub name: String,
     pub arguments: String,
     #[serde(skip)]
+    pub skill_name: Option<String>,
+    #[serde(skip)]
     argument_source: Option<ContentRef>,
     pub output: String,
     pub status: &'static str,
@@ -401,16 +403,23 @@ impl Builder<'_> {
     }
 
     fn public_text(&self, content: &Value, role: &str) -> String {
-        match self.attachment {
-            Some(claim) if claim(content, role) => String::new(),
-            Some(claim) if content.is_array() => content
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|value| !claim(value, role))
-                .map(content_text)
+        let block_text = |index, value: &Value| {
+            if self.attachment.is_some_and(|claim| claim(value, role)) {
+                return String::new();
+            }
+            let text = content_text(value);
+            if role == "user" && index == 0 {
+                return super::skill_prompt::invocation(&text).unwrap_or(text);
+            }
+            text
+        };
+        match content {
+            Value::Array(blocks) => blocks
+                .iter()
+                .enumerate()
+                .map(|(i, block)| block_text(i, block))
                 .collect(),
-            _ => content_text(content),
+            _ => block_text(0, content),
         }
     }
 
@@ -581,6 +590,10 @@ impl Builder<'_> {
                     self.tool(ToolView {
                         id: call.into(),
                         name: name.into(),
+                        skill_name: super::tool_display::skill_read_name(
+                            name,
+                            value.get("arguments").or_else(|| value.get("input")),
+                        ),
                         arguments,
                         argument_source,
                         output: result.map_or_else(
@@ -709,6 +722,7 @@ impl Builder<'_> {
                 self.tool(ToolView {
                     id: id.clone(),
                     name: name.clone(),
+                    skill_name: super::tool_display::skill_read_name_json(name, arguments),
                     arguments: arguments.clone(),
                     argument_source: None,
                     output: output.clone(),

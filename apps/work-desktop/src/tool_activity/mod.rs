@@ -141,6 +141,13 @@ impl Shell {
                 })
                 .flatten();
             if let [ActivityItem::Tool { key, block }] = section
+                && block.skill_name.is_some()
+            {
+                group =
+                    group.child(self.tool_card(None, &format!("activity/skill/{key}"), block, cx));
+                continue;
+            }
+            if let [ActivityItem::Tool { key, block }] = section
                 && let Some(card) = self.recorded_question(key, block, history, cx)
             {
                 group = group.child(card);
@@ -491,13 +498,13 @@ pub(super) fn sole_running_tool<'a>(tools: &[&'a ToolView]) -> Option<&'a ToolVi
 }
 
 pub(super) fn activity_sections(items: &[ActivityItem]) -> impl Iterator<Item = &[ActivityItem]> {
-    let question = |item: &ActivityItem| {
+    let standalone = |item: &ActivityItem| {
         matches!(item, ActivityItem::Tool {block, ..}
-        if super::question::is_answer_result(block))
+        if block.skill_name.is_some() || super::question::is_answer_result(block))
     };
     items.chunk_by(move |a, b| {
-        !question(a)
-            && !question(b)
+        !standalone(a)
+            && !standalone(b)
             && matches!(a, ActivityItem::Note { .. }) == matches!(b, ActivityItem::Note { .. })
     })
 }

@@ -15,6 +15,7 @@ use serde_json::Value;
 use work_client::{
     ClientError, LocalError, MessageSummaryPage, MessageSummaryQuery, MessageWindowQuery,
 };
+use work_viewmodel::conversation::skill_prompt;
 use work_viewmodel::transcript::TranscriptOrder;
 
 use super::{Row, Shell, present_rows, settings::Locale, transcript::Reading};
@@ -664,7 +665,11 @@ impl Shell {
                         .filter(|message| !loaded.contains(message.entry_id.as_str()))
                         .map(|message| Tick {
                             id: format!("native/{}", message.entry_id),
-                            preview: preview(&message.preview, message.has_images, locale),
+                            preview: preview(
+                                &skill_prompt::preview(&message.preview),
+                                message.has_images,
+                                locale,
+                            ),
                             target: Target::Native(message.entry_id.clone(), page.leaf_id.clone()),
                         }),
                 );

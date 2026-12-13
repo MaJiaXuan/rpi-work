@@ -778,3 +778,23 @@ fn tool_summary_keeps_its_identity_and_progress_when_history_takes_ownership() {
     assert_eq!(settled["items"][0]["block"]["status"], "completed");
     assert_eq!(settled["items"][0]["block"]["output"], "final result");
 }
+
+#[test]
+fn skill_commands_hide_only_the_expansion_and_keep_the_original_history() {
+    let expanded = "<skill name=\"router\" location=\"C:\\skills\\router\\SKILL.md\">\nReferences are relative to C:\\skills\\router.\n\n# Master Skills Router\n</skill>\n\ncheck\n  this";
+    let history = [
+        json!({"role":"user","entryId":"u","content":[{"type":"text","text":expanded},{"type":"text","text":"\ncaption"},{"type":"image","data":"data"}]}),
+        json!({"role":"assistant","entryId":"a","content":expanded}),
+        json!({"role":"user","entryId":"b","content":[{"type":"text","text":"example\n"},{"type":"text","text":expanded}]}),
+    ];
+    let output = view(&history, &[], RunPhase::Ready, PendingRequests::default());
+    let parts = &output["parts"];
+    assert_eq!(
+        parts[0]["text"],
+        "/skill:router check\n  this\ncaption\n\n[图片附件]"
+    );
+    assert_eq!(parts[0]["readingKey"], "user/u");
+    assert_eq!(parts[1]["text"], expanded);
+    assert_eq!(parts[2]["text"], format!("example\n{expanded}"));
+    assert_eq!(history[0]["content"][0]["text"], expanded);
+}

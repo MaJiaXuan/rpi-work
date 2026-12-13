@@ -110,7 +110,10 @@ impl Shell {
         let open = self.transcript.reading.is_open(
             self.session,
             key,
-            tool_result::show_read_preview(block) || group.is_none() || result.prefers_open(),
+            block.skill_name.is_none()
+                && (tool_result::show_read_preview(block)
+                    || group.is_none()
+                    || result.prefers_open()),
         );
         let timing = context
             .is_none()
@@ -150,7 +153,7 @@ impl Shell {
             elapsed,
             status_items,
         };
-        let title = self.tool_title(name, target, file.as_ref(), links);
+        let title = self.tool_title(block, target, file.as_ref(), links);
         div()
             .id(SharedString::from(key.to_owned()))
             .w_full()
@@ -221,11 +224,12 @@ impl Shell {
 
     fn tool_title(
         &self,
-        name: &str,
+        block: &ToolView,
         target: String,
         file: Option<&FileLocation>,
         links: ToolLinks,
     ) -> Div {
+        let name = &block.name;
         let ToolLinks {
             preview_button,
             project_file_button,
@@ -236,8 +240,23 @@ impl Shell {
         let has_preview_button = preview_button.is_some();
         let has_file_button = has_preview_button || project_file_button.is_some();
         let tool_key = name.strip_prefix("functions.").unwrap_or(name);
+        let title = if let Some(skill) = &block.skill_name {
+            let action = self.tr(
+                tool_display::skill_read_action(block.status_label, block.status == "failed"),
+                match block.status {
+                    "completed" => "skills",
+                    "running" => "Reading skill",
+                    "failed" => "Failed to read skill",
+                    "cancelled" => "Skill read cancelled",
+                    _ => "Read skill",
+                },
+            );
+            format!("{action} · {skill}")
+        } else {
+            tool_key.to_owned()
+        };
         let label = self.navigation_tooltip(
-            self.text(tool_key.to_owned(), size, palette.text)
+            self.text(title, size, palette.text)
                 .id("tool-name")
                 .font_family(rich_text::CODE_FONT)
                 .line_clamp(1)
