@@ -1,55 +1,55 @@
 # WorkrPi
 
-**简体中文** · [English](README.en.md)
+**English** · [简体中文](README.zh-CN.md)
 
-> WorkrPi 提供桌面工作台和移动客户端。
+> WorkrPi provides a desktop workbench and a mobile client.
 
-[下载最新版](https://github.com/pi-rust/rpi-work/releases/latest) · [全部版本](https://github.com/pi-rust/rpi-work/releases) · [构建状态](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) · [文档](#文档)
+[Latest release](https://github.com/pi-rust/rpi-work/releases/latest) · [All releases](https://github.com/pi-rust/rpi-work/releases) · [CI](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) · [Documentation](#documentation)
 
-> 本项目采用 [MIT License](LICENSE)。个人商业计划、官方服务和商业支持方案仍在规划中；MIT 授权本身允许商业使用，完整说明见[法律与商业状态](docs/legal/licensing.md)。
+> This project is released under the [MIT License](LICENSE). Commercial plans, official services, and paid support are still being planned; the MIT grant itself permits commercial use. See the [legal and commercial status](docs/legal/licensing.md) for details.
 
-## 发布包
+## Release packages
 
-按系统和处理器架构下载对应的 `WorkrPi-<平台>-<架构>` 桌面包。解压后，macOS 打开 `WorkrPi.app`，Windows 运行 `WorkrPi.exe`，Linux 运行 `WorkrPi`。
+Download the `WorkrPi-<platform>-<architecture>` desktop archive for your operating system and CPU architecture. After extracting it, open `WorkrPi.app` on macOS, run `WorkrPi.exe` on Windows, or run `WorkrPi` on Linux.
 
-Android ARM64 版以独立的 `WorkrPi-android-arm64.apk` 发布。
+The Android ARM64 app is published separately as `WorkrPi-android-arm64.apk`.
 
-首次使用可从[桌面使用指南](docs/guides/desktop-user-guide.md)开始。
+Start with the [desktop guide](docs/guides/desktop-user-guide.md) or the [mobile guide](apps/work-mobile/README.md). Browse [all documentation](docs/README.md).
 
-## 从源码启动 WorkrPi 桌面版
+## Run WorkrPi desktop from source
 
-在仓库根目录运行：
+From the repository root:
 
 ```bash
 task desktop
 ```
 
-`task`、`task dev` 和 `task dev:desktop` 都指向同一原生窗口。未安装 Task 时可直接运行：
+`task`, `task dev`, and `task dev:desktop` open the same native window. You can also launch directly with Cargo:
 
 ```bash
 cargo run --locked --manifest-path apps/work-desktop/Cargo.toml
 ```
 
-默认检测 `rpi` 并启动本机工作区。使用 `task desktop -- --sample` 可打开布局样例。使用 `--connect` 可连接已运行的节点：
+The desktop app checks for `rpi` and opens the local workspace by default. Run `task desktop -- --sample` to open the layout sample. Use `--connect` to connect to a running node:
 
 ```bash
 task desktop -- --connect http://127.0.0.1:13031
 ```
 
-需要认证时，在环境或 `.env.local` 中设置 `RPI_WORK_PASSWORD`。桌面端支持纯文本发送、实时回复与断线恢复。参见 [桌面端构建说明](apps/work-desktop/README.md)。
+Set `RPI_WORK_PASSWORD` in the environment or `.env.local` when the node requires authentication. The desktop app supports plain-text prompts, streamed replies, and session recovery. See the [desktop build notes](apps/work-desktop/README.md).
 
-## 架构
+## Architecture
 
-- [`apps/work-desktop`](apps/work-desktop)：原生桌面工作台，使用独立 Rust workspace。
-- Flutter 移动端支持 Android 和 iOS，通过扫码连接节点。参见 [移动端使用与构建](apps/work-mobile/README.md)。
-- `work-client` 与 `work-viewmodel`：共享客户端、会话投影、转写和主题契约。
-- `work-node-runtime`、`work-node-service` 与 `work-node-host`：节点数据所有权、Agent 执行和认证传输。
-- `work-cli`：独立 CLI 和无头节点入口。
-- `design/reui-message-layout/`：已确认的视觉和交互参考，详见[迁移记录](docs/design/confirmed-workbench-migration.md)。
+- [`apps/work-desktop`](apps/work-desktop) is the native desktop UI in a standalone Rust workspace.
+- The Flutter client connects Android and iOS to a node using a one-time QR code. See the [mobile setup and build guide](apps/work-mobile/README.md).
+- `work-client` and `work-viewmodel` provide the shared protocol client, session projection, transcript presentation, and theme tokens.
+- `work-node-runtime`, `work-node-service`, and `work-node-host` own data, Agent execution, and authenticated transport.
+- `work-cli` provides the CLI and the headless node entry point.
+- `design/reui-message-layout/` is the visual and interaction reference. See the [migration record](docs/design/confirmed-workbench-migration.md).
 
-## 开发检查
+## Development checks
 
-推荐检查命令：
+Recommended checks:
 
 ```bash
 cargo fmt --manifest-path apps/work-desktop/Cargo.toml -- --check
@@ -57,7 +57,7 @@ cargo test --manifest-path apps/work-desktop/Cargo.toml
 cargo clippy --manifest-path apps/work-desktop/Cargo.toml --all-targets -- -D warnings
 ```
 
-CLI 示例：
+CLI examples:
 
 ```bash
 cargo run --locked -p work-cli --bin rpi-work -- --help
@@ -66,35 +66,35 @@ cargo run --locked -p work-cli -- sessions
 cargo run --locked -p work-cli -- watch SESSION_ID
 ```
 
-使用 `rpi-work install`、`update`、`remove` 和 `list` 管理桌面插件，支持 GitHub、CDN、自定义目录和本地 TAR。参见[插件命令与发行源](docs/guides/work-plugin-spec.md#命令行安装)。
+Use `rpi-work install`, `update`, `remove`, and `list` to manage desktop plugins. Supported sources include GitHub, CDNs, custom directories, and local TAR archives. See [plugin commands and distribution sources](docs/guides/work-plugin-spec.md#command-line-installation).
 
-更多开发入口见 [`Taskfile.yml`](Taskfile.yml)、[本机构建步骤](docs/guides/ci-builds.md) 和[测试与产物](docs/guides/testing-artifacts.md)。
+See [`Taskfile.yml`](Taskfile.yml), the [local build guide](docs/guides/ci-builds.md), and [testing and artifacts](docs/guides/testing-artifacts.md) for more development workflows.
 
-## 安全与隐私
+## Security and privacy
 
-- 不要把节点密码、模型密钥、Android 签名材料或更新签名密钥提交到仓库。
-- 共享和 Web 监听默认只适合可信网络；公网请使用 HTTPS 和额外的网络访问控制。
-- Android 授权二维码是一次性短期凭据，不应截图公开或重复使用。
-- 节点发现只提供候选地址；客户端仍会探测节点身份、协议和健康状态，发现本身不等于授权。
-- 第三方资源按照各自的上游许可证使用，见 [`assets/vendor`](assets/vendor) 中的清单。
+- Do not commit node passwords, model keys, Android signing material, or update-signing keys.
+- Treat sharing and Web listeners as trusted-network features; use HTTPS and additional network controls for public deployments.
+- Android authorization QR codes are short-lived, single-use credentials; do not publish screenshots of them.
+- Discovery only supplies candidate addresses; the client still verifies node identity, protocol, and health. Discovery is not authorization.
+- Third-party resources remain subject to their own upstream licenses; see the inventory in [`assets/vendor`](assets/vendor).
 
-## 贡献
+## Contributing
 
-欢迎提交 Issue、文档改进和 Pull Request。提交代码前请运行格式检查、相关测试和 Clippy；涉及 Web、Android 或 UI 的改动应同时说明验证平台和未覆盖的边界。
+Issues, documentation improvements, and pull requests are welcome. Before submitting code, run formatting checks, relevant tests, and Clippy. For Web, Android, or UI changes, include the platforms you verified and any uncovered boundaries.
 
-- [开发规范](docs/guides/development-standards.md)
-- [项目结构](docs/guides/project-structure.md)
-- [架构总览](docs/architecture/overview.md)
-- [节点连接](docs/guides/node-connection.md)
-- [自动更新与发布](docs/guides/automatic-updates.md)
+- [Development standards](docs/guides/development-standards.md)
+- [Project structure](docs/guides/project-structure.md)
+- [Architecture overview](docs/architecture/overview.md)
+- [Node connection](docs/guides/node-connection.md)
+- [Updates and releases](docs/guides/automatic-updates.md)
 
-## 文档
+## Documentation
 
-- **产品与架构**：[产品范围](docs/design/product-design.md) · [架构总览](docs/architecture/overview.md) · [传输架构](docs/architecture/transport.md) · [节点与会话归属](docs/design/node-session-ownership.md)
-- **使用与连接**：[项目、会话与消息](docs/guides/codex-interactions.md) · [节点连接与扫码](docs/guides/node-connection.md) · [ACP 后端](docs/guides/acp-backends.md) · [主题视觉规格](docs/guides/theme-design.md)
-- **资源与扩展**：[扩展架构](docs/architecture/extensions.md) · [原生资源开发](docs/guides/native-resource-authoring.md) · [组件组合](docs/architecture/component-composition.md)
-- **开发与验证**：[多平台编译](docs/guides/ci-builds.md) · [自动更新](docs/guides/automatic-updates.md) · [测试与产物](docs/guides/testing-artifacts.md) · [历史记录](docs/archive/README.md)
+- **Product and architecture**: [Product scope](docs/design/product-design.md) · [Architecture overview](docs/architecture/overview.md) · [Transport architecture](docs/architecture/transport.md) · [Node and session ownership](docs/design/node-session-ownership.md)
+- **Usage and connection**: [Projects, sessions, and messages](docs/guides/codex-interactions.md) · [Node connection and QR](docs/guides/node-connection.md) · [ACP backends](docs/guides/acp-backends.md) · [Theme design](docs/guides/theme-design.md)
+- **Resources and extensions**: [Extension architecture](docs/architecture/extensions.md) · [Native resource development](docs/guides/native-resource-authoring.md) · [Component composition](docs/architecture/component-composition.md)
+- **Development and validation**: [Multi-platform builds](docs/guides/ci-builds.md) · [Automatic updates](docs/guides/automatic-updates.md) · [Testing and artifacts](docs/guides/testing-artifacts.md) · [Archive](docs/archive/README.md)
 
-## 历史发布
+## Historical release
 
-[历史版本 v0.1.22](https://github.com/pi-rust/rpi-work/releases/tag/v0.1.22) 使用 Dioxus。
+[Version v0.1.22](https://github.com/pi-rust/rpi-work/releases/tag/v0.1.22) uses Dioxus.

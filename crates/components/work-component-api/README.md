@@ -1,5 +1,7 @@
 # work-component-api
 
+**English** · [简体中文](README.zh-CN.md)
+
 Versioned, transport-neutral **custom UI packages** and a node-owned capability
 registry. This crate does not start another agent/session owner and does not
 define or replace rpi's native extension ABI.

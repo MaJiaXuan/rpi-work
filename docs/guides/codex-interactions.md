@@ -1,45 +1,39 @@
-# 项目、会话与消息交互
+# Projects, sessions and messages
 
-## 项目和会话
+**English** · [简体中文](codex-interactions.zh-CN.md)
 
-- 桌面端点击侧栏「项目」标题旁的「＋」添加项目或节点，点击「⋯」切换布局和排序。添加项目时选择所属节点，再选择或填写该节点上的已有目录。项目名称是显示名称，重新登记同一个目录会复用已有项目。可在项目菜单中重命名。
-- 「在本设备隐藏项目」只修改本机侧栏。桌面端从「隐藏与归档」找回，移动端从「本设备隐藏的项目」找回。
-- 「从节点移除项目」会让连接此节点的所有设备都看不到该项目。目录、文件和会话历史会保留，重新添加同一目录可恢复访问。有正在处理的会话时，节点会拒绝移除。
-- 桌面项目行的「＋」新建会话，左侧箭头控制该项目的展开状态。可在侧栏设置选择按节点、按项目或合并显示，也可按最近更新或最近创建排序。
-- 会话的重命名、置顶、归档和恢复由节点保存。「归档会话（所有设备）」会同步到连接此节点的所有设备。「永久删除会话」需要单独确认，删除后的节点会话记录无法恢复。分支、复制和永久删除取决于节点提供的能力。
+## Projects and conversations
 
-## 欢迎页、会话和默认值
+The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
-| 操作 | 影响范围 |
-| --- | --- |
-| 在欢迎页查看、预选或取消模型和思考等级 | 跟随该节点和项目的新对话草稿，不创建会话，不写入项目默认值。换模型后重新选择思考等级。 |
-| 从欢迎页首次发送 | 创建会话，先核对模型，再核对思考等级。配置未确认或草稿已改变时保留草稿，核对后手动发送。 |
-| 在会话里手动切换 | 记住当前会话的选择，同时更新该节点对应的全局默认值。其他会话继续使用自己的选择。 |
-| 在桌面「设置 → 模型」更改「全局默认模型」 | 用于新会话。手机设有本机新会话默认值时，选择跟随节点即可使用该全局默认值。 |
+- Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Recent sessions omit duplicates already in the tree.
+- Expand the attention list for requests, approvals and unread failures. Opening a failure clears its alert. Outstanding requests remain until resolved.
+- Press **⌘K** (Ctrl+K on Windows/Linux) to search projects and sessions across connected nodes. Type `>` for actions. Use **⌘F** or **Ctrl+F** for loaded messages, then **Search all history** for older messages or **Include tool output** for tool results. Enter and Shift+Enter move between matches.
+- Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
+- Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
+- Click **Help** beside **New Conversation** to start a regular local rpi session in **Scratch Project**. Each click starts a new session. The folder and history persist. Attach screenshots, copy replies, stop a run or use enabled desktop tools. Reopen, archive or delete the conversation from the sidebar.
 
-## 发送和恢复
+Register an existing folder on the selected node. Adding the same folder reuses its project. A busy session prevents node removal of its project. Restore hidden projects from device settings on mobile. Sort sessions by update or creation. Branch, copy and permanent deletion depend on node support. Confirm permanent deletion carefully because the node record cannot be recovered.
 
-- 桌面输入框按 Enter 发送，Shift+Enter 换行。输入法候选仍在组合时，Enter 由输入法处理。手机可在会话输入框发送或添加附件。
-- 支持有序内容块的会话可以发送 PNG、JPEG 和 UTF-8 文本附件。桌面还可以在输入框输入 `@` 选择项目文件引用。附件及图片的具体限制见 [桌面说明](../../apps/work-desktop/README.md) 和 [移动端说明](../../apps/work-mobile/README.md)。
-- 节点接受请求后，运行状态随事件更新，收到结算事件才确认结束。会话断线后会尝试恢复快照与订阅。写请求结果未知时保留草稿，并在已有回执引用时提供只读核对。客户端不会自动重发该请求。
+## Welcome screen and defaults
 
-### 任务运行时
+Model and reasoning previews belong to the node and project's draft. Changing the model requires reselecting reasoning. First send creates a session and verifies those choices in order. If the draft changed or settings were unconfirmed, verify and send manually. Manual session switches update the corresponding node default and leave other sessions alone. Change the global model in desktop settings for future sessions. Mobile can follow the node or override it locally.
 
-| 目的 | 桌面 | 手机 |
+## Send and recover
+
+Use Enter to send and Shift+Enter for a new line outside IME composition. Ordered content supports PNG, JPEG and UTF-8 attachments. Desktop accepts `@` references. Acceptance starts event tracking. Only settlement confirms completion. Reconnection restores snapshots and subscriptions. Uncertain writes retain drafts without automatic retries.
+
+| During a run | Desktop | Mobile |
 | --- | --- | --- |
-| 普通文本排队 | 按 Enter，查看「节点已排队」。 | 点「加入消息队列」。 |
-| 补充当前任务 | 点队列行的向上箭头，将普通文本交给当前任务。收到确认后显示「已发送 · 等待处理」，工具可能先执行完。 | 节点队列行的「立即发送」会请求撤回。成功后由手机在下一次可发送时优先处理，当前任务继续。 |
-| 下一轮优先 | 点播放图标。 | 对本机消息点「下一轮优先」。 |
-| 附件、待应用配置或前面有本机消息 | 「本机待发送」在切换会话后仍会等待原会话空闲。 | 选「保存在本机，空闲后发送」，回到原会话并同步后继续。 |
-| 重启后核对 | 「本机 · 待核对」 | 「本机已暂停，请核对」 |
-| 发送结果未知 | 点「核对发送结果」只读查询。 | 选「返回核对」，确认未送达后再选「仍然发送」。 |
+| Queue text | Enter shows **Node · Queued** | **Add to message queue** |
+| Send sooner | Up arrow sends text to this run. **Sent · Awaiting processing** confirms delivery. A tool may finish first. | **Send now** requests withdrawal and prioritizes the next available send if successful. The current run continues. |
+| Prioritize | Play button | **Next turn** |
+| Attachments, pending changes or earlier local items | **Local · Waiting** continues across session switches. | **Save on this device and send when idle** resumes after returning and syncing. |
+| Restart | **Local · Review** | **Paused locally · Check delivery** |
+| Uncertain delivery | **Verify Delivery** checks without resending. | **Go back** and check before choosing **Send anyway**. |
 
-手机和桌面连接同一节点、打开同一会话时，手机上「加入消息队列」的普通文本会出现在桌面的「后续消息」中。桌面约每 2 秒核对运行中的会话和仍有排队消息的会话。已被节点领取的消息会进入会话记录。「本机待发送」只保存在添加它的设备上，发送前其他设备看不到。
+Desktop checks running and queued sessions about every two seconds. Node queues are shared across devices and claimed messages enter history. Each device holds up to 8 local follow-ups per session privately until sent. Failed saves retain drafts. Check history, queue and model before prioritizing, restoring or removing items. Stop, resume and approvals depend on capabilities and state.
 
-两端各自每个会话最多保存 8 条普通本机后续消息。保存失败时原稿保留。恢复后核对会话历史、节点队列和模型，再决定优先发送、放回草稿或移除。停止、继续和审批按会话能力及运行状态提供。
+## Verification
 
-[桌面使用指南](desktop-user-guide.md) · [模型与供应商](provider-management.md) · [手机操作](../../apps/work-mobile/README.md) · [会话交互规则与验证场景](../architecture/session-interactions.md)
-
-## 验证
-
-桌面、移动端和隔离节点的可运行测试入口见 [测试说明](../../tests/README.md)。旧 Web 客户端的布局尺寸、Mermaid 和浏览器回归属于 [历史 Web 交互记录](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/codex-interactions.md)。
+[Desktop](desktop-user-guide.md) · [Providers](provider-management.md) · [Desktop limits](../../apps/work-desktop/README.md) · [Mobile limits](../../apps/work-mobile/README.md) · [Interaction rules](../architecture/session-interactions.md) · [Tests](../../tests/README.md) · [Historical Web behavior](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/codex-interactions.md)

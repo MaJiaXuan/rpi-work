@@ -60,4 +60,4 @@ flutter analyze
 flutter test
 ```
 
-移动端与隔离 Rust 节点的联调方法见[移动端说明](../../apps/work-mobile/README.md#真实节点协议验证)。
+移动端与隔离 Rust 节点的联调方法见[移动端说明](../../apps/work-mobile/README.zh-CN.md#真实节点协议验证)。

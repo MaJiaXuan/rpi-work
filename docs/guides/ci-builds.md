@@ -1,8 +1,10 @@
-# GitHub Actions 构建与发布
+# GitHub Actions builds and releases
 
-**GPUI desktop and Rust checks** 在推送到 `main` 或 `master`、推送 `v*` 标签、提交 PR 或手动运行时触发。每个桌面 runner 使用 `apps/work-desktop/Cargo.lock` 构建当前提交，先执行格式检查、单测和严格 Clippy，再编译并打包 GPUI release。共享 Rust 检查在 Linux 上并行运行。 [工作流配置](../../.github/workflows/build.yml)
+**English** · [简体中文](ci-builds.zh-CN.md)
 
-| 平台 | Rust target | Runner | 制品 |
+[GPUI desktop and Rust checks](../../.github/workflows/build.yml) runs on pushes to main/master, `v*` tags, pull requests and manual dispatch. Desktop runners use `apps/work-desktop/Cargo.lock`, check formatting, tests and strict Clippy, then build and package release binaries. Shared Rust checks run on Linux.
+
+| Platform | Rust target | Runner | Artifact |
 | --- | --- | --- | --- |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `macos-15` | `WorkrPi-macos-arm64` |
 | macOS Intel | `x86_64-apple-darwin` | `macos-15-intel` | `WorkrPi-macos-x64` |
@@ -11,37 +13,33 @@
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-2022` | `WorkrPi-windows-x64` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | `WorkrPi-windows-arm64` |
 
-每个平台和架构发布一个 `WorkrPi-<平台>-<架构>` 桌面包，供手动安装和自动更新共用。macOS 和 Windows 使用 `.zip`，Linux 使用 `.tar.gz`。macOS 解包后打开 `WorkrPi.app`，Windows 运行 `WorkrPi.exe`，Linux 运行 `WorkrPi`。CLI 单独发布 `rpi-work-cli-*`，解压后运行 `rpi-work`。 [旧版升级说明](automatic-updates.md#桌面端)
+Extract the ZIP on macOS or Windows and open `WorkrPi.app` or `WorkrPi.exe`. On Linux extract the tar.gz and run `WorkrPi`. The separate `rpi-work-cli-*` archives contain `rpi-work`. [Older versions](automatic-updates.md#desktop)
 
-普通分支推送和 PR 执行测试、构建与桌面打包验证。需要下载安装包验收时，在 **GPUI desktop and Rust checks** 手动点击 **Run workflow**，成品在运行页面的 **Artifacts** 保留 14 天。标签构建的临时产物保留 3 天，正式下载统一从 Release 获取。 [GitHub Actions](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) · [本机编译说明](../../apps/work-desktop/README.md#构建与平台)
+Branches and PRs validate packaging. Use [Run workflow](https://github.com/pi-rust/rpi-work/actions/workflows/build.yml) for downloadable artifacts retained 14 days. Temporary tag artifacts last 3 days. Use Releases for stable packages. [Local builds](../../apps/work-desktop/README.md#build-and-platforms)
 
 ## Flutter Android APK
 
-`Flutter Android / arm64` 使用 Flutter 3.50.1、JDK 21、Android SDK 36 和 NDK 28.2.13676358 构建 ARM64 APK。手动运行分支构建后，可从 **Artifacts → WorkrPi-android-arm64** 下载临时签名的 `WorkrPi-android-arm64-dev.apk`。版本标签使用仓库现有的 `ANDROID_KEYSTORE_BASE64` 和 `ANDROID_KEYSTORE_PASSWORD` 签名，并校验签名、应用 ID 和 ABI。安装过临时签名版的设备需要先卸载临时版，才能安装固定签名的正式 APK。
+ARM64 uses Flutter 3.50.1, JDK 21, SDK 36 and NDK 28.2.13676358. Manual branch builds provide `WorkrPi-android-arm64-dev.apk` under Artifacts → WorkrPi-android-arm64. Uninstall this temporary-signed version before installing the stable build. Tags use `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` and verify signature, ID and ABI.
 
-Android 客户端可在配对页右上角或「工作台设置 → 应用更新」手动检查。开启「自动更新」后，应用在启动和前台使用期间检查并下载新版。默认读取此仓库的最新正式 Release，也可在构建时选择 CDN。正式包名为 `WorkrPi-android-arm64.apk`，校验文件为 `WorkrPi-android-arm64.apk.sha256`。使用旧包名检查更新的客户端需要手动安装一次新版。客户端会校验 SHA-256、包名、版本和签名，最终由用户在 Android 系统安装界面确认。
+Check updates on the pairing page or in settings. Automatic mode checks and downloads at startup and in the foreground. Stable files are `WorkrPi-android-arm64.apk` and its `.sha256`. Clients expecting the old name need one manual upgrade. Android prompts after digest, package, version and signature verification.
 
-## 发布桌面版和 Android APK
+## Publish desktop and Android
 
-**Daily release** 每天北京时间 09:17 检查 `main`。如果当天还没有正式发布，且 `main` 相比最新正式版本有文件变化，工作流会更新版本与发布说明，推送版本提交和标签，再启动下方的完整发布验证。版本号按补丁版本递增。构建失败时，下次定时检查会重试待发布标签。如果 `main` 已有新改动，就递增版本并构建新的提交。手动运行 **Daily release** 可以预览。如需立即重试当前待发布标签，可在 **GPUI desktop and Rust checks** 中选择该标签。 [每日发布工作流](../../.github/workflows/daily-release.yml)
+[Daily release](../../.github/workflows/daily-release.yml) checks main at 09:17 Beijing time. If files changed since the latest stable release and none shipped today, it bumps the patch, updates notes, pushes the commit and tag and starts validation. It retries pending tags unless newer changes require another bump. Dispatch manually to preview or select a pending tag in the checks workflow to retry.
 
-也可以手动准备新版本。
+1. For a manual release update desktop `Cargo.toml`, `Cargo.lock` and [release notes](../../apps/work-desktop/RELEASE.md).
+2. Push the matching `v<version>` tag. Android derives the base code as `major × 1000000 + minor × 10000 + patch × 100 + 1` with two-digit minor and patch limits. Flutter adds 2000 for ARM64.
+3. After six desktop builds, Android and shared checks pass, verify SHA-256 for six desktop archives, six CLI archives and one APK. Each ships with a checksum. The manifest and signature bring the total to 28 assets. Verify before making the [release](https://github.com/pi-rust/rpi-work/releases/latest) public.
 
-1. 更新 `apps/work-desktop/Cargo.toml`、同目录的 `Cargo.lock` 和发布说明。 [发布说明](../../apps/work-desktop/RELEASE.md)
-2. 在提交上创建并推送匹配的 `v<版本>` 标签。Android 构建从标签读取版本名，并按 `major × 1000000 + minor × 10000 + patch × 100 + 1` 生成递增的基础版本号，其中次版本和修订版本各支持两位数字。Flutter 为 ARM64 APK 追加固定的 `2000` 偏移。
-3. 六个桌面平台、Flutter Android 和共享 Rust 检查通过后，发布任务复验 SHA-256，再上传 6 个桌面包、6 个 CLI 包和 1 个 Android APK，各附一个校验文件，再加上 `workrpi-update.json` 和 `workrpi-update.json.sig`，共 28 个附件。附件核对通过后公开发布。APK 可在 Release 的 **Assets** 下直接下载。 [GitHub Releases](https://github.com/pi-rust/rpi-work/releases/latest)
+## RustFS CDN mirror
 
-## RustFS CDN 镜像
+After publication the mirror job verifies release digests and uploads under `rpi-work/releases/download/v<version>/`. Matching files are reused and differing files fail. Each public CDN download is verified again. For the latest release update `rpi-work/releases/latest/download/` APK links before `rpi-work/releases/latest.json`.
 
-GitHub Release 公开后，**Publish and verify the CDN mirror** 读取正式版本附件，按发布摘要校验，再上传到 RustFS。版本对象保存在 `rpi-work/releases/download/v<版本>/`。已存在且摘要一致的文件可复用，内容不同会报错。每个文件都会经公网 CDN 下载回验 SHA-256。当前 GitHub 最新版通过回验后，任务更新 `rpi-work/releases/latest/download/` 下的 APK 下载入口，最后更新 `rpi-work/releases/latest.json`。
-
-Actions 使用与 `pi-rust` 相同的 Secrets 名称 `RPI_RUSTFS_ENDPOINT`、`RPI_RUSTFS_BUCKET`、`RPI_RUSTFS_ACCESS_KEY` 和 `RPI_RUSTFS_SECRET_KEY`。自动发布在这四项全部缺省时跳过镜像，手动补发要求四项齐全。`RPI_CDN_BASE_URL` 可设为 Secret 或仓库变量，默认 `https://assets.bigfisharc.cn`。镜像报错会显示在独立作业中。可重跑失败作业，也可从 `main` 手动运行 **GPUI desktop and Rust checks**，填写 `cdn_release_tag` 补发已发布的版本。
-
-在 Actions 仓库变量中配置以下两个值，即可把后续桌面包和 Android APK 的默认更新源设为 CDN。可先用 `cdn_release_tag` 补发当前版本，再切换构建的默认源。桌面也支持在运行时覆盖这两个值。 [客户端更新源配置](automatic-updates.md#更新源配置)
+Set secrets `RPI_RUSTFS_ENDPOINT`, `RPI_RUSTFS_BUCKET`, `RPI_RUSTFS_ACCESS_KEY` and `RPI_RUSTFS_SECRET_KEY`. Automatic publishing skips mirroring when all are absent. Manual backfill requires all four. `RPI_CDN_BASE_URL` accepts a secret or variable and defaults to `https://assets.bigfisharc.cn`. Retry the independent job or dispatch checks on main with `cdn_release_tag` to backfill. Then set these Actions variables for subsequent builds.
 
 ```env
 RPI_WORK_UPDATE_METADATA_URL=https://assets.bigfisharc.cn/rpi-work/releases/latest.json
 RPI_WORK_UPDATE_RELEASES_URL=https://assets.bigfisharc.cn/rpi-work/releases
 ```
 
-[查看旧版 Dioxus 的历史构建流程](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/docs/guides/ci-builds.md)。
+[Client overrides](automatic-updates.md#update-sources) · [Historical Dioxus workflow](https://github.com/pi-rust/rpi-work/tree/8c57933a73c5313ddca618ff1a93eec6fc34d695/docs/guides/ci-builds.md)

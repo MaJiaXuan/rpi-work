@@ -1,5 +1,7 @@
 # work-node-host
 
+**English** · [简体中文](README.zh-CN.md)
+
 Native composition of one locked node owner, its component registry and protocol
 entrances. Work accesses its Arc<LocalWorkspace> directly, and public HTTP adapts
 that same owner; neither access path creates another registry. This private

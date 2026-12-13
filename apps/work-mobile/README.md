@@ -1,84 +1,78 @@
-# WorkrPi 移动端
+# WorkrPi mobile
 
-Flutter 客户端面向 Android 和 iOS。手机可以通过最近连接、局域网发现、共享密码和一次性二维码打开 WorkrPi 节点。项目、会话和任务继续由该节点管理。
+**English** · [简体中文](README.zh-CN.md)
 
-## 连接和会话
+The Flutter client connects Android and iOS to a WorkrPi node. The node owns projects, sessions and running tasks.
 
-在目标电脑打开「设置 → 工作协同」，按提示启用本机协同并重启，打开「允许 WorkrPi 连接」。同一局域网内，电脑开启「局域网发现」后会出现在手机的附近节点中。
+## Connect and sign in
 
-| 目的 | 在电脑上 | 在手机上 |
-| --- | --- | --- |
-| 一次性登录 | 在「用手机连接这台电脑 → 扫码授权」点「签发授权」。手机须能访问二维码中的地址。 | 点「打开相机」或「从相册选取」，核对地址后点「授权并打开」。 |
-| 密码登录 | 在「登录与安全 → 共享密码」点「设置密码」或「更改密码」。保存立即生效，已有登录和未使用的授权码会失效。 | 选择附近节点或「用户名和密码登录」。账号为 `work`。手机和平板在密码登录或重新登录时，仅在节点要求「两步验证（2FA）」后显示动态验证码输入框。请填写验证器中的 6 位数字。 |
-| Android 外网绑定 | 进入「设置 → 工作协同 → 外网发现」，未就绪时点「查看条件」。开启「支持漫游连接」和「允许已绑定设备从外网发现本机」，按提示重启。点「绑定设备」，已有绑定时先点「管理绑定」。勾选「允许被该设备发现」，再点「签发绑定授权码」。 | 首次在可访问电脑的网络下扫码，核对地址后点「确认绑定并登录」。到「连接诊断」核对绑定 ID 和保存结果，换网后从「最近连接」打开原电脑。 |
+On the computer, enable local collaboration in **Settings → Collaboration**, restart when prompted and turn on **Allow WorkrPi Connections**. Enable LAN Discovery to appear on the same network.
 
-普通扫码和密码登录不会签发外网凭据。外网绑定仅支持 Android，每台设备的凭据有效期为 30 天。若凭据过期、被撤销或手机未保存，请在电脑核对旧绑定并重新签发。仅登录过期时可重新扫码登录，同一证书下已保存的设备绑定会保留。iOS 可用普通扫码和密码登录。[查看设备绑定、撤销和证书说明](../../docs/guides/node-connection.md)
+- **One-time login**. Use **Connect a Phone → QR Authorization → Issue Code**. Open the phone camera or select a saved image. Verify the reachable address and tap **Authorize and open**.
+- **Password**. Under **Sign-in and Security → Shared Password**, choose **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. Select a nearby node or password login and sign in as `work`. Enter the six-digit authenticator code when prompted for **Two-Factor Authentication**.
+- **Android pairing**. Open **Settings → Collaboration → Remote Discovery**. Check **Requirements**, enable **Support Roaming** and **Allow Paired Devices to Find This Computer Remotely**, then restart if prompted. Choose **Manage Devices** for existing bindings, then **Bind Device**. Check **Allow This Device to Discover This Computer** and select **Issue Pairing Code**. Scan while the computer is reachable, verify the address and tap **Bind and sign in**. Check the ID and save result in **Connection diagnostics**. Reopen from **Recent connections** after changing networks.
 
-移动端使用 HTTPS，桌面节点的 App TLS 入口默认端口为 `13033`。系统无法验证桌面证书时，输入桌面「登录与安全 → 地址与证书」中的 App 登录证书指纹，通过核验后才会发送密码。扫码时使用二维码中的证书指纹。提示词、历史、项目文件、图片、音频和实时事件共用这一信任策略。
+Ordinary QR and password logins work on iOS and Android. Only Android pairing issues remote credentials. They last 30 days. Check and revoke the old binding before replacing expired, revoked or unsaved credentials as appropriate. For an expired login, sign in again. A saved binding survives with the same certificate. [Pairing and revocation](../../docs/guides/node-connection.md)
 
-## 新对话和草稿
+Mobile uses HTTPS on App TLS port `13033` by default. For an untrusted system certificate, copy the app fingerprint from the computer's sign-in and certificate settings. The client verifies it before sending the password. QR codes include the fingerprint. Prompts, history, files, images, audio and events use the same trust policy.
 
-从左上角打开侧栏，按项目筛选会话或搜索标题。可新建项目和会话。聚焦欢迎页输入框后，按供应商、模型 ID 或名称搜索。预选模型和思考等级只跟随当前节点和项目的新对话草稿，取消或浏览都不会创建会话。首次发送时才创建会话，依次应用并核对模型和思考等级。核对失败会保留草稿。
+## New conversations and drafts
 
-在会话内手动切换模型或思考等级，会同步更新节点对应的全局默认值。已有会话保留自己的选择。手机可按节点设置本机新会话默认值，选择跟随节点时，新会话采用节点全局默认值。
+Open the top-left sidebar, filter sessions by project or search titles. Create projects and sessions here. Focus the welcome composer to search by provider, ID or name. Model and reasoning selections stay with the node and project draft. First send creates a session and verifies model then reasoning. A failed check preserves the draft. Manual in-session changes also update the node default. Existing sessions keep their selections. Choose whether new sessions follow the node or use a local override per node.
 
-草稿保存在手机的应用数据目录。每个已记住的节点按项目和会话分别保存正文、图片和文本附件，每个项目的新对话草稿单独保存。切到后台时会立即尝试写入。重开后可从会话列表的「有草稿」标记找到未发完的内容。草稿不会自动重发。发送或入队获确认后清除本次提交的内容，保留随后输入的文字。若上次发送结果未知，请核对会话记录与消息队列后再决定是否重发。若附件未能恢复，请在发送前重新添加。
+Drafts include text, images and text files in application storage per remembered node, project and session. Each project has a separate new draft. Backgrounding triggers a save. Find draft badges after reopening. Acknowledged sends or queue operations clear submitted content and retain later typing. Check history and queue before retrying an unknown outcome. Reattach any missing files. Drafts never resend automatically.
 
-首页输入框左侧的回形针可以直接选择文件。选好后可预览、移除附件，也可以只发图片或文本文件。首次发送会把附件一起带入新会话。在已有会话中，点回形针打开「附件」面板，再点「选择文件」。文件添加成功后，面板会自动收起。点输入栏或「附件」面板里的缩略图或文件名，可以放大图片或查看、复制文本。点附件右侧的 × 可将它移除。长按会话输入框选择「粘贴」可添加剪贴板中的图片或文件，粘贴纯文本会在输入框中插入文字。
+Use the paperclip to pick files directly on the welcome page or open Attachments and choose files in a session. Tap thumbnails or filenames to preview, copy text or remove with ×. Long-press to paste files, images or text. Images or text files can be sent alone, including on first send.
 
-每条消息支持最多 4 张 PNG 或 JPEG 图片。选图时无需手动压缩或裁剪。草稿保留原图，发送时 App 按需等比缩放并转为 PNG，以满足节点的传输限制（单张 1 MiB、合计 2 MiB、最长边 2000 像素）。图片发送需要会话支持有序内容块。消息和 UTF-8 文本附件合计最多 32 KiB。
+Each message accepts up to 4 PNG or JPEG images in sessions with ordered content blocks. Drafts keep originals. Sending may resize proportionally and convert to PNG to fit 1 MiB each, 2 MiB total and a 2000-pixel longest side. Message and UTF-8 text attachments share 32 KiB.
 
-## 后续消息和恢复
+## Follow-ups and recovery
 
-任务运行时，输入栏右侧只有一个操作按钮。输入文字或添加附件后显示发送箭头，清空文字并移除附件后显示停止按钮。暂时无法发送或排队时，发送箭头会变灰，草稿会保留。
+During a run the composer shows Send when it contains text or attachments and Stop when empty. A disabled arrow preserves your draft.
 
-- 支持排队时，运行中的普通文本可选「加入消息队列」。节点队列行的「立即发送」先请求撤回，撤回成功后在手机上排到下一次可发送时优先处理。节点已经领取的消息不会再发一份。
-- 带附件、等待应用配置或已有本机消息时，可选「保存在本机，空闲后发送」。每个会话最多 8 条。保存失败时原内容留在输入框。「本机待发送」会在原会话同步完成且节点空闲后发送。
-- 重启后看到「本机已暂停，请核对」，先核对记录、队列和模型，再选「下一轮优先」「放回草稿」或「移除」。附件缺失时请先放回草稿，重新添加附件。
-- 若提示「上次发送结果未确认」，选「返回核对」。确认没有送达后再选「仍然发送」。[桌面和手机的队列操作差异](../../docs/guides/codex-interactions.md) · [会话交互规则](../../docs/architecture/session-interactions.md)
+- **Add to message queue** queues plain text on supported nodes. **Send now** first requests withdrawal, then prioritizes the next available send on the phone. Claimed messages are never duplicated.
+- With attachments, pending changes or earlier local items choose **Save on this device and send when idle**. Keep up to 8 local follow-ups per session. Failed saves retain the draft. **Waiting on this device** resumes after the original session syncs and becomes idle.
+- After restart, **Paused locally · Check delivery** means check history, queue and model. Choose **Next turn**, **Restore to composer** or remove. Restore missing attachments manually.
+- If delivery is uncertain, choose **Go back**. Use **Send anyway** only after confirming it was missed. [Desktop and mobile differences](../../docs/guides/codex-interactions.md) · [Interaction rules](../../docs/architecture/session-interactions.md)
 
-锁屏前已被节点接受的消息由电脑继续处理。当前会话还有发送中的请求、等待中的本机消息或优先消息时，手机会申请后台执行时间。Android 用前台服务保持连接，通知不显示消息内容，单次最多等待 30 分钟。iOS 可用时间由系统决定。返回前台或发送完成后结束后台任务。系统提前暂停时，回到原会话完成同步后继续处理未发送的消息。单纯的输入框草稿不会自动发送。
+The computer continues accepted work while locked. For outstanding sends, local or priority items in the active session, the app requests background time. Android uses a foreground service for up to 30 minutes without message text in notifications. iOS controls duration. Returning or completing ends background work. After suspension, resync the original session to resume pending items.
 
-用户消息中的 PNG 和 JPEG 附件会显示缩略图，点开后可双指缩放查看。图片数据缺失、损坏或被隐藏时显示 `[图片附件]`。文本附件和项目文件引用保留在消息正文中，外部 Markdown 图片显示「图片（未加载）：」和替代文字。点击回复中的 HTTP(S) 链接可在系统浏览器打开。
+Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. External Markdown images show alternative text. HTTP(S) links open in the system browser.
 
-### 离线和重新连接
+### Offline and reconnecting
 
-启动后读取上次节点的项目和会话缓存。手机会查找附近节点，可在密码登录表单选择「改用扫码授权」。最近连接保存在手机上，节点授权由系统安全存储保存。离线时从「最近连接」打开缓存，断线提示显示上次同步时间。离线发送会保留草稿，恢复连接后需要手动发送。离开会话或无待发送消息时切到后台，订阅会暂停，返回后重新读取快照并追赶事件。
+Startup reads cached projects and sessions and looks for nearby nodes. Switch from password to QR sign-in if needed. Recents are local and credentials use system secure storage. Open cached data from Recents and check the last sync time. Send offline drafts manually after reconnecting. Leaving a session or backgrounding without pending work pauses subscriptions. Returning refreshes the snapshot and catches up on events.
 
-支持在线更新的 Android ARM64 安装可在「应用更新」中检查、下载并安装正式发布包。移动端使用独立应用标识 `com.pirust.rpiwork.mobile`，可与旧 Android 客户端并存。
+Eligible Android ARM64 installations can check, download and install stable releases in app updates. `com.pirust.rpiwork.mobile` can coexist with the earlier Android client.
 
-## 平板操作与设置
+## Tablets and settings
 
-工作区按窗口实际可用宽度布局，单位是逻辑像素。用鼠标右键、手指长按或行尾的更多按钮打开菜单。鼠标悬停在消息或文件行上可以直接复制或引用。
+Use right-click, long press or row menus. Hover over messages or files to copy or reference them.
 
-| 窗口宽度 | 操作 |
+| Available logical width | Layout |
 | --- | --- |
-| 小于 720 | 左上角打开会话抽屉。文件和 Git 变更在单独的页面查看。 |
-| 720 起 | 并排显示项目侧栏和会话，可拖动分隔线或收起侧栏。在会话上方切换或关闭标签，草稿按会话保留。 |
-| 1000 起 | 打开会话后点标签栏的文件夹，在右侧同时查看文件和 Git 变更。拖动分隔线调整宽度。点「引用文件」或「引用此行」将路径加入当前草稿。 |
+| Under 720 | Conversation drawer and separate Files and Git screens |
+| 720 and up | Resizable, collapsible sidebar and conversation tabs with independent drafts |
+| 1000 and up | Folder button opens a resizable right pane with files and Git changes. Reference a file or line in the draft. |
 
-### 导航与会话
+### Navigation
 
-- 点会话右上角的四宫格图标打开快捷菜单。窄屏下可从这里搜索消息、查看工具记录或重新同步。
-- 实体键盘用 Ctrl 或 ⌘ 配合 K 切换会话、N 新建会话、B 切换侧栏。开启 Enter 发送后，Shift + Enter 换行，触屏键盘回车仍换行。
-- 在项目菜单中设定当前节点的默认项目。可选择项目排序、最近会话数量和启动时恢复上次会话。侧栏会记住展开的目录。「在本设备隐藏项目」会在这台设备上隐藏项目及相关的最近会话，点「本设备隐藏的项目」可重新显示。选择「从节点移除项目」后，所有连接此节点的设备都将看不到该项目。目录、文件和会话历史会保留，重新添加同一目录可恢复访问。
-- 会话菜单提供状态、用量、审批、停止、分支、置顶、图标及已读状态。其他会话执行完成后自动标记未读，打开即清除。停止时节点退回的队列内容保留在对应会话草稿里。复制会话链接需要可用的 Web 入口，打开链接仍需登录。归档和恢复会话会同步到所有连接该节点的设备。勾选「包含隐藏项目和归档会话」可临时查看，再从会话菜单恢复。确认「永久删除会话」后，节点会话记录与本机对应缓存一并删除。
-- 从侧栏切换已绑定的节点。打开「连接诊断」可检查最近实际使用的路径、节点协议、服务版本和连接耗时。EasyTier 路径只说明使用了私网，无法据此判断是否经过中继。「忘记节点」移除本机凭据和离线记录，撤销异地设备授权请在原电脑操作。
+- Open the grid menu for message search, tool history and resync. Use Ctrl or ⌘ with K to switch sessions, N to create and B to toggle the sidebar. With Enter to send, Shift+Enter and the touch keyboard return key insert line breaks.
+- Set a default project for the node, ordering, recent session count and startup restoration. Expanded folders persist. Hide a project and its recents locally or restore it from hidden projects. Removing it from the node affects every device. Re-add the same directory to recover files and history.
+- Session menus include status, usage, approvals, stop, branch, pin, icons and read state. Other completed sessions become unread until opened. Stopping returns queued text to its draft. Session links require Web access and login. Archives sync across devices. Include hidden projects and archived sessions to restore. Permanent deletion removes the node record and corresponding local cache after confirmation.
+- Switch nodes in the sidebar. Diagnostics report route, protocol, service version and latency. EasyTier alone does not identify a relay. Forgetting removes local credentials and offline data. Revoke access on the computer.
 
-### 消息、附件与阅读
+### Reading and preferences
 
-- 支持复制纯文本或 Markdown、引用、在输入框修改和重新提问。重新提问会恢复可读取的原始附件，已有草稿时先确认替换。内容不完整时请重新选择文件。支持从系统文件管理器向当前对话拖放附件，限制与粘贴一致，发送需要手动确认。
-- 点击长回复的折叠按钮单独收起内容。工具分组模式下，从会话菜单展开或折叠全部工具过程。代码可以自动换行、全屏查看，差异可以在统一和并排视图间切换，完整差异可复制补丁。
-- 在设置中搜索主题、强调色、头像、消息时间、阅读布局、字号、行距、聊天宽度、代码行号、上下文用量等选项。
-- 在会话中可发送文字和附件、阅读流式 Markdown 和工具结果。停止任务和回答审批或提问取决于会话提供的能力。
-- 「离线存储」可查看和清理各节点的本机缓存。「关于」中可查看应用版本与更新日志。
-- 完成、失败和审批提醒可分别配置。系统通知需手动授权，声音与振动仍受系统设置限制。iOS 的后台振动由系统控制。App 打开或恢复时检查任务状态，系统挂起应用期间无法保证实时送达。
+Copy text or Markdown, quote, edit or ask again. Confirm before replacing drafts and reattach unreadable files. Drag files from the system file manager and send manually. Collapse long replies or grouped tools. Wrap or maximize code, compare unified or side-by-side diffs and copy complete patches. Streaming, stopping, questions and approvals depend on session capabilities.
 
-项目默认资源用于新会话。编辑已有会话的资源需要等待会话空闲。可选择节点已安装的主包、技能与扩展，配置工具权限和指引。节点无法提供完整工具列表时，界面只允许选用已知工具。资源安装仍在桌面端完成。
+Search settings for themes, accents, avatars, timestamps, fonts, spacing, width, line numbers and context. Manage node caches under offline storage and check version and changes under About. Configure completion, failure and approval alerts separately. Grant notification access manually. OS sound, vibration and suspension rules apply. Opening or resuming checks status. Delivery during suspension is best effort.
 
-## 本地构建
+Project resources apply to new sessions. Wait for idle to edit existing ones. Choose installed packages, skills, extensions, guidance and tool permissions. Incomplete catalogs limit selection to known tools. Install resources on desktop.
 
-使用 Flutter 3.50.1 和 Dart 3.14。Android 构建使用 JDK 21、Android SDK 36 和 NDK 28.2.13676358。iOS 需安装完整 Xcode 和 iOS SDK，真机运行需要在 Xcode 配置签名。
+## Local build
+
+Use Flutter 3.50.1, Dart 3.14, JDK 21, Android SDK 36 and NDK 28.2.13676358. iOS requires full Xcode, the iOS SDK and signing for devices.
 
 ```sh
 cd apps/work-mobile
@@ -88,40 +82,27 @@ flutter test
 flutter run -d DEVICE_ID
 ```
 
-同步脚本需要 Python 3.11 或更新版本。网络测试会通过 Cargo 编译 `vendor/rpi-node` 的本机动态库，需要 Rust 1.88 或更新版本。Android ARM64 启用漫游时，在仓库根目录先执行 `bash scripts/ci/build-easytier-android.sh`，再构建 APK。脚本使用 Android NDK、Rust 的 `aarch64-linux-android` 目标、protoc 和 libclang，打包 `librpi_node.so` 与 `libeasytier_ffi.so`。未安装漫游库的本地调试包仍可直连。
+Sync requires Python 3.11+. Network tests compile `vendor/rpi-node` with Rust 1.88+. For roaming, run `bash scripts/ci/build-easytier-android.sh` from the repository root first. The NDK, `aarch64-linux-android`, protoc and libclang build `librpi_node.so` and `libeasytier_ffi.so`. Debug builds without roaming still connect directly. Build with `flutter build apk --debug`. Distribution requires release signing.
 
-移动端复用 `rpi-extension/packages/rpi-node` 的连接模块和 Dart 绑定，以及 `rpi-node-discovery` 的外网入口解析。在 Work 仓库根目录执行 `python3 scripts/ci/sync-rpi-node.py --source ../rpi-extension --update` 同步源码，再检查 `vendor/Cargo.lock` 和 `pubspec.lock`。省略 `--update` 会核对两个仓库，省略全部参数会离线验证快照。修改 SDK 时先更新上游，再同步到 Work。
+Update the upstream connection module and Dart bindings first. From the root run `python3 scripts/ci/sync-rpi-node.py --source ../rpi-extension --update` and inspect `vendor/Cargo.lock` and `pubspec.lock`. Omit `--update` to compare repositories or all arguments for offline snapshot verification.
 
-Android 调试 APK 可用 `flutter build apk --debug` 构建。用于分发的 Android 和 iOS 构建需要单独配置发布签名。
+## Signed iOS IPA
 
-## iOS 签名安装包
+The manual **WorkrPi iOS signed IPA** workflow uses hosted macOS and Xcode 16+ to export an Ad Hoc Release for `com.pirust.rpiwork.mobile` with the version and build from `pubspec.yaml`. It verifies signatures, identity, entitlements and embedded profiles in the archive and IPA. Only `WorkrPi.ipa` is uploaded for 14 days.
 
-GitHub Actions 的 **WorkrPi iOS signed IPA** 由操作者手动触发。GitHub 托管的 macOS runner 使用完整 Xcode（16 或更新版本）构建 Release 归档，为 Bundle ID `com.pirust.rpiwork.mobile` 导出 Ad Hoc 安装包。版本和构建号取自 `pubspec.yaml`。工作流校验归档和 IPA 中的签名、应用标识、签名权限及内嵌描述文件，只上传 `WorkrPi.ipa` 到本次运行的 Actions 制品，保留 14 天。
+### Configure signing
 
-### 配置签名并运行
+1. Create an explicit App ID, register test UDIDs and generate an Ad Hoc profile using an Apple Distribution certificate. Export its private key and certificate as a password-protected `.p12` and download the `.mobileprovision`.
+2. Restrict the GitHub `ios-signing` environment to trusted refs. Set variable `IOS_TEAM_ID` (10 characters) and secrets `IOS_CERTIFICATE_PASSWORD`, `IOS_CERTIFICATE_P12_BASE64` and `IOS_PROVISIONING_PROFILE_BASE64`. Encode each binary with `base64 -i <file> | tr -d '\r\n'`. Keep values out of logs and source. The temporary keychain and profile are removed after use. Rotate secrets when renewing.
+3. Run the workflow on a trusted ref and extract **Artifacts → workrpi-ios-ipa**.
 
-1. 在 Apple Developer 账户中使用显式 App ID `com.pirust.rpiwork.mobile`，注册验收设备的 UDID，并创建 iOS Ad Hoc 描述文件。选择有效的 **Apple Distribution** 证书及验收设备。将该证书连同私钥导出为带口令的 `.p12`，并下载对应的 `.mobileprovision` 文件。
-2. 在 GitHub 仓库的 **Settings → Environments** 创建 `ios-signing`，将其部署分支或标签限制为可信构建来源。配置下表中的环境变量和机密。用 `base64 -i <文件路径> | tr -d '\r\n'` 对两个二进制文件分别编码。将结果直接存入对应的机密，避免写入仓库或构建日志。
-3. 在 **Actions → WorkrPi iOS signed IPA → Run workflow** 选择受信任的 ref 并运行。成功后从本次运行的 **Artifacts → workrpi-ios-ipa** 下载并解压，取得 `WorkrPi.ipa`。
+### Device checks
 
-| GitHub 环境配置 | 类型 | 值 |
-| --- | --- | --- |
-| `IOS_TEAM_ID` | Variable | Apple Developer Team ID，10 位字符 |
-| `IOS_CERTIFICATE_P12_BASE64` | Secret | Apple Distribution 证书及私钥的 `.p12` 文件，单行 Base64 |
-| `IOS_CERTIFICATE_PASSWORD` | Secret | 导出 `.p12` 时设置的口令 |
-| `IOS_PROVISIONING_PROFILE_BASE64` | Secret | 同一团队、App ID 和证书对应的 Ad Hoc `.mobileprovision` 文件，单行 Base64 |
+Connect a registered iPhone or iPad (15.0+) to a trusted Mac. In Xcode → Window → Devices and Simulators select the device, then Installed Apps → + and the IPA. Open WorkrPi, allow LAN and camera access, discover the computer, scan a one-time code, open a project and send a message. Check streaming and background recovery. Record the Actions link, device, OS and outcome.
 
-签名材料仅在临时 runner 的签名步骤中使用。证书导入临时钥匙串，结束时清理钥匙串和描述文件。描述文件或证书更新后，须同步更新对应的 GitHub 环境机密。
+## Real node protocol tests
 
-### 真机验收
-
-1. 将描述文件中已登记的 iPhone 或 iPad（iOS/iPadOS 15.0 或更新版本）连接到装有完整 Xcode 的 Mac，按设备提示信任电脑。在 Xcode 的 **Window → Devices and Simulators** 选择该设备，在 **Installed Apps** 下点击 `+` 并选择 `WorkrPi.ipa`。
-2. 在设备上打开 WorkrPi，确认成功安装且能进入工作区。在与桌面节点同一局域网的设备上允许本地网络访问，检查附近节点发现，随后允许相机访问并扫描桌面签发的一次性二维码完成授权。
-3. 打开已授权节点的项目与会话，发送一条消息并收到流式回复。将 App 切到后台再回到前台，确认可继续读取会话并收取回复。在该次运行对应的验收记录中写明 Actions 运行链接、设备型号、系统版本和结果。
-
-## 真实节点协议验证
-
-从仓库根目录编译独立 fixture，再运行移动端测试。测试在临时目录启动 Rust 节点和协议 Agent，验证二维码授权、项目和会话读取、发送提示、实时回复、结算和断线后的事件补发。
+Build both fixtures from the root. Tests start an isolated Rust node and protocol agent for QR authorization, reads, prompts, streaming, settlement and replay after disconnect.
 
 ```sh
 cargo build --locked -p work-node-service --example desktop_fixture -p work-client --bin rpc-fixture

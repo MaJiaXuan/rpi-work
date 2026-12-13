@@ -1,15 +1,17 @@
-# Token 用量
+# Token usage
 
-[安装包](token-usage-1.0.1.tar)可在 WorkrPi 的插件设置中导入。确认用量权限后，从首页侧栏底部打开 **Token usage**。日期选择包含起止两日，按本地时区换算。仪表盘按节点、会话和记录中的供应商及模型展示用量。记录缺字段时显示 `—`，并在结果上方标注历史覆盖情况。
+**English** · [简体中文](README.zh-CN.md)
 
-也可以通过命令行安装。
+Import the [archive](token-usage-1.0.1.tar) in plugin settings, approve usage permissions and open **Token usage** at the bottom of the home sidebar. Both dates are inclusive in local time. The dashboard groups records by node, session, provider and model. Missing values display as a dash. Check historical coverage above the results.
+
+Install from the CLI if preferred.
 
 ```sh
 rpi-work install examples/work-plugin-token-usage/token-usage-1.0.1.tar \
   --grant-panel desktop.usageNodes --grant-panel desktop.queryUsage
 ```
 
-面板模块位于 `panels/client/usage.mjs`，通过 `panels/client.json` 加载包内的提示文案。修改示例后，从仓库根目录重建安装包。
+The panel in `panels/client/usage.mjs` loads bundled labels via `panels/client.json`. After edits rebuild at the repository root.
 
 ```sh
 python3 examples/work-plugin-token-usage/package.py \

@@ -1,60 +1,44 @@
-# 节点连接与扫码
+# Connecting to a node
 
-Work 节点保存项目、会话和历史。桌面端可以打开本机工作区或连接已有节点。移动端连接已有节点。不同节点各自维护数据。两个客户端连接同一个节点时，访问的是同一份会话数据。见 [节点与会话归属](../design/node-session-ownership.md)。
+**English** · [简体中文](node-connection.zh-CN.md)
 
-## 桌面连接
+A node owns its projects, sessions and history. Clients on the same node see the same records. [Ownership](../design/node-session-ownership.md)
 
-- 默认启动检测本机 `rpi` 并打开本机工作区。在桌面「设置 → 工作协同」可以添加其他节点。用 `task desktop -- --connect HTTP(S)_ORIGIN` 可直接连接已运行的远程节点；需要登录时通过 `RPI_WORK_PASSWORD` 提供密码。
-- 在桌面「设置 → 工作协同 → 连接另一台电脑」按提示安装 rpi-node。连接其他节点和允许其他 WorkrPi 设备访问本机共用这项依赖。查找附近节点、输入地址、最近连接、扫码和 `--connect` 都使用此扩展。本机共享可以保持关闭。附近列表只显示同一局域网内开启公告并通过身份检查的节点。
-- 通过地址连接成功后，远程地址会进入本机最近记录。客户端会检查目标节点和认证。添加项目时也可在表单中选择所属节点。
-- 在左栏右键点远程节点或点「⋯」，选择「断开连接」可保留最近连接记录。选择「移除节点」并确认，会从左栏和最近连接中移除该节点，离线或已断开时同样可用。若有未保存的文件，先选择保存、放弃更改或取消。本机已记住的密码、远端项目、会话和运行中的任务都会保留。
-- 允许其他设备访问时，在提供服务的电脑上点「启用本机协同」，按提示准备组件并重启，开启「允许 WorkrPi 连接」。打开「局域网发现」后会在同一局域网内广播。关闭发现后仍可按已知地址或扫码连接。
-- 暂停「允许 WorkrPi 连接」会结束外部协同登录和订阅。确认「关闭本机协同」还会撤销所有外网设备凭据并关闭协同自启动。本机任务继续运行，Web 开关独立。
-- 在「设置 → 工作协同 → 通过浏览器访问」管理浏览器入口，点「Web 信任域名」旁的「编辑」修改域名。域名只用于 Web。端口和部署见[桌面 HTTP](desktop-http.md)。
+## Desktop connections
 
-## 一次性扫码授权
+Run `task desktop` for the local workspace or `task desktop -- --connect HTTP(S)_ORIGIN` with `RPI_WORK_PASSWORD` for a running node. Install `rpi-node` when prompted. Nearby, manual, recent, QR and command-line connections all require it. Client-side sharing may stay off. Only verified LAN announcements appear nearby. Successful addresses enter local recents. Choose the node when adding a project. Resolve unsaved edits before removing a node. Remote tasks continue.
 
-1. 在目标节点的桌面工作台启用本机协同，打开「允许 WorkrPi 连接」，再从「用手机连接这台电脑 → 扫码授权」点「签发授权」。只登录时请保持「允许被该设备发现」未勾选。
-2. 在手机端选「打开相机」或「从相册选取」，核对目标地址后点「授权并打开」。macOS、Windows 和 Linux 桌面可在「设置 → 工作协同 → 连接另一台电脑 → 从二维码图片连接」导入同一种授权码，连接方本机可以关闭协同。
-3. 核对节点地址后确认。手机和桌面都会校验 TLS 证书指纹与节点身份，再兑换短期票据。每个码只能使用一次，为另一台设备授权时需要签发新码。
+## Connect a computer or phone
 
-桌面扫码授权用于本次打开的节点窗口。关闭窗口后，可以重新扫码授权，或使用目标节点的常规连接地址和共享密码登录。移动端可从最近连接打开缓存，节点恢复后重新同步。操作及平台构建见 [Flutter 移动端](../../apps/work-mobile/README.md)。
+On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
-授权 HTTPS 入口默认使用 `13033`。多网卡或转发环境可使用 `RPI_WORK_APP_TLS_PUBLIC_URL` 指定连接方可访问的 HTTPS 地址。普通地址二维码可以在桌面上快速填入连接地址。
+- **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
+- For a one-time login, use **Connect a Phone → QR Authorization → Issue Code**. Scan with WorkrPi, check the address and tap **Authorize and open**. Each code works once for up to two minutes. The phone page also offers the Android download.
+- For Android roaming, open **Settings → Collaboration → Remote Discovery**. Check **Requirements**, enable **Support Roaming** and **Allow Paired Devices to Find This Computer Remotely**, then restart if prompted. Choose **Manage Devices** if already paired, then **Bind Device**. Check **Allow This Device to Discover This Computer** and click **Issue Pairing Code**. Scan while the computer is reachable. Verify the address and tap **Bind and sign in**. Check the binding ID and saved status in **Connection diagnostics**. Reopen from **Recent connections** after changing networks. Credentials expire after 30 days or on revocation.
+- Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
+- **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
 
-## 共享密码
+Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
 
-在「设置 → 工作协同 → 登录与安全」的「共享密码」旁点「设置密码」或「更改密码」。桌面、手机和 Web 共用该密码。保存后立即生效，已有登录和未使用的扫码授权会失效，请重新登录或签发新码。手机用账号 `work` 和共享密码登录。需要校验证书时，在电脑的「地址与证书」核对 App 登录证书指纹。
+## One-time QR authorization
 
-## 设备密码登录的两步验证
+Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Issue a fresh code per device or after expiry. Desktop image import requires direct access to the computer. A plain address QR only fills the address.
 
-在目标电脑打开「设置 → 工作协同 → 登录与安全」，打开「两步验证（2FA）」开关。若未显示二维码，点「生成绑定二维码」。用验证器 App 扫描绑定二维码，把验证器显示的 6 位码填回桌面并保存。以后从桌面或手机用密码连接该节点时，按提示输入验证器当前的验证码。WorkrPi 的一次性扫码授权仍可直接建立连接。独立的浏览器入口使用原有登录设置。
+Desktop authorization lasts for this node window. After closing it, scan again or use the normal collaboration address and password. [Mobile](../../apps/work-mobile/README.md) can reopen cached sessions and resync. HTTPS defaults to `13033`. Set `RPI_WORK_APP_TLS_PUBLIC_URL` to a reachable HTTPS origin for forwarding or multiple interfaces. [HTTP settings](desktop-http.md)
 
-已启用两步验证时，在同一处点击「重新绑定」，用新验证器扫描二维码，输入 6 位验证码后保存。保存成功后旧验证器失效。
+## Shared password and two-factor authentication
 
-二维码可用 Bitwarden Authenticator 等支持 TOTP 的 App 扫描。如果无法扫码，可以在同一处选择「复制设置密钥」，再粘贴到验证器的手动添加页面或 Bitwarden 密码管理器的「验证器密钥」字段。支持导入 `otpauth://` 的验证器也可以使用「复制配置链接」。手动设置时使用基于时间的验证码（TOTP）、SHA-1、6 位、30 秒。
+Use account `work` on mobile. Check the app certificate under addresses and certificates. Enable 2FA in sign-in settings. Generate a binding QR if needed, scan with a TOTP app and save the six-digit code. To replace an authenticator, rebind and save a fresh code. This invalidates the old authenticator. For manual setup copy the secret or `otpauth://` link into a compatible app such as Bitwarden. Use TOTP, SHA-1, six digits and 30 seconds. CLI and `--connect` accept `RPI_WORK_VERIFICATION_CODE`.
 
-使用 CLI 或桌面 `--connect` 进行密码登录时，可以通过 `RPI_WORK_VERIFICATION_CODE` 提供验证码。
+## Roaming between networks
 
-## 跨网连接
+Pair on a reachable network such as the same Wi-Fi. Ordinary QR login, password login and iOS do not provision roaming. Android can use direct or configured roaming routes with the same pinned certificate. Revoke individual IDs on the computer. Forgetting on mobile only clears local data. If saving failed, revoke that ID before retrying. Renew expired app logins independently.
 
-完整流程和测试用例见[工作协同联网与验收](collaboration-network.md)。
+Each node has an EasyTier private network managed by `rpi-node`. Isolation defaults on. Update desktop, extension and Android together, restart and reconnect. Isolation upgrades alone need no new pairing. Without extension isolation support, roaming is disabled and LAN login remains. The tunnel permits application traffic only to the paired computer's App TLS port. Phones reject inbound peers and the computer does not forward to peers or the LAN. Ordinary Wi-Fi, Web and project permissions remain unchanged. [Network checks](collaboration-network.md)
 
-1. 电脑打开「允许 WorkrPi 连接」，进入「设置 → 工作协同 → 外网发现」。若右侧显示「查看条件」，点它进入设置页。开启「支持漫游连接」和「允许已绑定设备从外网发现本机」。两项默认关闭。若提示重启，重启 WorkrPi 后回到此页。首次在「扫码授权」里也可以设置漫游。
-2. 漫游就绪后，在「外网发现」右侧点「绑定设备」。已有绑定时，先点「管理绑定」，再在「绑定 Android 设备」一栏点「绑定设备」。确认勾选「允许被该设备发现」，点「签发绑定授权码」。首次扫码时 Android 手机必须能访问电脑的 App HTTPS 地址，建议先连同一 Wi-Fi。
-3. 用手机 WorkrPi 扫码并核对电脑地址，点「确认绑定并登录」。在「连接诊断」核对绑定 ID 和凭据保存结果。若只看到「授权并打开」，本次仅登录。iOS、普通扫码和密码登录都不会取得外网绑定凭据。
-4. 切到移动网络或其他 Wi-Fi 后，从手机的「最近连接」打开这台电脑。App 优先直连，直连不可达时再按配置尝试漫游入口，并继续校验节点的 TLS 证书指纹。无需在附近节点列表重新查找。
-5. 在电脑的「外网发现」页核对「绑定设备」列表，按绑定 ID 单独撤销。手机上「忘记节点」只清理手机记录。若手机未能保存凭据，请先撤销电脑上的对应 ID，再重新绑定。
+### Configure routes and change domains
 
-每个节点有独立的 EasyTier 私网，管理密钥由 `rpi-node` 保管。每台 Android 手机的漫游凭据有效期为 30 天，过期或撤销后需重新扫码绑定。App 登录会话过期也需重新授权。已有的仅局域网授权可重新扫码绑定。修改漫游权限或中继后，按提示重启 WorkrPi。
-
-**设备隔离默认开启。** 请同步更新桌面、`rpi-node` 扩展和每台 Android 手机，重启桌面并重新连接。只升级隔离功能无需重新绑定。若扩展未声明隔离能力，桌面会停用漫游，仍可通过局域网登录。
-
-漫游时，手机只向已绑定电脑的 App TLS 端口建立业务连接，拒绝其他设备主动连入。电脑不为手机转发到其他设备或局域网。此限制仅作用于 WorkrPi 漫游隧道。手机自己的 Wi-Fi 通信、Web 入口和同一节点的项目、会话权限保持原样。
-
-### 配置入口和更换域名
-
-Work 默认通过 `wss://rpi-net.bigfisharc.cn` 尝试打洞。需要自定义时，打开「设置 → 常规 → 高级编辑」中的 `settings.json`，把 `remoteAccess` 改为下面的结构。请先将示例地址替换为实际部署地址，保存后重启桌面。
+The default rendezvous address is `wss://rpi-net.bigfisharc.cn`. Edit `settings.json` under Settings → General → Advanced, substitute your deployment addresses and restart.
 
 ```json
 {
@@ -70,9 +54,9 @@ Work 默认通过 `wss://rpi-net.bigfisharc.cn` 尝试打洞。需要自定义�
 }
 ```
 
-- `routes` 按首次拨号顺序排列，支持 1 至 8 个不同地址。每一项独立指定 `mode` 和 `url`。`p2p` 只打洞，`relay` 只中继，`auto` 由 EasyTier 选择路径。可以只配一个入口。
-- 支持 `wss://` 或带端口的 `tcp://`、`udp://`。入口需要支持 EasyTier 安全模式并能从手机和电脑访问。WSS 应填写完整升级路径。旧设置中的 `relay`、`privatePeer`、`officialRelay` 仍可读取，切换到 `routes` 时请移除这三个旧字段。
-- 首次使用新配置请同步更新桌面、手机和 `rpi-node`。之后更换域名只需修改 Work 配置并重启。建议先将新入口排在前面，保留旧入口，待手机连回一次后再移除旧地址。手机核对证书指纹、节点身份、登录和绑定 ID 后更新安全存储中的入口列表。设备凭据、期限和 App HTTPS 地址不变。
-- 如果所有旧入口均已下线，请让手机通过原 App HTTPS 地址直连一次，例如回到局域网后打开「最近连接」。登录过期需先续登。节点身份或证书已更换时需重新核对并绑定。
+- Supply 1–8 unique addresses in initial dial order. Use `p2p` for hole punching, `relay` for relay only or `auto` for EasyTier selection.
+- Use a full `wss://` upgrade path or `tcp://` / `udp://` with port. Both ends need access and EasyTier secure mode. Remove legacy `relay`, `privatePeer` and `officialRelay` when migrating to `routes`.
+- Update all three components for initial support. For later domain changes, add the new address first and keep the old until the phone reconnects. After fingerprint, identity, login and binding ID checks, secure storage updates the list. Credentials, expiry and App HTTPS address remain.
+- If all old routes are gone, reconnect once over the original HTTPS address, for example from the LAN. Renew expired login first. Verify and bind again after identity or certificate changes.
 
-独立部署扩展时可使用 `--node=service --node-easytier` 和 `RPI_NODE_EASYTIER_PEERS`。扩展只接收地址数组，Work 单独保存每个地址的用途。旧版单入口变量 `RPI_NODE_EASYTIER_RELAY` 仍可使用。
+Standalone extensions accept `--node=service --node-easytier` and `RPI_NODE_EASYTIER_PEERS` as an address array. Work stores modes independently. Legacy `RPI_NODE_EASYTIER_RELAY` still works.

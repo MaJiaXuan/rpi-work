@@ -22,6 +22,9 @@ function check(mode) {
         if (mode === 'crlf') result = Buffer.from(lf.replace(/\\n/g, '\\r\\n'), 'latin1');
         if (mode === 'drift') result = Buffer.concat([result, Buffer.from('changed')]);
       }
+      if (mode === 'missing-language' && name.endsWith('/docs/README.md') && typeof result === 'string') {
+        result = result.replace('README.zh-CN.md', 'README.md');
+      }
       if (mode === 'missing-script' && name.endsWith('/.github/workflows/build.yml') && typeof result === 'string') {
         result = result.replace('./apps/work-desktop/bundle-macos.sh', './apps/work-desktop/missing-bundle.sh');
       }
@@ -40,7 +43,11 @@ for (const mode of ['lf', 'crlf']) {
     assert.ok(result.stdout.includes(`${Object.keys(baseline.hashes).length} unchanged design files`), result.stdout);
   });
 }
-for (const [mode, error] of [['drift', /Frozen design changed/], ['missing-script', /Missing workflow script/]]) {
+for (const [mode, error] of [
+  ['drift', /Frozen design changed/],
+  ['missing-script', /Missing workflow script/],
+  ['missing-language', /missing language switch/],
+]) {
   test(`structure guard rejects ${mode}`, () => {
     const result = check(mode);
     assert.equal(result.status, 1, result.stderr);
@@ -49,15 +56,15 @@ for (const [mode, error] of [['drift', /Frozen design changed/], ['missing-scrip
 }
 
 // Check failure cases against in-memory edits, leaving the checkout untouched.
-const bundledGuide = 'apps/work-desktop/agent-extension/src/desktop-docs.md';
-const phoneGuide = 'apps/work-mobile/README.md';
+const bundledGuide = 'apps/work-desktop/agent-extension/src/desktop-docs.zh-CN.md';
+const phoneGuide = 'apps/work-mobile/README.zh-CN.md';
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
 test('product docs accept CRLF and ignore commented or historical examples', () => {
   const result = checkProductDocs(file => {
     const text = read(file).replace(/\r?\n/g, '\r\n');
     if (file === bundledGuide) return text + '\r\n<!-- 「应用更改」 -->';
-    if (file.endsWith('/curated-packages.md')) return text + '\r\n「资源目录 → 插件」';
+    if (file.endsWith('/curated-packages.zh-CN.md')) return text + '\r\n「资源目录 → 插件」';
     return text;
   });
   assert.match(result, /PASS product docs/);
@@ -68,9 +75,9 @@ for (const [scenario, file, from, to, error] of [
     'self.tr("加入草稿", "Add to Draft")', 'self.tr("暂存", "Stage") /* self.tr("加入草稿", "Add to Draft") */',
     /provider_definition\.rs: control 「加入草稿」/],
   ['wrong menu order', bundledGuide, '设置 → 工作协同 → 通过浏览器访问', '设置 → 通过浏览器访问 → 工作协同',
-    /desktop-docs\.md: missing menu path .*通过浏览器访问/],
+    /desktop-docs\.zh-CN\.md: missing menu path .*通过浏览器访问/],
   ['outdated queue name', bundledGuide, '「已发送 · 等待处理」', '「引导本轮」', /obsolete control 「引导本轮」/],
-  ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.md: missing 「确认绑定并登录」/],
+  ['missing mobile pairing action', phoneGuide, '「确认绑定并登录」', '确认', /work-mobile\/README\.zh-CN\.md: missing 「确认绑定并登录」/],
   ['stale model page size', 'apps/work-desktop/src/provider_cards.rs', 'MODEL_PAGE: usize = 5;', 'MODEL_PAGE: usize = 6;',
     /expected MODEL_PAGE = 6/],
   ['stale mobile queue limit', phoneGuide, '每个会话最多 8 条', '每个会话最多 9 条', /expected maxLocalFollowUps = 8/],
@@ -78,6 +85,11 @@ for (const [scenario, file, from, to, error] of [
     '「已安装 → 技能」', '「技能 → 已安装」', /resource_portal\.rs: obsolete control/],
   ['Web security removed from the Web page', 'apps/work-desktop/src/settings.rs',
     'self.browser_security(cx)', 'self.security_group(cx)', /Web 信任域名 belongs to the Web page/],
+  ['wrong English menu order', 'apps/work-desktop/agent-extension/src/desktop-docs.md',
+    'Settings → Collaboration → Browser Access', 'Settings → Browser Access → Collaboration', /missing menu path/],
+  ['missing English pairing action', 'apps/work-mobile/README.md', 'Bind and sign in', 'Confirm', /missing English control/],
+  ['stale English queue limit', 'apps/work-mobile/README.md', '8 local follow-ups', '9 local follow-ups', /expected maxLocalFollowUps = 8/],
+  ['detached Chinese guide', 'apps/work-desktop/agent-extension/src/lib.rs', 'desktop-docs.zh-CN.md', 'old.md', /missing bundled/],
   ['detached built-in guide', 'apps/work-desktop/agent-extension/src/lib.rs', 'desktop-docs.md', 'old.md', /missing bundled/],
 ]) {
   test(`product docs reject ${scenario}`, () => {

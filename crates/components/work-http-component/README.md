@@ -1,5 +1,7 @@
 # work-http-component
 
+**English** · [简体中文](README.zh-CN.md)
+
 Remote-access control UI and action contract, composed with a node's existing
 owner. The custom layout, state presentation and request validation live here;
 the consuming application only binds `RemoteAccessOwner` and mounts a generic

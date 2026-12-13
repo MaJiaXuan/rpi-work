@@ -448,7 +448,7 @@ Closing sharing or navigating away from a session does not stop owner tasks.
 Source contracts and isolated fixtures do not prove a released binary,
 installed-app upgrade, physical Android device or every Agent/provider works.
 Use [testing guidance](../guides/testing-artifacts.md) and
-[ACP validation scope](../guides/acp-backends.md#真实连接结果与验收范围) for the
+[ACP validation scope](../guides/acp-backends.md#connection-results-and-verification-scope) for the
 specific checks. Ordinary fixture tests do not require real model calls.
 
 ## Shared host and CLI lanes

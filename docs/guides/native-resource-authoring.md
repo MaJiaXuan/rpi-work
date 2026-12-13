@@ -1,5 +1,7 @@
 # Native resources and durable authoring
 
+**English** · [简体中文](native-resource-authoring.zh-CN.md)
+
 This guide describes the **formal Work implementation**, not the inert design preview. An agent is an ordinary RPI session selecting native Package/Skills/extensions/tools. There is no separate AgentProfile, daemon, build engine, or browser-owned execution configuration.
 
 ## Ownership and dependency
@@ -86,4 +88,4 @@ python tests/e2e/native-resource-workflow.py
 
 The acceptance host verifies the authorized native binary SHA-256 (set `RPI_RESOURCE_NATIVE_SHA256` when using a different reviewed binary) and requires isolated agent/session/project/provider roots. It binds ephemeral loopback HTTP; the model fixture is also loopback-only, uses no credentials and records actual native model requests. It exercises shipped first-turn load, developer native write of managed draft files, stale CAS safety, native in-use refusal/release, real immutable test and settlement-gated publication, published reuse with tools none, independent same-project sessions, idempotent/stale apply and same-ID owner restart/history/drafts.
 
-Run the [GPUI workspace checks](../../tests/README.md) for desktop code and the [Flutter checks](../../apps/work-mobile/README.md#本地构建) for mobile code. Reports record which binaries, fixtures and platforms were exercised.
+Run the [GPUI workspace checks](../../tests/README.md) for desktop code and the [Flutter checks](../../apps/work-mobile/README.md#local-build) for mobile code. Reports record which binaries, fixtures and platforms were exercised.

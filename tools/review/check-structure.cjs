@@ -38,7 +38,31 @@ for (const file of files(path.join(root, 'apps/work-desktop/src')).filter(file =
 }
 console.log(checkProductDocs());
 const guides = files(path.join(root, 'docs')).filter(file => file.endsWith('.md'));
-for (const file of [...['README.md', ...appDocs].map(name => path.join(root, name)), ...guides]) {
+const usage = [
+  'README.md', 'agent.md', 'docs/README.md', 'tools/README.md', 'tests/README.md',
+  'tests/migrations/README.md', ...appDocs,
+  ...guides.filter(file => path.dirname(file) === path.join(root, 'docs/guides'))
+    .map(file => path.relative(root, file)),
+  ...['crates', 'examples'].flatMap(dir => files(path.join(root, dir)))
+    .filter(file => file.endsWith('.zh-CN.md')).map(file => path.relative(root, file)),
+];
+const localized = new Set();
+for (const name of usage) {
+  const en = name.replace(/\.zh-CN\.md$/, '.md');
+  const zh = en.replace(/\.md$/, '.zh-CN.md');
+  if (localized.has(en)) continue;
+  for (const [file, target, label] of [[en, zh, '简体中文'], [zh, en, 'English']]) {
+    const lines = fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/);
+    const link = `[${label}](${path.basename(target)})`;
+    assert(lines.slice(0, 5).some(line => line.includes(link)), `${file}: missing language switch ${link}`);
+    if (file === en) assert(!/\p{Script=Han}/u.test(lines[0]), `${file}: expected English title`);
+    localized.add(file);
+  }
+}
+console.log(`PASS language switches: ${localized.size / 2} English and Chinese document pairs`);
+const documents = new Set([...guides, path.join(root, 'README.en.md')]);
+for (const name of localized) documents.add(path.join(root, name));
+for (const file of documents) {
   const text = fs.readFileSync(file, 'utf8');
   for (const match of text.matchAll(/\]\(([^)]+)\)/g)) {
     const value = match[1];

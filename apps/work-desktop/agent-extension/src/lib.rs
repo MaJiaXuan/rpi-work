@@ -9,16 +9,24 @@ use serde_json::{Value, json};
 
 const TOOL: &str = "desktop-docs";
 const GUIDE: &str = include_str!("desktop-docs.md");
+const GUIDE_ZH: &str = include_str!("desktop-docs.zh-CN.md");
 const MARKER: &str = "<rpi_work_desktop>";
 const PROMPT: &str = "The user is working in WorkrPi Desktop. For questions about the desktop itself, call desktop-docs when available and give steps using the actual controls and menu names. Explain node- or platform-dependent features conditionally. Use the user's language.\n\
     Replies render as Markdown. Use headings, lists, modest tables and fenced code as needed. Refer to verified project files as inline paths with optional line numbers, such as `src/main.rs:42`, so the user can find them in the Files pane. HTTP(S) links can open in the workbench browser. Supported HTTP(S) Markdown images can preview inline in assistant replies. Include alt text for unavailable images. Mermaid displays as code. Use text to convey the essential result.\n\
     The current project and tools belong to the executing node. A path on that node may be remote from the desktop. Base claims about files, models and actions on observed results. For requested workbench actions, use desktop-tools capabilities and execute the matching action. Distinguish submitted or awaiting confirmation from completed changes. Continue ordinary coding work using the available tools and project instructions.";
 
-static CALLS: ToolHandles<()> = ToolHandles::new();
+fn guide_for(params: &str) -> &'static str {
+    match serde_json::from_str::<Value>(params) {
+        Ok(value) if value["language"] == "zh-CN" => GUIDE_ZH,
+        _ => GUIDE,
+    }
+}
+
+static CALLS: ToolHandles<&'static str> = ToolHandles::new();
 
 rpi_plugin_sdk::execute_handler! {
-    fn execute(_id, _params) {
-        CALLS.insert(())
+    fn execute(_id, params) {
+        CALLS.insert(guide_for(&params.to_string_lossy()))
     }
 }
 
@@ -28,14 +36,15 @@ extern "C" fn poll(
     _data: *mut std::ffi::c_void,
 ) -> StepResult {
     rpi_plugin_sdk::guard_or(StepResult::err(StbString::empty()), || {
-        if CALLS
+        let Some(call) = CALLS
             .get(handle)
-            .is_none_or(|call| call.cancelled.load(std::sync::atomic::Ordering::Acquire))
-        {
+            .filter(|call| !call.cancelled.load(std::sync::atomic::Ordering::Acquire))
+        else {
             return StepResult::err(StbString::from_string("desktop-docs call ended".into()));
-        }
+        };
+        let guide = *call.lock();
         StepResult::done(StbString::from_string(
-            json!({"content":[{"type":"text","text":GUIDE}]}).to_string(),
+            json!({"content":[{"type":"text","text":guide}]}).to_string(),
         ))
     })
 }
@@ -69,8 +78,8 @@ rpi_plugin_sdk::export_plugin!(|api| {
     };
     let schema = StableToolSchema {
         name: StbString::from_string(TOOL.into()),
-        description: StbString::from_string("Read the bundled WorkrPi Desktop guide for projects, conversations, drafts, attachments, approvals, review, settings, plugin installation and native dependencies, collaboration, and reply formatting. Call for help using the desktop UI and configuring plugin dependencies.".into()),
-        parameters: StbString::from_string(r#"{"type":"object","properties":{},"additionalProperties":false}"#.into()),
+        description: StbString::from_string("Read the bundled WorkrPi Desktop guide for projects, conversations, drafts, attachments, approvals, review, settings, plugin installation and native dependencies, collaboration, and reply formatting. Call for help using the desktop UI and configuring plugin dependencies. Request zh-CN for Chinese questions.".into()),
+        parameters: StbString::from_string(r#"{"type":"object","properties":{"language":{"type":"string","enum":["en","zh-CN"],"default":"en"}},"additionalProperties":false}"#.into()),
     };
     let status = register(
         &raw const schema,
@@ -103,6 +112,13 @@ rpi_plugin_sdk::export_plugin!(|api| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_help_defaults_to_english_and_supports_chinese() {
+        assert!(guide_for("{}").starts_with("# WorkrPi desktop help"));
+        assert_eq!(guide_for(r#"{"language":"en"}"#), GUIDE);
+        assert!(guide_for(r#"{"language":"zh-CN"}"#).starts_with("# WorkrPi 桌面使用说明"));
+    }
 
     #[test]
     fn adds_desktop_guidance_once_and_keeps_the_existing_prompt() {

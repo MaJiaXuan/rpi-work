@@ -1,54 +1,48 @@
-# WorkrPi 工作协同联网与验收
+# Collaboration networking and verification
 
-## 先绑定，再跨网发现
+**English** · [简体中文](collaboration-network.zh-CN.md)
 
-桌面本机工作区直接访问自己的节点。手机和远程桌面连接同一个节点时，共用该节点的项目、会话和历史。「允许 WorkrPi 连接」和「通过浏览器访问」各自有开关。暂停连接会使外部协同登录和订阅失效，本机任务继续运行。确认「关闭本机协同」还会撤销所有设备的异地访问，并取消协同自启动。已暂停时也能关闭。重新启用后需重新扫码，详见[工作协同缺口与验收](../reviews/collaboration-gaps.md)。
+## Pair before remote discovery
 
-| 场景 | 客户端行为 |
+Follow [connection and QR instructions](node-connection.md). Desktop and phone share the node's projects, sessions and history. Collaboration and browser access have independent switches. Pausing collaboration invalidates external sessions and subscriptions. Turning it off also revokes bindings and disables automatic startup. Local work continues.
+
+- Nearby discovery uses LAN mDNS, verifies `nodeId` and collaboration status, then requires login. First pairing needs a reachable App HTTPS endpoint (default `13033`). The client checks certificate and identity before redeeming a single-use 120-second ticket.
+- Enable roaming and remote discovery with a credential-capable `rpi-node` and secure EasyTier service. Allow discovery for that device and issue a pairing code. Verify Android saved the login and separate 30-day credential in secure storage. Revoke devices individually on desktop.
+- Android opens paired nodes from Recents. First connections try HTTPS directly for about two seconds and allow about 30 seconds for roaming if needed. Paths share fingerprint, address and identity. Password login as `work` may require the displayed fingerprint and six-digit TOTP after HTTP `428`. Ordinary logins provide no roaming credential.
+- Read cached data during outages. Revalidate identity and login before switching nodes. HTTPS carries reads and commands. WebSocket subscriptions resume using snapshots and event sequence numbers. Inspect uncertain sends before retrying.
+
+## Routes and deployment
+
+Desktop and Android share `rpi-node` connectivity. `rpi-node-discovery` resolves authenticated endpoints by binding ID without LAN broadcasts of bindings. The [mobile SDK](../../apps/work-mobile/README.md#local-build) handles forwarding, pinning, timeouts and recovery. Configure `remoteAccess.routes` for ordered hole punching, relay or auto. The default has one rendezvous entry. [Change endpoints](node-connection.md#configure-routes-and-change-domains) through the authenticated node.
+
+Remaining stages share the time budget and release previous forwarding on transition. Reconnects can prefer the last verified route. Certificate mismatch stops connection. Diagnostics report the verified mode and entry index. Confirm actual traffic separately in C09.
+
+## Device isolation
+
+Forwarding listens only on loopback. Tunnel TCP targets the paired virtual address `10.201.17.2` and actual App TLS port. Replies pass while unsolicited inbound, peer traffic, other ports and subnet forwarding are blocked. Without `isolation = app-tls-only-v1` in the extension's private control directory, desktop disables roaming and issuance. LAN login remains. Update each phone. Rules cover the private tunnel and preserve normal networking and node permissions.
+
+## Acceptance cases
+
+Use two isolated nodes, two phones and independent networks or Android cellular service. For successful routes check project listing, original history and one streamed settlement. Record paths, timing, failure stage and node ID without tickets, cookies or private keys.
+
+| ID | Exercise and expected result |
 | --- | --- |
-| 查找附近节点 | 通过局域网 mDNS 查找开启公告的节点，核对 `nodeId` 和协同开关。列表提供地址，选中后再登录。 |
-| 首次扫码绑定 | 手机必须能访问电脑的 App HTTPS 地址，默认端口 `13033`。同网可以直接绑定。跨网首次绑定需要预先配置手机可达的 HTTPS 地址。客户端先校验证书指纹和 `nodeId`，再兑换有效期 120 秒、只能使用一次的票据。 |
-| 允许绑定设备异地发现 | 桌面启用漫游并允许已绑定设备从外网发现本机。支持设备凭据的 `rpi-node` 和 Secure Mode EasyTier 中继就绪后，勾选「允许被该设备发现」并点「签发绑定授权码」。手机点「确认绑定并登录」后再核对保存结果。Android 扫码成功后把设备独立凭据和登录会话存入系统安全存储。桌面可查看和撤销单个设备，设备凭据有效期为 30 天。 |
-| 绑定后分处不同网络 | 在 Android 的「最近连接」打开原电脑。客户端先试原 HTTPS 地址。带 EasyTier 凭据的新连接在直连拨号失败后尝试通过私网访问同一节点。直连约 2 秒，EasyTier 拨号预算约 30 秒。所有路径使用相同的证书指纹、HTTPS 地址和登录身份。 |
-| 密码登录 | 手机使用 HTTPS 及共享账号 `work`。系统无法验证节点证书时，可输入桌面显示的 App 登录证书指纹。节点要求 2FA 时，客户端在 HTTP `428` 后显示六位 TOTP 输入框。常规密码登录和未勾选异地发现的扫码只建立登录会话。 |
-| 掉线与恢复 | 手机可先显示缓存的项目、会话和消息。主动切换最近节点前重新验证身份和登录。HTTPS 承载认证、读取和命令，WebSocket 承载实时订阅，恢复后按快照和序号同步。发送结果不明时保留界面状态，先检查节点上的实际执行结果。 |
+| C01 | Toggle discovery, connections and Web on wired and wireless networks. Expect one entry per node, known-address access without discovery and independent Web and local tasks. |
+| C02 | Try first pairing off LAN. Nearby stays empty. An unreachable LAN code fails. A reachable verified HTTPS address works. |
+| C03 | Try camera, gallery and desktop import. Reject expired, reused, mismatched certificate and wrong identity codes before exchange as applicable. |
+| C04 | Test valid and invalid pins, leading-zero TOTP and Bitwarden. Check HTTP 428, a custom explicit port and nearby prefill of 13033. |
+| C05 | Pair on Wi-Fi, close and reopen over cellular. Verify HTTPS and WebSocket continuity. A login-only control has only cache if direct access fails. |
+| C06 | Switch Wi-Fi to cellular and back during generation, background once and disconnect immediately after send. Expect replay and settlement without duplicates or automatic resend. |
+| C07 | Revoke phone A, leave B active, restart and retest. Check LAN login, session expiry, credential expiry and re-pairing independently. |
+| C08 | Keep B online while A fails, expires or changes identity. Cancel switching and verify late results cannot displace B. |
+| C09 | Isolate direct, each of two P2P entries and one relay. Check connection types and forwarding counters. Rendezvous entries forward no application traffic. Total outage leaves cache readable. |
+| C10 | Check simultaneous phones over direct and relayed connections. Both reach App TLS and WebSocket. Peer access, inbound and other ports fail. A reachable control stays available. |
+| C11 | An older extension without isolation retains App TLS and Web only. Upgrade and restart to restore roaming. |
+| C12 | Refresh a domain via the original verified route. Retire it and restart. Keep the binding ID, ignore mismatches and retry failed storage writes without dropping login. |
 
-附近列表限于局域网发现。跨网发现面向已绑定的设备，从「最近连接」发起。首次扫码无法访问授权地址时，手机无法取得异地凭据。重做异地绑定时，需要电脑重新签发带异地授权的二维码。各平台操作和部署变量见[节点连接与扫码](node-connection.md)。
+## Automation
 
-## 路由与部署
-
-桌面扩展和 Android 复用 `rpi-node` 的连接模块与访问规则。`rpi-node-discovery` 按绑定 ID 解析经过认证的外网入口，不在局域网广播绑定信息。Work 负责配置、绑定授权、登录与会话恢复。[移动端 SDK](../../apps/work-mobile/README.md#本地构建) 管理 EasyTier 转发、证书指纹核对、选路、超时与重连。Android 先直连，再按 Work 的 `remoteAccess.routes` 顺序尝试。默认配置只含一个打洞入口。每个地址可独立选择打洞、中继或自动模式。域名变更与设备凭据相互独立，已绑定手机从通过身份校验的原节点更新入口。详见[配置入口和更换域名](node-connection.md#配置入口和更换域名)。
-
-直连优先。其余阶段共用约 30 秒，每次按剩余阶段分配预算。切换时释放上一阶段的转发。后续连接可以优先复用上次验证成功的漫游路径。证书不匹配时终止连接。诊断显示通过 TLS 校验的模式和入口序号，实际流量是否经指定入口需按 C09 核对。
-
-## 漫游设备隔离
-
-- 手机的本地转发仅监听回环地址。所有打洞和中继阶段都只允许向绑定节点的虚拟地址 `10.201.17.2` 和实际 App TLS 端口发起 TCP 连接。已建立连接的响应正常放行。默认丢弃其他入站、出站和子网转发流量。
-- 节点只允许发往自身 App TLS 端口的业务连接，禁止转发设备间的业务流量，也不开放子网代理。更新后的扩展在私有控制目录声明 `isolation = app-tls-only-v1`。缺少此能力时，桌面不启动漫游，也不签发异地凭据，局域网登录仍可用。
-- 这是同一私网内的访问控制。手机端规则依赖每台设备使用更新后的客户端，不限制其他应用、系统网络或普通 Wi-Fi。节点内已授权的项目、会话和历史仍按原有规则共享。
-
-## 验收用例
-
-使用两台节点或两个隔离节点实例、两台移动设备，以及互相隔离的 Wi‑Fi 或一台有移动数据的 Android 真机。对每条成功路由检查项目目录、原会话历史和一次实时回复结算。记录实际路径、耗时、失败阶段和节点 ID，避免记录票据、Cookie 或 EasyTier 私钥。
-
-| 编号 | 操作 | 预期结果 |
-| --- | --- | --- |
-| C01 | 同网查找，切换「局域网发现」「允许 WorkrPi 连接」和「通过浏览器访问」中的 Web 开关。桌面有线与 Wi‑Fi 同时启用时复测。 | 同一节点只出现一次，公布地址可达。关闭发现后已知地址可登录。关闭协同使对应外部授权和订阅失效，独立 Web 入口及本机任务按各自状态运行。 |
-| C02 | 手机从未绑定，改用独立 Wi‑Fi 或 4G/5G，查找并尝试兑换指向不可达局域网地址的码。随后配置可达 HTTPS 地址再扫码。 | 附近列表没有远端节点。不可达地址无法兑换，可达地址通过证书和节点验证后可完成绑定。 |
-| C03 | 用相机、相册、桌面图片导入分别测试可达入口。另测过期码、重复兑换、错误证书和错误节点。 | 正常票据只成功一次。错误指纹在发送票据前失败，节点身份不一致时拒绝兑换。 |
-| C04 | 测试密码登录、正确和错误的自签证书指纹、TOTP 前导零和 Bitwarden。再将 App TLS 移到非默认端口。 | 凭据只发给验证通过的节点。`428` 后可填写六位码。自定义端口用显式地址验证，另检查附近入口预填固定 `13033` 的表现。 |
-| C05 | 开启漫游和已绑定设备外网发现，Android 在同一 Wi‑Fi 完成扫码。确认桌面能看到设备，关闭 App 后切到与电脑隔离的 Wi‑Fi 或纯 4G/5G，从最近连接打开电脑。另用只扫码登录的手机做对照。 | 已授权手机恢复原节点和原会话并完成 HTTPS、WebSocket 往返。直连不可达时，未获异地凭据的手机只能显示缓存。 |
-| C06 | 生成中执行 Wi‑Fi → 4G/5G → Wi‑Fi，并做一次前后台切换。另测发送后立即断网。 | 节点任务持续，恢复后补齐实时事件与结算。界面无重复消息，结果未知的写入不会自动重发。 |
-| C07 | 授权 A、B 两台手机。撤销 A 后用纯移动网络重连，再重启节点复测。另测 Cookie 过期、异地凭据过期和重新扫码。 | A 的异地路径失效，B 继续可用。重启后撤销仍有效。局域网下两台手机分别按当前登录状态验证。 |
-| C08 | 让节点 A 离线或登录过期，保持 B 在线。测试取消切换和原地址指向另一个节点。 | 失败提示只归属 A，取消或迟到的响应不会切走 B。缓存可读，同地址换节点时身份核验失败。 |
-| C09 | 配置两个打洞地址和一个中继地址，逐次只允许直连、第一或第二个打洞入口、中继入口。 | 分别验证直连、两条 P2P 和指定中继。通过连接类型与转发计数核对业务路径。两个打洞入口保持零业务转发。全部不可达时保留离线阅读。 |
-| C10 | 让 A、B 同时连接一台电脑，在直连与中继测试环境分别检查 A 到 B、B 到 A、电脑主动连接手机及其他端口。另设一个允许入站的对照设备。 | A、B 均能访问 App TLS 和 WebSocket。两台手机互访、主动入站和其他端口均被阻止。对照设备前后均可达。 |
-| C11 | 使用支持凭据但未声明隔离能力的旧扩展，再升级并重启。 | 旧版不创建漫游配置且不能签发异地凭据，App TLS 和 Web 可用。升级后恢复隔离漫游。 |
-| C12 | 更换入口域名，先让已绑定的手机通过旧入口或直连完成身份验证。关闭旧入口，重启手机后回连。再测试错误绑定 ID 和安全存储写入失败。 | 通过新入口访问原会话，绑定 ID 不变。身份不符时忽略更新，存储失败时保留当前登录并在下次检查时重试。 |
-
-## 自动化入口
-
-Rust 回归在仓库根目录执行。
+Run Rust checks from the root.
 
 ```sh
 cargo test --locked -p work-node-host mdns --lib
@@ -59,7 +53,7 @@ cargo test --locked -p work-node-service \
   --test realtime_ws --test realtime_client_safety
 ```
 
-移动端回归在 `apps/work-mobile` 执行。
+Run Flutter checks under `apps/work-mobile`.
 
 ```sh
 flutter test test/pairing_code_test.dart test/pairing_ui_test.dart \
@@ -67,20 +61,8 @@ flutter test test/pairing_code_test.dart test/pairing_ui_test.dart \
   test/workspace_ui_test.dart
 ```
 
-[真实 Rust 节点集成测试](../../apps/work-mobile/README.md#真实节点协议验证)需要先构建两个 fixture 并设置相应环境变量。[EasyTier 脚本](../../tools/review/smoke-easytier.py)默认验证隔离中继、设备凭据、HTTPS、WebSocket 和撤销。传入 `--p2p` 复测本地对等连接，详细命令见[测试说明](../../tests/README.md)。C02–C07 的跨网条件、系统自动填充、进程重启后的安全存储以及 C09 的四段路由需要对应网络和真机证据。
+Build both [integration fixtures](../../apps/work-mobile/README.md#real-node-protocol-tests) first. The [EasyTier script](../../tools/review/smoke-easytier.py) checks isolated relay, credentials, HTTPS, WebSocket and revocation. Add `--p2p` for loopback peers. [Test commands](../../tests/README.md). C02–C07, autofill, persistent storage and C09 need device and network evidence.
 
-## 2026-12-12 历史基线（多入口改动前）
+## Historical baseline on 2026-12-12
 
-本轮实现与最新测试结果见[工作协同缺口与验收](../reviews/collaboration-gaps.md)。
-
-基线为本地 `main` 的 `4dd3520b`。移动端与节点相关代码在测试期间保持一致。发布版实测使用 macOS ARM64 的 `rpi-node v0.1.6` 和隔离中继。
-
-| 范围 | 结果 |
-| --- | --- |
-| Rust 节点与桌面主机 | 66 项通过，涵盖 mDNS 地址选择、App HTTPS 入口与指纹、QR、TOTP、开关隔离、WebSocket 掉线恢复和写入保护。桌面安装测试中有 2 项要求下载或指定官方运行时，本轮按默认配置跳过。 |
-| Flutter 客户端 | 全量 250 项通过，`flutter analyze` 无问题。另单独执行了使用本轮 Rust 构建的节点集成测试，扫码、读取原会话、实时回复与结算均通过。 |
-| 发布版异地绑定与回连 | 通过。首次扫码取得设备凭据，节点重启后可恢复。关闭直连后，Dart 客户端两次经独立中继访问原会话，耗时约 10.55 秒和 10.68 秒，WebSocket 握手及撤销检查通过。 |
-| 仓库 EasyTier 中继脚本 | 已修复并连续通过 3 轮。节点夹具改用发布版 `rpi-node` 的 `aes-gcm` 配置，客户端仍禁用 P2P。中继开始监听后先验证合法设备，再测试未知和已撤销的设备。另验证停止中继后转发失败，原 HTTPS 地址依然可直连。 |
-| RPI Net 公共入口 | A、B 都返回 HTTP `101`。这是入口握手验证，P2P 和业务数据路径使用独立用例验收。 |
-| Android 真机 | 本轮无 ADB 真机。异地 Wi‑Fi／4G／5G、系统自动填充与重启后的安全存储仍待真机验收。 |
-| 四阶段路由与官方中继 | 该版客户端缺少四阶段切换。历史使用的公共域名本轮仍未解析出可用地址，尚无官方中继业务流量验收结果。 |
+Before multiple routes, `4dd3520b` with macOS ARM64 `rpi-node v0.1.6` recorded 66 Rust passes, two skipped runtime installs, 250 Flutter passes, clean analysis and an isolated integration pass. Relay reconnects took 10.55 and 10.68 seconds. Three relay runs passed with `aes-gcm`, revocation and direct fallback. Public entries returned 101 only. Android devices, four-stage switching and official relay traffic remained unverified. [Review](../reviews/collaboration-gaps.md)

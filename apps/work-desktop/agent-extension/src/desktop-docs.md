@@ -1,20 +1,10 @@
-# WorkrPi 桌面使用说明
+# WorkrPi desktop help
 
-## 桌面操作目录
+**English** · [简体中文](desktop-docs.zh-CN.md)
 
-在「设置 → 集成 → 桌面工具」查看各项操作的名称、功能和启用状态。所有操作默认启用，可逐项或批量切换。勾选部分操作后可启用或停用所选项。本机工作台选中的会话可以调用内置工具 `desktop-tools`。发送 `{"action":"capabilities"}` 即可查看已启用的动作 ID、参数、当前可用的工作台命令和设置分类。命令和分类直接取自桌面界面的注册表。一般调用使用 `{"action":"动作 ID","arguments":{...}}`。
+## Desktop actions
 
-| 工作区域 | 可调用的能力 |
-| --- | --- |
-| 工作台和偏好设置 | 查看当前上下文，执行工作台命令，打开任意设置分类，读取和批量保存语言、主题、消息宽度、工具展开方式、通知、审阅和更新偏好 |
-| 项目和会话 | 列出项目和会话，添加、重命名项目，打开会话、固定会话、发起重命名、分支，查看会话状态、用量和上下文 |
-| 文件和审阅 | 在右栏打开项目文件并定位行号，查看源码标签、保存和关闭活动文档，打开工作树变更、Git 面板或发起审阅 |
-| 内置浏览器 | 选择账号容器，查找元素、填写和提交表单，读取可见文字，新建、列出、选中、关闭标签，按标签导航、后退、前进、刷新，截取网页、按坐标点击、滚动、切换视口、用默认浏览器打开、读取控制台错误，macOS 支持元素批注 |
-| 资源和桌面插件 | 列出安装项，搜索或刷新官方目录，准备安装官方或本地资源，按已安装引用准备更新、重装、复制或卸载，启停已安装的桌面插件 |
-| 模型和 MCP | 列出模型服务商和模型 ID，打开供应商管理或预填添加表单，列出本机 MCP 服务器，新增或更新 HTTP 端点 |
-| 节点和维护 | 打开连接面板、刷新本机协同状态、检查桌面版本更新 |
-
-常用调用：
+Check Settings → Integrations → Desktop Tools for enabled actions. Use `desktop-tools` for the selected local session. Inspect context, run commands, open settings, manage projects and conversations, navigate files and reviews, control browser tabs, inspect providers, configure MCP, prepare resource installs, refresh collaboration or check for updates.
 
 ```json
 {"action":"files.open","arguments":{"path":"src/main.rs","line":42}}
@@ -32,25 +22,31 @@
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
+Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
 
-## 操作内置网页
+## Multiple accounts in the embedded browser
 
-点「＋」打开普通网页，沿用原「个人」的登录状态。检测到旧版工作网页的使用记录时，下拉菜单会提供「打开旧版工作网页」。这两类网页只在本窗口有对应标签时出现在「管理容器」中。点面板顶部的「新建容器」即可按需创建「个人」「工作」等独立账号，关闭标签后仍会保留。
+**+** opens a regular tab with the former Personal login. The dropdown offers legacy Work tabs when detected. These appear in container management only while open in this window. Create a named container per account using the dropdown. Named containers persist after closing tabs. Tabs share site data within each container.
 
-点右栏「＋」旁的下拉箭头，选择「创建命名容器…」，输入账号名称，例如「客户 A」「客户 B」「测试环境」。菜单会列出已保存的容器。从菜单再次打开同一容器可沿用登录状态；为另一个账号创建不同名称的容器即可独立登录。网页标签显示所属容器名。持久隔离使用 macOS 14 及以上的 WebKit、Windows 的 WebView2 或 Linux/X11 的 WebKitGTK。
+Check the URL and account before signing in. Enter sensitive passwords locally. An explicitly authorized assistant can fill a password without submitting the form. Tool arguments may remain in history.
 
-点右栏「＋」旁的下拉箭头，选「管理容器与并排查看…」，或在网页标签中点四格图标。按顺序勾选两个容器可「左右并排」，选 3 至 4 个使用「四宫格 2×2」，5 至 6 个使用「六宫格 3×2」，7 至 9 个使用「九宫格 3×3」。优先复用各自的网页，没有已打开网页的容器会新建空白页。点击分区标题选择工具操作的网页。核对网址和账号后，可在本机直接输入密码，也可授权 `browser.fill` 填写密码。
+Open container management from the dropdown or grid button. Select containers in order. Use side by side for two, 2×2 for three or four, 3×2 for five or six and 3×3 for seven to nine. Unopened containers start blank. Expand the whole panel or an individual pane. Click a pane title to select the tool target, indicated by a check mark. Open developer tools for the selected page. macOS favors the Web Inspector console. Use the Console tab on Windows or Linux/X11.
 
-在「管理容器」面板点「清空最近关闭」可清除本窗口的标签恢复记录，勾选「关闭标签后不留记录，保留登录状态」可自动清除并停止保存这些记录。点一行右侧的橡皮擦可单独清空网站数据。「清空全部网站数据…」也会清理已关闭的普通网页和旧版工作网页。核对范围和将关闭的标签数后点「清空数据」，容器和 ID 会保留，网站需重新登录。只有命名容器可以点垃圾桶并选「永久删除」。
+### Clear browser data
 
-`browser.create_profile` 接受 `name`，返回 `profile` ID。重复创建同名容器会返回原 ID。`browser.profiles` 返回 ID 列表和包含 `id`、`name` 的 `details`。将容器 ID 传入 `browser.open` 的 `profile`，即可为该账号打开网页。省略时打开普通网页 `default`。旧版 ID `work` 仍可显式使用。`browser.profiles` 列出已创建的容器和本窗口中打开的普通网页或旧版工作网页。新建名为「工作」的容器会获得独立 ID。`browser.open` 返回的数字 `id` 是网页标签 ID，供 `browser.select` 和后续页面动作使用。
+- Clear recently closed tabs to remove this window's restoration history. Opt out of future history to clear existing entries and keep logins. This persistent setting starts off and leaves open-tab navigation intact.
+- Use a row's eraser for one container or clear all site data, including closed regular and legacy tabs. Review the count and confirm. This closes affected tabs, clears recent entries, cookies, caches and local storage, and keeps container names and IDs. Close affected tabs in other windows first. Sign in again afterward.
+- Only named containers have a trash button. Permanent deletion also removes site data. Reusing a name creates a new ID.
+
+## Browser actions
+
+`browser.create_profile` takes `name` and returns a `profile` ID, reusing an existing name. `browser.profiles` returns IDs and `details` with `id` and `name`. Pass the ID as `profile` to `browser.open`. Omit it for `default` or explicitly request legacy `work`. New named containers have separate IDs. Use the numeric tab `id` returned by open for `browser.select` and page actions.
 
 ```json
-{"action":"browser.create_profile","arguments":{"name":"客户 A"}}
+{"action":"browser.create_profile","arguments":{"name":"Client A"}}
 ```
 
-`browser.tile` 的 `count` 是 1 至 9 的整数，1 退出并排，2 至 9 自动排列。只传数量时优先选择当前容器，再从现有分屏和已打开标签中补足不同容器。数量不足会返回错误。可用 `profiles` 指定排列顺序，传入恰好 `count` 个互不重复的容器 ID。指定尚未打开的已有容器时会打开空白页。返回的 `tabs` 和 `profiles` 按从左到右、从上到下排列，`columns` 和 `rows` 为列数和行数。调用页面工具前用 `browser.select` 选中目标标签。
+`browser.tile` takes integer `count` from 1 (exit) through 9. Without `profiles`, it starts with the current container and fills from tiled and open tabs, failing if there are too few distinct containers. Otherwise supply exactly `count` distinct IDs in order. Unopened profiles get blank tabs. Returned `tabs` and `profiles` follow row order across `columns` and `rows`. Select the target tab before page actions.
 
 ```json
 {"action":"browser.tile","arguments":{"count":9}}
@@ -60,108 +56,107 @@
 {"action":"browser.tile","arguments":{"count":2}}
 ```
 
-例如，打开普通网页后，按以下顺序调用。示例中的 `7` 替换为实际返回的标签 ID，选择器按实际页面填写。
+Replace 7 with the returned tab ID.
 
 ```jsonl
 {"action":"browser.open","arguments":{"url":"https://example.org"}}
 {"action":"browser.wait_for","arguments":{"id":7,"selector":"form"}}
 {"action":"browser.elements","arguments":{"id":7,"limit":30}}
-{"action":"browser.fill","arguments":{"id":7,"selector":"input[name=q]","text":"项目文档"}}
+{"action":"browser.fill","arguments":{"id":7,"selector":"input[name=q]","text":"Project documentation"}}
 {"action":"browser.submit","arguments":{"id":7,"selector":"form"}}
 ```
 
-`browser.elements` 返回当前视口里的控件、可复用的 CSS 选择器、标签、勾选状态和下拉选项。页面更新后可重新查询。`browser.read_text` 读取可见正文，可指定唯一匹配的元素。`browser.click_element` 按选择器点击，`browser.focus` 聚焦控件，`browser.scroll_into_view` 将目标滚入视口。`browser.wait_for` 等待元素出现在视口，默认 5 秒，`timeout_ms` 可设为 1 到 10000 毫秒。
+`browser.elements` returns visible controls, CSS selectors, labels, checked state and options. Query again after changes. Use `browser.read_text` for visible text or a unique element, `browser.click_element`, `browser.focus` or `browser.scroll_into_view` for a selector. `browser.wait_for` waits for visibility for 5 seconds by default (`timeout_ms` 1–10000). `browser.fill` requires `text` for regular fields, text areas and editable regions. Empty text clears. Use `browser.select_option` with `value` or `browser.set_checked` with `checked`. `browser.submit` requests submission with page validation. Check resulting controls or text for success.
 
-`browser.fill` 填写普通输入框、文本区或可编辑区域时必须传入 `text`，空字符串可清空。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
+### Passwords
 
-### 在网页中填写密码
-
-先核对网址、容器和账号。用 `browser.elements` 找到 `type` 为 `password` 的控件。选择器必须唯一匹配当前选中网页视口内可编辑且未被遮挡的原生密码框。以下示例使用虚构的测试值。
+Check the site, container, account and visible field first. Only supply `text` with explicit authorization for this site and account. Never request or repeat passwords. Empty text clears. Success returns `filled` and a tab ID without submitting. Omit `text` to focus and keep the previous value. On `awaiting_user_input`, pause for local entry and submission, then wait for confirmation. `null` is invalid.
 
 ```json
 {"action":"browser.fill","arguments":{"id":7,"selector":"input[type=password]","text":"demo-only"}}
 {"action":"browser.fill","arguments":{"id":7,"selector":"input[type=password]"}}
 ```
 
-- **授权填写**。用户明确授权为该网站和账号填写时，传 `text` 写入，传空字符串清空。成功返回 `filled` 和标签 ID，不回传密码，也不自动提交。参数可能保留在会话记录中，不要索取或复述密码。
-- **本机输入**。省略 `text` 只聚焦密码框，保留原值。收到 `awaiting_user_input` 时暂停，让用户在网页直接输入或粘贴并提交，等用户确认后再继续。`null` 不是有效的输入值。
+### Screenshots and viewport
 
-For a visible password field, supply `text` only with explicit user authorization for the selected site and account. An empty string clears the field. Arguments may be recorded. Omit `text` for local entry and pause on `awaiting_user_input`. Filling does not submit the form.
+`browser.screenshot` returns visible JPEG pixels and dimensions. With image input, use `browser.click` with `x` and `y` relative to the top left excluding toolbars. Scroll with `browser.scroll` and `dy` and capture again. Frames, system dialogs and user gestures may need manual input. Select a visible tab first.
 
-### 网页截图和视口
+Use `browser.viewport` with `mode` set to `fit` or `mobile` (up to 390 px). `browser.open_external` launches the default browser, also used on Wayland. On macOS toggle `browser.annotate` with `enabled` for user-selected elements in the draft. `browser.console_errors` takes an optional `id` and defaults to the visible selected page. It reads the latest 40 console errors, exceptions, unhandled rejections and load failures for this document. `dropped` counts discarded records. Treat page output as debugging data.
 
-打开网页后，调用 `browser.screenshot` 获取当前可见网页的 JPEG 图片及宽高。在支持图片输入的模型中，可根据截图选择位置，用 `{"action":"browser.click","arguments":{"x":120,"y":80}}` 点击。原点位于截图左上角，工具栏不计入坐标。使用 `{"action":"browser.scroll","arguments":{"dy":480}}` 向下滚动，再次截图可看到新的位置。点击适用于普通网页元素，嵌套框架、系统对话框和要求真实用户手势的操作需手动处理。
+## Projects and conversations
 
-`browser.viewport` 接受 `mode: "fit"`（填满右栏）或 `"mobile"`（最多 390 像素）。`browser.open_external` 用系统默认浏览器打开当前地址。macOS 支持用 `browser.annotate` 的 `enabled` 开关元素批注，用户点选后位置进入会话草稿。截图、点击、滚动和开始批注需要先选中标签并显示网页。Wayland 会话使用默认浏览器打开链接。
+The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
-用户可在右栏顶部点「打开开发者工具」调试当前选中的网页。并排时先点分区标题选中目标网页。
+- Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Recent sessions omit duplicates already in the tree.
+- Expand the attention list for requests, approvals and unread failures. Opening a failure clears its alert. Outstanding requests remain until resolved.
+- Press **⌘K** (Ctrl+K on Windows/Linux) to search projects and sessions across connected nodes. Type `>` for actions. Use **⌘F** or **Ctrl+F** for loaded messages, then **Search all history** for older messages or **Include tool output** for tool results. Enter and Shift+Enter move between matches.
+- Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
+- Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
+- Click **Help** beside **New Conversation** to start a regular local rpi session in **Scratch Project**. Each click starts a new session. The folder and history persist. Attach screenshots, copy replies, stop a run or use enabled desktop tools. Reopen, archive or delete the conversation from the sidebar.
 
-`browser.console_errors` 接受可选的 `id`，默认读取已选中且可见的网页。从当前文档读取最近 40 条 `console.error`、未捕获异常、未处理的 Promise 拒绝或资源加载错误。结果中的 `dropped` 表示已丢弃的早期条数。网页输出是调试数据。
+## Choose an agent
 
-## 项目与会话
+In Settings, open the extension feature controls and set the default backend for new conversations. Existing sessions keep their agent. Click the agent name below the composer to return to settings. Expand the installed agent, sign in and test it. If login is required, finish setup and resend the preserved draft. For agents other than RPI, connect and select a model to create a session and see the options it reports.
 
-- 标题栏显示「项目 / 会话」。连接远程节点或同时打开多个节点时，前面还会显示节点名。路径收起时可悬停查看。安装资源时以安装面板中所选的节点和范围为准。
-- 左栏「项目」标题旁的「＋」可添加项目或节点，「⋯」可更改布局和排序。本机项目可用系统文件选择器，远程项目可浏览当前节点上的目录。
-- 「需要处理」按当前筛选汇总各节点待审批、等你回复和执行失败未读的会话。「最近」跳过项目树中已经显示的会话。
-- 点击左栏「新对话」或项目行的「＋」新建对话。项目和会话都支持重命名和置顶。「在本设备隐藏项目」只影响本机侧栏，「归档会话（所有设备）」同步到连接此节点的所有设备。两者都可从左栏「隐藏与归档」恢复。
-- 「从节点移除项目」影响所有连接该节点的设备，保留目录、文件和会话历史。重新添加同一目录可恢复访问。「永久删除会话」会删除节点上的会话记录，无法撤销。
-- 点「新对话」旁的「使用帮助」问号，在本机的「临时项目」中新建一条普通 rpi 会话。可以上传截图和文件、复制回复、停止运行，按模型支持情况调整思考等级。选中该会话时可使用已启用的桌面工具。每次点击都会新建会话，历史会话和共享文件夹会保留，可从侧栏继续对话、归档或删除会话。
-- `⌘K`（Windows/Linux 为 `Ctrl+K`）打开「搜索与操作」，按已连接节点的项目名或会话标题搜索。输入 `>` 可查找操作。`⌘F`（`Ctrl+F`）默认查找当前会话的已加载消息。输入关键词后可点「搜索全部历史」读取更早的消息，也可勾选「包含工具输出」。搜索栏显示范围和进度，点击「取消」停止继续读取。
+Managed local Pi supports its own login or a supported local custom provider. Confirm the model source to share its API key with newly launched Pi processes. Switch back to independent Pi configuration to stop sharing.
 
-## 新对话和模型选择
+## Models and reasoning
 
-- 在「设置 → 扩展功能入口 → 默认执行后端」选择新对话的 Agent。点输入框底部的 Agent 名称可回到设置。已有会话保留绑定。遇到「未登录」请展开 Agent 行，点「登录」后按终端提示操作，再点「测试连接」。本机受管 Pi 也可在「Pi 模型来源」选择可复用的自定义供应商，确认后向新进程提供该供应商的 API Key。
-- 除 RPI 外，点「连接并选择模型」可以先建立对话，再切换 Agent 支持的模型和思考等级。下列预选和全局默认规则适用于 RPI。
+In **Settings → Models**, check the node first. Search by provider, model ID or display name. Click the count to expand a provider. Each provider shows up to 5 models per page. Filter by **Recent** or **Favorites**.
 
-- 在欢迎页浏览、预选或取消模型和思考等级都不会创建会话或改默认值。预选跟随该节点和项目的新对话草稿。首次发送时才创建会话，先核对模型，再核对思考等级。核对失败会保留草稿。看到「核对新会话」时请先核对，避免重复创建。
-- 在会话输入栏切换模型，拖动滑杆或点选下方的档位名称来调整思考等级。切换会同步更新节点对应的全局默认值。新会话采用全局默认值，其他会话优先使用各自保存的选择。运行中暂存的修改会等到空闲后应用，可先点「取消待应用设置」。
-- 要单独设置新会话的默认值，在「设置 → 模型」的「全局默认模型」旁点「更改」，选好模型和思考等级后点「保存更改」。输入栏「上下文」显示当前项目、执行节点、模型与用量。
+1. Open **Settings → Models → Add Provider**. In **Basic mode**, enter a preset provider's key or choose **Sign In to Subscription**. If prompted, select **Install rpi-provider**. Choose **Open Authorization Page**, authorize in the browser, paste the callback URL or code and click **Finish Sign-In**.
+2. In **Advanced mode**, choose **Add custom provider**. Enter its ID, URL, protocol and credentials. Select **Fetch Models**, check the models and click **Add to Draft**, or enter them manually. Each provider supports up to 128 custom models.
+3. Edit a model to check input types, reasoning and token limits. **Test connection and model** sends a short request that may incur charges. Select **Done Editing Model** or **Finish batch** to return to the form.
+4. **Save Changes** and **Save Only** write the configuration. **Save and switch this session** also requests a switch after verification and updates the node default. For reasoning alone, apply the change to the session. If a saved model is missing, choose **Reload Idle Hosts** after the task finishes.
 
-## 发送消息与审批
+On the RPI welcome screen, selections stay with the new draft for this node and project. Browsing creates no session. Sending the first message creates one and verifies the model, then the reasoning level. If verification fails, keep the draft and use **Verify New Conversation** before retrying.
 
-- Enter 发送，Shift+Enter 换行。空白输入框输入 `/` 可查看当前可用命令，例如 `/new`、`/status`、`/review`。输入 `@` 可选择项目文件。
-- 输入栏「＋」可添加附件或引用项目文件。支持附件的会话还可以拖入文件或粘贴截图。
-- 已确认节点身份时，草稿正文、附件副本、文件引用、行内反馈和网页批注在本机按项目和会话保存。恢复时若原文件变化，按需移除旧副本后重新添加。引用或差异变化时，请先检查对应文件。
-- 支持队列的会话运行时，在「后续消息」查看状态。Enter 普通排队。「节点已排队」由节点处理。带附件、等待配置或前面已有本机消息时先存为「本机待发送」，每个会话最多 8 条。切换会话后仍会等原会话可发送。
-- 点队列行的向上箭头立即发送普通文本，节点确认后消息移到对话区，显示「已发送 · 等待处理」。正在执行的工具可能先完成。带附件、斜杠命令、待审批或待应用设置时不可用。播放图标用于下一轮优先发送。铅笔放回草稿，叉号移除。点输入栏的方形按钮「停止运行（Esc）」，或在对话中按 Esc 可中止本轮。
-- 退出重开后，「本机 · 待核对」不会自动发送。先检查历史、节点队列和模型，再逐条决定发送、放回草稿或移除。
-- 节点发来的提问或审批出现在输入框上方。可直接选择选项，再点击「提交回答」。支持自由输入时可点「其他回答」。节点记录的回答可在消息区查看、复制。发送结果未知时点「核对发送结果」查询回执。没有回执时会重新读取会话，请对照历史记录，避免重复发送。
-- 输入框上方的错误提示可展开、复制详情或关闭。按提示修改凭据、切换模型、压缩上下文、重新连接、检查会话资源或重新读取会话。压缩上下文会保留草稿和附件。
+In a session, pick a model and click a level or drag the slider. This updates the corresponding node default. Other sessions keep their selections. During a run, settings wait until idle. Use **Discard pending settings** to cancel. To change only the default for new conversations, click **Change** beside **Global Default Model**.
 
-## 文件、变更与审阅
+## Drafts, follow-ups and approvals
 
-- 在右栏「文件」展开项目目录并打开文件。Markdown 和 HTML 可切换「预览」「源码」。Markdown 预览可显示项目内相对路径图片和公网 HTTP(S) 图片，点缩略图可放大。静态 HTML 不加载外部资源。有写权限的源码可编辑，点击「保存」或按 `⌘S`（Windows/Linux 为 `Ctrl+S`）写回磁盘。断开节点、关闭窗口、退出或重启前会检查未保存的文件。保存失败时保留窗口。「打开方式」可复制相对路径、本机打开或定位文件，也可保存支持预览的远程文件副本。
-- 支持的语言可以点源码工具栏的「跳转到函数」，选择当前文件中的函数或方法。保存时如果磁盘上的文件已变化，编辑区会保留未保存的修改。
-- 在右栏「变更」查看工作树，可分别检查已暂存和未暂存的差异。右键差异行或点行旁的「＋」添加批注，随下一条消息发送。
-- 本机项目开启「设置 → 扩展功能入口 → Git 快捷操作」后，勾选文件即可暂存，取消勾选会保留工作区改动。文件前的横线表示部分暂存，点击可暂存剩余改动，右键可取消暂存。「变更文件」旁的复选框可全选或取消全部暂存。
-- 在「变更」顶部填写提交说明，点「提交」将当前暂存区的全部改动提交到本地。点「AI 拟稿」会把暂存差异发送给当前或默认模型，生成的说明可编辑。需要同步到远端时，核对分支和上游后再点「提交并推送」。
-- 一轮对话结束后，回复末尾的「已更改 N 个文件」汇总这一轮成功编辑、写入或应用补丁的文件。点文件名可在右栏回看当时的差异。同一文件被多次编辑时按顺序展示各次差异，增删行数按操作累计。仅有成功回执的文件仍会列出。
-- 点击「运行审阅」提交当前工作树审阅。审阅可使用当前会话，或在独立会话中运行并保留原草稿。
-- 点右栏标签旁的「＋」，输入 HTTP(S) 地址。标签显示网页标题，右上角提供「复制当前网页链接」和「网页全屏」。右键点击网页标签，选择「复制网页链接」可复制该标签的网址。macOS 使用系统 WebKit，支持页面批注。Windows 使用 WebView2，Linux 的 X11 会话使用 WebKitGTK。Linux 的 Wayland 会话可点「默认浏览器」打开输入的地址。
-- 点击浏览器地址栏后，macOS 可用 ⌘A 全选、⌘C 复制、⌘X 剪切、⌘V 粘贴、⌘Z 撤销、⌘⇧Z 重做。Windows 和 Linux 使用 Ctrl 代替 ⌘，重做可用 Ctrl+Y 或 Ctrl+Shift+Z。也可用 Ctrl+Insert 复制、Shift+Insert 粘贴、Shift+Delete 剪切。
+Enter sends and Shift+Enter inserts a line break. Let the input method finish composing first. Use `@` to reference project files, **+** to attach, or drag files and paste screenshots in supported sessions. Copy images and files from messages using their copy buttons. Link-only attachments copy as URLs.
 
-## 设置、模型与资源
+Desktop restores drafts by node, project and session, including attachment copies, references, inline feedback and web annotations. New conversations have separate project drafts. Remote nodes without stable identity keep drafts in the window only. Recheck changed references and diffs. Remove invalid attachments and add them again. To send an updated file, replace the saved copy.
 
-- 左下角齿轮或 `⌘,`（`Ctrl+,`）打开「设置」。在左栏搜索分类或控件。窄窗口可点「浏览分类」。点击「常规」右侧的「高级编辑」即可编辑本机设置 JSON。编辑器内的「复制路径」可复制设置文件的完整路径。
-- 「设置 → 模型」可按供应商、模型 ID 或显示名称搜索。点模型数量展开，各供应商独立分页，每页最多 5 个模型，可筛选「最近使用」和「收藏」。
-- 在「设置 → 模型 → 添加供应商」的「普通模式」选择预置供应商，填写 API Key 或点「登录订阅」。按需点「安装 rpi-provider」。点「打开授权页面」，在浏览器授权，复制完整回调地址或授权码回工作台，点「完成登录」。
-- 「高级模式」可「添加自定义供应商」。填入 ID、地址、协议和必要凭据。为远程节点配置本地服务时请先保存地址，再从「管理」获取模型。点「获取模型列表」，搜索、跨页勾选后点「加入草稿」。也可「手动添加」。点「检测连接并测试模型」会发送真实短请求，可能产生费用。可单独编辑，也可用「批量修改」统一设置推理能力、上下文窗口和最大输出。用「完成模型编辑」或「完成批量修改」返回表单。
-- 「保存更改」或「仅保存」只写配置。「保存并切换到当前会话」会在回读确认后请求切换并同步更新全局默认模型。仍看不到新模型时点「重载空闲宿主」。在「管理」删除凭据前核对来源，授权文件和服务商配置中的凭据分开保存。
-- 在「设置 → 集成 → 资源目录 → 发现资源」选资源并核对节点、范围和来源。点「信任并安装」后在「下载任务」查看结果，在「已安装」核对范围。「可更新」列出可用更新。安装不会自动选入已有会话。
-- 「设置 → 集成 → 资源配置」按项目列出「项目默认配置」和「会话配置」。项目菜单的「项目默认资源」用于该项目的新会话。在会话菜单或「会话上下文」中打开「当前会话能力」，点「查看已加载项」核对技能、工具和扩展。本机 MCP 配置数无法证明连接成功。
-- 「管理能力」可修改本会话资源。已安装资源需选择并应用，待应用的修改不会计入已生效的能力。点「恢复项目默认」并确认，会用当前项目的主包、技能、扩展、工具策略和指引替换本会话资源，保留模型和思考等级。
-- 在「设置 → 外观 → 消息区域宽度」或普通对话顶栏的「消息区域宽度」菜单，可选择窄、标准、宽或铺满。选择会立即应用并保存到本机。
-- 「设置 → 外观 → 工具活动展示」可切换分组摘要或全部展开。回复和工具输出支持文本选择，代码块可以复制。
-- 「设置 → 关于」查看应用版本、本机 `rpi` 路径以及更新。工作台通过所选执行节点运行会话，只有本机节点使用这台电脑配置的 `rpi`。
+| During a run | What happens |
+| --- | --- |
+| Enter | Eligible text appears as **Node · Queued**. Attachments, pending settings or earlier local items lead to **Local · Waiting**, up to 8 local follow-ups per session. Failed saves leave the draft intact. |
+| Up arrow on queued text | Sends eligible text to the current task. After acknowledgment it moves to the transcript as **Sent · Awaiting processing**. Tools may finish first. Attachments, slash commands, approvals and pending settings can prevent immediate delivery. |
+| Play, pencil or × | Prioritize next turn, restore to draft or remove. |
+| **Stop Run (Esc)** | Press the square or Esc. Returned messages go to the original session draft. |
+| Switch sessions or restart | Local items wait for the original session even after switching. Disconnecting or exiting stops delivery. After restart, **Local · Review** items are paused. Check history, queue and model before acting on each one. |
 
-## 桌面插件及原生依赖
+Answer questions above the composer. Choose an option or enter a custom response when allowed, then submit. Review recorded answers in the transcript. Handle approvals separately. For unknown outcomes, use **Verify Delivery** to check the receipt or reload the session without resending. Expand or copy errors for details. Compact context if full or switch an unavailable model. The draft and attachments survive compaction.
 
-- 在「资源目录 → 发现资源 → 插件」选插件并点「安装」查看详情，或在「已安装 → 插件」选择「导入插件 TAR」。刷新按钮可重新加载当前列表。预览会列出插件版本、随包资源、依赖范围以及声明的 SHA-256。核对来源后点「信任并安装」。含原生资源或原生依赖的归档需要本机 rpi 节点运行。
-- 安装或更新时，桌面和 `rpi-work` 会先检查本机 rpi 全局目录中的外部依赖，再处理随包资源。失败提示会汇总缺失、版本不符或摘要无法通过核验的依赖。按提示在资源目录准备所需全局资源后，重试安装或更新。更新因依赖检查失败时，工作台会保留当前已登记的版本。
-- 要在已有会话中使用新安装的 Package、技能或扩展，从该会话的菜单打开「当前会话能力 → 管理能力」，选择后保存。
-- 富面板可从插件入口或右侧项目面板的页签打开。只读面板使用桌面原生排版。macOS 上的交互面板可调用安装时已授权的能力，预览会列出能力名称。可在插件设置中撤销面板授权，或重新导入归档再次授权。
+With `rpi-btw` loaded, use `/btw question` for a separate answer while work continues. Open with `/btw` and stop with `/btw cancel`.
 
-编写插件时，可在 `schemaVersion: 2` 的 `plugin.json` 顶层声明 `dependencies`。`name` 使用资源目录中的精确名称，`version` 使用 SemVer 范围。
+Type `/` in an empty draft for commands including `/new`, `/status` and `/review`. Under Appearance choose narrow, standard, wide or full message width and grouped or expanded tool activity. About shows the local host path and updates.
+
+## Files, Git and review
+
+- In **Files**, right-click a file to copy its path, inspect changes or add a reference. Right-click a directory or project heading to create files or folders, or paste a copied or cut file within the project. A cut moves the file on successful paste. Resolve unsaved edits before renaming or confirming deletion.
+- Use the editor menu to find text or jump to a line or supported function. Use the tab menu to locate or close the file. Switch Markdown and HTML between source and preview. Click Markdown thumbnails to enlarge them. Preview supports relative project images and public HTTP(S) images. Image servers can see the requested URL and client IP.
+- Save with **⌘S** or **Ctrl+S** when permitted. Disconnect checks that node for edits. Quitting or restarting for an update checks every window. Save all, discard or cancel. A failed save keeps the window and edits open. Hiding on macOS skips this prompt.
+- Use **⌘P** / **Ctrl+P** to open by filename and **⌘⇧F** / **Ctrl+Shift+F** for project text. Right-click a folder to limit the search. Results open at the matching line.
+- In **Changes**, compare staged and unstaged diffs. Local edits refresh automatically and remote projects refresh periodically. Right-click a diff line to open source or attach feedback to the next message. File and change lists offer commit history and comparison with the last commit.
+- For local projects, enable Git shortcuts in Settings, then stage or unstage files individually. A dash indicates partial staging. Open the Git panel and use the sparkle button to send the staged diff to the current or default model for a commit message. Edit it, then commit staged changes or commit and push to the configured upstream. If the commit succeeded but push is unconfirmed, retry only the push with the up arrow.
+- Run a review of the working tree in the current session or a separate conversation to preserve your draft.
+
+## Resources and plugins
+
+1. Open **Settings → Integrations → Resource Catalog → Discover**. Search by type or category and check project and node-wide installations. Choose Install, verify the node, scope, origin and version, then **Trust and Install**. Global resources are available to all projects on that node. Track progress under **Downloads**. Find official skill bundles under **Installed → Skills**.
+2. Open **Settings → Integrations → Resource Configuration**. Choose **Project Defaults** for new sessions or expand the project and choose **Conversation Settings** for an existing session. Right-clicking a project or session provides shortcuts.
+3. Confirm the target, select one main package, then skills and extensions. Search within a category or browse the catalog and return to finish editing. Save defaults or apply to the idle session. Undo unsaved changes if needed.
+4. Open current session capabilities from the session menu or Context. **Show loaded items** lists skills, tools and extensions. Closed hosts may show saved selections only. The local MCP count indicates configuration, not connectivity. **Manage capabilities** changes this session after save and verification. **Restore project defaults** previews counts and resets resources, tool policy and guidance on confirmation. Model, reasoning, defaults and other sessions stay unchanged. Later default changes do not propagate.
+
+For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
+
+### Native dependencies
+
+Desktop and `rpi-work` check external dependencies in the running local node's global catalog before bundled resources. Resolve missing versions or digest mismatches there and retry. A failed dependency check preserves the registered version. Read-only panels render natively. Interactive panels on macOS use approved capabilities. Reimport the archive to authorize again.
+
+In `plugin.json` schema 2, declare exact names and SemVer ranges in `dependencies`.
 
 ```json
 {
@@ -173,22 +168,26 @@ For a visible password field, supply `text` only with explicit user authorizatio
 }
 ```
 
-依赖可由归档 `resources` 中同类型、同名且版本匹配的资源提供，也可复用本机全局资源。可用 `sha256` 固定资源目录中的 `observed.sha256`。旧版原生安装器登记的资源需要可读版本和固定摘要。若同一归档也在 `resources` 中声明了固定摘要的依赖，该资源须使用 `global` 来源并指定同一个摘要。
+Match bundled `resources` by kind, name and version or reuse a global resource. Pin `observed.sha256` with `sha256`. Legacy installer resources need readable versions and pinned hashes. A pinned dependency also listed in resources must use the global source and the same hash.
 
-## 工作协同
+## Connect a computer or phone
 
-- 到「设置 → 工作协同 → 连接另一台电脑」查看附近节点、输入地址、选择最近连接或「从二维码图片连接」。连接成功后从左栏打开节点项目。
-- 在左栏右键点远程节点或点「⋯」，选择「移除节点」。离线或已断开时也能移除。确认后节点会从左栏和最近连接消失，已记住的密码、远端项目、会话和运行中的任务都会保留。只想断开并保留记录时选「断开连接」。
-- 让其他设备访问本机时，点「启用本机协同」，按提示准备 `rpi-node` 并重启，再开「允许 WorkrPi 连接」。打开「局域网发现」才会广播。临时暂停可关掉连接开关，「关闭本机协同」还会撤销所有外网绑定并关闭协同自启动。本机任务和 Web 开关保持原状。
-- 「登录与安全 → 共享密码」可「设置密码」或「更改密码」，电脑、手机和 Web 共用。保存后立即生效，已有登录和未使用的授权码失效。在「地址与证书」核对指纹。开启「两步验证（2FA）」或「重新绑定」时，用验证器扫码并填回 6 位动态码。只影响电脑和手机的密码登录，扫码授权及 Web 登录不变。
-- 「用手机连接这台电脑 → 扫码授权」可「签发授权」供 WorkrPi 扫码，核对地址后点「授权并打开」。普通扫码或密码登录不会绑定外网设备。Android 安装包在「用手机连接这台电脑」下载。
-- 跨网回连先打开「设置 → 工作协同 → 外网发现」。未就绪时点「查看条件」。开启「支持漫游连接」和「允许已绑定设备从外网发现本机」，按提示重启。点「绑定设备」，已有绑定时先点「管理绑定」。确认勾选「允许被该设备发现」，点「签发绑定授权码」。Android 首次扫码须能访问电脑。点「确认绑定并登录」后，在「连接诊断」核对绑定 ID 和保存结果。换网后从「最近连接」回连。独立凭据有效期为 30 天，过期或撤销后需重新绑定。
-- 在「设置 → 工作协同 → 通过浏览器访问」管理 Web 开关和「Web 信任域名」。信任域名只用于浏览器访问。
-- 节点的权限和可用功能以当前界面为准。连接远程节点时，文件、模型和会话操作作用于该节点。
-- macOS 的「设置 → 常规 → 后台模式」和系统菜单栏的「进入后台模式…」都能打开连接面板。可用手机 WorkrPi 扫码，或在 Web 访问已开启时选择「打开 Web 并进入后台」。点「进入后台」后本机节点和任务继续运行，菜单栏的「显示工作窗口」可恢复桌面。
+On the host, open **Settings → Collaboration**, enable local collaboration, prepare `rpi-node` and restart as prompted. Turn on **Allow WorkrPi Connections**. Check the address and certificate fingerprint on the host.
 
-## 回复在桌面上的呈现
+- **Settings → Collaboration → Connect to Another Computer** offers nearby nodes, manual addresses, recent connections and QR images. Enable **LAN Discovery** on the host for local announcements. Disconnect to keep the recent entry. Removing the node from the sidebar also clears that entry, even offline. Saved passwords and remote data remain.
+- For a one-time login, use **Connect a Phone → QR Authorization → Issue Code**. Scan with WorkrPi, check the address and tap **Authorize and open**. Each code works once for up to two minutes. The phone page also offers the Android download.
+- For Android roaming, open **Settings → Collaboration → Remote Discovery**. Check **Requirements**, enable **Support Roaming** and **Allow Paired Devices to Find This Computer Remotely**, then restart if prompted. Choose **Manage Devices** if already paired, then **Bind Device**. Check **Allow This Device to Discover This Computer** and click **Issue Pairing Code**. Scan while the computer is reachable. Verify the address and tap **Bind and sign in**. Check the binding ID and saved status in **Connection diagnostics**. Reopen from **Recent connections** after changing networks. Credentials expire after 30 days or on revocation.
+- Under **Sign-in and Security → Shared Password**, use **Set Password** or **Change Password**. Saving invalidates existing logins and unused codes immediately. For **Two-Factor Authentication**, scan with an authenticator and enter six digits. This applies to desktop and mobile password logins. QR and Web sign-in remain independent of 2FA.
+- **Settings → Collaboration → Browser Access** controls Web access and **Web Trusted Domains** separately. Web uses the same password.
 
-- 使用 Markdown 标题、列表、表格和带语言标记的代码块。命令示例以代码呈现，长输出可写入项目文件，再给出已核实的相对路径和可选行号，例如 `src/main.rs:42`。
-- 项目文件从右栏「文件」打开。助手回复里的 Markdown 图片和单独成段的图片链接会尝试显示缩略图。点击图片可放大，图下可打开原链接、复制链接或复制图片。图片不可用时保留链接卡片或替代文字。支持嵌入网页的平台可点链接在工作台浏览器中打开 HTTP(S) 地址。点击截图或文件附件可在右侧预览。图片右上角和文件名旁可复制附件，仅有链接时复制链接。Mermaid 围栏以代码块显示。图表若单独保存在项目中，提供已核实的文件路径。
-- 带图片的用户消息会按节点能力发送给模型。回复中引用截图或附件时，说明它的来源，并保留可读的文本结论。
+Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
+
+## Background operation
+
+On macOS, open Settings → General → Background Mode or use the menu bar. With collaboration enabled, scan the sign-in code. If Web is enabled, open it before entering background mode. Tasks continue. Restore the workbench from the menu bar.
+
+On Windows, minimize to the notification area. Click the WorkrPi icon to restore the window or right-click to open or quit.
+
+## Formatting replies
+
+Use Markdown headings, lists, tables and fenced code with language names. Give verified file paths with optional line numbers for the Files pane. HTTP(S) links open in the browser and supported images can preview inline. Supply alt text and describe essential results. Mermaid renders as code. Check node and model capabilities before assuming attachments reached the model.

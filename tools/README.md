@@ -1,16 +1,18 @@
-# 本地开发与审查工具
+# Local development and review tools
 
-`package.json` 和 `package-lock.json` 仅管理浏览器开发依赖，正式 Rust 客户端不需要 Node.js。执行 `npm ci --prefix tools` 安装。
+**English** · [简体中文](README.zh-CN.md)
 
-| 入口 | 用途 |
+Install browser-only dependencies with `npm ci --prefix tools`. The Rust client runs independently of Node.js.
+
+| Tool | Purpose |
 | --- | --- |
-| `dev/sync-theme-tokens.cjs` | 设计原型主题 token 生成与校验 |
-| `review/ui-review-server.mjs` | 原型、模块及图册的只读预览 |
-| `review/check-structure.cjs` | 本地引用、文档链接、产品说明、资源边界及原型基准检查 |
-| `review/check-product-docs.cjs` | 单独核对桌面和移动端控件、菜单路径、数量上限，以及内置帮助引用 |
-| `review/audit-ui-pages.cjs` | 按设备能力生成适用页面截图和布局报告 |
-| `review/audit-ui-responsive-geometry.cjs` | 主界面严格布局对照 |
-| `review/build-style-gallery.cjs` | 从当前构建与报告生成对照图册 |
-| `review/archive/` | 历史诊断、固定批次验收和协作入口，按当时环境使用 |
+| `dev/sync-theme-tokens.cjs` | Generate and check prototype theme tokens |
+| `review/ui-review-server.mjs` | Read-only prototype, module and gallery preview |
+| `review/check-structure.cjs` | Check imports, documentation, asset boundaries and prototype baselines |
+| `review/check-product-docs.cjs` | Check controls, menus, limits and bundled help |
+| `review/audit-ui-pages.cjs` | Capture supported screens and layout reports per device |
+| `review/audit-ui-responsive-geometry.cjs` | Compare main view geometry |
+| `review/build-style-gallery.cjs` | Build a gallery from current builds and reports |
+| `review/archive/` | Historical diagnostics and acceptance runs tied to their original environments |
 
-平台构建与签名脚本在 `scripts/ci/`。使用步骤见 [项目结构](../docs/guides/project-structure.md)。
+Platform packaging and signing live under `scripts/ci/`. [Project structure](../docs/guides/project-structure.md)
