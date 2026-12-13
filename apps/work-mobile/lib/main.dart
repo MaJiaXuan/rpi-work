@@ -332,6 +332,7 @@ class _WorkHomeState extends State<WorkHome> {
       isCurrent: isCurrent,
       expectedNodeId: expectedNodeId,
       certificatePin: certificatePin,
+      recent: _connections,
     );
     _acceptNode(node, isCurrent);
   }

@@ -247,79 +247,142 @@ void main() {
     });
   }
 
-  testWidgets('nearby login checks the certificate and prompts for 2FA', (
-    tester,
-  ) async {
-    final node = NearbyNode(Uri.parse('http://192.0.2.20:13031'), 'studio-01');
-    final pin = 'ab' * 32;
-    var attempts = 0;
-    var connected = false;
-    await tester.pumpWidget(
-      WorkMobileApp(
-        home: ConnectScreen(
-          connect: (_, _) async => fail('Unexpected QR login.'),
-          discover: () async => [node],
-          onConnected: () => connected = true,
-          login:
-              (
-                address,
-                username,
-                secret,
-                code,
-                current, {
-                expectedNodeId,
-                certificatePin,
-              }) async {
-                expect(address, 'https://192.0.2.20:13033');
-                expect(expectedNodeId, node.nodeId);
-                expect((username, secret), ('work', 'example'));
-                expect(current(), isTrue);
-                if (++attempts == 1) {
-                  expect(certificatePin, isNull);
-                  throw const NodeCertificateException(
-                    'The node certificate could not be verified.',
-                  );
-                }
-                expect(certificatePin, pin);
-                if (attempts == 2) {
-                  expect(code, isNull);
-                  throw const NodeException(
-                    'Enter a fresh code from your authenticator.',
-                    status: 428,
-                  );
-                }
-                expect(code, '043218');
-              },
+  testWidgets(
+    'nearby login compares the certificate without typing and preserves 2FA',
+    (tester) async {
+      final node = NearbyNode(
+        Uri.parse('http://192.0.2.20:13031'),
+        'studio-01',
+      );
+      final pin = 'ab' * 32;
+      var attempts = 0;
+      var connected = false;
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: ConnectScreen(
+            connect: (_, _) async => fail('Unexpected QR login.'),
+            discover: () async => [node],
+            onConnected: () => connected = true,
+            login:
+                (
+                  address,
+                  username,
+                  secret,
+                  code,
+                  current, {
+                  expectedNodeId,
+                  certificatePin,
+                }) async {
+                  expect(address, 'https://192.0.2.20:13033');
+                  expect(expectedNodeId, node.nodeId);
+                  expect((username, secret), ('work', 'example'));
+                  expect(current(), isTrue);
+                  if (++attempts == 1) {
+                    expect(certificatePin, isNull);
+                    throw NodeCertificateException(
+                      'The node certificate could not be verified.',
+                      offeredFingerprint: pin,
+                    );
+                  }
+                  expect(certificatePin, pin);
+                  if (attempts == 2) {
+                    expect(code, isNull);
+                    throw const NodeException(
+                      'Enter a fresh code from your authenticator.',
+                      status: 428,
+                    );
+                  }
+                  expect(code, '043218');
+                },
+          ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(node.origin.authority));
-    await tester.pumpAndSettle();
-    final submit = find.text('登录并打开');
-    Future<void> login() async {
-      await tester.ensureVisible(submit);
-      await tester.tap(submit);
+      );
       await tester.pumpAndSettle();
-    }
+      await tester.tap(find.text(node.origin.authority));
+      await tester.pumpAndSettle();
+      final submit = find.text('登录并打开');
+      Future<void> login() async {
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+      }
 
-    await tester.enterText(
-      find.widgetWithText(TextFormField, '共享密码'),
-      'example',
-    );
-    await login();
-    final fingerprint = find.widgetWithText(TextFormField, '证书指纹');
-    await tester.ensureVisible(fingerprint);
-    await tester.enterText(fingerprint, List.filled(8, 'ABABABAB').join(' '));
-    await login();
-    final code = find.widgetWithText(TextFormField, '动态验证码');
-    await tester.ensureVisible(code);
-    await tester.enterText(code, '043218');
-    await login();
-    expect(attempts, 3);
-    expect(connected, isTrue);
-    expect(find.text('打开相机'), findsOneWidget);
-  });
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '共享密码'),
+        'example',
+      );
+      await login();
+      expect(find.widgetWithText(TextFormField, '证书指纹'), findsNothing);
+      expect(find.text('核对这台电脑'), findsOneWidget);
+      expect(find.text('abababab'), findsNWidgets(2));
+      expect(attempts, 1);
+      await tester.tap(find.text('完整指纹'));
+      await tester.pumpAndSettle();
+      expect(find.text(List.filled(8, 'abababab').join(' ')), findsOneWidget);
+      await tester.tap(find.text('一致，继续登录'));
+      await tester.pumpAndSettle();
+      final code = find.widgetWithText(TextFormField, '动态验证码');
+      await tester.ensureVisible(code);
+      await tester.enterText(code, '043218');
+      await login();
+      expect(attempts, 3);
+      expect(connected, isTrue);
+      expect(find.text('打开相机'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'cancelling certificate review never retries and changing address clears confirmed trust',
+    (tester) async {
+      final pins = <String?>[];
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: ConnectScreen(
+            connect: (_, _) async => fail('Unexpected QR login'),
+            login: (_, _, _, _, _, {expectedNodeId, certificatePin}) async {
+              pins.add(certificatePin);
+              if (certificatePin != null) {
+                throw const NodeCertificateException('Certificate changed');
+              }
+              throw NodeCertificateException(
+                'Untrusted',
+                offeredFingerprint: '12' * 32,
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('用户名和密码登录'));
+      await tester.pumpAndSettle();
+      final address = find.widgetWithText(TextFormField, '节点地址');
+      await tester.enterText(address, 'https://example.org');
+      await tester.enterText(
+        find.widgetWithText(TextFormField, '共享密码'),
+        'example',
+      );
+      Future<void> press(String text) async {
+        final button = find.text(text).last;
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+      }
+
+      await press('登录并打开');
+      await press('取消');
+      expect(pins, [null]);
+      await press('登录并打开');
+      await press('一致，继续登录');
+      expect(pins, [null, null, '12' * 32]);
+      expect(find.textContaining('无法核验电脑证书'), findsOneWidget);
+      expect(find.text('核对这台电脑'), findsNothing);
+      await tester.enterText(address, 'https://other.example.org');
+      await press('登录并打开');
+      expect(pins.last, isNull);
+      expect(find.text('核对这台电脑'), findsOneWidget);
+      await press('取消');
+    },
+  );
 
   testWidgets(
     'manual login validates credentials and stays usable above the keyboard',

@@ -15,7 +15,14 @@ class NodeException implements Exception {
 }
 
 class NodeCertificateException extends NodeException {
-  const NodeCertificateException(super.message, {super.outcomeUnknown});
+  const NodeCertificateException(
+    super.message, {
+    super.outcomeUnknown,
+    this.offeredFingerprint,
+  });
+
+  /// Untrusted until the user compares it with the computer's display.
+  final String? offeredFingerprint;
 }
 
 class WorkspaceCatalog {

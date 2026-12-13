@@ -44,13 +44,9 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
   final _username = TextEditingController(text: WorkNode.sharedUsername);
   final _secret = TextEditingController();
   final _verificationCode = TextEditingController();
-  final _fingerprint = TextEditingController();
+  String? _confirmedPin;
   final _codeFocus = FocusNode();
   bool _codeRequired = false;
-  bool _fingerprintRequired = false;
-
-  static String _normalizeFingerprint(String value) =>
-      value.replaceAll(RegExp(r'[:\s]'), '').toLowerCase();
   bool _busy = false;
   bool _visible = false;
   NodeException? _error;
@@ -61,9 +57,74 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
     _username.dispose();
     _secret.dispose();
     _verificationCode.dispose();
-    _fingerprint.dispose();
     _codeFocus.dispose();
     super.dispose();
+  }
+
+  Future<bool> _confirmComputer(String address, String pin) async {
+    final groups = [for (var i = 0; i < 64; i += 8) pin.substring(i, i + 8)];
+    return await showDialog<bool>(
+          context: context,
+          builder: (context) => WorkDialog(
+            title: context.tr('核对这台电脑', 'Verify this computer'),
+            content: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(address, style: Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height: 12),
+                Text(
+                  context.tr(
+                    '在电脑「设置 → 工作协同 → 登录与安全 → 地址与证书」查看 App 登录证书指纹，核对前两组。',
+                    'On the computer, open Settings → Collaboration → Sign-in and Security → Addresses and Certificate. Compare the first two groups of the App sign-in fingerprint.',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 4,
+                  children: [
+                    for (final group in groups.take(2))
+                      Text(
+                        group,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                  ],
+                ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(context.tr('完整指纹', 'Full fingerprint')),
+                  children: [
+                    SelectableText(
+                      groups.join(' '),
+                      style: const TextStyle(fontFamily: 'monospace'),
+                    ),
+                  ],
+                ),
+                Text(
+                  context.tr(
+                    '确认一致后才会发送密码。',
+                    'Your credentials will be sent only after you confirm a match.',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(context.tr('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(context.tr('一致，继续登录', 'Match and sign in')),
+              ),
+            ],
+          ),
+        ) ==
+        true;
   }
 
   Future<void> _submit() async {
@@ -78,17 +139,35 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
       _error = null;
     });
     try {
-      await widget.login(
-        _address.text,
+      final address = _address.text;
+      Future<void> login() => widget.login(
+        address,
         _username.text,
         _secret.text,
         _codeRequired ? _verificationCode.text : null,
         isCurrent,
         expectedNodeId: widget.expectedNodeId,
-        certificatePin: _fingerprintRequired
-            ? _normalizeFingerprint(_fingerprint.text)
-            : null,
+        certificatePin: _confirmedPin,
       );
+      try {
+        await login();
+      } on NodeCertificateException catch (error) {
+        final pin = error.offeredFingerprint;
+        if (!isCurrent() ||
+            _confirmedPin != null ||
+            error.outcomeUnknown ||
+            pin == null ||
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) {
+          rethrow;
+        }
+        if (!await _confirmComputer(address, pin) ||
+            !isCurrent() ||
+            _address.text != address) {
+          return;
+        }
+        _confirmedPin = pin;
+        await login();
+      }
       if (isCurrent()) {
         TextInput.finishAutofillContext();
         navigator.pop();
@@ -99,7 +178,6 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
           // A first challenge is the next login step, not a failed code.
           _error = error.status == 428 && !_codeRequired ? null : error;
           if (error is NodeCertificateException) {
-            _fingerprintRequired = true;
             _codeRequired = false;
             _verificationCode.clear();
           }
@@ -129,7 +207,7 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_busy) ...[
+          if (_busy && ModalRoute.isCurrentOf(context) == true) ...[
             LinearProgressIndicator(
               semanticsLabel: context.tr('正在登录…', 'Signing in…'),
             ),
@@ -140,12 +218,11 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             autofillHints: null,
             readOnly: widget.address != null,
             onChanged: (_) {
-              if (_codeRequired || _fingerprintRequired || _error != null) {
+              if (_codeRequired || _confirmedPin != null || _error != null) {
                 setState(() {
                   _codeRequired = false;
-                  _fingerprintRequired = false;
+                  _confirmedPin = null;
                   _verificationCode.clear();
-                  _fingerprint.clear();
                   _error = null;
                 });
               }
@@ -190,12 +267,10 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             obscureText: !_visible,
             enableSuggestions: false,
             autocorrect: false,
-            textInputAction: _codeRequired || _fingerprintRequired
+            textInputAction: _codeRequired
                 ? TextInputAction.next
                 : TextInputAction.done,
-            onFieldSubmitted: _codeRequired || _fingerprintRequired
-                ? null
-                : (_) => _submit(),
+            onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
             decoration: InputDecoration(
               labelText: context.tr('共享密码', 'Shared password'),
               suffixIcon: IconButton(
@@ -214,35 +289,6 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
                 ? null
                 : context.tr('请输入共享密码。', 'Enter the shared password.'),
           ),
-          if (_fingerprintRequired) ...[
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _fingerprint,
-              autocorrect: false,
-              enableSuggestions: false,
-              enabled: !_busy,
-              textInputAction: _codeRequired
-                  ? TextInputAction.next
-                  : TextInputAction.done,
-              onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
-              decoration: InputDecoration(
-                labelText: context.tr('证书指纹', 'Certificate fingerprint'),
-                helperText: context.tr(
-                  '从电脑的「工作协同 → 地址与证书」复制 App 登录证书指纹。',
-                  'Copy the App sign-in fingerprint from Collaboration → Addresses and Certificate on the computer.',
-                ),
-                helperMaxLines: 4,
-              ),
-              validator: (value) =>
-                  RegExp(r'^[0-9a-f]{64}$')
-                      .hasMatch(_normalizeFingerprint(value ?? ''))
-                  ? null
-                  : context.tr(
-                      '请输入完整的 SHA-256 指纹。',
-                      'Enter the full SHA-256 fingerprint.',
-                    ),
-            ),
-          ],
           if (_codeRequired) ...[
             const SizedBox(height: 12),
             TextFormField(
@@ -278,7 +324,12 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             Semantics(
               liveRegion: true,
               child: Text(
-                error.outcomeUnknown
+                error is NodeCertificateException && !error.outcomeUnknown
+                    ? context.tr(
+                        '无法核验电脑证书。请在电脑「工作协同」显示本机二维码，返回连接页重新扫码。',
+                        'Could not verify the certificate. Show a new QR code under Collaboration on the computer, then return to Connections and scan it.',
+                      )
+                    : error.outcomeUnknown
                     ? context.tr(
                         '连接结果待确认，请检查节点连接后重试。',
                         'The connection could not be confirmed. Check the node connection and try again.',

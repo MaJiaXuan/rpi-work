@@ -353,8 +353,25 @@ class WorkNode {
     String? certificatePin,
   }) async {
     final node = WorkNode._(origin, '', certificatePin: certificatePin);
+    String? offered;
     try {
+      if (origin.scheme == 'https' && certificatePin == null) {
+        // Observe only the unauthenticated probe. The failing handshake must
+        // never carry a request, even if the user later confirms this pin.
+        node._http.badCertificateCallback = (certificate, host, port) {
+          if (host == origin.host && port == origin.port) {
+            offered = sha256.convert(certificate.der).toString();
+          }
+          return false;
+        };
+      }
       return await node._readPublicIdentity();
+    } on NodeCertificateException catch (error) {
+      if (offered == null) rethrow;
+      throw NodeCertificateException(
+        error.message,
+        offeredFingerprint: offered,
+      );
     } finally {
       node.close();
     }
@@ -471,6 +488,7 @@ class WorkNode {
     String? expectedNodeId,
     String? verificationCode,
     String? certificatePin,
+    Iterable<RecentNode> recent = const [],
   }) async {
     if (username.trim() != sharedUsername) {
       throw const NodeException('共享登录的用户名为 work。');
@@ -481,6 +499,24 @@ class WorkNode {
       origin = _normalizeNodeOrigin(address);
     } on FormatException {
       throw const NodeException('请输入完整的 HTTPS 节点地址。');
+    }
+    // Only reuse an unambiguous trust decision for the exact HTTPS origin.
+    // A nearby advertisement may identify a node, but cannot supply its pin.
+    final known = recent
+        .where((entry) => entry.origin == origin && entry._pin != null)
+        .toList();
+    if (known.length == 1) {
+      final saved = known.single;
+      if (expectedNodeId != null && expectedNodeId != saved.nodeId) {
+        throw const NodeException('The address belongs to a different node.');
+      }
+      if (certificatePin != null && certificatePin != saved._pin) {
+        throw const NodeCertificateException(
+          'The node certificate could not be verified.',
+        );
+      }
+      expectedNodeId = saved.nodeId;
+      certificatePin = saved._pin;
     }
     if (certificatePin != null && !_secretPattern.hasMatch(certificatePin)) {
       throw const NodeCertificateException(

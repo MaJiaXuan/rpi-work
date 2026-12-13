@@ -14,7 +14,7 @@ On the computer, enable local collaboration in **Settings → Collaboration**, r
 
 Direct-only QR codes and shared passwords grant login only. [Pairing and revocation](../../docs/guides/node-connection.md)
 
-Mobile uses HTTPS on App TLS port `13033` by default. For an untrusted system certificate, copy the app fingerprint from the computer's sign-in and certificate settings. The client verifies it before sending the password. QR codes include the fingerprint. Prompts, history, files, images, audio and events use the same trust policy.
+Mobile uses HTTPS on App TLS port `13033` by default. If the system cannot verify the certificate on first sign-in, compare the first two groups shown on your phone with the App sign-in fingerprint under Settings → Collaboration → Sign-in and Security → Addresses and Certificate. Tap Match and sign in only if they match. The app reuses a saved fingerprint for the same address and node. If the certificate changes, verify the computer and scan a fresh QR code. The client verifies it before sending the password. QR codes include the fingerprint. Prompts, history, files, images, audio and events use the same trust policy.
 
 ## New conversations and drafts
 

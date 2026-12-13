@@ -1149,6 +1149,33 @@ void main() {
     },
   );
 
+  test('a rejected TLS probe offers the actual fingerprint without sending credentials', () async {
+    final fixture = await _Fixture.start();
+    final address = fixture.tls.address.toString();
+    await expectLater(
+      WorkNode.login(address, 'work', 'fixture'),
+      throwsA(
+        isA<NodeCertificateException>().having(
+          (e) => e.offeredFingerprint,
+          'offered fingerprint',
+          fixture.tls.certSha256,
+        ),
+      ),
+    );
+    expect(fixture.requests, isEmpty);
+    await expectLater(
+      WorkNode.login(address, 'work', 'fixture', certificatePin: '0' * 64),
+      throwsA(
+        isA<NodeCertificateException>().having(
+          (e) => e.offeredFingerprint,
+          'no replacement offered',
+          isNull,
+        ),
+      ),
+    );
+    expect(fixture.requests, isEmpty);
+  });
+
   test('pinned login checks identity and persists the login method', () async {
     final fixture = await _Fixture.start(verificationCode: '043218');
     final folder = await Directory.systemTemp.createTemp(
@@ -1194,7 +1221,39 @@ void main() {
     expect(node.usesPairing, isFalse);
     expect(node.usesAppTls, isTrue);
     await recent.remember(node);
-    final restored = recent.open((await recent.load()).single);
+    final entries = await recent.load();
+    final remembered = await WorkNode.login(
+      fixture.tls.address.toString(),
+      'work',
+      'fixture',
+      recent: entries,
+      verificationCode: '043218',
+    );
+    addTearDown(remembered.close);
+    expect(remembered.usesAppTls, isTrue);
+    final requestCount = fixture.requests.length;
+    await expectLater(
+      WorkNode.login(
+        fixture.tls.address.toString(),
+        'work',
+        'fixture',
+        recent: entries,
+        expectedNodeId: 'wrong-node',
+      ),
+      throwsA(isA<NodeException>()),
+    );
+    await expectLater(
+      WorkNode.login(
+        fixture.tls.address.toString(),
+        'work',
+        'fixture',
+        recent: entries,
+        certificatePin: '0' * 64,
+      ),
+      throwsA(isA<NodeCertificateException>()),
+    );
+    expect(fixture.requests.length, requestCount);
+    final restored = recent.open(entries.single);
     addTearDown(restored.close);
     await restored.checkConnection();
     expect(restored.usesPairing, isFalse);
