@@ -192,6 +192,7 @@ impl Shell {
             ..
         } = *geometry;
         self.sync_plugin_inspector(inspector_visible, self.plugin_panel_visible(window), cx);
+        self.sync_changes_watch(inspector_visible && self.plugin_ui.inspector.is_none(), cx);
         if self.layout.resize.is_some_and(|drag| match drag.side {
             Sidebar::Navigation => navigation == 0.0,
             Sidebar::Inspector => !docked,

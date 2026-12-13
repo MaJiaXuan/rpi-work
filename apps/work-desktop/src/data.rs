@@ -1601,6 +1601,27 @@ impl Node {
             .spawn(async move { request.run(&client, &id).await })
     }
 
+    pub(crate) fn observe_project_changes(
+        &self,
+        project: String,
+        route: Option<crate::shell::project_files::Route>,
+        include_git: bool,
+    ) -> JoinHandle<Result<crate::shell::project_files::Observation, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            work_viewmodel::config_requests::bounded(
+                "刷新工作树",
+                crate::shell::project_files::Observation::read(
+                    &client,
+                    &project,
+                    route.as_ref(),
+                    include_git,
+                ),
+            )
+            .await
+        })
+    }
+
     pub fn read_project(
         &self,
         id: String,
@@ -1651,7 +1672,7 @@ impl Node {
         project: String,
         files: Vec<work_core::api::ChangedFile>,
     ) -> (
-        mpsc::Receiver<(String, work_viewmodel::diff_view::LineCounts)>,
+        mpsc::Receiver<(String, Option<work_viewmodel::diff_view::LineCounts>)>,
         AbortHandle,
     ) {
         let client = self.client.clone();

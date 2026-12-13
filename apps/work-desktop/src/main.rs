@@ -230,6 +230,7 @@ fn prepare_node_view(
             shell.update_window_activity(window);
             cx.notify();
             if window.is_window_active() {
+                shell.request_changes_refresh();
                 shell.collaboration_activated(cx);
                 shell.refresh_plugin_registrations(cx);
             } else if !shell.plugin_panel_window_active(window) {

@@ -127,6 +127,12 @@ impl Shell {
         } else if frame.event == "connection_online" {
             self.clear_offline_error();
         }
+        if matches!(
+            frame.event.as_str(),
+            "tool_execution_end" | "agent_settled" | "connection_online"
+        ) {
+            self.request_changes_refresh();
+        }
         // Keep the catalog as the single source of system alerts, even if the
         // live event and a periodic refresh arrive together.
         if matches!(

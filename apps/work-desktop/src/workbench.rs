@@ -178,6 +178,7 @@ impl Render for Workbench {
 impl Shell {
     fn deactivate_node_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_active = false;
+        self.sync_changes_watch(false, cx);
         self.composer.inputs.stop_blink();
         self.drafts.finish_composition(self.draft_key());
         self.composer.inputs.end_drag();

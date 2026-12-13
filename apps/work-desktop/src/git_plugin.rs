@@ -162,6 +162,14 @@ impl Shell {
         self.git_plugin.busy || self.files.staging_files()
     }
 
+    // Background observations must not clear the commit message or operation feedback.
+    pub(super) fn observe_git_state(&mut self, state: ProjectGit, cx: &mut Context<Self>) {
+        if self.git_plugin.state.as_ref() != Some(&state) {
+            self.git_plugin.state = Some(state);
+            cx.notify();
+        }
+    }
+
     pub(super) fn accept_staging_state(&mut self, state: ProjectGit) {
         self.git_plugin.state = Some(state);
         self.git_plugin.notice = None;

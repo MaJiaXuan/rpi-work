@@ -24,6 +24,9 @@ use crate::icons::icon;
 mod changes_list;
 #[path = "project_changes_menu.rs"]
 mod changes_menu;
+#[path = "project_changes_refresh.rs"]
+mod changes_refresh;
+pub(crate) use changes_refresh::Observation;
 #[path = "file_preview.rs"]
 mod file_preview;
 #[path = "file_tree.rs"]
@@ -74,7 +77,7 @@ impl Tab {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) enum Route {
     Directory {
         path: String,
@@ -163,7 +166,7 @@ pub(crate) async fn read_line_counts(
     client: &WorkspaceClient,
     project: &str,
     files: Vec<ChangedFile>,
-    output: tokio::sync::mpsc::Sender<(String, LineCounts)>,
+    output: tokio::sync::mpsc::Sender<(String, Option<LineCounts>)>,
 ) {
     let mut remaining = files.into_iter();
     let mut pending = tokio::task::JoinSet::new();
@@ -188,15 +191,19 @@ pub(crate) async fn read_line_counts(
                     )
                     .await
                     else {
-                        return None;
+                        return (file.path, None);
                     };
-                    counts = counts + diff_view::present(&diff.patch, &diff.path).line_counts()?;
+                    let Some(scope) = diff_view::present(&diff.patch, &diff.path).line_counts()
+                    else {
+                        return (file.path, None);
+                    };
+                    counts = counts + scope;
                 }
-                (file.staged || file.unstaged).then_some((file.path, counts))
+                (file.path, (file.staged || file.unstaged).then_some(counts))
             });
         }
         match pending.join_next().await {
-            Some(Ok(Some(counts))) => {
+            Some(Ok(counts)) => {
                 if output.send(counts).await.is_err() {
                     break;
                 }
@@ -318,6 +325,7 @@ pub(super) struct Panel {
     pending: Option<Pending>,
     result: Option<Result<Contents, String>>,
     changes: Option<GitStatus>,
+    changes_watch: Option<changes_refresh::Watch>,
     change_target: Option<(String, Option<bool>)>,
     collapsed_change_folders: HashMap<String, HashSet<String>>,
     changes_scroll: ScrollHandle,
@@ -325,6 +333,7 @@ pub(super) struct Panel {
     git_file_notice: Option<(String, bool)>,
     line_counts: HashMap<String, LineCounts>,
     counts_pending: Option<Pending>,
+    counts_queued: HashMap<String, ChangedFile>,
     review_check: Option<Pending>,
     review_error: Option<String>,
     diff_scroll: ScrollHandle,
@@ -420,6 +429,7 @@ impl Shell {
     }
 
     pub(super) fn reset_project_files(&mut self, cx: &mut Context<Self>) {
+        self.files.changes_watch = None;
         self.reset_project_lookup();
         self.update_git_plugin(cx);
         self.files.cancel_review_check();
@@ -428,6 +438,7 @@ impl Shell {
         self.files.git_file_notice = None;
         self.files.line_counts.clear();
         self.files.counts_pending = None;
+        self.files.counts_queued.clear();
         let route = if self.files.tab == Tab::Files {
             self.read_file_write_capabilities(cx);
             self.prepare_file_tree(cx);
@@ -454,32 +465,49 @@ impl Shell {
     fn observe_line_counts(&mut self, cx: &mut Context<Self>) {
         self.files.line_counts.clear();
         self.files.counts_pending = None;
-        let (Some(node), Some(project), Some(changes)) = (
-            self.node.as_ref(),
-            self.project,
-            self.files.changes.as_ref(),
-        ) else {
+        self.files.counts_queued.clear();
+        if let Some(changes) = self.files.changes.as_ref().filter(|s| s.is_repository) {
+            self.read_change_counts(changes.files.clone(), cx);
+        }
+    }
+
+    fn read_change_counts(&mut self, files: Vec<ChangedFile>, cx: &mut Context<Self>) {
+        let (Some(node), Some(project)) = (self.node.as_ref(), self.project) else {
             return;
         };
-        if !changes.is_repository || changes.files.is_empty() {
+        if files.is_empty() {
             return;
         }
-        let (mut updates, request) = node.project_line_counts(
-            self.snapshot.projects[project].id.clone(),
-            changes.files.clone(),
-        );
+        if self.files.counts_pending.is_some() {
+            for file in files {
+                self.files.counts_queued.insert(file.path.clone(), file);
+            }
+            return;
+        }
+        let (mut updates, request) =
+            node.project_line_counts(self.snapshot.projects[project].id.clone(), files);
         let display = cx.spawn(async move |this, cx| {
             while let Some((path, counts)) = updates.recv().await {
                 if this
                     .update(cx, |shell, cx| {
-                        shell.files.line_counts.insert(path, counts);
-                        cx.notify();
+                        let previous = match counts {
+                            Some(counts) => shell.files.line_counts.insert(path, counts),
+                            None => shell.files.line_counts.remove(&path),
+                        };
+                        if previous != counts {
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
                     break;
                 }
             }
+            let _ = this.update(cx, |shell, cx| {
+                shell.files.counts_pending = None;
+                let queued = std::mem::take(&mut shell.files.counts_queued);
+                shell.read_change_counts(queued.into_values().collect(), cx);
+            });
         });
         self.files.counts_pending = Some(Pending {
             _display: display,
@@ -730,6 +758,7 @@ impl Shell {
             };
             let _ = this.update(cx, |shell, cx| {
                 if shell.files.sequence == sequence {
+                    shell.files.pending = None;
                     if let Ok(Contents::Changes(status)) = result {
                         let first = shell.change_selection(&status);
                         shell.files.changes = Some(status);

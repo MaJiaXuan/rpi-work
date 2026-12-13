@@ -53,7 +53,7 @@ pub(super) fn image_format(path: &str) -> Option<ImageFormat> {
 }
 
 pub(crate) struct ImagePreview {
-    bytes: Arc<[u8]>,
+    pub(super) bytes: Arc<[u8]>,
     raster: Option<Arc<RenderImage>>,
 }
 
