@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/task_alerts.dart';
+import 'package:work_mobile/src/work_notice.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/work_settings.dart';
 
@@ -108,6 +109,54 @@ void main() {
     expect(poll(session(11, activity: 'awaitingApproval')), isEmpty);
   });
 
+  testWidgets(
+    'queued top notices advance on dismissal and expire independently',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: Text('Home'))),
+      );
+      final context = tester.element(find.text('Home'));
+      showWorkNotice(context, 'first');
+      showWorkNotice(context, 'second');
+      await tester.pump();
+      expect(find.text('first'), findsOneWidget);
+      expect(find.text('second'), findsNothing);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.tap(find.byTooltip('关闭通知'));
+      await tester.pump();
+      expect(find.text('first'), findsNothing);
+      expect(find.text('second'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('second'), findsOneWidget);
+      showWorkNotice(context, 'replacement', replace: true);
+      await tester.pump();
+      expect(find.text('second'), findsNothing);
+      expect(find.text('replacement'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(WorkNotice), findsNothing);
+    },
+  );
+
+  testWidgets('action notices stay available until acknowledged', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Text('Home'))),
+    );
+    var opened = false;
+    showWorkNotice(
+      tester.element(find.text('Home')),
+      'Update ready',
+      action: (label: 'View', onPressed: () => opened = true),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    await tester.tap(find.text('View'));
+    await tester.pump();
+    expect(opened, isTrue);
+    expect(find.byType(WorkNotice), findsNothing);
+  });
+
   testWidgets('inactive results survive muted alerts without replay', (
     tester,
   ) async {
@@ -174,7 +223,7 @@ void main() {
       TaskAlertKind.completed,
     ]);
     expect(posts, isEmpty);
-    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(WorkNotice), findsNothing);
     await configure(const WorkPreferences(notificationSound: false));
     refresh(6);
     refresh(7, outcome: 'failed');

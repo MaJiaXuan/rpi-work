@@ -16,6 +16,7 @@ import '../runtime_defaults.dart';
 import '../session_status.dart';
 import '../work_controls.dart';
 import '../work_language.dart';
+import '../work_notice.dart';
 import '../work_preferences.dart';
 import '../work_settings.dart';
 import '../work_theme.dart';
@@ -1173,13 +1174,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
       if (!mounted) return;
       if (accepted && _access?.commands.contains('get_queue') != true) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Builder(
-              builder: (context) =>
-                  Text(context.tr('已加入消息队列', 'Added to the message queue')),
-            ),
-          ),
+        showWorkNotice(
+          context,
+          context.tr('已加入消息队列', 'Added to the message queue'),
         );
       }
     } on NodeException catch (error) {
@@ -1285,29 +1282,25 @@ class _ConversationScreenState extends State<ConversationScreen>
     final reauthorize = widget.node.needsAuthorization
         ? widget.reauthorize
         : null;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            reauthorize != null
-                ? context.tr(
-                    '请重新登录节点后再发送。',
-                    'Sign in to the node again to send messages.',
-                  )
-                : context.tr(
-                    '节点尚未连接，请连接后再发送。',
-                    'Connect to the node before sending.',
-                  ),
-          ),
-          action: reauthorize == null
-              ? null
-              : SnackBarAction(
-                  label: context.tr('重新登录', 'Sign in again'),
-                  onPressed: reauthorize,
-                ),
-        ),
-      );
+    showWorkNotice(
+      context,
+      reauthorize != null
+          ? context.tr(
+              '请重新登录节点后再发送。',
+              'Sign in to the node again to send messages.',
+            )
+          : context.tr(
+              '节点尚未连接，请连接后再发送。',
+              'Connect to the node before sending.',
+            ),
+      action: reauthorize == null
+          ? null
+          : (
+              label: context.tr('重新登录', 'Sign in again'),
+              onPressed: reauthorize,
+            ),
+      replace: true,
+    );
   }
 
   bool _sameFirstDraft(int revision) =>

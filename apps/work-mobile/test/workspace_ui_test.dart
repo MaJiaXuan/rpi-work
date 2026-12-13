@@ -21,6 +21,7 @@ import 'package:work_mobile/src/conversation/draft_store.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
+import 'package:work_mobile/src/work_notice.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/workspace.dart';
 
@@ -178,7 +179,7 @@ void main() {
     await t.pumpAndSettle();
     expect(_statusIcon('未读'), findsOneWidget);
     expect(_statusIcon('已完成'), findsOneWidget);
-    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(WorkNotice), findsNothing);
     await t.tap(find.text('Task'));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('返回'));
@@ -1993,6 +1994,61 @@ void main() {
     expect(_statusIcon('离线'), findsOneWidget);
   });
 
+  testWidgets(
+    'task alerts stay above a focused composer and leave send tappable',
+    (tester) async {
+      _setViewport(tester, const Size(390, 720));
+      tester.view.padding = const FakeViewPadding(top: 36);
+      tester.view.viewPadding = tester.view.padding;
+      addTearDown(tester.view.resetPadding);
+      addTearDown(tester.view.resetViewPadding);
+      addTearDown(tester.view.resetViewInsets);
+      final current = _session('current', 'Current work');
+      final node = _Node(
+        _catalog(
+          sessions: [
+            current,
+            _session('other', 'Other work', status: 'running', seq: 1),
+          ],
+        ),
+      )..commands = {'prompt'};
+      await _show(tester, node);
+      await tester.tap(find.text('Current work'));
+      await tester.pumpAndSettle();
+      final input = find.byType(TextField);
+      await tester.enterText(input, '保留草稿');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pumpAndSettle();
+      final before = tester.getRect(input);
+      node.data = _catalog(
+        sessions: [
+          current,
+          _session(
+            'other',
+            'Other work',
+            seq: 2,
+            latestSettlement: const {'outcome': 'completed', 'seq': 2},
+          ),
+        ],
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      final notice = find.byType(WorkNotice);
+      final message = find.text('会话已完成 · Other work');
+      expect(tester.getRect(message).top, greaterThanOrEqualTo(36));
+      expect(tester.getRect(notice).bottom, lessThan(before.top));
+      expect(tester.getRect(input), before);
+      expect(input.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('发送消息').hitTestable(), findsOneWidget);
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      await tester.tap(find.byTooltip('关闭通知'));
+      await tester.pumpAndSettle();
+      expect(notice, findsNothing);
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      expect(find.text('保留草稿'), findsOneWidget);
+    },
+  );
+
   testWidgets('foreground settlements notify once and open the other session', (
     tester,
   ) async {
@@ -2012,7 +2068,7 @@ void main() {
     );
     final node = _Node(_catalog(sessions: [current, active, old, previous]));
     await _show(tester, node);
-    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(WorkNotice), findsNothing);
     await tester.tap(find.text('Current work'));
     await tester.pumpAndSettle();
 
@@ -2057,7 +2113,7 @@ void main() {
     node.data = _catalog(sessions: [sameFailure, completed, delayed, previous]);
     await tester.pump(const Duration(seconds: 13));
     await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(WorkNotice), findsNothing);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     node.data = _catalog(
@@ -2075,7 +2131,7 @@ void main() {
     );
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byType(WorkNotice), findsNothing);
   });
 
   testWidgets('session rows show location, local time, and the last preview', (

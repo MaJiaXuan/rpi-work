@@ -16,6 +16,7 @@ import '../work_code_view.dart';
 import '../work_content_actions.dart';
 import '../work_preferences.dart';
 import '../work_language.dart';
+import '../work_notice.dart';
 import '../work_theme.dart';
 import 'chat_previews.dart';
 import 'draft_attachment.dart';
@@ -1385,11 +1386,7 @@ Future<void> _openMessageLink(BuildContext context, String? href) async {
     // Report the same failure when no browser can open the link.
   }
   if (context.mounted) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(
-        content: Text(context.tr('无法打开链接。', 'Could not open the link.')),
-      ),
-    );
+    showWorkNotice(context, context.tr('无法打开链接。', 'Could not open the link.'));
   }
 }
 

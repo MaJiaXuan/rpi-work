@@ -10,6 +10,7 @@ import 'package:markdown/markdown.dart' as md;
 import '../node/work_node.dart';
 import '../work_controls.dart';
 import '../work_language.dart';
+import '../work_notice.dart';
 
 const _channel = MethodChannel('rpi_work/reply_read_aloud');
 typedef SynthesizeReply = Future<Uint8List> Function(String text, String voice);
@@ -180,14 +181,10 @@ class _ReplyReadAloudState extends State<ReplyReadAloud>
         widget.text != text) {
       return;
     }
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Builder(
-          builder: (context) => Text(context.tr(feedback.$1, feedback.$2)),
-        ),
-      ),
+    showWorkNotice(
+      context,
+      context.tr(feedback.$1, feedback.$2),
+      replace: true,
     );
   }
 }

@@ -25,6 +25,7 @@ import 'session_status.dart';
 import 'task_alerts.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 import 'work_theme.dart';
 import 'work_settings.dart';
 import 'work_preferences.dart';
@@ -1146,9 +1147,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     if (mounted) await _refresh(manual: true);
   }
 
-  void _snack(String message) =>
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(message)));
+  void _snack(String message) => showWorkNotice(context, message);
 
   Future<void> _rename(
     WorkNode node,

@@ -16,6 +16,7 @@ import 'node_login.dart';
 import 'work_controls.dart';
 import 'work_content_actions.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 import 'work_theme.dart';
 import 'work_settings.dart';
 
@@ -434,15 +435,9 @@ class _ConnectScreenState extends State<ConnectScreen>
       if (mounted) _forgotten.add(node.key);
     } on Exception {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              tr(
-                '未能删除全部本地数据，请重试。',
-                'Could not remove all local data. Try again.',
-              ),
-            ),
-          ),
+        showWorkNotice(
+          context,
+          tr('未能删除全部本地数据，请重试。', 'Could not remove all local data. Try again.'),
         );
       }
     } finally {

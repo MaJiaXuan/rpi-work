@@ -16,6 +16,7 @@ import 'src/node/work_node.dart';
 import 'src/node_login.dart';
 import 'src/work_controls.dart';
 import 'src/work_language.dart';
+import 'src/work_notice.dart';
 import 'src/work_preferences.dart';
 import 'src/work_theme.dart';
 import 'src/workspace.dart';
@@ -282,16 +283,10 @@ class _WorkHomeState extends State<WorkHome> {
 
   void _notifyUpdate() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          context.tr('应用更新已下载并校验。', 'The update is ready to install.'),
-        ),
-        action: SnackBarAction(
-          label: context.tr('查看', 'View'),
-          onPressed: _showUpdates,
-        ),
-      ),
+    showWorkNotice(
+      context,
+      context.tr('应用更新已下载并校验。', 'The update is ready to install.'),
+      action: (label: context.tr('查看', 'View'), onPressed: _showUpdates),
     );
   }
 
@@ -317,8 +312,7 @@ class _WorkHomeState extends State<WorkHome> {
             '已绑定 · $id。切换网络后，从「最近连接」打开这台电脑。',
             'Paired · $id. Open this computer in Recent connections after switching networks.',
           );
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    showWorkNotice(context, message);
   }
 
   Future<void> _login(

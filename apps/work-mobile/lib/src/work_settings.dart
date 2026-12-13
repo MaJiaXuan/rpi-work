@@ -13,6 +13,7 @@ import 'offline_storage.dart';
 import 'task_alerts.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 import 'work_preferences.dart';
 import 'work_theme.dart';
 
@@ -106,14 +107,11 @@ class _SettingsPageState extends State<_SettingsPage> {
     Future<void> save(WorkPreferenceChange change) async {
       if (update == null) return;
       if (!await update(change) && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              context.tr(
-                '当前设置已更改，但未能保存。',
-                'The setting changed but could not be saved.',
-              ),
-            ),
+        showWorkNotice(
+          context,
+          context.tr(
+            '当前设置已更改，但未能保存。',
+            'The setting changed but could not be saved.',
           ),
         );
       }
@@ -430,20 +428,14 @@ class _SettingsPageState extends State<_SettingsPage> {
                   final allowed =
                       await TaskSystemNotifications.requestPermission();
                   if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        allowed
-                            ? tr(
-                                '系统通知已开启。',
-                                'System notifications are enabled.',
-                              )
-                            : tr(
-                                '可在系统设置中检查 WorkrPi 的通知权限。',
-                                'Check notification permissions for WorkrPi in system settings.',
-                              ),
-                      ),
-                    ),
+                  showWorkNotice(
+                    context,
+                    allowed
+                        ? tr('系统通知已开启。', 'System notifications are enabled.')
+                        : tr(
+                            '可在系统设置中检查 WorkrPi 的通知权限。',
+                            'Check notification permissions for WorkrPi in system settings.',
+                          ),
                   );
                 }
               : null,
@@ -720,12 +712,9 @@ class _RuntimeDefaultTileState extends State<_RuntimeDefaultTile> {
       }
     } on Exception {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              context.tr('无法读取或保存默认设置。', 'Could not read or save defaults.'),
-            ),
-          ),
+        showWorkNotice(
+          context,
+          context.tr('无法读取或保存默认设置。', 'Could not read or save defaults.'),
         );
       }
     } finally {
@@ -888,12 +877,9 @@ Future<void> _showLanguages(
   if (selected == null || !context.mounted) return;
   final saved = await settings.select(selected);
   if (!saved && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          context.tr('无法保存语言设置。', 'Could not save the language preference.'),
-        ),
-      ),
+    showWorkNotice(
+      context,
+      context.tr('无法保存语言设置。', 'Could not save the language preference.'),
     );
   }
 }

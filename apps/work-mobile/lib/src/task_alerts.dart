@@ -1,13 +1,12 @@
 import 'dart:async';
 
-// Use the same Material snackbar as the workspace.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 
 import 'node/work_node.dart';
 import 'session_status.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 import 'work_preferences.dart';
 
 enum TaskAlertKind {
@@ -126,20 +125,13 @@ class WorkspaceTaskAlerts {
       if (posted.add(kind)) {
         unawaited(TaskSystemNotifications._post(kind, label, preferences));
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '$label · ${session.title}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          duration: Duration(seconds: kind == TaskAlertKind.completed ? 6 : 12),
-          persist: false,
-          showCloseIcon: true,
-          action: SnackBarAction(
-            label: context.tr('打开会话', 'Open session'),
-            onPressed: () => openSession(session.id),
-          ),
+      showWorkNotice(
+        context,
+        '$label · ${session.title}',
+        duration: Duration(seconds: kind == TaskAlertKind.completed ? 6 : 12),
+        action: (
+          label: context.tr('打开会话', 'Open session'),
+          onPressed: () => openSession(session.id),
         ),
       );
     }

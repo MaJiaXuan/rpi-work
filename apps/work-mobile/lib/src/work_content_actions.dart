@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'work_context_menu.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 
 export 'work_context_menu.dart' show WorkMenuItem;
 
@@ -92,9 +93,7 @@ Future<void> copyWorkContent(
     feedback = context.tr('复制失败，请重试。', 'Could not copy. Try again.');
   }
   if (!context.mounted || feedback == null) return;
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  messenger?.hideCurrentSnackBar();
-  messenger?.showSnackBar(SnackBar(content: Text(feedback)));
+  showWorkNotice(context, feedback, replace: true);
 }
 
 /// Keeps the action's space stable without leaving a hidden tap or focus target.

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'node/work_node.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
+import 'work_notice.dart';
 
 Future<void> showOfflineStorage(BuildContext context, RecentNodes store) =>
     Navigator.of(context).push<void>(
@@ -62,10 +63,9 @@ class _OfflineStorageState extends State<_OfflineStorage> {
       await widget.store.clearOfflineStorage(node);
     } on Exception {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tr('未能清除全部缓存。', 'Could not clear all cached files.')),
-          ),
+        showWorkNotice(
+          context,
+          tr('未能清除全部缓存。', 'Could not clear all cached files.'),
         );
       }
     } finally {

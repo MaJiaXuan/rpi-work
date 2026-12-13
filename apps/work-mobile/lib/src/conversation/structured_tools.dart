@@ -801,9 +801,7 @@ class _ShellCommandPreviewState extends State<_ShellCommandPreview> {
             '复制失败，请选择文本后重试。',
             'Could not copy. Select the text and try again.',
           );
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(SnackBar(content: Text(feedback)));
+    showWorkNotice(context, feedback, replace: true);
   }
 
   @override
