@@ -45,7 +45,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum RowAction {
-    SendNow,
+    SendNow { via_files: bool },
     Send { next_turn: bool },
     Edit,
     Remove,
@@ -54,7 +54,12 @@ enum RowAction {
 impl RowAction {
     fn appearance(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::SendNow => (
+            Self::SendNow { via_files: true } => (
+                "arrow-up",
+                "立即发送，图片和二进制附件将保存到项目的 rpi-attachments 目录并以路径引用",
+                "Send now. Images and binary files will be saved under rpi-attachments in the project and sent as paths.",
+            ),
+            Self::SendNow { via_files: false } => (
                 "arrow-up",
                 "立即发送给当前任务，正在执行的工具可能会先完成",
                 "Send now to the current task. Running tools may finish first.",
@@ -175,6 +180,7 @@ enum Admission {
 }
 
 enum Stage {
+    Preparing,
     Sending,
     Unknown(Option<OperationRef>),
     Running,
@@ -189,16 +195,28 @@ struct Request {
 }
 
 impl Request {
-    // Cancellation and re-enqueue are separate node operations. A late response
-    // must not redirect text into a different turn or a reconnected session.
+    fn new(action: Action, stage: Stage) -> Self {
+        Self {
+            action,
+            stage,
+            saw_activity: false,
+            settled: false,
+            checking: false,
+        }
+    }
+
+    // Neither a late cancellation nor background file preparation may
+    // redirect a message into a different turn or a reconnected session.
     fn invalidate_redirect(&mut self) {
-        if matches!(
-            self.action,
-            Action::Cancel {
-                purpose: Cancellation::SendNow(_),
-                ..
-            }
-        ) {
+        if matches!(self.stage, Stage::Preparing)
+            || matches!(
+                self.action,
+                Action::Cancel {
+                    purpose: Cancellation::SendNow(_),
+                    ..
+                }
+            )
+        {
             self.settled = true;
         }
     }
@@ -212,10 +230,16 @@ struct QueuedMessage {
 }
 
 impl QueuedMessage {
-    fn can_send_now(&self) -> bool {
-        self.attachments.is_empty()
-            && !self.text.trim().is_empty()
+    fn needs_project_files(&self) -> bool {
+        self.attachments.iter().any(|item| {
+            item.project_file.is_some() || matches!(item.block, PromptBlock::Image { .. })
+        })
+    }
+
+    fn can_send_now(&self, local_project: bool) -> bool {
+        (!self.text.trim().is_empty() || !self.attachments.is_empty())
             && !self.text.trim_start().starts_with('/')
+            && (local_project || !self.needs_project_files())
     }
 
     fn from_node(item: &QueueItem) -> Option<Self> {
@@ -627,7 +651,15 @@ impl Panel {
             self.deferred.remove(&index);
         }
         self.remove_record(index, item.record);
-        Some(item.message.text)
+        let mut preview = item.message.text;
+        for attachment in item.message.attachments {
+            if !preview.is_empty() {
+                preview.push('\n');
+            }
+            preview.push_str("📎 ");
+            preview.push_str(&attachment.name);
+        }
+        Some(preview)
     }
 
     fn prioritize(&mut self, index: usize, id: u64) -> bool {
@@ -904,7 +936,7 @@ impl Panel {
 
     pub(super) fn pending(&self, index: usize, pending: &mut PendingRequests) {
         if let Some(request) = self.requests.get(&index) {
-            pending.submitting |= matches!(request.stage, Stage::Sending);
+            pending.submitting |= matches!(request.stage, Stage::Preparing | Stage::Sending);
             pending.uncertain |= matches!(request.stage, Stage::Unknown(_));
             pending.awaiting_reply |= matches!(request.stage, Stage::Running);
         }
@@ -989,6 +1021,7 @@ impl Panel {
                 return Some("正在核对队列操作回执…");
             }
             return match request.stage {
+                Stage::Preparing => Some("正在准备立即发送的附件…"),
                 Stage::Sending if !matches!(request.action, Action::Resume { .. }) => {
                     Some("正在等待节点确认队列操作…")
                 }
@@ -1120,6 +1153,7 @@ impl Shell {
         if self.session != Some(index) || !self.immediate_available(&self.session_controls()) {
             return;
         }
+        let root = self.local_attachment_root(index).map(ToOwned::to_owned);
         let Some(entry) = self
             .queue
             .deferred
@@ -1127,7 +1161,7 @@ impl Shell {
             .and_then(|items| items.iter_mut().find(|entry| entry.id == id))
             .filter(|entry| {
                 matches!(entry.stage, DeferredStage::Waiting | DeferredStage::Paused)
-                    && entry.message.can_send_now()
+                    && entry.message.can_send_now(root.is_some())
             })
         else {
             return;
@@ -1135,6 +1169,54 @@ impl Shell {
         // Keep the durable copy, excluded from automated dispatch until the ACK.
         entry.stage = DeferredStage::Paused;
         let text = entry.message.text.clone();
+        if entry.message.attachments.is_empty() {
+            self.dispatch_steer(index, id, text, cx);
+            return;
+        }
+        let items = entry.message.attachments.clone();
+        self.queue
+            .requests
+            .insert(index, Request::new(Action::SendNow(id), Stage::Preparing));
+        cx.notify();
+        let prepare = cx.background_executor().spawn(async move {
+            let result = super::attachments::prepare_steer(text, items, root.as_deref());
+            (root, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (root, result) = prepare.await;
+            let _ = this.update(cx, |shell, cx| {
+                if !shell.queue.sending_now(index, id) {
+                    return;
+                }
+                let Some(request) = shell.queue.requests.remove(&index) else {
+                    return;
+                };
+                let reason = match result {
+                    Err(error) => error,
+                    Ok(text)
+                        if !request.settled
+                            && shell.session == Some(index)
+                            && shell.local_attachment_root(index) == root.as_deref()
+                            && shell.immediate_available(&shell.session_controls()) =>
+                    {
+                        shell.dispatch_steer(index, id, text, cx);
+                        return;
+                    }
+                    Ok(_) => shell
+                        .tr(
+                            "任务状态已变化，附件消息已保留，未立即发送。",
+                            "Task changed. The message and attachments were kept locally.",
+                        )
+                        .to_owned(),
+                };
+                shell.queue.notices.insert(index, reason);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn dispatch_steer(&mut self, index: usize, id: u64, text: String, cx: &mut Context<Self>) {
         self.show_latest_messages();
         self.track_queue_operation(
             index,
@@ -1310,7 +1392,7 @@ impl Shell {
         if self.queue.sending_now(index, id) {
             return;
         }
-        if matches!(action, RowAction::SendNow) {
+        if matches!(action, RowAction::SendNow { .. }) {
             self.send_local_now(index, id, cx);
             return;
         }
@@ -1382,7 +1464,7 @@ impl Shell {
             return;
         };
         let purpose = match action {
-            RowAction::SendNow => {
+            RowAction::SendNow { .. } => {
                 if !self.immediate_available(&controls) {
                     return;
                 }
@@ -1494,16 +1576,9 @@ impl Shell {
         };
         let enqueue = action.submits_draft();
         self.queue.notices.remove(&index);
-        self.queue.requests.insert(
-            index,
-            Request {
-                action,
-                stage: Stage::Sending,
-                saw_activity: false,
-                settled: false,
-                checking: false,
-            },
-        );
+        self.queue
+            .requests
+            .insert(index, Request::new(action, Stage::Sending));
         if enqueue {
             self.drafts
                 .persist(super::DraftKey::Session(index), &self.queue);
@@ -1935,6 +2010,14 @@ impl Shell {
                 self.text(
                     match entry.stage {
                         DeferredStage::Recovered => self.tr("本机 · 待核对", "Local · Review"),
+                        DeferredStage::Paused
+                            if immediate
+                                && self.queue.requests.get(&index).is_some_and(|request| {
+                                    matches!(request.stage, Stage::Preparing)
+                                }) =>
+                        {
+                            self.tr("准备附件", "Preparing attachments")
+                        }
                         DeferredStage::Paused if immediate => {
                             self.tr("等待节点确认", "Awaiting node")
                         }
@@ -1972,13 +2055,17 @@ impl Shell {
                     .when(
                         available
                             && entry.stage != DeferredStage::Recovered
-                            && entry.message.can_send_now()
+                            && entry
+                                .message
+                                .can_send_now(self.local_attachment_root(index).is_some())
                             && self.immediate_available(controls),
                         |row| {
                             row.child(self.queue_row_button(
                                 index,
                                 target.clone(),
-                                RowAction::SendNow,
+                                RowAction::SendNow {
+                                    via_files: entry.message.needs_project_files(),
+                                },
                                 true,
                                 None,
                                 cx,
@@ -2219,7 +2306,7 @@ impl Shell {
                                                 .gap(px(2.0))
                                                 .when(editable && self.immediate_available(controls)
                                                     && immediate_node_text(item).is_some(), |row| {
-                                                    row.child(self.queue_row_button(index,entry.clone(),RowAction::SendNow,true,None,cx))
+                                                    row.child(self.queue_row_button(index,entry.clone(),RowAction::SendNow { via_files: false },true,None,cx))
                                                 })
                                                 .child(self.queue_row_button(
                                                     index,
@@ -2750,7 +2837,7 @@ mod tests {
     }
 
     #[test]
-    fn send_now_uses_full_plain_text_only_and_never_promotes_twice() {
+    fn node_promotion_uses_full_plain_text_only_and_never_promotes_twice() {
         let mut item: QueueItem = serde_json::from_value(json!({
             "entryId":"p","queue":"followUp","text":"preview",
             "message":{"content":[{"type":"text","text":"full message"}]}
@@ -2766,6 +2853,48 @@ mod tests {
         assert_eq!(immediate_node_text(&item), None);
         item.message = Some(json!({"content":"  /compact"}));
         assert_eq!(immediate_node_text(&item), None);
+    }
+
+    #[test]
+    fn immediate_attachments_require_a_local_project_only_for_file_references() {
+        let mut message = QueuedMessage {
+            text: String::new(),
+            attachments: vec![],
+        };
+        assert!(!message.can_send_now(true));
+        message.attachments.push(Attachment::inline(
+            "a.txt".into(),
+            PromptBlock::Text {
+                text: "\n\n附件 · a.txt\nfirst".into(),
+            },
+        ));
+        assert!(message.can_send_now(false));
+        message.attachments.push(Attachment::inline(
+            "b.png".into(),
+            PromptBlock::Image {
+                mime_type: "image/png".into(),
+                data: "fixture".into(),
+            },
+        ));
+        assert!(!message.can_send_now(false));
+        assert!(message.can_send_now(true));
+        message.text = " /compact".into();
+        assert!(!message.can_send_now(true));
+        message.text.clear();
+        let mut panel = Panel::default();
+        panel.push_deferred(0, message, "附件".into(), false, DeferredStage::Paused);
+        let id = panel.deferred[&0][0].id;
+        panel
+            .requests
+            .insert(0, Request::new(Action::SendNow(id), Stage::Preparing));
+        panel.select();
+        assert!(panel.requests[&0].settled);
+        assert_eq!(panel.finish_immediate(0, id, false), None);
+        assert_eq!(panel.deferred[&0][0].message.attachments.len(), 2);
+        assert_eq!(
+            panel.finish_immediate(0, id, true).as_deref(),
+            Some("📎 a.txt\n📎 b.png")
+        );
     }
 
     #[test]

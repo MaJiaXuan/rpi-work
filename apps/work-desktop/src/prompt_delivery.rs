@@ -16,10 +16,7 @@ use super::{
     DraftKey, SessionCreation, Shell, attachments, draft_storage::Drafts, message_queue,
     session_action,
 };
-use crate::{
-    data::{Node, Prompt},
-    prompt::Draft,
-};
+use crate::{data::Prompt, prompt::Draft};
 
 pub(super) const NO_DELIVERY_RECEIPT: &str = "暂无可验证的发送回执，草稿已保留";
 
@@ -191,6 +188,17 @@ impl Shell {
         self.attachment_prompt_for(index, message, items, self.supports_attachments())
     }
 
+    pub(super) fn local_attachment_root(&self, index: usize) -> Option<&std::path::Path> {
+        let session = self.snapshot.sessions.get(index)?;
+        self.node.as_ref().filter(|node| node.is_local())?;
+        self.snapshot
+            .projects
+            .iter()
+            .find(|project| project.id == session.project_id && !project.removed)
+            .map(|project| std::path::Path::new(&project.path))
+            .filter(|path| path.is_absolute())
+    }
+
     pub(super) fn attachment_prompt_for(
         &self,
         index: usize,
@@ -206,19 +214,10 @@ impl Shell {
         }
         let content = attachments::content_blocks(message, items)?;
         let project_files = if items.iter().any(|file| file.project_bytes() > 0) {
-            let project = self
-                .snapshot
-                .sessions
-                .get(index)
-                .filter(|_| self.node.as_ref().is_some_and(Node::is_local))
-                .and_then(|session| {
-                    self.snapshot
-                        .projects
-                        .iter()
-                        .find(|project| project.id == session.project_id)
-                })
+            let root = self
+                .local_attachment_root(index)
                 .ok_or("二进制附件需要发送到它所属的本机项目。")?;
-            Some((project.path.clone().into(), items.to_vec()))
+            Some((root.to_owned(), items.to_vec()))
         } else {
             None
         };

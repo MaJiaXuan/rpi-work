@@ -338,15 +338,64 @@ fn file_attachment(name: String, bytes: Vec<u8>, local: bool) -> Result<Attachme
     if !local {
         return Err(remote_file_error(&name));
     }
+    Ok(project_file_attachment(name, bytes))
+}
+
+fn project_file_attachment(name: String, bytes: Vec<u8>) -> Attachment {
     let digest = Sha256::digest(&bytes);
     let text = format!("\n\n项目附件 · {name}\n路径：{PROJECT_ATTACHMENTS}/{digest:x}/{name}");
-    Ok(Attachment {
+    Attachment {
         id: 0,
         name,
         block: PromptBlock::Text { text },
         project_file: Some(bytes.into()),
         origin: None,
-    })
+    }
+}
+
+// The native queue accepts only a string. Preserve the queued snapshot, never
+// reread a mutable source file, and do all decoding and staging off the UI thread.
+pub(super) fn prepare_steer(
+    mut text: String,
+    mut items: Vec<Attachment>,
+    root: Option<&Path>,
+) -> Result<String, String> {
+    content_blocks(text.clone(), &items)?;
+    for item in &mut items {
+        if let PromptBlock::Image { mime_type, data } = &item.block {
+            let bytes = STANDARD.decode(data).map_err(|_| "图片数据无效。")?;
+            let bytes = prepare_image(mime_type, &bytes)?.unwrap_or(bytes);
+            let mut name = attachment_name(Path::new(&item.name)).ok_or("附件名称无效。")?;
+            let format =
+                message_attachments::image_format(mime_type).ok_or("不支持的图片格式。")?;
+            if image::ImageFormat::from_path(&name).ok() != Some(format) {
+                name.push_str(if format == image::ImageFormat::Png {
+                    ".png"
+                } else {
+                    ".jpg"
+                });
+            }
+            *item = project_file_attachment(name, bytes);
+        }
+        let PromptBlock::Text { text: block } = &item.block else {
+            return Err("无法准备附件。".into());
+        };
+        if !block.starts_with("\n\n") && !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(block);
+    }
+    if text.trim().is_empty() || text.trim_start().starts_with('/') {
+        return Err("无法将空消息或斜杠命令发送给当前任务。".into());
+    }
+    if text.len() > prompt::MAX_TEXT_BYTES {
+        return Err("附件引用和正文合计超过 32 KiB，请使用下一轮发送。".into());
+    }
+    if items.iter().any(|item| item.project_file.is_some()) {
+        let root = root.ok_or("图片和二进制附件仅可在本机项目中立即发送。")?;
+        stage_project_attachments(root, &items)?;
+    }
+    Ok(text)
 }
 
 pub(super) fn project_attachment(text: &str) -> Option<(&str, &str)> {
@@ -786,6 +835,52 @@ mod tests {
             .write_to(&mut output, format)
             .unwrap();
         output.into_inner()
+    }
+
+    #[test]
+    fn steer_preserves_order_and_stages_local_snapshots_before_sending() {
+        let root = tempfile::tempdir().unwrap();
+        let png = test_image(image::ImageFormat::Png, 4, 3);
+        let pdf = b"%PDF-1.7\0example";
+        let note = file_attachment("note.txt".into(), b"first\nsecond".to_vec(), false).unwrap();
+        let image = inline_image("截图.png".into(), "image/png", &png);
+        let file = file_attachment("doc.pdf".into(), pdf.to_vec(), true).unwrap();
+        let text = prepare_steer("检查".into(), vec![note.clone()], None).unwrap();
+        assert_eq!(text, "检查\n\n附件 · note.txt\nfirst\nsecond");
+        let items = vec![note, image.clone(), file];
+        assert!(prepare_steer("检查".into(), items.clone(), None).is_err());
+        let text = prepare_steer("检查".into(), items.clone(), Some(root.path())).unwrap();
+        let png_path = format!("rpi-attachments/{:x}/截图.png", Sha256::digest(&png));
+        let pdf_path = format!("rpi-attachments/{:x}/doc.pdf", Sha256::digest(pdf));
+        assert_eq!(
+            text,
+            format!(
+                "检查\n\n附件 · note.txt\nfirst\nsecond\n\n项目附件 · 截图.png\n路径：{png_path}\n\n项目附件 · doc.pdf\n路径：{pdf_path}"
+            )
+        );
+        assert_eq!(fs::read(root.path().join(&png_path)).unwrap(), png);
+        assert_eq!(fs::read(root.path().join(pdf_path)).unwrap(), pdf);
+        let only = prepare_steer(String::new(), vec![image], Some(root.path())).unwrap();
+        assert!(only.ends_with(&png_path));
+        fs::write(root.path().join(&png_path), b"changed").unwrap();
+        assert!(prepare_steer("检查".into(), items, Some(root.path())).is_err());
+        assert_eq!(fs::read(root.path().join(png_path)).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn steer_rejects_invalid_content_before_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let image = inline_image("bad.png".into(), "image/png", b"invalid");
+        assert!(prepare_steer("test".into(), vec![image], Some(root.path())).is_err());
+        let image = inline_image(
+            "ok.png".into(),
+            "image/png",
+            &test_image(image::ImageFormat::Png, 4, 3),
+        );
+        for input in [" /compact".into(), "a".repeat(prompt::MAX_TEXT_BYTES)] {
+            assert!(prepare_steer(input, vec![image.clone()], Some(root.path())).is_err());
+        }
+        assert!(!root.path().join(PROJECT_ATTACHMENTS).exists());
     }
 
     #[test]

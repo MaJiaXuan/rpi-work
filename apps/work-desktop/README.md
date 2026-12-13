@@ -73,7 +73,7 @@ Desktop restores drafts by node, project and session, including attachment copie
 | During a run | What happens |
 | --- | --- |
 | Enter | Eligible text appears as **Node · Queued**. Attachments, pending settings or earlier local items lead to **Local · Waiting**, up to 8 local follow-ups per session. Failed saves leave the draft intact. |
-| Up arrow on queued text | Sends eligible text to the current task. After acknowledgment it moves to the transcript as **Sent · Awaiting processing**. Tools may finish first. Attachments, slash commands, approvals and pending settings can prevent immediate delivery. |
+| Up arrow on a queued message | Sends text and text file contents to the current task. For local projects, the desktop saves images and binary files under `rpi-attachments/` and sends relative paths for the agent to read. Remote images wait for the next turn. Slash commands, pending approvals and settings can block immediate delivery. After acknowledgment the message appears as **Sent · Awaiting processing**. Running tools may finish first. |
 | Play, pencil or × | Prioritize next turn, restore to draft or remove. |
 | **Stop Run (Esc)** | Press the square or Esc. Returned messages go to the original session draft. |
 | Switch sessions or restart | Local items wait for the original session even after switching. Disconnecting or exiting stops delivery. After restart, **Local · Review** items are paused. Check history, queue and model before acting on each one. |
