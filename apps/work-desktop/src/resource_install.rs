@@ -671,20 +671,17 @@ impl Shell {
             div()
                 .flex()
                 .flex_wrap()
-                .gap_2()
+                .gap_1()
                 .children(actions.map(|action| {
-                    let label = match action {
-                        Action::Copy => self.tr("复制到", "Copy to"),
-                        Action::Update => self.tr("更新", "Update"),
-                        Action::Reinstall => self.tr("重装", "Reinstall"),
-                        Action::Remove => self.tr("卸载", "Uninstall"),
-                        Action::Install => self.tr("安装", "Install"),
+                    let (label, shape) = match action {
+                        Action::Copy => (self.tr("复制到", "Copy to"), "copy"),
+                        Action::Update => (self.tr("更新", "Update"), "arrow-up"),
+                        Action::Reinstall => (self.tr("重装", "Reinstall"), "rotate-ccw"),
+                        Action::Remove => (self.tr("卸载", "Uninstall"), "trash"),
+                        Action::Install => (self.tr("安装", "Install"), "download"),
                     };
                     let resource = resource.clone();
-                    self.catalog_text_action(label, label, true)
-                        .when(action == Action::Remove, |b| {
-                            b.text_color(self.palette.danger)
-                        })
+                    self.catalog_action_button(label, label, shape, true)
                         .on_click(cx.listener(move |shell, _, window, cx| {
                             shell.begin_resource_change(resource.clone(), action, window, cx);
                         }))

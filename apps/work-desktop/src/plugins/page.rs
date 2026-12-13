@@ -281,12 +281,7 @@ impl Shell {
     ) -> Stateful<Div> {
         let page = &self.resource_settings.plugins;
         let enabled = page.pending.is_none() && (page.installed || page.portal_read.is_none());
-        self.button("refresh-plugins", "")
-            .gap_1()
-            .child(crate::icons::icon("refresh-cw", 14., self.palette.muted))
-            .child(self.text(label.to_owned(), 12., self.palette.muted))
-            .when(enabled, |button| button.tab_index(0))
-            .when(!enabled, |b| b.opacity(0.55).cursor_default())
+        self.catalog_action_button("refresh-plugins", label, "refresh-cw", enabled)
             .when(enabled, |button| {
                 button.on_click(cx.listener(|shell, _, _, cx| shell.refresh_plugin_page(cx)))
             })
@@ -1308,12 +1303,17 @@ impl Shell {
             } else {
                 self.tr("安装", "Install")
             };
-            self.catalog_text_action(("preview-official-plugin", position), label, can_open)
-                .when(can_open, |button| {
-                    button.on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.preview_official_plugin(position, cx);
-                    }))
-                })
+            self.catalog_action_button(
+                ("preview-official-plugin", position),
+                label,
+                if update { "arrow-up" } else { "download" },
+                can_open,
+            )
+            .when(can_open, |button| {
+                button.on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.preview_official_plugin(position, cx);
+                }))
+            })
         });
         self.catalog_card(
             portal.map_or(entry.id.as_str(), |p| self.portal_plugin_title(p)),
@@ -1394,7 +1394,12 @@ impl Shell {
                     } else {
                         self.tr("安装", "Install")
                     };
-                    let button = self.catalog_text_action(id, label, can_open);
+                    let button = self.catalog_action_button(
+                        id,
+                        label,
+                        if update { "arrow-up" } else { "download" },
+                        can_open,
+                    );
                     actions.child(button.when(can_open, |button| {
                         button.on_click(cx.listener(move |shell, _, _, cx| {
                             shell.preview_portal_plugin(entry.clone(), cx);

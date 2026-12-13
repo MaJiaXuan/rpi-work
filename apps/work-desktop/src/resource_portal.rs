@@ -806,9 +806,15 @@ impl Shell {
                 .is_none();
         let entry = entry.clone();
         let resource = resource.clone();
-        self.catalog_text_action(
+        self.catalog_action_button(
             "update-installed-resource",
-            self.tr("更新", "Update"),
+            &format!(
+                "{} {} → v{}",
+                self.tr("更新", "Update"),
+                entry.name,
+                entry.version
+            ),
+            "arrow-up",
             enabled,
         )
         .when(enabled, |button| {
@@ -909,11 +915,16 @@ impl Shell {
         let install_action = if plugin {
             let name = entry.name.clone();
             Some(
-                self.catalog_text_action("open-plugin", self.tr("查看插件", "View plugin"), true)
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        shell.resource_search.set_value(&name);
-                        shell.change_catalog_view(ResourceTab::Plugins, true, false, cx);
-                    })),
+                self.catalog_action_button(
+                    "open-plugin",
+                    self.tr("查看插件", "View plugin"),
+                    "arrow-right",
+                    true,
+                )
+                .on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.resource_search.set_value(&name);
+                    shell.change_catalog_view(ResourceTab::Plugins, true, false, cx);
+                })),
             )
         } else {
             show_entry_actions.then(|| {
@@ -923,12 +934,21 @@ impl Shell {
                     self.tr("安装", "Install")
                 };
                 let entry = entry.clone();
-                self.catalog_text_action("portal-install", label, can_install)
-                    .when(can_install, |button| {
-                        button.on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.review_portal(entry.clone(), false, window, cx);
-                        }))
-                    })
+                self.catalog_action_button(
+                    "portal-install",
+                    label,
+                    if installed.is_some() {
+                        "layers"
+                    } else {
+                        "download"
+                    },
+                    can_install,
+                )
+                .when(can_install, |button| {
+                    button.on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.review_portal(entry.clone(), false, window, cx);
+                    }))
+                })
             })
         };
         let progress = feedback.map(|feedback| {
@@ -1337,6 +1357,8 @@ impl Shell {
                     "portal-back",
                     if self.portal_open() {
                         self.tr("返回官网目录", "Back to Online Catalog")
+                    } else if self.resource_settings.updates_only {
+                        self.tr("返回可更新列表", "Back to Updates")
                     } else {
                         self.tr("返回已安装", "Back to Installed")
                     },

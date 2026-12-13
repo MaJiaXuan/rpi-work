@@ -20,7 +20,6 @@ const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 use super::{
     Shell,
     provider_settings::{DefinitionField, ProviderSearch},
-    resource_settings::ResourceTab,
 };
 
 gpui::actions!(workbench, [CompleteComposer]);
@@ -1460,18 +1459,7 @@ impl Element for InputElement {
             } else if self.field == InputField::ResourceSearch {
                 shell
                     .resource_install_field_label()
-                    .unwrap_or_else(|| {
-                        if shell.resource_tab == Some(ResourceTab::Plugins) {
-                            shell.tr("搜索插件", "Search plugins")
-                        } else if shell.portal_open() {
-                            shell.tr(
-                                "搜索软件包名称、描述或作者",
-                                "Search by package name, description or author",
-                            )
-                        } else {
-                            shell.tr("筛选已安装资源", "Filter installed resources")
-                        }
-                    })
+                    .unwrap_or_else(|| shell.resource_search_placeholder())
                     .into()
             } else if self.field == InputField::Search {
                 if shell.provider_settings.entering_subscription_callback() {

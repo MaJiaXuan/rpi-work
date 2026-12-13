@@ -75,6 +75,11 @@ impl AssetSource for Icons {
             "message-history" => {
                 r#"<path d="M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2Z"/><path d="M7 8h10M7 13h7"/>"#
             }
+            "package" => r#"<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5"/>"#,
+            "download" => {
+                r#"<path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>"#
+            }
+            "chevrons-up" => r#"<path d="m6 12 6-6 6 6M6 18l6-6 6 6"/>"#,
             "blocks" => {
                 r#"<rect width="7" height="7" x="14" y="3" rx="1"/><path d="M10 21V8a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5a1 1 0 0 0-1-1H3"/>"#
             }
@@ -156,6 +161,7 @@ impl AssetSource for Icons {
             "sparkles" => {
                 r#"<path d="M10 4l1.8 5.2L17 11l-5.2 1.8L10 18l-1.8-5.2L3 11l5.2-1.8L10 4Zm9 0v4m-2-2h4m-2 10v4m-2-2h4"/>"#
             }
+            "rotate-ccw" => r#"<path d="M3 4v6h6M3 10a9 9 0 1 1 1.5 7"/>"#,
             "refresh-cw" => r#"<path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/>"#,
             "plug" => {
                 r#"<path d="M8 4v5m8-5v5M6 9h12v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9Zm6 8v4"/>"#
