@@ -1,6 +1,8 @@
 //! A panel never chooses a checkout path, branch, session ID, or approval policy.
 use super::{Document, Shell};
-use crate::data::agent_flow::{Control, Owner, Plan, Recovery};
+use crate::data::agent_flow::{
+    Control, Delivery, Owner, Plan, Recovery, RoomRequest, Verification,
+};
 use gpui::{AsyncWindowContext, Context, PromptButton, PromptLevel, WeakEntity};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,6 +10,7 @@ use std::sync::Arc;
 use work_plugin_api::UiScope;
 
 pub(super) fn binding(shell: &Shell) -> Result<Owner, String> {
+    let scope = UiScope::Session;
     let doc = shell
         .plugin_ui
         .inspector_document
@@ -18,9 +21,9 @@ pub(super) fn binding(shell: &Shell) -> Result<Owner, String> {
         return Err("Not interactive".into());
     };
     let surface = &doc.surface;
-    if surface.binding.scope != UiScope::Session
+    if surface.binding.scope != scope
         || !shell.node.as_ref().is_some_and(|n| n.is_local())
-        || shell.plugin_binding(UiScope::Session).as_ref() != Some(&surface.binding)
+        || shell.plugin_binding(scope).as_ref() != Some(&surface.binding)
     {
         return Err("请打开本机项目中的会话。".into());
     }
@@ -29,6 +32,37 @@ pub(super) fn binding(shell: &Shell) -> Result<Owner, String> {
         digest: panel.sha256.clone(),
         project: surface.binding.project.clone().ok_or("No project")?,
         session: surface.binding.session.clone().ok_or("No session")?,
+    })
+}
+
+// Project panels can use only a previously approved conversation of their
+// own. A key is not a session ID and never falls back to the current chat.
+pub(super) fn source_owner(shell: &Shell, source: Option<&str>) -> Result<Owner, String> {
+    let Some(link) = source else {
+        return binding(shell);
+    };
+    let panel = super::project::binding(shell)?;
+    let surface = shell.plugin_ui.inspector.as_ref().ok_or("面板已关闭。")?;
+    let project = surface.binding.project.as_ref().ok_or("项目已关闭。")?;
+    let (revision, session) = shell
+        .plugin_ui
+        .session_links
+        .get(&(surface.key.clone(), project.clone(), link.to_owned()))
+        .ok_or("请先打开专属对话。")?;
+    if *revision != shell.desktop_plugins.archives.revision
+        || !shell
+            .snapshot
+            .sessions
+            .iter()
+            .any(|s| s.id == *session && s.project_id == *project && s.visible())
+    {
+        return Err("请重新打开专属对话。".into());
+    }
+    Ok(Owner {
+        plugin: surface.key.plugin.clone(),
+        project: project.clone(),
+        digest: panel.digest,
+        session: session.clone(),
     })
 }
 
@@ -58,6 +92,9 @@ pub(super) fn sessions_changed(old: &Value, new: &Value) -> bool {
 enum Request {
     Start(Plan),
     Control(Control),
+    Room(RoomRequest),
+    Delivery(Delivery),
+    Verify(Verification),
     Restore(Box<Recovery>),
 }
 
@@ -69,7 +106,37 @@ pub(super) async fn confirm(
     args: Value,
     navigation: Option<u64>,
 ) -> Result<Value, String> {
-    let request = match capability {
+    let mut args = args;
+    let source = args
+        .as_object_mut()
+        .and_then(|a| a.remove("source"))
+        .map(|v| v.as_str().map(str::to_owned).ok_or("无效的会话引用。"))
+        .transpose()?;
+    if source.is_some() && capability != "desktop.startAgentFlow" {
+        return Err("请在来源会话处理批次操作。".into());
+    }
+    let mut request = match capability {
+        "desktop.controlAgentFlow"
+            if args["operation"]
+                .as_str()
+                .is_some_and(|op| op.starts_with("room")) =>
+        {
+            Request::Room(
+                cx.background_executor()
+                    .spawn(async move { RoomRequest::parse(args) })
+                    .await?,
+            )
+        }
+        "desktop.controlAgentFlow"
+            if matches!(args["operation"].as_str(), Some("verify" | "diagnose")) =>
+        {
+            Request::Verify(Verification::parse(args)?)
+        }
+        "desktop.controlAgentFlow"
+            if matches!(args["operation"].as_str(), Some("inspect" | "integrate")) =>
+        {
+            Request::Delivery(Delivery::parse(args)?)
+        }
         "desktop.controlAgentFlow" if args["operation"] == "restore" => {
             let id = args["id"].as_str().ok_or("没有批次编号。")?.to_string();
             if args != json!({"operation":"restore","id":id}) {
@@ -110,7 +177,7 @@ pub(super) async fn confirm(
             {
                 return Err("当前页面已改变。".into());
             }
-            let owner = binding(shell)?;
+            let owner = source_owner(shell, source.as_deref())?;
             let revision = shell.desktop_plugins.archives.revision;
             let root = shell
                 .snapshot
@@ -120,7 +187,22 @@ pub(super) async fn confirm(
                 .ok_or("找不到本机项目。")?
                 .path
                 .clone();
-            let (title, detail, accept) = match &request {
+            let (title, detail, accept) = match &mut request {
+                Request::Room(req) => shell
+                    .node
+                    .as_ref()
+                    .ok_or("节点不可用。")?
+                    .room_review(&owner, req)?,
+                Request::Verify(req) => shell
+                    .node
+                    .as_ref()
+                    .ok_or("节点不可用。")?
+                    .verification_review(&owner, req, &root)?,
+                Request::Delivery(req) => shell
+                    .node
+                    .as_ref()
+                    .ok_or("节点不可用。")?
+                    .delivery_review(&owner, req, &root)?,
                 Request::Start(plan) => (
                     "启动独立的 RPI 会话？",
                     plan.confirmation(&root),
@@ -151,24 +233,28 @@ pub(super) async fn confirm(
             // while the plugin still loses all access to the old bridge on blur.
             let token = token.clone();
             cx.spawn_in(window, async move |shell, cx| {
-                let result =
-                    async {
-                        if answer.await != Ok(0) {
-                            return Err("已取消，未提交操作。".to_string());
-                        }
-                        let check = owner.clone();
-                        let _grant = cx
-                            .background_executor()
-                            .spawn(async move {
-                                work_host::plugins::Store::admit_inspector_call(
-                                    revision,
-                                    &check.plugin,
-                                    &check.digest,
-                                    &capability,
-                                )
-                            })
-                            .await?;
-                        cx.update(|_, cx| {
+                let result = async {
+                    if answer.await != Ok(0) {
+                        return Err("已取消，未提交操作。".to_string());
+                    }
+                    let check = owner.clone();
+                    let _grant = cx
+                        .background_executor()
+                        .spawn(async move {
+                            work_host::plugins::Store::admit_inspector_call(
+                                revision,
+                                &check.plugin,
+                                &check.digest,
+                                &capability,
+                            )
+                        })
+                        .await?;
+                    enum ResultKind {
+                        Now(Value),
+                        Job(tokio::task::JoinHandle<Result<Value, String>>),
+                    }
+                    let action = cx
+                        .update(|_, cx| {
                             shell.update(cx, |shell, _| {
                                 if navigation != Some(shell.navigation_revision)
                                     || !shell.plugin_ui.inspector_document.as_ref().is_some_and(
@@ -178,7 +264,7 @@ pub(super) async fn confirm(
                                                     == Some(&d.surface)
                                         },
                                     )
-                                    || binding(shell)? != owner
+                                    || source_owner(shell, source.as_deref())? != owner
                                     || !shell.snapshot.projects.iter().any(|p| {
                                         !p.removed && p.id == owner.project && p.path == root
                                     })
@@ -187,18 +273,32 @@ pub(super) async fn confirm(
                                 }
                                 let node = shell.node.as_ref().ok_or("节点不可用。")?;
                                 match request {
+                                    Request::Room(req) => {
+                                        return node.room_action(&owner, req).map(ResultKind::Job);
+                                    }
+                                    Request::Verify(req) => node.verify_flow(&owner, req, &root),
+                                    Request::Delivery(req) => {
+                                        return node
+                                            .deliver(&owner, req, &root)
+                                            .map(ResultKind::Job);
+                                    }
                                     Request::Start(plan) => {
-                                        node.start_agent_flow(owner, plan, root.into())
+                                        node.start_agent_flow(owner.clone(), plan, root.into())
                                     }
                                     Request::Control(control) => node.control_flow(&owner, control),
                                     Request::Restore(saved) => node.restore_flow(*saved),
                                 }
+                                .map(ResultKind::Now)
                             })
                         })
                         .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())??;
+                    match action {
+                        ResultKind::Now(value) => Ok(value),
+                        ResultKind::Job(job) => job.await.map_err(|e| e.to_string())?,
                     }
-                    .await;
+                }
+                .await;
                 if let Err(Err(error)) = send.send(result) {
                     let _ = shell.update(cx, |shell, cx| {
                         shell.show_workbench_notice(error, std::time::Duration::from_secs(5), cx)
@@ -217,6 +317,7 @@ pub(super) async fn confirm(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Open {
+    source: Option<String>,
     id: String,
     index: usize,
 }
@@ -227,7 +328,7 @@ pub(super) fn open_worker(
     cx: &mut Context<Shell>,
 ) -> Result<Value, String> {
     let open: Open = serde_json::from_value(args).map_err(|e| e.to_string())?;
-    let owner = binding(shell)?;
+    let owner = source_owner(shell, open.source.as_deref())?;
     let (project, id) = shell
         .node
         .as_ref()

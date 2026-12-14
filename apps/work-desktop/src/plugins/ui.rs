@@ -1,5 +1,6 @@
 //! GPUI outlets and host actions for registered desktop plugins.
 mod interactive;
+mod project_entries;
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
@@ -49,6 +50,15 @@ pub(in crate::shell) struct Key {
     pub contribution: String,
 }
 
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) struct ProjectDestination {
+    slot: UiSlot,
+    source: Key,
+    revision: u64,
+    target: String,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct Binding {
     scope: UiScope,
@@ -59,7 +69,10 @@ struct Binding {
 
 impl Binding {
     fn follows_session(&self) -> bool {
-        matches!(self.scope, UiScope::Device | UiScope::SessionMaybe)
+        matches!(
+            self.scope,
+            UiScope::Device | UiScope::Project | UiScope::SessionMaybe
+        )
     }
 
     fn same_optional_workspace(&self, next: &Self) -> bool {
@@ -198,6 +211,10 @@ impl NestedState {
 pub(in crate::shell) struct State {
     pub inspector: Option<Surface>,
     browser_target: Option<BrowserTarget>,
+    project_action: Option<String>,
+    project_entries: project_entries::Entries,
+    #[cfg(feature = "agent-flow-preview")]
+    session_links: HashMap<(Key, String, String), (u64, String)>,
     // Closing a tab only affects this workbench. Keep its openPanel target registered.
     closed_tabs: HashSet<Key>,
     inspector_document: Option<InspectorDocument>,
@@ -240,6 +257,8 @@ impl State {
     pub(in crate::shell) fn close_inspector(&mut self) {
         self.inspector = None;
         self.browser_target = None;
+        self.project_action = None;
+        self.project_entries.reset_selection();
         self.inspector_document = None;
         self.inspector_menu = false;
         self.pinned = false;
@@ -252,6 +271,10 @@ impl State {
     }
 
     pub(in crate::shell) fn suspend_scoped_inspector(&mut self, project_changed: bool) {
+        if project_changed {
+            self.project_entries = Default::default();
+            self.project_action = None;
+        }
         self.view_menu = false;
         self.inspector_menu = false;
         if self.inspector.as_ref().is_some_and(|surface| {
@@ -529,6 +552,11 @@ impl Shell {
             };
             let close = (slot == UiSlot::InspectorTabs)
                 .then(|| self.plugin_tab_close_button(key.clone(), &label, cx));
+            let children = if slot == UiSlot::SidebarEntries {
+                self.sidebar_children(&key, &binding, action.as_ref(), cx)
+            } else {
+                Vec::new()
+            };
             let element = if clickable {
                 let button = if let Some(icon) = icon {
                     let icon_path = action_icon_path(*icon);
@@ -546,6 +574,8 @@ impl Shell {
                     });
                     let (area, size) = if slot == UiSlot::BrowserToolbar {
                         ("browser", 26.0)
+                    } else if slot == UiSlot::ComposerActions {
+                        ("composer", 28.0)
                     } else {
                         ("rail", 34.0)
                     };
@@ -619,6 +649,7 @@ impl Shell {
                             .border_color(palette.line)
                     })
                     .child(element)
+                    .children(children)
                     .children(close)
                     .when(!compact, |card| card.children(caption))
                     .children(nested)
@@ -925,6 +956,7 @@ impl Shell {
                 .gap(px(5.0))
                 .max_h(px(112.0))
                 .overflow_y_scroll(),
+            UiSlot::SidebarEntries => group.flex_col().max_h(px(174.)).overflow_y_scroll(),
             UiSlot::HomeCards => group
                 .flex_col()
                 .w_full()
@@ -1509,6 +1541,57 @@ impl Shell {
         cx.notify();
     }
 
+    pub(in crate::shell) fn project_destinations(&self, slot: UiSlot) -> Vec<ProjectDestination> {
+        if !slot.is_project_action() {
+            return Vec::new();
+        }
+        self.desktop_plugins
+            .entries(slot)
+            .filter_map(|entry| {
+                let Contribution::Ui {
+                    scope: UiScope::Project,
+                    title,
+                    action: Some(UiAction::OpenPanel { target }),
+                    ..
+                } = entry.view
+                else {
+                    return None;
+                };
+                let key = Key {
+                    plugin: entry.plugin.to_owned(),
+                    contribution: target.clone(),
+                };
+                self.desktop_plugins.entry(&key, UiSlot::InspectorTabs)?;
+                Some(ProjectDestination {
+                    slot,
+                    source: entry.key(),
+                    revision: self.desktop_plugins.archives.revision,
+                    target: target.clone(),
+                    title: title.clone(),
+                })
+            })
+            .collect()
+    }
+    pub(in crate::shell) fn set_project_destination(
+        &mut self,
+        destination: ProjectDestination,
+        window: &mut Window,
+    ) {
+        if !self
+            .project_destinations(destination.slot)
+            .contains(&destination)
+        {
+            return;
+        }
+        if let Some(surface) = self.resolve_plugin_target(
+            destination.source.plugin,
+            destination.target,
+            UiSlot::InspectorTabs,
+        ) {
+            self.set_plugin_panel(surface, window);
+            self.plugin_ui.project_action = Some(destination.source.contribution);
+        }
+    }
     pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
         let panels = self.desktop_plugins.entries(UiSlot::InspectorTabs).filter_map(|entry| {
             let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
@@ -1528,13 +1611,16 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_plugin_panel(surface, window);
+        cx.notify();
+    }
+    fn set_plugin_panel(&mut self, surface: Surface, window: &mut Window) {
         self.plugin_ui.closed_tabs.remove(&surface.key);
         let pinned = self.plugin_ui.pinned && self.plugin_ui.inspector.as_ref() == Some(&surface);
         self.plugin_ui.close_inspector();
         self.plugin_ui.inspector = Some(surface);
         self.plugin_ui.pinned = pinned;
         self.reveal_inspector(window);
-        cx.notify();
     }
 
     pub(in crate::shell) fn reconcile_plugin_surfaces(&mut self) {
@@ -2064,7 +2150,11 @@ impl Shell {
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
-fn plugin_tabs_fixture(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
+fn plugin_tabs_fixture(
+    cx: &mut gpui::TestAppContext,
+    composer: bool,
+    project_card: bool,
+) -> &mut gpui::VisualTestContext {
     use crate::shell::{desktop_plugins::Store, workbench::Workbench};
     use serde_json::json;
 
@@ -2084,7 +2174,7 @@ fn plugin_tabs_fixture(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestCo
             "enabled": true, "sha256": "a".repeat(64)
         })
     };
-    let records = [
+    let mut records = vec![
         plugin(
             "token-usage",
             "Token 用量",
@@ -2100,6 +2190,32 @@ fn plugin_tabs_fixture(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestCo
             "jobs-panel",
         ),
     ];
+    if composer {
+        let mut flow = plugin(
+            "rpi-agent-flow",
+            "rpi-agent-flow",
+            "session",
+            "workflow",
+            "flow",
+        );
+        flow["manifest"]["contributions"][0]["slot"] = json!("composer.actions");
+        records.push(flow);
+    }
+    if project_card {
+        let mut review = plugin("review-kit", "Review", "project", "clock", "overview");
+        let items = review["manifest"]["contributions"].as_array_mut().unwrap();
+        items.remove(0);
+        for (id, slot) in [
+            ("create", "project.create.actions"),
+            ("tree", "project.tree.actions"),
+            ("menu", "project.row.menu"),
+            ("members", "sidebar.entries"),
+            ("home", "home.cards"),
+        ] {
+            items.push(json!({"type":"ui","id":id,"title":id,"scope":"project","slot":slot,"action":{"type":"openPanel","target":"overview"}}));
+        }
+        records.push(review);
+    }
     let store = Store(serde_json::from_value(json!({"records": records})).unwrap());
     cx.update(|cx| {
         gpui_component::init(cx);
@@ -2126,10 +2242,35 @@ fn plugin_tabs_fixture(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestCo
 
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
+fn composer_workflow_icon_opens_panel(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    use gpui::AssetSource;
+    let cx = plugin_tabs_fixture(cx, true, false);
+    let name = action_icon_path(UiIcon::Workflow);
+    assert!(crate::icons::Icons.load(name).unwrap().is_some());
+    let selector = "plugin-composer/workflow/rpi-agent-flow";
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    assert_eq!(bounds.size, gpui::size(px(28.), px(28.)));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        let shell = view.read(cx);
+        let key = &shell.plugin_ui.inspector.as_ref().unwrap().key;
+        assert_eq!(key.plugin, "rpi-agent-flow");
+        assert_eq!(key.contribution, "flow");
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
 fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
     use crate::shell::{WORKBENCH_RAIL_WIDTH, workbench::Workbench};
     use gpui::AssetSource;
-    let cx = plugin_tabs_fixture(cx);
+    let cx = plugin_tabs_fixture(cx, false, false);
     let asset = |icon| {
         crate::icons::Icons
             .load(action_icon_path(icon))
@@ -2169,7 +2310,7 @@ fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn inspector_tabs_close_independently_and_reopen(cx: &mut gpui::TestAppContext) {
     use crate::shell::workbench::Workbench;
-    let cx = plugin_tabs_fixture(cx);
+    let cx = plugin_tabs_fixture(cx, false, false);
     let view = cx.update(|window, cx| {
         Workbench::from_window(window, cx)
             .unwrap()
@@ -2268,5 +2409,159 @@ fn inspector_tabs_close_independently_and_reopen(cx: &mut gpui::TestAppContext) 
         assert!(shell.desktop_inspector_open());
         assert!(shell.plugin_ui.inspector.is_none());
         assert!(!shell.plugin_ui.inspector_menu);
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn project_card_binds_without_a_session(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let cx = plugin_tabs_fixture(cx, false, true);
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            shell.select_project(1, cx);
+            assert!(shell.session.is_none());
+            let destinations = shell.project_destinations(UiSlot::ProjectCreateActions);
+            assert_eq!(destinations[0].title, "create");
+            let tree = shell.project_destinations(UiSlot::ProjectTreeActions);
+            assert_eq!(tree.len(), 1);
+            assert_eq!(tree[0].title, "tree");
+            let mut stale = tree[0].clone();
+            stale.revision = stale.revision.wrapping_add(1);
+            shell.set_project_destination(stale, window);
+            assert!(shell.plugin_ui.inspector.is_none());
+            assert_eq!(destinations.len(), 1);
+            shell.set_project_destination(destinations[0].clone(), window);
+            let surface = shell.plugin_ui.inspector.as_ref().unwrap();
+            assert_eq!(surface.key.contribution, "overview");
+            assert_eq!(surface.binding.project.as_deref(), Some("pi-rust"));
+            assert!(surface.binding.session.is_none());
+        });
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn project_menu_opens_panel_for_right_clicked_project(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let cx = plugin_tabs_fixture(cx, false, true);
+    let row = cx
+        .debug_bounds("project-controls-1")
+        .expect("second project")
+        .center();
+    cx.simulate_mouse_down(row, gpui::MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(row, gpui::MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    let item = cx
+        .debug_bounds("project-menu-row-1")
+        .expect("below New Conversation");
+    cx.simulate_click(item.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        let shell = view.read(cx);
+        assert_eq!(shell.project, Some(1));
+        assert!(shell.session.is_none());
+        let surface = shell.plugin_ui.inspector.as_ref().unwrap();
+        assert_eq!(surface.binding.project.as_deref(), Some("pi-rust"));
+        assert_eq!(surface.key.contribution, "overview");
+        assert_eq!(shell.plugin_ui.project_action.as_deref(), Some("menu"));
+    });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn project_children_open_only_their_own_panel(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let cx = plugin_tabs_fixture(cx, false, true);
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            let entry = shell.project_destinations(UiSlot::ProjectRowMenu).remove(0);
+            shell.set_project_destination(entry, window);
+            shell
+                .update_project_entries(
+                    serde_json::json!({"items":[{"id":"weekly","title":"Weekly review"}]}),
+                    cx,
+                )
+                .unwrap();
+            shell.plugin_ui.close_inspector();
+        });
+    });
+    cx.run_until_parked();
+    let selector = "project-child/review-kit/members/weekly";
+    let row = cx.debug_bounds(selector).unwrap();
+    cx.simulate_click(row.center(), Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let view = Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            assert_eq!(
+                shell.plugin_ui.inspector.as_ref().unwrap().key.contribution,
+                "overview"
+            );
+            assert_eq!(shell.plugin_ui.project_entries.selection()["id"], "weekly");
+            assert!(shell.plugin_ui.project_action.is_none());
+            // GPUI's Frame::clear retains debug_bounds. Inspect the actual
+            // children for both bindings instead of relying on stale geometry.
+            let source = Key {
+                plugin: "review-kit".into(),
+                contribution: "members".into(),
+            };
+            let action = UiAction::OpenPanel {
+                target: "overview".into(),
+            };
+            let old = shell.plugin_binding(UiScope::Project).unwrap();
+            assert_eq!(
+                shell
+                    .sidebar_children(&source, &old, Some(&action), cx)
+                    .len(),
+                1
+            );
+            let other = shell
+                .plugin_binding_for(UiScope::Project, Some(1), None)
+                .unwrap();
+            assert_ne!(old, other);
+            assert!(
+                shell
+                    .sidebar_children(&source, &other, Some(&action), cx)
+                    .is_empty()
+            );
+            let before = shell.plugin_ui.project_entries.selection();
+            shell
+                .update_project_entries(
+                    serde_json::json!({"items":[{"id":"daily","title":"Daily"}]}),
+                    cx,
+                )
+                .unwrap();
+            let current = shell.plugin_ui.project_entries.selection();
+            assert!(current["id"].is_null());
+            assert_ne!(current["sequence"], before["sequence"]);
+            shell.select_project(1, cx);
+            assert!(shell.plugin_ui.project_entries.selection()["id"].is_null());
+            assert!(
+                shell
+                    .sidebar_children(&source, &old, Some(&action), cx)
+                    .is_empty()
+            );
+            assert!(
+                shell
+                    .sidebar_children(&source, &other, Some(&action), cx)
+                    .is_empty()
+            );
+        });
     });
 }

@@ -47,6 +47,19 @@ impl ProjectSession {
         }
         Ok(req)
     }
+    #[cfg(feature = "agent-flow-preview")]
+    pub(crate) fn link(&self) -> String {
+        format!(
+            "{}:{}",
+            self.key,
+            match self.tools {
+                Tools::Read => "read",
+                Tools::Edit => "edit",
+                Tools::None => "none",
+                _ => unreachable!("validated project tool policy"),
+            }
+        )
+    }
     pub(crate) fn review(&self, plugin: &str, root: &str) -> String {
         let policy = if self.draft.is_empty() {
             "不写入草稿。"
@@ -95,6 +108,10 @@ pub(in crate::data) enum Tools {
     Develop,
 }
 impl Tools {
+    #[cfg(feature = "agent-flow-preview")]
+    pub(in crate::data) fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
     pub(in crate::data) fn names(self) -> Option<&'static [&'static str]> {
         match self {
             Self::Default => None,
@@ -368,6 +385,7 @@ mod tests {
             let node = Node {
                 runtime: runtime.clone(),
                 client: client.clone(),
+                #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
                 certificate_pin: None,
                 _connection: None,

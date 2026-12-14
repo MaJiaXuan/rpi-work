@@ -16,6 +16,7 @@ pub(super) enum StateField {
     Tools,
     Input,
     Theme,
+    #[cfg(feature = "agent-flow-preview")]
     AgentFlow,
 }
 
@@ -39,6 +40,7 @@ impl StateField {
             Self::Tools,
             Self::Input,
             Self::Theme,
+            #[cfg(feature = "agent-flow-preview")]
             Self::AgentFlow,
         ]
         .into_iter()
@@ -53,6 +55,7 @@ impl StateField {
             Self::Tools => "desktop.observeTools",
             Self::Input => "desktop.observeInput",
             Self::Theme => "desktop.observeTheme",
+            #[cfg(feature = "agent-flow-preview")]
             Self::AgentFlow => "desktop.observeAgentFlow",
         }
     }
@@ -65,6 +68,7 @@ impl StateField {
             Self::Tools => "tools",
             Self::Input => "input",
             Self::Theme => "theme",
+            #[cfg(feature = "agent-flow-preview")]
             Self::AgentFlow => "agentFlow",
         }
     }
@@ -86,7 +90,7 @@ impl StateField {
                 let project = shell.project.and_then(|index| shell.snapshot.projects.get(index))
                     .filter(|project| !project.removed)
                     .map(|project| json!({"id": project.id, "name": bounded_text(&project.name, 512)}));
-                json!({"connected": shell.node.is_some(), "nodeId": shell.snapshot.node_id, "project": project})
+                json!({"connected": shell.node.is_some(), "local": shell.node.as_ref().is_some_and(crate::data::Node::is_local), "nodeId": shell.snapshot.node_id, "project": project, "projectAction": shell.plugin_ui.project_action, "projectEntry":shell.plugin_ui.project_entries.selection()})
             }
             Self::Chat if shell.session.is_some() && shell.transcript.session == shell.session => {
                 let rows = shell.transcript.rows.iter().rev().filter_map(|row| match row {
@@ -124,6 +128,7 @@ impl StateField {
                 },
             ),
             Self::Theme => PanelTheme::current(shell).message(),
+            #[cfg(feature = "agent-flow-preview")]
             Self::AgentFlow => super::agent_flow::snapshot(shell),
         }
     }
@@ -168,7 +173,7 @@ pub(super) fn watch(
                 let admission = background.spawn(async move {
                     work_host::plugins::Store::admit_inspector_call(revision, &owner, &digest, field.capability())
                 }).await;
-                let _ = cx.update(|window, cx| shell.update(cx, |shell, cx| {
+                let _ = cx.update(|window, cx| shell.update(cx, |shell, _cx| {
                     if !shell.live_inspector(&token, window) { return; }
                     let local = shell.node.as_ref().is_some_and(crate::data::Node::is_local);
                     let current = field.value(shell);
@@ -177,10 +182,12 @@ pub(super) fn watch(
                     let Some(subscription) = mount.subscriptions.get_mut(&field) else { return };
                     if current != value || current == subscription.last || (subscription.local_only && !local) { return; }
                     if let Ok(_guard) = admission {
+                        #[cfg(feature="agent-flow-preview")]
                         let refresh = field == StateField::AgentFlow && super::agent_flow::sessions_changed(&subscription.last, &current);
                         subscription.last = current;
                         mount.view.event(&json!({"type": "hostState", "field": field.name(), "value": subscription.last}));
-                        if refresh { shell.refresh_node_catalog(cx); }
+                        #[cfg(feature="agent-flow-preview")]
+                        if refresh { shell.refresh_node_catalog(_cx); }
                     }
                 }));
             }

@@ -12,6 +12,7 @@ import threading
 import time
 
 calls = []
+team_calls = []
 parallel = threading.Barrier(2, timeout=12)
 
 
@@ -20,15 +21,23 @@ class Model(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         task = str(req['messages'][-1]['content'])
         calls.append(task)
-        if '[rpi-agent-flow/review/' in task:
+        if 'team-fixture' in task or 'again-fixture' in task:
+            team_calls.append((req['model'],sorted(t['function']['name'] for t in req.get('tools',[]))))
+            report = json.dumps({'summary': 'team complete'}) if '[rpi-agent-flow/review/' in task else 'team-result'
+        elif '[rpi-agent-flow/review/' in task:
             assert not req.get('tools'), 'coordinator received tools'
-            if 'followup-result' in task:
+            if 'edited-failure-fixture' in task:
+                assert 'local-only-output' not in task and 'unittest' in task
+                report = json.dumps({'summary':'fix needed','replies':[{'worker':2,'text':'repair the failing test'}]})
+            elif 'followup-result' in task:
                 report = json.dumps({'summary': 'all clear'})
             elif 'review-result' in task:
                 report = json.dumps({'summary': 'consider follow-up', 'next': {'role': 'followup', 'task': 'followup-task', 'deps': [3]}})
             else:
                 assert 'Clarify acceptance?' in task and 'beta-result' in task
                 report = json.dumps({'summary': 'answer needed', 'replies': [{'worker': 1, 'text': 'answer-fixture'}]})
+        elif 'repair the failing test' in task:
+            report = 'repair fixture acknowledged'
         elif 'followup-task' in task:
             report = 'followup-result'
         elif 'uncertain-task' in task:
@@ -80,7 +89,7 @@ if __name__ == '__main__':
         agent.mkdir()
         threading.Thread(target=server.serve_forever,daemon=True).start()
         provider = {'api':'openai-completions','baseUrl':f'http://127.0.0.1:{server.server_port}/v1',
-                    'apiKey':'fixture','models':[{'id':'fixture','name':'fixture'}]}
+                    'apiKey':'fixture','models':[{'id':key,'name':key} for key in ('fixture','analyst','coder','lead')]}
         (agent/'models.json').write_text(json.dumps({'providers':{'fixture':provider}}))
         (agent/'settings.json').write_text(json.dumps({'defaultProvider':'fixture','defaultModel':'fixture'}))
         env = dict(PATH=os.environ['PATH'], HOME=str(root), TMPDIR=str(root),
@@ -96,4 +105,17 @@ if __name__ == '__main__':
                         '--exact','--ignored','--nocapture'],cwd=root,env=env,check=True,timeout=75)
         assert sum('[rpi-agent-flow/review/' in task for task in calls) == 3
         assert len(calls) == 9, 'six worker prompts and three reviews'
+        calls.clear()
+        subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)), 'data::agent_flow::tests::delivery_worktrees',
+                        '--exact','--ignored','--nocapture'],cwd=root,env=env,check=True,timeout=75)
+        assert len(calls) == 4 and 'edited-failure-fixture' in calls[2] and 'repair the failing test' in calls[3]
+        calls.clear()
+        subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)), 'data::agent_flow::tests::team_sessions',
+                        '--exact','--ignored','--nocapture'],cwd=root,env=env,check=True,timeout=90)
+        assert len(calls) == 7 and sorted(team_calls) == sorted([
+            ('coder',['edit','read','write']), ('analyst',['read']), ('coder',['bash','edit','read','write']),
+            ('analyst',[]), ('analyst',['read']), ('analyst',[]), ('lead',[])
+        ]), team_calls
+        assert json.loads((agent/'settings.json').read_text())['defaultModel']=='fixture'
+        print('Verified provider toolsets:', team_calls)
         server.shutdown()

@@ -163,6 +163,9 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `slot` | 贡献 | 作用域与要求 |
 | --- | --- | --- |
 | `home.cards` | 首页和项目欢迎页卡片 | `device` 或 `project` 常用 |
+| `project.create.actions` | 本机添加项目窗口的可选操作 | `project`，仅 `openPanel` |
+| `project.tree.actions` | 当前本机项目展开后的操作 | `project`，仅 `openPanel` |
+| `project.row.menu` | 左栏项目右键和「⋯」菜单，位于「新建对话」下方 | `project`，仅 `openPanel` |
 | `sidebar.entries` | 侧栏导航入口 | 需要 `action` |
 | `sidebar.rail.actions` | 窗口最左侧图标栏 | `icon` 必填，可选 `clock`（时钟）、`chartColumn`（柱状图）或 `workflow`（分流图）。悬停显示 `title`，点击执行 `openPanel` 或 `openSettings` |
 | `sidebar.footer.actions` | 侧栏底部动作 | 需要 `action` |
@@ -211,7 +214,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 }
 ```
 
-`sidebar.rail.actions` 和 `browser.toolbar` 支持 `icon`。图标名区分大小写，由桌面端统一设置尺寸和主题颜色。此挂载点不能声明 `text` 或 `metric`。使用 `chartColumn` 时，桌面端和安装插件的 CLI 都需要支持该图标名。
+`sidebar.rail.actions` 必须提供 `icon`，`composer.actions` 可选。例如 `"icon": "workflow"` 会在输入区显示 28 像素的分流按钮，悬停显示 `title`。图标按钮不能声明 `text` 或 `metric`。图标名区分大小写，桌面端统一设置尺寸和主题颜色。安装器和桌面端都需支持所选图标与挂载点，旧宿主应省略输入区图标。
 
 ### 子槽位与可复用组件
 
@@ -294,6 +297,43 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 [可运行的示例清单](../../examples/work-plugin-completions/plugin.json)和[面板代码](../../examples/work-plugin-completions/panels/choices.html)展示了两种方式。需要使用支持该挂载点和能力的桌面及安装器。
 
+#### 项目入口和项目会话
+
+下面的 `contributions` 分别声明添加项目、项目树和右键菜单入口。目标必须是同一插件的 `project` 级 `inspector.tabs`。普通添加项目流程不变。在添加项目窗口选择插件操作时，只有项目注册成功且窗口仍在原位置才会打开面板，不自动新建普通会话。仅声明 `home.cards` 不会添加这些入口。右键菜单绑定被点击的项目。面板可通过 `desktop.observeWorkspace` 返回的 `projectAction` 区分来源，值为触发打开的项目操作 ID，常规打开时为空。
+
+```json
+[
+  {"type":"ui","id":"setup","slot":"project.create.actions","scope":"project","title":"Review","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"reviews","slot":"project.tree.actions","scope":"project","title":"Reviews","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"new-review","slot":"project.row.menu","scope":"project","title":"New review","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"overview","slot":"inspector.tabs","scope":"project","title":"Review"}
+]
+```
+
+在 `panels/component.json` 的 `actions` 中分别申请两项能力，均要求 `localOnly: true`。只有当前本机项目的交互面板可调用。
+
+```json
+{
+  "models":{"capability":"desktop.listProjectModels","localOnly":true},
+  "review":{"capability":"desktop.openProjectSession","localOnly":true}
+}
+```
+
+- `desktop.listProjectModels` 接收 `{}`，返回 `{models:[{provider,id}],truncated}`。无须先打开项目会话。
+- `desktop.openProjectSession` 示例请求如下。宿主原生确认后创建或复用本机 RPI 会话，按需插入草稿，返回 `{opened:true,inserted:boolean}`。发送由用户决定。请求状态不明时先检查侧栏和草稿。
+
+```json
+{"key":"weekly-review","title":"Review","tools":"read","draft":"Review the changelog.","onlyIfEmpty":true}
+```
+
+`key` 为 1–96 个 ASCII 字母、数字、下划线或短横线。插件、项目、目录、工具范围和键共同确定会话。`title` 最多 120 字节。`tools` 仅允许 `none`、`read`、`edit`，分别对应无工具、只读和读写文件。`model` 可选，填写 `{provider,id}` 不修改全局默认模型。`draft` 可选，最多 8192 UTF-8 字节。`onlyIfEmpty` 默认为 `false`，设为 `true` 时仅向无历史消息的对话写入草稿。已有草稿不会被覆盖。请求不能指定目录、项目、会话 ID 或发送动作。
+
+#### 动态侧栏成员
+
+`desktop.setProjectEntries` 由当前 `project` 面板单独申请。调用 `{ "items": [{ "id": "weekly", "title": "Weekly review" }] }` 替换这个面板在当前窗口的子项，返回 `{ "count": 1 }`。空数组清空列表。插件需要已启用的 `sidebar.entries` 入口，使用 `openPanel` 指向同一项目面板。最多 16 项，ID 由 1–96 个 ASCII 字母、数字、下划线或短横线组成且不重复，标题最多 96 字节且无控制字符。宿主按节点、项目、插件、面板和注册版本隔离列表，切换项目后由面板重新发布。
+
+点击子项会显示所属面板并更新 `desktop.observeWorkspace` 的 `projectEntry` 字段。`id` 表示选中的子项，`sequence` 随点击递增。子项不能指定命令、会话 ID、执行参数或自动发送文本。面板自行决定如何显示选中项。
+
 #### 用量分时统计和增量同步
 
 `desktop.queryUsage` 可附加 `ranges`，最多 168 个 `{ startMs, endMs }`，均须在外层区间内。区间可以重叠。一次扫描返回原有汇总和按请求顺序排列的 `buckets`。每项包含 `startMs`、`endMs`、`requests` 和可确定的用量及费用合计。空区间内没有请求时 `requests` 为零。省略 `ranges` 保留旧响应。汇总仍有单会话 1,024 条、单次 16,384 条消息、256 个会话和 15 秒的上限。面板响应超出预算时优先保留分时数据，`truncated` 为 `true`。
@@ -325,7 +365,7 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 | 能力 | `field` | 投影 |
 | --- | --- | --- |
 | `desktop.observeSession` | `session` | 当前 `id`、`projectId`、标题、活动状态和归档状态。未选会话时为 `null`。 |
-| `desktop.observeWorkspace` | `workspace` | 当前窗口的连接状态、当前节点 ID 和当前项目的 ID、名称。 |
+| `desktop.observeWorkspace` | `workspace` | 当前窗口的连接状态、本机标记 `local`、当前节点 ID 和当前项目的 ID、名称。旧宿主可能省略 `local`。 |
 | `desktop.observeChat` | `chat` | 当前已加载会话最近最多 12 条用户或助手消息，包含 `id`、`role` 和截至 768 字节的 `text`。 |
 | `desktop.observeInput` | `input` | 当前草稿的 `text` 和 `truncated`，最多 4096 字节。 |
 | `desktop.observeTheme` | `theme` | 当前主题 ID、明暗模式和颜色，格式与普通主题消息一致。 |
@@ -345,7 +385,7 @@ rpi-work install ./review-workbench-interactive.tar \
 
 面板文档在隔离 iframe 中运行。允许归档内的内联脚本、内联样式、打包客户端模块和 `data:` 图片。页面向 `parent` 发送 `{ type: "rpi-component-ready", protocol: 1 }`，从 `rpi-component-init` 消息的 `ports[0]` 取得专用端口。向端口发送 `{ type: "call", id, action, arguments }`，等待 `{ type: "result", id, value }` 或 `{ type: "result", id, error }`。请求 ID 最长 64 字节，字符为 ASCII 字母、数字、下划线和连字符。最多 8 个待处理请求，每次参数最多 16 KiB，节点结果最多 64 KiB。面板脚本应处理错误，使用 `textContent` 显示用户或节点返回的字符串。
 
-握手后和 WorkrPi 主题变化时，端口会收到 `{ type: "theme", id, mode, values }`。`id` 是主题 ID，`mode` 为 `light` 或 `dark`，`values` 提供 `--bg`、`--card`、`--fg`、`--muted`、`--line` 和 `--accent`。面板可用它们更新自己的 CSS 自定义属性与 `color-scheme`。
+握手后和 WorkrPi 主题变化时，端口会收到 `{ type: "theme", id, mode, values }`。`id` 是主题 ID，`mode` 为 `light` 或 `dark`，`values` 还可包含状态色 `--red`、`--green`、`--gold`。基础色包括 `--bg`、`--card`、`--fg`、`--muted`、`--line` 和 `--accent`。面板可用它们更新自己的 CSS 自定义属性与 `color-scheme`。
 
 用量查询读取节点已经保存的原生助手记录和活动会话的历史。费用使用记录中的金额。某项用量缺少原始字段时，该会话与模型的汇总会省略该项。旧协议记录、无法归属的数据和扫描上限会反映在结果的覆盖字段中。[Token 用量示例](../../examples/work-plugin-token-usage/README.zh-CN.md)
 

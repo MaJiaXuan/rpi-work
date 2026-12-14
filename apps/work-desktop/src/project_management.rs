@@ -442,6 +442,14 @@ impl Shell {
     }
 
     pub(super) fn submit_project_form(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.submit_project_destination(None, window, cx);
+    }
+    fn submit_project_destination(
+        &mut self,
+        destination: Option<super::desktop_plugins::ProjectDestination>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let invalid_fields = self.tr("请填写名称（最多 50 字）和已有目录路径（最多 300 字）。", "Enter a name (up to 50 characters) and an existing folder path (up to 300 characters).");
         let form = &self.project_form;
         if !form.open || form.registering || form.browsing.is_some() {
@@ -507,7 +515,7 @@ impl Shell {
                                         && source_visible
                                         && target.navigation_revision == navigation
                                         && target.navigation_keyboard_enabled();
-                                    target.apply_project_registration(project, follow, cx)
+                                    target.apply_project_registration(project, follow, true, cx)
                                 });
                                 if selected {
                                     Workbench::switch_to(view, window, cx, |_, _, _| {});
@@ -515,7 +523,18 @@ impl Shell {
                             });
                         } else {
                             let follow = follow && shell.navigation_revision == navigation;
-                            shell.apply_project_registration(project, follow, cx);
+                            if shell.apply_project_registration(
+                                project,
+                                follow,
+                                destination.is_none(),
+                                cx,
+                            ) && let Some(destination) = destination
+                            {
+                                let _ = window.update(cx, |_, window, _| {
+                                    shell.set_project_destination(destination, window)
+                                });
+                                cx.notify();
+                            }
                         }
                     }
                     Ok(ResultState::Rejected(message)) => shell.project_form.error = Some(message),
@@ -581,6 +600,7 @@ impl Shell {
         &mut self,
         project: Project,
         follow: bool,
+        create_session: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let index = self.upsert_project(project.into());
@@ -588,7 +608,9 @@ impl Shell {
         if follow {
             self.reveal_project_navigation(index);
             self.select_project(index, cx);
-            self.create_session(super::SessionCreation::New, cx);
+            if create_session {
+                self.create_session(super::SessionCreation::New, cx);
+            }
             if self.layout.overlay == Some(Overlay::Navigation) {
                 self.layout.overlay = None;
             }
@@ -1445,6 +1467,17 @@ impl Shell {
                                         },
                                     )),
                             )
+                    })
+                    .when(local && form.target.is_none() && !renaming && form.unverified.is_none(), |dialog| {
+                        let enabled = available && !form.registering && form.browsing.is_none();
+                        let entries = self.project_destinations(work_plugin_api::UiSlot::ProjectCreateActions);
+                        dialog.children(entries.into_iter().enumerate().map(|(i, destination)| {
+                            let label = format!("{} · {}", self.tr("添加项目后打开", "Add project and open"), destination.title);
+                            self.dialog_button(("add-project-panel", i), &label, enabled, false)
+                                .when(enabled, |button| button.on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.submit_project_destination(Some(destination.clone()), window, cx)
+                                })))
+                        }))
                     })
                     .when(form.unverified.is_some(), |dialog| {
                         dialog.child(self.text(

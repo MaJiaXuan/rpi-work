@@ -171,6 +171,39 @@ fn rail_icon_opens_a_panel_in_its_scope() {
 }
 
 #[test]
+fn composer_icon_is_optional_and_cannot_hide_metrics_or_captions() {
+    let panel = ui("flow", "inspector.tabs", json!({"scope":"session"}));
+    let mut button = ui(
+        "entry",
+        "composer.actions",
+        json!({"scope":"session","action":{"type":"openPanel","target":"flow"}}),
+    );
+    manifest(2, vec![button.clone(), panel.clone()])
+        .validate(HOST)
+        .unwrap();
+    button["icon"] = json!("workflow");
+    let package = manifest(2, vec![button.clone(), panel.clone()]);
+    package.validate(HOST).unwrap();
+    assert_eq!(
+        serde_json::to_value(&package.contributions[0]).unwrap()["icon"],
+        "workflow"
+    );
+    for (field, value) in [
+        ("text", "caption"),
+        ("metric", "inputTokens"),
+        ("slot", "sidebar.entries"),
+    ] {
+        let mut bad = button.clone();
+        bad[field] = json!(value);
+        assert!(
+            manifest(2, vec![bad, panel.clone()])
+                .validate(HOST)
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn v1_wire_and_limits_are_preserved() {
     let prompts: Vec<_> = (0..9)
         .map(|index| {
@@ -482,4 +515,55 @@ fn validates_native_dependencies_and_resources_that_provide_them() {
             .get("dependencies")
             .is_none()
     );
+}
+
+#[test]
+fn project_actions_only_open_project_panels() {
+    for (slot, wire) in [
+        (UiSlot::ProjectCreateActions, "project.create.actions"),
+        (UiSlot::ProjectTreeActions, "project.tree.actions"),
+        (UiSlot::ProjectRowMenu, "project.row.menu"),
+    ] {
+        assert_eq!(serde_json::to_value(slot).unwrap(), wire);
+        let entry = ui(
+            "review",
+            wire,
+            json!({"scope":"project","action":{"type":"openPanel","target":"overview"}}),
+        );
+        let panel = ui("overview", "inspector.tabs", json!({"scope":"project"}));
+        assert!(
+            manifest(2, vec![entry.clone(), panel.clone()])
+                .validate(HOST)
+                .is_ok()
+        );
+        for scope in ["device", "session", "sessionMaybe"] {
+            let mut other = panel.clone();
+            other["scope"] = json!(scope);
+            assert!(
+                manifest(2, vec![entry.clone(), other])
+                    .validate(HOST)
+                    .is_err()
+            );
+            let mut wrong = entry.clone();
+            wrong["scope"] = json!(scope);
+            assert!(
+                manifest(2, vec![wrong, panel.clone()])
+                    .validate(HOST)
+                    .is_err()
+            );
+        }
+        for action in [
+            Value::Null,
+            json!({"type":"insertDraft","text":"hello"}),
+            json!({"type":"openPanel","target":"missing"}),
+        ] {
+            let mut wrong = entry.clone();
+            wrong["action"] = action;
+            assert!(
+                manifest(2, vec![wrong, panel.clone()])
+                    .validate(HOST)
+                    .is_err()
+            );
+        }
+    }
 }

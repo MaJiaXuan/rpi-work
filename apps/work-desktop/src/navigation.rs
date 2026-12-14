@@ -340,11 +340,12 @@ impl Preferences {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 enum ProjectAction {
     SwitchNode,
     Open,
     NewConversation,
+    Plugin(super::desktop_plugins::ProjectDestination),
     ResourceConfiguration,
     Rename,
     Icon,
@@ -357,17 +358,14 @@ enum ProjectAction {
 }
 
 impl ProjectAction {
-    fn appearance(
-        self,
-        pinned: bool,
-        locale: super::settings::Locale,
-    ) -> (&'static str, &'static str) {
+    fn appearance(&self, pinned: bool, locale: super::settings::Locale) -> (&'static str, &str) {
         match self {
             Self::SwitchNode => (
                 "arrow-right",
                 locale.text("切换为当前节点", "Set as Current Node"),
             ),
             Self::Open => ("folder", locale.text("打开此项目", "Open This Project")),
+            Self::Plugin(destination) => ("plus", &destination.title),
             Self::NewConversation => ("compose", locale.text("新建对话", "New Conversation")),
             Self::ResourceConfiguration => (
                 "blocks",
@@ -1458,6 +1456,38 @@ impl Shell {
                 (kind, index).into()
             }
         };
+        if view.is_none()
+            && self.project == Some(project)
+            && self.node.as_ref().is_some_and(|n| n.is_local())
+        {
+            let id = self.snapshot.projects[project].id.clone();
+            for (i, destination) in self
+                .project_destinations(work_plugin_api::UiSlot::ProjectTreeActions)
+                .into_iter()
+                .enumerate()
+            {
+                let id = id.clone();
+                let key = row_id("project-panel", i);
+                let button = self
+                    .navigation_control(self.button(key.clone(), &destination.title), true)
+                    .w_full()
+                    .justify_start()
+                    .pl(tree_inset(depth))
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        if shell.project == Some(project)
+                            && shell
+                                .snapshot
+                                .projects
+                                .get(project)
+                                .is_some_and(|p| !p.removed && p.id == id)
+                        {
+                            shell.set_project_destination(destination.clone(), window);
+                            cx.notify();
+                        }
+                    }));
+                tree.rows.push((key, button.into_any_element()));
+            }
+        }
         if sessions.is_empty() {
             let label = if self.session_filter.filter() == super::session_filter::Filter::All {
                 self.tr("暂无会话", "No conversations yet")
@@ -1982,7 +2012,7 @@ impl Shell {
         let project_id = project.id.clone();
         let local = target.node.as_ref().is_some_and(|node| node.is_local());
         let path = std::path::Path::new(&project.path);
-        let items: Vec<_> = [
+        let mut items: Vec<_> = [
             (ProjectAction::SwitchNode, inactive && target.node.is_some()),
             (ProjectAction::Open, inactive),
             (ProjectAction::NewConversation, true),
@@ -2003,6 +2033,18 @@ impl Shell {
         .filter(|&(_, enabled)| enabled)
         .map(|(action, _)| (action, cx.focus_handle()))
         .collect();
+        let entries = target.project_destinations(work_plugin_api::UiSlot::ProjectRowMenu);
+        if let Some(position) = items
+            .iter()
+            .position(|(action, _)| *action == ProjectAction::NewConversation)
+        {
+            items.splice(
+                position + 1..position + 1,
+                entries
+                    .into_iter()
+                    .map(|entry| (ProjectAction::Plugin(entry), cx.focus_handle())),
+            );
+        }
         self.close_session_filter_menu();
         let trigger = window
             .focused(cx)
@@ -2092,7 +2134,8 @@ impl Shell {
                 menu.items
                     .iter()
                     .enumerate()
-                    .map(|(position, &(action, ref focus))| {
+                    .map(|(position, (action, focus))| {
+                        let action = action.clone();
                         let (shape, label) = action.appearance(pinned, self.preferences.locale);
                         let color = if action == ProjectAction::Remove {
                             palette.danger
@@ -2107,7 +2150,10 @@ impl Shell {
                             })
                             .child(
                                 self.navigation_control(
-                                    self.button(("project-action", position), ""),
+                                    self.button(("project-action", position), "")
+                                        .debug_selector(move || {
+                                            format!("project-menu-row-{position}")
+                                        }),
                                     true,
                                 )
                                 .w_full()
@@ -2124,10 +2170,10 @@ impl Shell {
                                         palette.muted
                                     },
                                 ))
-                                .child(self.text(label, 13.0, color))
+                                .child(self.text(label.to_owned(), 13.0, color).truncate())
                                 .on_click(cx.listener(
                                     move |shell, _, window, cx| {
-                                        shell.run_project_menu_action(action, window, cx);
+                                        shell.run_project_menu_action(action.clone(), window, cx);
                                     },
                                 )),
                             )
@@ -2258,6 +2304,32 @@ impl Shell {
             }
             ProjectAction::NewConversation => {
                 self.create_project_session(index, super::SessionCreation::New, window, cx);
+            }
+            ProjectAction::Plugin(destination) => {
+                if !self
+                    .project_destinations(work_plugin_api::UiSlot::ProjectRowMenu)
+                    .contains(&destination)
+                {
+                    return;
+                }
+                if self.project != Some(index) {
+                    if let Some(column) = self.project_column(index, cx) {
+                        Workbench::switch_to(column, window, cx, move |shell, window, cx| {
+                            if shell
+                                .project
+                                .is_some_and(|i| shell.snapshot.projects[i].id == id)
+                            {
+                                shell.set_project_destination(destination, window);
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    self.open_project_welcome(index, window, cx);
+                }
+                if self.project == Some(index) {
+                    self.set_project_destination(destination, window);
+                }
             }
             ProjectAction::ResourceConfiguration => {
                 self.open_project_resource_configuration(index, window, cx);

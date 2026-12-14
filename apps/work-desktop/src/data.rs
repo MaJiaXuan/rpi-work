@@ -20,6 +20,7 @@ use work_core::api::{
 use work_core::{ApplyResult, MessageBlock, RunProjection, ToolStatus};
 use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
 
+#[cfg(feature = "agent-flow-preview")]
 pub(crate) mod agent_flow;
 pub(crate) mod goal;
 pub(crate) mod plugin_project;
@@ -486,6 +487,7 @@ impl From<String> for NodeOpenError {
 
 #[derive(Clone)]
 pub struct Node {
+    #[cfg(feature = "agent-flow-preview")]
     flows: agent_flow::Registry,
     client: WorkspaceClient,
     _connection: Option<Arc<work_host::node_client::Connection>>,
@@ -498,6 +500,7 @@ impl Node {
     pub(super) fn column_test_node() -> Self {
         Self {
             client: WorkspaceClient::new("http://127.0.0.1:0").unwrap(),
+            #[cfg(feature = "agent-flow-preview")]
             flows: Default::default(),
             _connection: None,
             certificate_pin: None,
@@ -557,6 +560,7 @@ impl Node {
             Self {
                 client,
                 runtime: Arc::new(runtime),
+                #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
                 _connection: Some(Arc::new(connection)),
                 certificate_pin: None,
@@ -590,6 +594,7 @@ impl Node {
             Self {
                 client,
                 runtime: Arc::new(runtime),
+                #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
                 _connection: None,
                 certificate_pin: None,
@@ -687,6 +692,7 @@ impl Node {
                     Self {
                         client,
                         runtime: Arc::new(runtime),
+                        #[cfg(feature = "agent-flow-preview")]
                         flows: Default::default(),
                         _connection: Some(Arc::new(connection)),
                         certificate_pin: pin,

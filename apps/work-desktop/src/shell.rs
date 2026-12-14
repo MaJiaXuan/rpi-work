@@ -695,6 +695,7 @@ impl Shell {
                         match row {
                             Row::User { text, .. } => format!("user {:?}", short(text)),
                             Row::Notice { source, .. } => format!("notice {source}"),
+                            Row::TurnBoundary { .. } => "turn boundary".to_owned(),
                             Row::Assistant { source, .. } =>
                                 format!("assistant {:?}", short(source)),
                             Row::Activity { items, .. } =>

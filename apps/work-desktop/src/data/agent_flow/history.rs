@@ -84,12 +84,7 @@ fn read(owner: &Owner, id: &str) -> Result<Saved, String> {
     {
         return Err("批次绑定或版本不匹配。".into());
     }
-    let tasks: Vec<_> = b
-        .workers
-        .iter()
-        .map(|w| json!({"role":w.role,"task":w.task,"deps":w.deps}))
-        .collect();
-    Plan::parse(json!({"goal":b.goal,"parallel":b.parallel,"tasks":tasks}))?;
+    b.validate_plan(None)?;
     for (i, w) in b.workers.iter().enumerate() {
         if w.attempt == 0
             || w.attempt > 1_000_000
@@ -103,11 +98,35 @@ fn read(owner: &Owner, id: &str) -> Result<Saved, String> {
                 && (w.session.is_some() || !w.path.is_empty() || w.attempt != 1))
             || w.activity.len() > 6
             || w.text.len() > 2003
+            || w.delivery_report.as_ref().is_some_and(|report| {
+                report.is_empty() || report.len() > 2003 || w.session.is_none() || w.attempt < 2
+            })
             || (!w.path.is_empty()
                 && Path::new(&w.path) != saved.dir.join(format!("worker-{}", i + 1)))
             || (w.session.is_some() && w.path.is_empty())
         {
             return Err("任务记录不匹配。".into());
+        }
+    }
+    if let Some(r) = &b.integration {
+        let branch = r["branch"].as_str().ok_or("集成分支无效。")?;
+        let suffix = branch
+            .strip_prefix(&format!("rpi-agent-flow/{id}/integration-"))
+            .ok_or("集成分支不匹配。")?;
+        if suffix.len() != 32
+            || !suffix.bytes().all(|b| b.is_ascii_hexdigit())
+            || r["path"].as_str().map(Path::new)
+                != Some(&saved.dir.join(format!("integration-{suffix}")))
+            || !r["applied"].as_array().is_some_and(|items| {
+                items.len() <= 8
+                    && items.iter().all(|n| {
+                        n.as_u64()
+                            .is_some_and(|v| v > 0 && v <= b.workers.len() as u64)
+                    })
+            })
+            || r.to_string().len() > 4096
+        {
+            return Err("集成记录无效。".into());
         }
     }
     b.owner = owner.clone();
@@ -150,9 +169,10 @@ impl Recovery {
             .enumerate()
             .map(|(i, w)| {
                 format!(
-                    "#{} {} · {}",
+                    "#{} {} · {} · {}",
                     i + 1,
                     w.role,
+                    w.tools.summary(w.model.as_ref()),
                     if w.state == State::Waiting && w.session.is_none() {
                         w.task.as_str()
                     } else {
@@ -197,6 +217,12 @@ impl Node {
         b.scheduling = true;
         b.checking = true;
         b.coordinator.restored();
+        if let Some(r) = &mut b.integration {
+            r["token"] = json!(verification::token());
+            if r["verification"]["status"] == "running" {
+                r["verification"]["status"] = json!("error");
+            }
+        }
         for w in &mut b.workers {
             w.pending = false;
             if !w.state.terminal() && !(w.state == State::Waiting && w.session.is_none()) {
@@ -232,7 +258,7 @@ fn history_list(owner: &Owner) -> Result<Value, String> {
             ))
         })
         .collect::<Vec<_>>();
-    paths.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    paths.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     let mut items = vec![];
     for (_, id) in paths {
         let Ok(saved) = read(owner, &id) else {

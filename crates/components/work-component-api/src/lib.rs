@@ -162,6 +162,16 @@ impl Bundle {
             return Err("Desktop inspector bundles cannot declare a runtime".into());
         }
         if let Some(action) = self.manifest.actions.values().find(|action| {
+            #[cfg(feature = "agent-flow-preview")]
+            if matches!(
+                action.capability.as_str(),
+                "desktop.controlAgentFlow"
+                    | "desktop.startAgentFlow"
+                    | "desktop.observeAgentFlow"
+                    | "desktop.openAgentFlowWorker"
+            ) {
+                return false;
+            }
             action.capability.starts_with("desktop.")
                 && !BROWSER_OPERATIONS.contains(&action.capability.as_str())
                 && !PROJECT_OPERATIONS.contains(&action.capability.as_str())
@@ -170,8 +180,6 @@ impl Bundle {
                     "desktop.insertDraft"
                         | "desktop.notify"
                         | "desktop.observeTools"
-                        | "desktop.openProjectSession"
-                        | "desktop.listProjectModels"
                         | "desktop.setComposerCompletions"
                         | "desktop.usageNodes"
                         | "desktop.queryUsage"
@@ -181,10 +189,9 @@ impl Bundle {
                         | "desktop.storage.delete"
                         | "desktop.readSessionTrace"
                         | "desktop.readLangfuseTrace"
-                        | "desktop.controlAgentFlow"
-                        | "desktop.startAgentFlow"
-                        | "desktop.observeAgentFlow"
-                        | "desktop.openAgentFlowWorker"
+                        | "desktop.setProjectEntries"
+                        | "desktop.openProjectSession"
+                        | "desktop.listProjectModels"
                         | "desktop.observeSession"
                         | "desktop.observeWorkspace"
                         | "desktop.observeChat"

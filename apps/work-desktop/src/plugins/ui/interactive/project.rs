@@ -54,6 +54,8 @@ pub(super) async fn confirm(
     navigation: Option<u64>,
 ) -> Result<(Value, u64), String> {
     let request = ProjectSession::parse(args)?;
+    #[cfg(feature = "agent-flow-preview")]
+    let link = request.link();
     let (send, receive) = tokio::sync::oneshot::channel();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| -> Result<(), String> {
@@ -151,6 +153,17 @@ pub(super) async fn confirm(
                             shell.select_session(index, cx);
                             if shell.session != Some(index) {
                                 return Err("会话已在其他分栏打开，未写入草稿。".into());
+                            }
+                            #[cfg(feature = "agent-flow-preview")]
+                            if let Some(surface) = &shell.plugin_ui.inspector {
+                                let links = &mut shell.plugin_ui.session_links;
+                                if links.len() >= 64 {
+                                    links.clear();
+                                }
+                                links.insert(
+                                    (surface.key.clone(), owner.project.clone(), link.clone()),
+                                    (owner.revision, shell.snapshot.sessions[index].id.clone()),
+                                );
                             }
                             if !text.is_empty() {
                                 if shell.drafts.get(&shell.draft_key()).is_some_and(|d| {

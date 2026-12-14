@@ -22,6 +22,27 @@ struct SessionEntry<'a> {
     location: Option<gpui::SharedString>,
 }
 
+fn attention_label(title: Div, location: Div) -> Div {
+    let title_height = px(18.0);
+    let location_height = px(15.0);
+    // GPUI caches the first nowrap measurement. Keep the text out of the
+    // zero-width flex sizing pass and lay it out once the column has a width.
+    div()
+        .relative()
+        .min_w_0()
+        .flex_1()
+        .h(title_height + location_height)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(title.line_height(title_height))
+                .child(location.line_height(location_height)),
+        )
+}
+
 impl Shell {
     fn sidebar_conversation_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
@@ -365,7 +386,6 @@ impl Shell {
         let location = entry.location.as_ref();
         let unread = entry.unread;
         let palette = self.palette;
-        // Keep each line independent so GPUI can remeasure truncated text.
         let title = self
             .text(title.to_owned(), 13.0, palette.text)
             .font_weight(if unread {
@@ -377,19 +397,13 @@ impl Shell {
             .line_clamp(1)
             .truncate();
         if let Some(location) = location {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .flex_1()
-                .child(title.line_height(px(18.0)))
-                .child(
-                    self.text(location.clone(), 11.0, palette.muted)
-                        .line_height(px(15.0))
-                        .min_w_0()
-                        .line_clamp(1)
-                        .truncate(),
-                )
+            attention_label(
+                title,
+                self.text(location.clone(), 11.0, palette.muted)
+                    .min_w_0()
+                    .line_clamp(1)
+                    .truncate(),
+            )
         } else {
             title
         }
@@ -719,4 +733,53 @@ impl Shell {
             label,
         )
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn attention_labels_use_the_final_sidebar_width(cx: &mut gpui::TestAppContext) {
+    let cx = cx.add_empty_window();
+    let mut render = |width: f32, name: &'static str| {
+        let title = gpui::StyledText::new(name);
+        let location = gpui::StyledText::new("本机 / rpi-work");
+        let first = title.layout().clone();
+        let second = location.layout().clone();
+        let size = gpui::size(px(width), px(44.));
+        cx.draw(gpui::Point::default(), size, |_, _| {
+            let line = |text, size| {
+                div()
+                    .text_size(px(size))
+                    .min_w_0()
+                    .line_clamp(1)
+                    .truncate()
+                    .child(text)
+            };
+            div()
+                .flex()
+                .w(size.width)
+                .h(size.height)
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .child(div().flex_none().w(px(42.)))
+                        .child(attention_label(line(title, 13.), line(location, 11.))),
+                )
+                .child(div().flex_none().w(px(80.)))
+        });
+        (first.text(), second.text())
+    };
+    let (title, location) = render(275., "项目进度");
+    assert_eq!(title, "项目进度");
+    assert_eq!(location, "本机 / rpi-work");
+    let long = "WorkrPi 待处理会话的名称需要保留足够的显示空间";
+    let (narrow, _) = render(220., long);
+    assert!(
+        narrow.starts_with("WorkrPi") && narrow.ends_with('…'),
+        "{narrow}"
+    );
+    assert_eq!(render(550., long).0, long);
 }

@@ -12,6 +12,7 @@ publish = false
 description = "Native GPUI workbench for WorkrPi."
 
 [features]
+agent-flow-preview = ["dep:rpi-mess", "work-plugin-api/agent-flow-preview"]
 ui-tests = ["gpui/test-support"]
 
 # macOS with Command Line Tools only (no Xcode) cannot run `xcrun metal` at build
@@ -63,6 +64,8 @@ qrcodegen = "1.8"
 quircs = "0.10"
 raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Keep Mess's newer extcore graph separate from the HTTP runtime's registry version.
+rpi-mess = { optional = true, git = "https://github.com/pi-rust/rpi-extension", rev = "080d87aa6df7129f01fac334de8c2f23fbc55ead" }
 rpi-extcore = { version = "=0.2.16", git = "https://github.com/pi-rust/rpi-extension", rev = "b26b7d2ac216fece915229d19145ac7ef8675426" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

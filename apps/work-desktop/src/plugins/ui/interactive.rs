@@ -1,6 +1,7 @@
 //! A bridge belongs to a single visible inspector, archive revision and navigation.
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+#[cfg(feature = "agent-flow-preview")]
 mod agent_flow;
 mod completions;
 mod project;
@@ -82,7 +83,7 @@ struct Mount {
 struct PanelTheme {
     id: String,
     dark: bool,
-    colors: [u32; 6],
+    colors: [u32; 9],
 }
 
 impl PanelTheme {
@@ -98,17 +99,22 @@ impl PanelTheme {
                 palette.muted,
                 palette.line,
                 palette.keyword,
+                palette.danger,
+                palette.success,
+                palette.warning,
             ]
             .map(|color| u32::from(gpui::Rgba::from(color))),
         }
     }
 
     fn message(&self) -> Value {
-        let values = ["--bg", "--card", "--fg", "--muted", "--line", "--accent"]
-            .into_iter()
-            .zip(self.colors.map(|color| format!("#{color:08x}")))
-            .map(|(key, color)| (key.into(), Value::String(color)))
-            .collect::<serde_json::Map<String, Value>>();
+        let values = [
+            "--bg", "--card", "--fg", "--muted", "--line", "--accent", "--red", "--green", "--gold",
+        ]
+        .into_iter()
+        .zip(self.colors.map(|color| format!("#{color:08x}")))
+        .map(|(key, color)| (key.into(), Value::String(color)))
+        .collect::<serde_json::Map<String, Value>>();
         json!({"id": self.id, "mode": if self.dark { "dark" } else { "light" }, "values": values})
     }
 }
@@ -407,6 +413,7 @@ impl Shell {
                                 value
                             })
                         }
+                        #[cfg(feature="agent-flow-preview")]
                         Ok(admission) if matches!(action.capability.as_str(), "desktop.startAgentFlow" | "desktop.controlAgentFlow") => {
                             drop(admission);
                             agent_flow::confirm(&this, cx, &token_for_calls, &action.capability, request.arguments, navigation).await
@@ -625,6 +632,11 @@ async fn invoke(
                         )
                         .map(Dispatch::Browser);
                 }
+                if action.capability == "desktop.setProjectEntries" {
+                    return shell
+                        .update_project_entries(arguments, cx)
+                        .map(Dispatch::Immediate);
+                }
                 if action.capability == "desktop.listProjectModels" {
                     if arguments != json!({}) {
                         return Err("模型目录不接受参数。".into());
@@ -634,12 +646,33 @@ async fn invoke(
                         shell.node.as_ref().ok_or("节点不可用。")?.project_models(),
                     ));
                 }
+                #[cfg(feature = "agent-flow-preview")]
                 if action.capability == "desktop.openAgentFlowWorker" {
                     return agent_flow::open_worker(shell, arguments, cx).map(Dispatch::Immediate);
                 }
                 if let Some(field) = StateField::from_capability(&action.capability) {
+                    #[cfg(feature = "agent-flow-preview")]
                     if field == StateField::AgentFlow {
+                        if let Some(source) = arguments.get("source").and_then(Value::as_str) {
+                            let owner = agent_flow::source_owner(shell, Some(source))?;
+                            let node = shell.node.as_ref().ok_or("节点不可用。")?;
+                            if arguments == json!({"source":source,"history":true}) {
+                                return Ok(Dispatch::Query(node.flow_history(owner)));
+                            }
+                            if arguments != json!({"source":source}) {
+                                return Err("项目面板只支持按会话查询。".into());
+                            }
+                            return Ok(Dispatch::Immediate(node.agent_flow_state(&owner)));
+                        }
                         let owner = agent_flow::binding(shell)?;
+                        if arguments.get("roomPage").is_some() {
+                            let node = shell.node.as_ref().ok_or("节点不可用。")?;
+                            return Ok(Dispatch::Query(node.room_page(owner, arguments)?));
+                        }
+                        if arguments == json!({"models":true}) {
+                            let node = shell.node.as_ref().ok_or("节点不可用。")?;
+                            return Ok(Dispatch::Query(node.flow_models(owner)));
+                        }
                         if arguments == json!({"history":true}) {
                             let node = shell.node.as_ref().ok_or("节点不可用。")?;
                             return Ok(Dispatch::Query(node.flow_history(owner)));
@@ -781,6 +814,9 @@ async fn invoke(
                             node.read_langfuse_trace(session, arguments)?
                         };
                         Ok(Dispatch::Query(read))
+                    }
+                    unsupported if unsupported.starts_with("desktop.") => {
+                        Err(format!("当前桌面不支持该能力 {unsupported}"))
                     }
                     _ => {
                         if surface.binding.project.is_none() {

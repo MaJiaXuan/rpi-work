@@ -145,6 +145,9 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | Slot | Behavior |
 | --- | --- |
 | `home.cards` | Home and project welcome cards |
+| `project.create.actions` | Optional action in local project registration. Requires `project` scope and `openPanel`. |
+| `project.tree.actions` | Action in the expanded current local project. Requires `project` scope and `openPanel`. |
+| `project.row.menu` | Project context and ⋯ menus below New Conversation. Requires `project` scope and `openPanel`. |
 | `sidebar.entries`, `sidebar.footer.actions` | Navigation and footer actions require `action` |
 | `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock`, `chartColumn` or `workflow`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
 | `conversation.message.actions` | Session message menu, requires an action |
@@ -160,7 +163,7 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `markdown.code.block`, `markdown.code.after` | Wrap or replace native code rendering or add content below a language matched by `tool` |
 | `nested.components` | Reusable child components |
 
-Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible page. See the [browser capability reference in Chinese](browser-automation.zh-CN.md) and [read-only example](../../examples/work-plugin-browser-reader/plugin.json).
+Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible page. See the [browser capability reference](browser-automation.md) and [read-only example](../../examples/work-plugin-browser-reader/plugin.json).
 
 Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supports `project`, `session` or `sessionMaybe`. The last allows empty binding and keeps its first session instance. Later binding changes remount the panel. Lower `order` sorts first (default 0). Hide or reorder items in plugin settings.
 
@@ -186,7 +189,7 @@ Add this entry to `contributions` in `plugin.json`. Clicking the column chart op
 }
 ```
 
-`sidebar.rail.actions` and `browser.toolbar` require `icon`. Names are case-sensitive. The desktop sets the size and theme color. Omit `text` and `metric` on this slot. Both the desktop and any CLI used to install the plugin must recognize `chartColumn`.
+`sidebar.rail.actions` requires `icon`. On `composer.actions`, `icon` is optional. For example, `"icon": "workflow"` displays a branch diagram in a 28 px button with `title` on hover. Omit `text` and `metric` for icon buttons. The desktop sets the size and theme color. The installer and desktop must support the chosen slot and icon. Omit the composer icon on older hosts.
 
 ### Nested slots
 
@@ -252,6 +255,43 @@ port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
 
 See the [example manifest](../../examples/work-plugin-completions/plugin.json) and [panel](../../examples/work-plugin-completions/panels/choices.html). Both the desktop and installer must support this slot and capability.
 
+#### Project actions and sessions
+
+These independent `contributions` target a `project` inspector tab in the same plugin. The normal Add Project button keeps its behavior. In the Add Project dialog, a plugin destination opens only after successful registration with unchanged navigation and skips automatic conversation creation. The context menu targets the clicked project. `desktop.observeWorkspace` exposes the source contribution ID in `projectAction`, or null for an ordinary open. A `home.cards` contribution does not populate these slots.
+
+```json
+[
+  {"type":"ui","id":"setup","slot":"project.create.actions","scope":"project","title":"Review","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"reviews","slot":"project.tree.actions","scope":"project","title":"Reviews","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"new-review","slot":"project.row.menu","scope":"project","title":"New review","action":{"type":"openPanel","target":"overview"}},
+  {"type":"ui","id":"overview","slot":"inspector.tabs","scope":"project","title":"Review"}
+]
+```
+
+Request each capability separately in `panels/component.json` under `actions`. Both require `localOnly: true` and a live panel bound to the current local project.
+
+```json
+{
+  "models":{"capability":"desktop.listProjectModels","localOnly":true},
+  "review":{"capability":"desktop.openProjectSession","localOnly":true}
+}
+```
+
+- `desktop.listProjectModels` accepts `{}` and returns `{models:[{provider,id}],truncated}` without a project conversation.
+- `desktop.openProjectSession` asks for native approval before creating or reopening a local RPI conversation. It returns `{opened:true,inserted:boolean}` and leaves sending to the user. Check the sidebar and draft before retrying an uncertain request.
+
+```json
+{"key":"weekly-review","title":"Review","tools":"read","draft":"Review the changelog.","onlyIfEmpty":true}
+```
+
+`key` accepts 1–96 ASCII letters, digits, underscores or hyphens. Plugin, project, directory, tool scope and key identify the session. `title` accepts up to 120 bytes. `tools` must be `none`, `read` or `edit` (no tools, read only or file editing). Optional `model` takes `{provider,id}` without changing defaults. Optional `draft` accepts up to 8192 UTF-8 bytes. `onlyIfEmpty` defaults to `false` and when true restricts draft insertion to conversations without messages. Existing drafts are protected. Paths, project IDs, session IDs and automatic sending are unavailable to callers.
+
+#### Dynamic sidebar entries
+
+A project-scoped panel with `desktop.setProjectEntries` may replace its window-local list with `{ "items": [{ "id": "weekly", "title": "Weekly review" }] }`. The response is `{ "count": 1 }`. An empty array clears the list. An enabled `sidebar.entries` contribution must open this project panel. Up to 16 unique IDs may contain 1–96 ASCII letters, digits, underscores or hyphens. Titles accept up to 96 bytes without control characters. Entries are scoped to the node, project, plugin, panel and registration revision. Republish when switching projects.
+
+A click reveals the owning panel and updates `projectEntry` in `desktop.observeWorkspace` with the selected `id` and an increasing `sequence`. Entries cannot specify commands, session IDs or automatic execution.
+
 #### Time ranges and incremental usage
 
 `desktop.queryUsage` optionally accepts `ranges`, up to 168 nonempty `{startMs, endMs}` intervals inside the outer window. Ranges can overlap. One scan returns the original summary plus `buckets` in request order. Each contains the two bounds, `requests` and available token and cost totals. An empty bucket has zero requests. Omitting `ranges` preserves the old response. Summary limits remain 1,024 messages per session, 16,384 messages total, 256 sessions and 15 seconds. Buckets take priority over session rows when the panel response budget forces truncation.
@@ -283,7 +323,7 @@ Declare and authorize each subscription. Send `{"subscribe":true}` for `{field,v
 | Capability | Window projection |
 | --- | --- |
 | `desktop.observeSession` | `session` identity, project, title, activity and archive state or null |
-| `desktop.observeWorkspace` | `workspace` connection, node and project |
+| `desktop.observeWorkspace` | `workspace` connection, `local` flag (optional on older hosts), node and project |
 | `desktop.observeChat` | `chat` with up to 12 loaded user/assistant messages, ID, role and 768 bytes of text each |
 | `desktop.observeInput` | `input` draft text up to 4096 bytes and truncation flag |
 | `desktop.observeTheme` | `theme` ID, mode and colors |
@@ -299,7 +339,7 @@ rpi-work install ./review-workbench-interactive.tar \
 
 Open [Review actions](../../examples/work-plugin-interactive-panel/panels/review.html) for draft insertion and sharing status. The isolated iframe permits packaged inline scripts, styles, modules and data images. Send `{type:"rpi-component-ready",protocol:1}` to parent. Read `ports[0]` from `rpi-component-init` and send `{type:"call",id,action,arguments}`. Expect a result with matching ID and value or error. IDs allow ASCII letters, digits, underscores and hyphens up to 64 bytes. Limit outstanding calls to 8, arguments to 16 KiB and node results to 64 KiB. Handle errors and render untrusted strings via `textContent`.
 
-Theme messages include ID, light/dark mode and values for `--bg`, `--card`, `--fg`, `--muted`, `--line` and `--accent`. Tab closure, lost focus, disabling or strict binding changes revoke the bridge. Replacing or removing an archive invalidates grants. Revocation falls back to text. Reimport to grant again. Accepted node work may finish after closing, with results discarded.
+Theme messages include ID, light/dark mode and values for `--bg`, `--card`, `--fg`, `--muted`, `--line` and `--accent`. Newer hosts also send `--red`, `--green` and `--gold` status colors. Tab closure, lost focus, disabling or strict binding changes revoke the bridge. Replacing or removing an archive invalidates grants. Revocation falls back to text. Reimport to grant again. Accepted node work may finish after closing, with results discarded.
 
 #### Bundled client modules
 

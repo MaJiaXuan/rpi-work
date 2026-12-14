@@ -6,6 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum UiSlot {
     #[serde(rename = "home.cards")]
     HomeCards,
+    #[serde(rename = "project.create.actions")]
+    ProjectCreateActions,
+    #[serde(rename = "project.tree.actions")]
+    ProjectTreeActions,
+    #[serde(rename = "project.row.menu")]
+    ProjectRowMenu,
     #[serde(rename = "sidebar.entries")]
     SidebarEntries,
     #[serde(rename = "sidebar.rail.actions")]
@@ -130,6 +136,13 @@ pub struct UiCondition {
 }
 
 impl UiSlot {
+    pub fn is_project_action(self) -> bool {
+        matches!(
+            self,
+            Self::ProjectCreateActions | Self::ProjectTreeActions | Self::ProjectRowMenu
+        )
+    }
+
     /// Static contributions and live panel registrations use the same syntax.
     pub fn valid_completion(token: &str, description: Option<&str>) -> bool {
         if !text(token, 120, false) || description.is_some_and(|s| !text(s, 240, false)) {
@@ -242,13 +255,22 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
     {
         return false;
     }
+    if slot.is_project_action()
+        && (*scope != UiScope::Project
+            || !matches!(action, Some(UiAction::OpenPanel { .. }))
+            || body.is_some())
+    {
+        return false;
+    }
     if !text(title, 120, false)
         || body.as_deref().is_some_and(|body| !text(body, 2048, true))
         || ((slot.requires_session() || metric.is_some()) && *scope != UiScope::Session)
         || (*slot == UiSlot::SidebarRailActions && icon.is_none())
         || (icon.is_some()
-            && (!matches!(slot, UiSlot::SidebarRailActions | UiSlot::BrowserToolbar)
-                || body.is_some()
+            && (!matches!(
+                slot,
+                UiSlot::SidebarRailActions | UiSlot::ComposerActions | UiSlot::BrowserToolbar
+            ) || body.is_some()
                 || metric.is_some()))
         || (tool_progress_style.is_some()
             && (*slot != UiSlot::NestedComponents
@@ -345,6 +367,7 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
         let Contribution::Ui {
             id,
             scope,
+            slot: source,
             action: Some(action),
             ..
         } = contribution
@@ -355,7 +378,9 @@ pub(super) fn validate_targets(contributions: &[Contribution]) -> Result<(), Str
             continue;
         };
         if !targets.get(target).is_some_and(|(slot, target_scope)| {
-            *slot == expected_slot && scope.permits_target(*target_scope)
+            *slot == expected_slot
+                && scope.permits_target(*target_scope)
+                && (!source.is_project_action() || *target_scope == UiScope::Project)
         }) {
             return Err(format!(
                 "Invalid action target {target:?} for contribution {id}"

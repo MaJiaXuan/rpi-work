@@ -22,6 +22,9 @@ pub(crate) struct Control {
     index: usize,
     attempt: u32,
     operation: Operation,
+    // Set only by the native peer route, never by panel arguments.
+    #[serde(skip)]
+    pub(super) assisting: bool,
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -109,13 +112,7 @@ impl Control {
         {
             return Err("批次已改变，请刷新后核对。".into());
         }
-        let mut tasks: Vec<_> = b
-            .workers
-            .iter()
-            .map(|w| json!({"role":w.role,"task":w.task,"deps":w.deps}))
-            .collect();
-        tasks.push(json!(task));
-        Plan::parse(json!({"goal":b.goal,"parallel":b.parallel,"tasks":tasks}))?;
+        b.validate_plan(Some(task))?;
         Ok(task)
     }
     pub(super) fn confirmation(&self, b: &Batch) -> Result<String, String> {
@@ -130,21 +127,23 @@ impl Control {
         if self.operation == Operation::Add {
             let t = self.addition(b)?;
             return Ok(format!(
-                "新增 #{} {}\n{}\n依赖 {:?}\n从批次原始提交 {} 创建新的工作树和会话。使用新会话默认模型和工具，可能产生费用及文件修改。",
+                "新增 #{} {}\n{}\n依赖 {:?}\n从批次原始提交 {} 创建新的工作树和会话。{}。可能产生费用及文件修改。",
                 self.index + 1,
                 t.role,
                 t.task,
                 t.deps,
-                b.base
+                b.base,
+                t.tools.summary(t.model.as_ref())
             ));
         }
         let w = self.target(b)?;
         Ok(format!(
-            "{}\n#{} {} · 第 {} 次\n{}\n{}\n\n{}",
+            "{}\n#{} {} · 第 {} 次\n{}\n{}\n{}\n\n{}",
             self.label(),
             self.index + 1,
             w.role,
             w.attempt,
+            w.tools.summary(w.model.as_ref()),
             w.branch,
             self.message(w),
             match self.operation {
@@ -159,6 +158,12 @@ impl Control {
 }
 
 impl Batch {
+    fn mark_stale(&mut self) {
+        self.test_log.clear();
+        if let Some(r) = &mut self.integration {
+            r["stale"] = json!(true);
+        }
+    }
     pub(super) fn note(&mut self, index: usize, kind: &str, text: &str) {
         if self.inbox.len() >= 40 {
             self.inbox.pop_front();
@@ -170,16 +175,48 @@ impl Batch {
         }));
         self.checkpoint();
     }
+    pub(super) fn resume_worker(
+        &mut self,
+        request: &Control,
+        shared: &Shared,
+        node: &Node,
+    ) -> Result<(), String> {
+        if self.delivering {
+            return Err("正在处理集成交付。".into());
+        }
+        self.requeue(request)?;
+        self.reviewed.clear();
+        self.ensure_dispatch(shared, node);
+        Ok(())
+    }
+    fn ensure_dispatch(&mut self, shared: &Shared, node: &Node) {
+        if self.scheduling {
+            self.notify.notify_one();
+        } else {
+            self.scheduling = true;
+            node.runtime
+                .spawn(dispatch(node.client.clone(), shared.clone()));
+        }
+    }
     pub(super) fn requeue(&mut self, request: &Control) -> Result<(), String> {
         let i = request.index;
         let input = request.message(request.target(self)?);
-        self.workers[i].resume = Some(input.clone());
-        self.workers[i].state = State::Waiting;
-        self.workers[i].end = None;
-        self.workers[i].start = None;
-        self.workers[i].attempt += 1;
-        self.workers[i].text.clear();
-        self.workers[i].activity.clear();
+        let worker = &mut self.workers[i];
+        if request.assisting {
+            if worker.delivery_report.is_none() {
+                worker.delivery_report = Some(std::mem::take(&mut worker.text));
+            }
+        } else {
+            worker.delivery_report = None;
+        }
+        worker.auto_token = None;
+        worker.resume = Some(input.clone());
+        worker.state = State::Waiting;
+        worker.end = None;
+        worker.start = None;
+        worker.attempt += 1;
+        worker.text.clear();
+        worker.activity.clear();
         // Only unblock descendants that never ran. Forward numbering is topological.
         for j in i + 1..self.workers.len() {
             if self.workers[j].state == State::Blocked
@@ -194,6 +231,7 @@ impl Batch {
             }
         }
         self.coordinator.invalidate();
+        self.mark_stale();
         self.note(i, request.label(), &input);
         Ok(())
     }
@@ -220,6 +258,15 @@ impl Node {
             .ok_or("找不到这批任务。")?
             .clone();
         let mut b = shared.lock().map_err(|_| "无法读取任务。")?;
+        if b.automating() && !matches!(request.operation, Operation::Stop | Operation::Pause) {
+            return Err("请先撤销自动问答。".into());
+        }
+        if b.room_busy && !matches!(request.operation, Operation::Stop | Operation::Steer) {
+            return Err("房间正在投递，请稍后再试。".into());
+        }
+        if b.delivering {
+            return Err("正在核对 Git 交付，请稍后操作。".into());
+        }
         if matches!(request.operation, Operation::Coordinate | Operation::Pause) {
             request.confirmation(&b)?;
         } else if request.operation != Operation::Add {
@@ -237,23 +284,20 @@ impl Node {
             Operation::Cancel => {
                 b.finish(i, State::Cancelled, "已取消，未派发。".into());
             }
-            Operation::Add | Operation::Continue | Operation::Retry => {
-                if request.operation == Operation::Add {
-                    let worker = Worker::new(&b.id, i, request.addition(&b)?);
-                    b.workers.push(worker);
-                    b.coordinator.invalidate();
-                    b.note(i, "新增任务", "已加入当前批次");
-                } else {
-                    b.requeue(&request)?;
-                }
-                if b.scheduling {
-                    b.notify.notify_one();
-                } else {
-                    b.scheduling = true;
-                    self.runtime.spawn(dispatch(client, shared.clone()));
-                }
+            Operation::Add => {
+                let worker = Worker::new(&b.id, i, request.addition(&b)?);
+                b.reviewed.clear();
+                b.workers.push(worker);
+                b.coordinator.invalidate();
+                b.mark_stale();
+                b.note(i, "新增任务", "已加入当前批次");
+                b.ensure_dispatch(&shared, self);
             }
+            Operation::Continue | Operation::Retry => b.resume_worker(&request, &shared, self)?,
             Operation::Stop | Operation::Steer => {
+                if request.operation == Operation::Stop {
+                    b.stop_automatic("手动停止成员，已撤销自动问答。");
+                }
                 let session = b.workers[i].session.clone().ok_or("会话不可用。")?;
                 b.workers[i].pending = true;
                 b.note(i, "已请求", request.label());

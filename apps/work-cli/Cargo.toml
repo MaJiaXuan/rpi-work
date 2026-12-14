@@ -18,6 +18,9 @@ pedantic = "warn"
 name = "rpi-work"
 path = "src/rpi-work.rs"
 
+[features]
+agent-flow-preview = ["work-plugin-api/agent-flow-preview"]
+
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 semver = "1"

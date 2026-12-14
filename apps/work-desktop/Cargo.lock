@@ -94,6 +94,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstream"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
+dependencies = [
+ "anstyle",
+ "anstyle-parse",
+ "anstyle-query",
+ "anstyle-wincon",
+ "colorchoice",
+ "is_terminal_polyfill",
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+
+[[package]]
+name = "anstyle-parse"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
+dependencies = [
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle-query"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "anstyle-wincon"
+version = "3.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
+dependencies = [
+ "anstyle",
+ "once_cell_polyfill",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1126,6 +1176,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1210,6 +1300,12 @@ name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
+name = "colorchoice"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "combine"
@@ -2190,6 +2286,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "eventsource-stream"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74fef4569247a5f429d9156b9d0a2599914385dd189c539334c625d8099d90ab"
+dependencies = [
+ "futures-core",
+ "nom 7.1.3",
+ "pin-project-lite",
+]
+
+[[package]]
 name = "exr"
 version = "1.74.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2204,6 +2311,18 @@ dependencies = [
  "smallvec",
  "zune-inflate",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastrand"
@@ -3410,6 +3529,9 @@ name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
+dependencies = [
+ "ahash",
+]
 
 [[package]]
 name = "hashbrown"
@@ -3425,6 +3547,15 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+
+[[package]]
+name = "hashlink"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba4ff7128dee98c7dc9794b6a411377e1404dba1c97deb8d1a55297bd25d8af"
+dependencies = [
+ "hashbrown 0.14.5",
+]
 
 [[package]]
 name = "heck"
@@ -3943,6 +4074,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "is_terminal_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
 name = "itertools"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4241,6 +4378,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c10584274047cb335c23d3e61bcef8e323adae7c5c8c760540f73610177fc3f"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
 ]
 
 [[package]]
@@ -5153,6 +5301,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oo7"
@@ -6260,6 +6414,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
+name = "rpi-a2a-core"
+version = "0.1.0"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "async-trait",
+ "axum",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "rpi-extcore"
 version = "0.2.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6285,6 +6453,23 @@ dependencies = [
  "fs2",
  "futures-util",
  "rpi-mcp-core 0.1.1 (git+https://github.com/pi-rust/rpi-extension?rev=b26b7d2ac216fece915229d19145ac7ef8675426)",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "rpi-extcore"
+version = "0.2.25"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "base64 0.22.1",
+ "fs2",
+ "futures-util",
+ "nix 0.29.0",
+ "rpi-mcp-core 0.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6340,6 +6525,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpi-mcp-core"
+version = "0.1.6"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "fs2",
+ "glob",
+ "nix 0.29.0",
+ "reqwest",
+ "rpi-plugin-sdk",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "rpi-mess"
+version = "0.1.5"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "clap",
+ "eventsource-stream",
+ "fs2",
+ "futures-util",
+ "reqwest",
+ "rpi-a2a-core",
+ "rpi-extcore 0.2.25",
+ "rpi-node-core 0.1.2",
+ "rpi-node-discovery",
+ "rpi-plugin-sdk",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "rpi-node"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6347,7 +6576,7 @@ checksum = "ff697ebde449f56e6b1a423aa9cf6ca714ee3a617d33ae8d6b0a97f19a4b023f"
 dependencies = [
  "futures-core",
  "mdns-sd",
- "rpi-node-core",
+ "rpi-node-core 0.1.0",
  "serde",
  "serde_json",
  "tokio",
@@ -6363,6 +6592,26 @@ dependencies = [
  "futures-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rpi-node-core"
+version = "0.1.2"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "futures-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rpi-node-discovery"
+version = "0.1.2"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+dependencies = [
+ "mdns-sd",
+ "rpi-node-core 0.1.2",
+ "tokio",
 ]
 
 [[package]]
@@ -6387,6 +6636,20 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.24.0",
  "uuid",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.31.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b838eba278d213a8beaf485bd313fd580ca4505a00d5871caeb1457c55322cae"
+dependencies = [
+ "bitflags 2.13.2",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
 ]
 
 [[package]]
@@ -7310,6 +7573,12 @@ dependencies = [
  "proc-macro2",
  "quote",
 ]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
@@ -8707,6 +8976,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "utf8parse"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
 name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9885,7 +10160,7 @@ dependencies = [
  "gloo-timers",
  "js-sys",
  "reqwest",
- "rpi-node-core",
+ "rpi-node-core 0.1.0",
  "rustls",
  "serde",
  "serde_json",
@@ -9956,6 +10231,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "rpi-extcore 0.2.16",
+ "rpi-mess",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -10008,7 +10284,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rpi-node",
- "rpi-node-core",
+ "rpi-node-core 0.1.0",
  "semver",
  "serde",
  "serde_json",
@@ -10073,7 +10349,7 @@ dependencies = [
  "libc",
  "mdns-sd",
  "rpi-node",
- "rpi-node-core",
+ "rpi-node-core 0.1.0",
  "rpi-plugin-sdk",
  "serde",
  "serde_json",
@@ -10127,7 +10403,7 @@ dependencies = [
  "axum",
  "futures-util",
  "rcgen",
- "rpi-node-core",
+ "rpi-node-core 0.1.0",
  "rpi-tts",
  "rustls",
  "serde",
