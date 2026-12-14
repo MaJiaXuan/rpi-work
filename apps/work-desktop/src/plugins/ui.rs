@@ -541,6 +541,8 @@ impl Shell {
                         self.navigation_control(button, self.plugin_keyboard_enabled(slot)),
                         label,
                     )
+                } else if slot == UiSlot::InspectorMenu {
+                    self.inspector_menu_item(id, "blocks", label)
                 } else {
                     self.button_frame(id)
                         .justify_start()
@@ -997,12 +999,36 @@ impl Shell {
         .then(|| self.plugin_header_menu(UiSlot::InspectorMenu, cx))
     }
 
+    fn inspector_menu_item(
+        &self,
+        id: impl Into<SharedString>,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+    ) -> gpui::Stateful<Div> {
+        let id = id.into();
+        let palette = self.palette;
+        self.button(id.clone(), "")
+            .debug_selector(|| id.to_string())
+            .w_full()
+            .justify_start()
+            .gap_2()
+            .tab_index(0)
+            .tab_stop(self.project_keyboard_enabled())
+            .focus(move |item| item.bg(palette.hover))
+            .child(crate::icons::icon(icon, 14., palette.muted))
+            .child(
+                self.text(label, 13., palette.text)
+                    .debug_selector(|| format!("{id}-label"))
+                    .min_w_0()
+                    .truncate(),
+            )
+    }
+
     fn plugin_header_menu(&self, slot: UiSlot, cx: &Context<Self>) -> AnyElement {
         let inspector = slot == UiSlot::InspectorMenu;
-        let (id, label, menu_id, open, trigger) = if inspector {
+        let (id, menu_id, open, trigger) = if inspector {
             (
                 "plugin-panel-menu",
-                "⋯",
                 "plugin-panel-menu-content",
                 self.plugin_ui.inspector_menu,
                 &self.plugin_ui.inspector_trigger,
@@ -1010,7 +1036,6 @@ impl Shell {
         } else {
             (
                 "plugin-title-view",
-                self.tr("视图", "View"),
                 "plugin-title-view-menu",
                 self.plugin_ui.view_menu,
                 &self.plugin_ui.view_trigger,
@@ -1027,11 +1052,24 @@ impl Shell {
             .tab_index(0)
             .tab_stop(enabled);
         let pinned = self.plugin_ui.pinned;
+        let button = if inspector {
+            let hover = self.palette.hover;
+            self.icon_button(id, "ellipsis", 26.)
+                .tab_index(0)
+                .tab_stop(enabled)
+                .focus(move |button| button.bg(hover))
+                .when(open, |button| button.bg(hover))
+                .when(!open, |button| {
+                    self.navigation_tooltip(button, self.tr("插件标签菜单", "Plugin Tab Menu"))
+                })
+        } else {
+            self.navigation_control(self.button(id, self.tr("视图", "View")), enabled)
+        };
         div()
             .relative()
             .occlude()
             .child(
-                self.navigation_control(self.button(id, label), enabled)
+                button
                     .debug_selector(|| id.to_string())
                     .track_focus(&trigger)
                     .on_click(cx.listener(move |shell, _, _, cx| {
@@ -1048,10 +1086,15 @@ impl Shell {
                     .absolute()
                     .top_full()
                     .right_0()
-                    .w(px(if inspector { 220. } else { 180. }))
-                    .when(inspector, |menu| menu.max_h(px(300.)).overflow_y_scroll())
-                    .p_2()
-                    .rounded_md()
+                    .when(inspector, |menu| {
+                        menu.w(px(220.))
+                            .mt_1()
+                            .max_h(px(300.))
+                            .overflow_y_scroll()
+                            .p_1()
+                            .rounded(px(10.))
+                    })
+                    .when(!inspector, |menu| menu.w(px(180.)).p_2().rounded_md())
                     .bg(self.palette.bg)
                     .shadow_lg()
                     .border_1()
@@ -1059,16 +1102,15 @@ impl Shell {
                     .occlude()
                     .when(inspector && self.plugin_ui.inspector.is_some(), |menu| {
                         menu.child(
-                            self.button(
+                            self.inspector_menu_item(
                                 "plugin-panel-pin",
+                                "pin",
                                 if pinned {
                                     self.tr("取消固定", "Unpin")
                                 } else {
                                     self.tr("固定到侧边", "Pin to side")
                                 },
                             )
-                            .tab_index(0)
-                            .tab_stop(enabled)
                             .on_click(cx.listener(
                                 move |shell, _, window, cx| {
                                     shell.plugin_ui.pinned = !pinned;
@@ -1078,13 +1120,11 @@ impl Shell {
                             )),
                         )
                         .child(
-                            self.button(
+                            self.inspector_menu_item(
                                 "plugin-panel-close-tab",
+                                "x",
                                 self.tr("关闭当前标签", "Close Current Tab"),
                             )
-                            .debug_selector(|| "plugin-panel-close-tab".into())
-                            .tab_index(0)
-                            .tab_stop(enabled)
                             .on_click(cx.listener(
                                 |shell, _, window, cx| {
                                     if let Some(key) =
@@ -1100,26 +1140,19 @@ impl Shell {
                         menu.children(self.plugin_items(slot, Input::default(), cx))
                     })
                     .when(inspector, |menu| {
-                        menu.children(self.closed_plugin_tabs().map(|(title, surface)| {
+                        let mut closed = self.closed_plugin_tabs().peekable();
+                        menu.when(
+                            self.plugin_ui.inspector.is_some() && closed.peek().is_some(),
+                            |menu| menu.child(div().h(px(1.)).mx_2().my_1().bg(self.palette.line)),
+                        )
+                        .children(closed.map(|(title, surface)| {
                             let key = &surface.key;
-                            let id = SharedString::from(format!(
-                                "reopen-plugin-tab/{}/{}",
-                                key.plugin, key.contribution
-                            ));
-                            self.button(id.clone(), "")
-                                .debug_selector(|| id.to_string())
-                                .w_full()
-                                .justify_start()
-                                .tab_index(0)
-                                .tab_stop(enabled)
-                                .child(
-                                    self.text(
-                                        format!("{} · {title}", self.tr("重新打开", "Reopen")),
-                                        12.,
-                                        self.palette.text,
-                                    )
-                                    .truncate(),
-                                )
+                            let item = self.inspector_menu_item(
+                                format!("reopen-plugin-tab/{}/{}", key.plugin, key.contribution),
+                                "rotate-ccw",
+                                format!("{} · {title}", self.tr("重新打开", "Reopen")),
+                            );
+                            self.navigation_tooltip(item, title.to_owned())
                                 .on_click(cx.listener(move |shell, _, window, cx| {
                                     if shell
                                         .plugin_surface(&surface, UiSlot::InspectorTabs)
@@ -2078,6 +2111,27 @@ fn inspector_tabs_close_independently_and_reopen(cx: &mut gpui::TestAppContext) 
         assert_eq!(state.inspector.as_ref().unwrap().key.contribution, "usage");
         assert!(state.pinned);
     });
+    click(cx, "plugin-panel-menu");
+    let pin = cx.debug_bounds("plugin-panel-pin").unwrap();
+    let close = cx.debug_bounds("plugin-panel-close-tab").unwrap();
+    let reopen = cx
+        .debug_bounds("reopen-plugin-tab/job-scheduler/jobs-panel")
+        .unwrap();
+    let trigger = cx.debug_bounds("plugin-panel-menu").unwrap();
+    assert_eq!(trigger.size.width, px(26.));
+    assert!(pin.top() > trigger.bottom());
+    assert_eq!(pin.size, close.size);
+    assert_eq!(pin.size, reopen.size);
+    assert!(reopen.top() > close.bottom());
+    let label_left = cx.debug_bounds("plugin-panel-pin-label").unwrap().left();
+    for selector in [
+        "plugin-panel-close-tab-label",
+        "reopen-plugin-tab/job-scheduler/jobs-panel-label",
+    ] {
+        assert_eq!(cx.debug_bounds(selector).unwrap().left(), label_left);
+    }
+    click(cx, "plugin-panel-pin");
+    cx.update(|_, cx| assert!(!view.read(cx).plugin_ui.pinned));
     click(cx, usage);
     assert_eq!(tab_count(cx), 0);
     cx.update(|_, cx| {
