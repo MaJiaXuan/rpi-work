@@ -20,7 +20,18 @@ class Model(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         task = str(req['messages'][-1]['content'])
         calls.append(task)
-        if 'uncertain-task' in task:
+        if '[rpi-agent-flow/review/' in task:
+            assert not req.get('tools'), 'coordinator received tools'
+            if 'followup-result' in task:
+                report = json.dumps({'summary': 'all clear'})
+            elif 'review-result' in task:
+                report = json.dumps({'summary': 'consider follow-up', 'next': {'role': 'followup', 'task': 'followup-task', 'deps': [3]}})
+            else:
+                assert 'Clarify acceptance?' in task and 'beta-result' in task
+                report = json.dumps({'summary': 'answer needed', 'replies': [{'worker': 1, 'text': 'answer-fixture'}]})
+        elif 'followup-task' in task:
+            report = 'followup-result'
+        elif 'uncertain-task' in task:
             report = 'uncertain-result'
         elif 'resume-task' in task:
             assert 'beta-result' in task
@@ -40,7 +51,7 @@ class Model(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        prefix = 'QUESTION: ' if report.startswith('QUESTION:') else 'working '
+        prefix = ' ' if report.startswith('{') else 'QUESTION: ' if report.startswith('QUESTION:') else 'working '
         chunks = [({'role': 'assistant'}, None), ({'content': prefix}, None)]
         if 'extra-task' in task:
             # Keep the provider busy while the native host coalesces small deltas.
@@ -80,4 +91,9 @@ if __name__ == '__main__':
         subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)), 'data::agent_flow::tests::restart_worktree_sessions',
                         '--exact','--ignored','--nocapture'],cwd=root,env=env,check=True,timeout=45)
         assert len(calls) == 4, 'restart must dispatch only the one waiting task'
+        calls.clear()
+        subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)), 'data::agent_flow::tests::coordinator_rounds',
+                        '--exact','--ignored','--nocapture'],cwd=root,env=env,check=True,timeout=75)
+        assert sum('[rpi-agent-flow/review/' in task for task in calls) == 3
+        assert len(calls) == 9, 'six worker prompts and three reviews'
         server.shutdown()

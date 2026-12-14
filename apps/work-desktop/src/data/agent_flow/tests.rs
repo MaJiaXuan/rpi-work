@@ -341,3 +341,102 @@ fn restart_worktree_sessions() {
         assert!(b.workers.iter().all(|w| w.attempt == 1));
     });
 }
+
+#[test]
+#[ignore = "run via tests/e2e/agent-flow.py with a loopback provider"]
+fn coordinator_rounds() {
+    let exe = PathBuf::from(std::env::var_os("FLOW_FIXTURE_RPI").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap();
+    let source = repository(&path);
+    let runtime = Arc::new(Node::runtime().unwrap());
+    let test = async {
+        let local = work_client::LocalWorkspace::with_session_dir(
+            exe,
+            path.join("data"),
+            Some(path.join("sessions")),
+        )
+        .unwrap();
+        let client = WorkspaceClient::Local(Arc::new(local));
+        let project = client
+            .create_project("source", source.to_str(), false)
+            .await
+            .unwrap();
+        let owner = Owner {
+            project: project.id,
+            ..owner()
+        };
+        let node = Node {
+            runtime: runtime.clone(),
+            client: client.clone(),
+            flows: Default::default(),
+            certificate_pin: None,
+            _connection: None,
+        };
+        let shared = node
+            .flows
+            .insert(Batch::new(owner.clone(), &plan()))
+            .unwrap();
+        schedule(client.clone(), shared.clone(), source).await;
+        let id = shared.lock().unwrap().id.clone();
+        let coordinate = || {
+            Control::parse(json!({"id":id,"index":8,"operation":"coordinate","attempt":0})).unwrap()
+        };
+        assert!(
+            node.flow_control_review(&owner, &coordinate())
+                .unwrap()
+                .contains("3 轮")
+        );
+        node.control_flow(&owner, coordinate()).unwrap();
+        assert!(node.control_flow(&owner, coordinate()).is_err());
+        async fn idle(shared: &Shared) -> Value {
+            for _ in 0..750 {
+                {
+                    let b = shared.lock().unwrap();
+                    if !b.active() {
+                        let state = b.snapshot();
+                        assert!(
+                            state["coordinator"]["error"].is_null(),
+                            "{}",
+                            state["coordinator"]
+                        );
+                        return state["coordinator"].clone();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("Coordinator timeout");
+        }
+        let first = idle(&shared).await;
+        eprintln!("Coordinator {}", shared.lock().unwrap().snapshot());
+        assert_eq!(first["remaining"], 2);
+        assert_eq!(first["advice"]["replies"][0]["text"], "answer-fixture");
+        let session = first["session"].as_str().unwrap();
+        assert!(client.active_tools_state(session).await.unwrap().is_empty());
+        assert_eq!(node.agent_flow_worker(&owner, &id, 8).unwrap().1, session);
+        assert_eq!(client.sessions().await.unwrap().len(), 3);
+        let reply=Control::parse(json!({"id":id,"index":0,"operation":"continue","attempt":1,"text":first["advice"]["replies"][0]["text"]})).unwrap();
+        node.control_flow(&owner, reply).unwrap();
+        let second = idle(&shared).await;
+        assert_eq!(second["session"], session);
+        assert_eq!(second["remaining"], 1);
+        assert_eq!(second["advice"]["next"]["role"], "followup");
+        let add=Control::parse(json!({"id":id,"index":3,"operation":"add","attempt":0,"task":second["advice"]["next"]})).unwrap();
+        node.control_flow(&owner, add).unwrap();
+        let third = idle(&shared).await;
+        assert_eq!(third["session"], session);
+        assert_eq!(third["remaining"], 0);
+        assert_eq!(third["advice"]["summary"], "all clear");
+        let reply = Control::parse(
+            json!({"id":id,"index":0,"operation":"continue","attempt":2,"text":"answer-fixture"}),
+        )
+        .unwrap();
+        node.control_flow(&owner, reply).unwrap();
+        let end = idle(&shared).await;
+        assert_eq!(end["round"], 3);
+        assert!(end["advice"].is_null());
+        assert_eq!(client.sessions().await.unwrap().len(), 5);
+        client.shutdown().await;
+    };
+    runtime.block_on(test);
+}

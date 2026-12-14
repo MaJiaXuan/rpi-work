@@ -22,6 +22,12 @@ impl LocalWorkspace {
             .await
             .map_err(Into::into)
     }
+    pub async fn create_review_session(&self, project: &str) -> Result<String, ClientError> {
+        self.owner
+            .create_review_session(project)
+            .await
+            .map_err(Into::into)
+    }
     pub async fn control_session(&self) -> Result<String, ClientError> {
         self.owner.control_session().await.map_err(Into::into)
     }

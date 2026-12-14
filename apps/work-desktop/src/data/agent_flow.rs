@@ -1,6 +1,7 @@
 //! Local desktop orchestration. Projects, conversations and their event cursors
 //! belong to the node. The desktop retains only bounded views of recent batches.
 mod control;
+mod coordinator;
 mod history;
 use super::Node;
 pub(crate) use control::Control;
@@ -171,6 +172,8 @@ struct Batch {
     since: Instant,
     #[serde(default, skip_deserializing)]
     storage_error: Option<String>,
+    #[serde(default)]
+    coordinator: coordinator::Coordinator,
     #[serde(skip)]
     checking: bool,
     inbox: VecDeque<Value>,
@@ -202,6 +205,7 @@ impl Batch {
             workers,
             since: Instant::now(),
             storage_error: None,
+            coordinator: Default::default(),
             checking: false,
             inbox: VecDeque::new(),
             seq: 0,
@@ -243,6 +247,7 @@ impl Batch {
     }
     fn active(&self) -> bool {
         self.scheduling
+            || self.coordinator.busy
             || self.workers.iter().any(|w| {
                 !w.state.terminal()
                     || w.pending
@@ -250,6 +255,7 @@ impl Batch {
             })
     }
     fn finish(&mut self, i: usize, state: State, text: String) {
+        self.coordinator.invalidate();
         let w = &mut self.workers[i];
         w.state = state;
         w.end = Some(self.since.elapsed().as_millis() as u64);
@@ -367,6 +373,9 @@ impl Node {
         let batch = batch.lock().ok()?;
         if batch.id != id {
             return None;
+        }
+        if index == coordinator::INDEX {
+            return Some((owner.project.clone(), batch.coordinator.session.clone()?));
         }
         let w = batch.workers.get(index)?;
         Some((w.project.clone()?, w.session.clone()?))
@@ -489,6 +498,12 @@ async fn dispatch(client: WorkspaceClient, shared: Shared) {
                     Some(next) => next,
                     None if running.is_empty() => {
                         b.scheduling = false;
+                        coordinator::wake(
+                            &mut b,
+                            &shared,
+                            client.clone(),
+                            &tokio::runtime::Handle::current(),
+                        );
                         return;
                     }
                     None => break,

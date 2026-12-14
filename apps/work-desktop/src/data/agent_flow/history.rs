@@ -111,6 +111,7 @@ fn read(owner: &Owner, id: &str) -> Result<Saved, String> {
         }
     }
     b.owner = owner.clone();
+    b.coordinator.validate_saved(b)?;
     b.root = saved.root.clone();
     b.dir = saved.dir.clone();
     b.storage_error = None;
@@ -195,6 +196,7 @@ impl Node {
         }
         b.scheduling = true;
         b.checking = true;
+        b.coordinator.restored();
         for w in &mut b.workers {
             w.pending = false;
             if !w.state.terminal() && !(w.state == State::Waiting && w.session.is_none()) {

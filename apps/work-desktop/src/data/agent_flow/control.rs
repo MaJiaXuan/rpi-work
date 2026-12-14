@@ -11,6 +11,8 @@ enum Operation {
     Retry,
     Cancel,
     Add,
+    Coordinate,
+    Pause,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +29,13 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    pub(crate) fn confirmation_title(&self) -> &'static str {
+        match self.operation {
+            Operation::Coordinate => "开启本批次自动复核？",
+            Operation::Pause => "暂停后续复核？",
+            _ => "确认操作此 Worker？",
+        }
+    }
     pub fn parse(value: Value) -> Result<Self, String> {
         let request: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         let message = matches!(request.operation, Operation::Steer | Operation::Continue);
@@ -53,7 +62,7 @@ impl Control {
             .filter(|w| self.id == b.id && self.attempt == w.attempt && !w.pending)
             .ok_or("任务已更新，请重新核对。")?;
         let valid = match self.operation {
-            Operation::Add => false,
+            Operation::Add | Operation::Coordinate | Operation::Pause => false,
             Operation::Cancel => w.state == State::Waiting && w.session.is_none(),
             Operation::Steer => w.state == State::Running,
             Operation::Stop => matches!(w.state, State::Running | State::Approval),
@@ -74,6 +83,8 @@ impl Control {
             Operation::Stop => "停止当前运行",
             Operation::Cancel => "取消排队任务",
             Operation::Add => "新建独立任务",
+            Operation::Coordinate => "开启协调",
+            Operation::Pause => "暂停协调",
             Operation::Continue => "在原会话继续",
             Operation::Retry => "在原工作树重试",
         }
@@ -108,6 +119,14 @@ impl Control {
         Ok(task)
     }
     pub(super) fn confirmation(&self, b: &Batch) -> Result<String, String> {
+        if matches!(self.operation, Operation::Coordinate | Operation::Pause) {
+            if self.id != b.id || self.index != coordinator::INDEX {
+                return Err("协调批次不匹配。".into());
+            }
+            return b
+                .coordinator
+                .review(b, self.attempt, self.operation == Operation::Coordinate);
+        }
         if self.operation == Operation::Add {
             let t = self.addition(b)?;
             return Ok(format!(
@@ -174,6 +193,7 @@ impl Batch {
                 self.workers[j].text.clear();
             }
         }
+        self.coordinator.invalidate();
         self.note(i, request.label(), &input);
         Ok(())
     }
@@ -200,10 +220,20 @@ impl Node {
             .ok_or("找不到这批任务。")?
             .clone();
         let mut b = shared.lock().map_err(|_| "无法读取任务。")?;
-        if request.operation != Operation::Add {
+        if matches!(request.operation, Operation::Coordinate | Operation::Pause) {
+            request.confirmation(&b)?;
+        } else if request.operation != Operation::Add {
             request.target(&b)?;
         }
         match request.operation {
+            Operation::Coordinate | Operation::Pause => {
+                let enable = request.operation == Operation::Coordinate;
+                b.coordinator.toggle(enable);
+                b.checkpoint();
+                if enable {
+                    coordinator::wake(&mut b, &shared, client, self.runtime.handle());
+                }
+            }
             Operation::Cancel => {
                 b.finish(i, State::Cancelled, "已取消，未派发。".into());
             }
@@ -211,6 +241,7 @@ impl Node {
                 if request.operation == Operation::Add {
                     let worker = Worker::new(&b.id, i, request.addition(&b)?);
                     b.workers.push(worker);
+                    b.coordinator.invalidate();
                     b.note(i, "新增任务", "已加入当前批次");
                 } else {
                     b.requeue(&request)?;

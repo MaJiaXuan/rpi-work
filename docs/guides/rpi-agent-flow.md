@@ -19,6 +19,12 @@ The workspace client owns native event cursors, connection recovery and transcri
 
 The in-memory registry keeps at most 16 batches per desktop node, one latest batch per owner. A panel remount can resume viewing the batch while the node remains connected. Sessions and Git worktrees persist separately. Relaunching the desktop leaves the queue paused.
 
+## Coordinator review
+
+`desktop.controlAgentFlow` accepts `coordinate` and `pause` with the batch ID, reserved index `8` and the current `coordinator.revision` in `attempt`. `desktop.openAgentFlowWorker` opens that session at index `8`. The eight worker slots keep indices 0 through 7. The coordinator runs in the originating project with exact native resources and no model tools. Each review verifies the live effective tool list before sending a prompt.
+
+Enabling review requires confirmation and permits up to three rounds. The scheduler sends one summary request when the dispatch queue becomes idle, including the task graph, attempts, outcomes and bounded public report excerpts. When a new dispatch supersedes a review, the old advice is discarded. Pausing affects future reviews. Recovery restores saved advice with automatic review disabled. Timeout, failed verification or invalid JSON pauses review. Suggestions only populate editable drafts. Sending a reply or adding a task still requires the normal native confirmation.
+
 ## Recovery
 
 The local desktop atomically replaces a JSON checkpoint in `agent-flow-v1` in its config directory. The plugin ID, archive digest, project and originating conversation determine the storage scope. The most recent 24 valid records appear in the list. Older files remain on disk. Each file includes the plan, worker paths and branch names, session and project IDs, attempt counters, bounded public excerpts and up to 40 inbox entries, which can include instruction excerpts. The node owns the transcript. The desktop excludes reasoning, raw tool results and pending prompt bodies from its checkpoint. Changing the archive digest separates the history. Earlier in-memory versions have no checkpoints.

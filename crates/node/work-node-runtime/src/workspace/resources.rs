@@ -1502,6 +1502,30 @@ impl LocalWorkspace {
             generation: None,
         })
     }
+    /// Create a local review session with no inherited resources or model tools.
+    /// Use exact selection at startup. Legacy active-tools state is not an allowlist.
+    pub async fn create_review_session(&self, project: &str) -> Result<String, WorkspaceError> {
+        let lease = self.inner.lifecycle.clone().read_owned().await;
+        let service = self.project_service(project)?;
+        let selection = ResourceSelection {
+            version: 1,
+            main_package: None,
+            skills: Vec::new(),
+            extensions: Vec::new(),
+            instructions: Vec::new(),
+            tools: ResourceTools::None {},
+        };
+        selection.validate().map_err(resource_error)?;
+        let request = service::CreateSessionRequest {
+            project_id: Some(project.into()),
+            resources: Some(selection),
+        };
+        let result: Value = self.publish_session(service, request, lease).await?;
+        result["sessionId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("review session has no identity"))
+    }
     pub async fn native_create(
         &self,
         project: &str,

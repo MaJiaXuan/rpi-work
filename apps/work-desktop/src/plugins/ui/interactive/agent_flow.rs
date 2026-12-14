@@ -43,6 +43,10 @@ pub(super) fn snapshot(shell: &Shell) -> Value {
 }
 
 pub(super) fn sessions_changed(old: &Value, new: &Value) -> bool {
+    let coordinator = &new["coordinator"]["session"];
+    if coordinator.is_string() && coordinator != &old["coordinator"]["session"] {
+        return true;
+    }
     new["workers"].as_array().is_some_and(|workers| {
         workers
             .iter()
@@ -127,7 +131,7 @@ pub(super) async fn confirm(
                 }
                 Request::Restore(saved) => ("恢复这个批次？", saved.review(), "核对并恢复"),
                 Request::Control(control) => (
-                    "确认操作此 Worker？",
+                    control.confirmation_title(),
                     shell
                         .node
                         .as_ref()
