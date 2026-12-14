@@ -39,6 +39,8 @@ impl Node {
                     thread::sleep(Duration::from_millis(5));
                     continue;
                 };
+                // macOS can inherit nonblocking mode from the polling listener.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
