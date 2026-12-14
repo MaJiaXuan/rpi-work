@@ -32,6 +32,8 @@ mod file_preview;
 mod file_tree;
 #[path = "project_lookup.rs"]
 mod lookup;
+#[path = "project_review_cache.rs"]
+mod review_cache;
 #[path = "source_editor.rs"]
 mod source_editor;
 pub(super) use file_preview::local_file;
@@ -42,6 +44,7 @@ pub(super) const SPLIT_VIEW_WIDTH: f32 = 570.0;
 const DEFAULT_FILE_TREE_WIDTH: f32 = 152.0;
 const MIN_FILE_TREE_WIDTH: f32 = 120.0;
 const MIN_SOURCE_PANE_WIDTH: f32 = 240.0;
+const DIFF_HEIGHT: Pixels = px(460.0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -331,6 +334,7 @@ pub(super) struct Panel {
     change_target: Option<(String, Option<bool>)>,
     collapsed_change_folders: HashMap<String, HashSet<String>>,
     changes_scroll: ScrollHandle,
+    review_cache: review_cache::Cache,
     git_file_write: Option<Task<()>>,
     git_file_notice: Option<(String, bool)>,
     line_counts: HashMap<String, LineCounts>,
@@ -765,6 +769,7 @@ impl Shell {
         self.files.source_line = None;
         self.files.focus_source_on_load = false;
         self.files.change_target = None;
+        self.files.review_cache.patch.take();
         self.files.diff_scroll = ScrollHandle::new();
         self.files.diff_hunk = None;
         self.files.diff_hunk_offsets = Rc::default();
@@ -1518,12 +1523,35 @@ impl Shell {
                             )
                     }),
             );
+        div()
+            .id("project-review")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(div().px_2().flex_none().child(summary).child(header))
+            .child(self.cached_review_scroll(cx))
+            .children(commit)
+            .into_any_element()
+    }
+
+    fn review_scroll(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(status) = self.files.changes.as_ref() else {
+            return div().into_any_element();
+        };
+        let palette = self.palette;
+        let local_git = self.git_plugin_available();
         let files = self.changed_file_list(&status.files, local_git, cx);
         let preview = match (&self.files.route, &self.files.result) {
             (Some(Route::Diff { path, staged }), result) => {
                 let file = status.files.iter().find(|file| &file.path == path);
                 let patch = match result {
-                    Some(Ok(Contents::Diff(diff))) => Some(diff.patch.as_str()),
+                    Some(Ok(Contents::Diff(diff))) => Some(
+                        self.files
+                            .review_cache
+                            .patch
+                            .get_or_init(|| review_cache::Prepared::new(diff)),
+                    ),
                     _ => None,
                 };
                 let copy_patch = self.tr("复制补丁", "Copy Patch");
@@ -1578,22 +1606,22 @@ impl Shell {
                         }),
                     )
                     .when_some(patch, |bar, patch| {
-                        let copy = SharedString::from(patch.to_owned());
+                        let copy = patch.original.clone();
                         bar.child(
                             self.project_toolbar_button("copy-patch", "copy", copy_patch, true)
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy.to_string(),
+                                        copy.patch.clone(),
                                     ))
                                 }),
                         )
                     });
-                let patch_text = patch.map(str::to_owned);
+                let patch_text = patch.map(|view| view.original.clone());
                 let keyboard = self.project_keyboard_enabled();
                 let caption = caption.context_menu(move |menu, _, _| {
                     if let Some(patch) = patch_text.clone().filter(|_| keyboard) {
                         menu.item(PopupMenuItem::new(copy_patch).on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(patch.patch.clone()));
                         }))
                     } else {
                         menu
@@ -1607,9 +1635,9 @@ impl Shell {
                     .border_color(palette.line)
                     .overflow_hidden()
                     .child(caption)
-                    .child(match result {
-                        Some(Err(error)) => self.project_read_error(error, cx),
-                        Some(Ok(Contents::Diff(diff))) => self.diff_preview(diff, *staged, cx),
+                    .child(match (result, patch) {
+                        (Some(Err(error)), _) => self.project_read_error(error, cx),
+                        (_, Some(view)) => self.diff_preview(view, *staged, cx),
                         _ => self.project_note("正在读取差异…", false),
                     })
                     .into_any_element()
@@ -1630,60 +1658,57 @@ impl Shell {
             _ => div().into_any_element(),
         };
         div()
-            .id("project-review")
-            .flex()
-            .flex_col()
+            .id("project-review-scroll")
+            .track_scroll(&self.files.changes_scroll)
             .flex_1()
-            .min_h(px(0.0))
-            .child(div().px_2().flex_none().child(summary).child(header))
-            .child(
-                div()
-                    .id("project-review-scroll")
-                    .track_scroll(&self.files.changes_scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pt(px(8.0))
-                    .pb(px(24.0))
-                    .when_some(
-                        self.files.git_file_notice.as_ref(),
-                        |body, (notice, error)| body.child(self.project_note(notice, *error)),
-                    )
-                    .when_some(self.files.review_error.as_deref(), |body, error| {
-                        body.child(self.project_note(error, true))
-                    })
-                    .when(status.files.is_empty(), |body| {
-                        body.child(self.project_note("工作树没有改动。", false))
-                    })
-                    .children(files)
-                    .child(preview),
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_2()
+            .pt(px(8.0))
+            .pb(px(24.0))
+            .when_some(
+                self.files.git_file_notice.as_ref(),
+                |body, (notice, error)| body.child(self.project_note(notice, *error)),
             )
-            .children(commit)
+            .when_some(self.files.review_error.as_deref(), |body, error| {
+                body.child(self.project_note(error, true))
+            })
+            .when(status.files.is_empty(), |body| {
+                body.child(self.project_note("工作树没有改动。", false))
+            })
+            .children(files)
+            .child(preview)
             .into_any_element()
     }
 
-    fn diff_preview(&self, diff: &Diff, staged: bool, cx: &Context<Self>) -> AnyElement {
+    fn diff_preview(
+        &self,
+        view: &review_cache::Prepared,
+        staged: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let diff = &view.original;
         if diff.patch.is_empty() {
             return self.project_note("此范围没有文本差异。", false);
         }
         let palette = self.palette;
-        let view = diff_view::present(&diff.patch, &diff.path);
         let observed = (self.runtime.frame.is_some() && view.feedback_revision.is_some())
-            .then(|| Rc::new(diff.clone()));
-        let feedback = self
+            .then(|| Rc::clone(diff));
+        let mut comments = self
             .drafts
             .get(&self.draft_key())
             .into_iter()
             .flat_map(|draft| &draft.feedback)
-            .filter(|item| {
-                item.diff.as_ref().is_some_and(|anchor| {
-                    Some(&anchor.revision) == view.feedback_revision.as_ref()
-                        && anchor.path == diff.path
-                        && anchor.staged == staged
-                })
+            .filter_map(|item| {
+                let anchor = item.diff.as_ref()?;
+                (Some(&anchor.revision) == view.feedback_revision.as_ref()
+                    && anchor.path == diff.path
+                    && anchor.staged == staged)
+                    .then_some((anchor.index, item.comment.as_str()))
             })
             .collect::<Vec<_>>();
+        // Retain draft order for multiple comments on the same patch line.
+        comments.sort_by_key(|&(index, _)| index);
         let gutter = px((view.gutter_digits as f32 * 7.0 + 8.0).max(23.0));
         let feedback_width = px(22.0);
         let scroll = self.files.diff_scroll.clone();
@@ -1705,53 +1730,77 @@ impl Shell {
                     .iter()
                     .any(|file| file.path == diff.path && !file.unstaged)
             });
+        let worktree_exists = self.files.changes.as_ref().is_some_and(|changes| {
+            changes
+                .files
+                .iter()
+                .any(|file| file.path == diff.path && !file.status.contains('D'))
+        });
         let row_scroll = scroll.clone();
-        let hunk_rows: Vec<_> = view
-            .rows
-            .iter()
-            .filter(|row| {
-                !(view.structured
-                    && row.line.kind == "meta"
-                    && !row
-                        .line
-                        .tokens
-                        .first()
-                        .is_some_and(|token| token.text.starts_with("@@")))
-            })
-            .enumerate()
-            .filter_map(|(index, row)| {
-                (view.structured
-                    && row
-                        .line
-                        .tokens
-                        .first()
-                        .is_some_and(|token| token.text.starts_with("@@")))
-                .then_some(index)
-            })
-            .collect();
+        let hunk_rows = view.hunks.clone();
         let count = hunk_rows.len();
         let offsets = self.files.diff_hunk_offsets.clone();
-        let rows = view.rows.iter().enumerate().filter_map(|(index, row)| {
-            let first = row.line.tokens.first().map_or("", |token| token.text);
-            if view.structured && row.line.kind == "meta" && !first.starts_with("@@") {
-                return None;
-            }
-            let body = row
-                .line
-                .tokens
+        // Wrapped comments contribute to row heights. Reuse their measurements
+        // only for the same text, patch indices and viewport width.
+        let can_window = view.rows.len() > 64;
+        let layout = view.layout.clone();
+        let geometry = view.geometry(viewport_width, &comments);
+        let measure = (can_window && geometry.is_none()).then(|| {
+            layout.borrow_mut().take();
+            comments
                 .iter()
-                .map(|token| token.text)
-                .collect::<String>();
-            if view.structured && first.starts_with("@@") {
-                return Some(
-                    div()
-                        .line_height(px(24.0))
-                        .text_color(palette.muted)
-                        .bg(palette.subtle)
-                        .child(div().relative().left(pinned_x).px(px(7.0)).child(body)),
-                );
+                .map(|&(index, text)| (index, text.to_owned()))
+                .collect::<Rc<[_]>>()
+        });
+        let top = -scroll.offset().y;
+        let len = view.rows.len();
+        let visible = geometry.as_ref().map_or(0..len, |g| g.visible(top));
+        // Keep keyboard targets even for clipped lines when feedback is available.
+        let keep_buttons = observed.is_some() && viewport_width > feedback_width;
+        let range = if keep_buttons {
+            0..len
+        } else {
+            visible.clone()
+        };
+        let before = geometry.as_ref().map(|g| g.height(0..range.start));
+        let after = geometry.as_ref().map(|g| g.height(range.end..len));
+        let rows = range.map(|position| {
+            let row = &view.rows[position];
+            let index = row.index;
+            let clipped = !visible.contains(&position);
+            let height = || geometry.as_ref().unwrap().height(position..position + 1);
+            let body = row.body.clone();
+            if row.kind == "hunk" {
+                if clipped {
+                    return div().flex_none().h(height());
+                }
+                return div()
+                    .line_height(px(24.0))
+                    .text_color(palette.muted)
+                    .bg(palette.subtle)
+                    .child(div().relative().left(pinned_x).px(px(7.0)).child(body));
             }
-            let (background, color) = match row.line.kind {
+            let text = || {
+                div()
+                    .flex_none()
+                    .pl(px(2.0))
+                    .pr(px(7.0))
+                    .when(view.structured, |text| {
+                        text.pl(gutter * 2.0 + px(2.0)).pr(feedback_width + px(7.0))
+                    })
+                    .child(body)
+            };
+            // Before the viewport has bounds, only the text and padding of
+            // distant rows contribute to the initial width measurement.
+            if can_window
+                && comments.is_empty()
+                && viewport_width == px(0.)
+                && top == px(0.)
+                && position >= 32
+            {
+                return text().min_h(px(22.5)).line_height(px(22.5));
+            }
+            let (background, color) = match row.kind {
                 "add" => (palette.diff_add_bg, palette.success),
                 "remove" => (palette.diff_remove_bg, palette.danger),
                 _ => (palette.bg, palette.text),
@@ -1760,85 +1809,93 @@ impl Shell {
                 .new_number
                 .map(|number| ("新", number))
                 .or_else(|| row.old_number.map(|number| ("旧", number)));
-            let line = div()
-                .relative()
-                .flex()
-                .min_h(px(22.5))
-                .line_height(px(22.5))
-                .bg(background)
-                .text_color(color)
-                .child(
-                    div()
-                        .flex_none()
-                        .pl(px(2.0))
-                        .pr(px(7.0))
-                        .when(view.structured, |text| {
-                            text.pl(gutter * 2.0 + px(2.0)).pr(feedback_width + px(7.0))
-                        })
-                        .child(body),
-                )
-                .when(view.structured, |line| {
-                    line.child(
-                        div()
-                            .absolute()
-                            .left(pinned_x)
-                            .top_0()
-                            .bottom_0()
-                            .flex()
-                            .bg(background)
-                            .text_size(px(10.0))
-                            .text_color(palette.muted)
-                            .children([row.old_number, row.new_number].map(|number| {
-                                div().flex().justify_end().w(gutter).pr(px(5.0)).child(
-                                    number.map(|number| number.to_string()).unwrap_or_default(),
-                                )
-                            })),
-                    )
-                })
-                .when_some(
-                    anchor
-                        .zip(observed.as_ref())
-                        .filter(|_| viewport_width > feedback_width),
-                    |line, ((side, number), observed)| {
-                        let observed = Rc::clone(observed);
-                        let scope = if staged { "已暂存" } else { "工作区" };
-                        let location = format!("{} · {side}行 {number} · {scope}", diff.path);
+            let line = if clipped {
+                div().relative().flex_none().h(height())
+            } else {
+                div()
+                    .relative()
+                    .flex()
+                    .min_h(px(22.5))
+                    .line_height(px(22.5))
+                    .bg(background)
+                    .text_color(color)
+                    .child(text())
+                    .when(view.structured, |line| {
                         line.child(
                             div()
                                 .absolute()
-                                .left(pinned_x + viewport_width - feedback_width)
+                                .left(pinned_x)
                                 .top_0()
                                 .bottom_0()
+                                .flex()
                                 .bg(background)
-                                .child(
-                                    self.navigation_tooltip(
-                                        self.button(("line-feedback", index), "")
-                                            .w(feedback_width)
-                                            .h(px(22.0))
-                                            .px_0()
-                                            .child(icon("plus", 13.0, palette.muted))
-                                            .tab_index(0)
-                                            .tab_stop(
-                                                self.navigation_keyboard_enabled()
-                                                    && self.layout.overlay.is_none(),
-                                            )
-                                            .focus(|button| button.bg(palette.hover))
-                                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                                shell.open_comment(
-                                                    Rc::clone(&observed),
-                                                    staged,
-                                                    index,
-                                                    location.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                        "添加行反馈",
-                                    ),
-                                ),
+                                .text_size(px(10.0))
+                                .text_color(palette.muted)
+                                .children([row.old_number, row.new_number].map(|number| {
+                                    div().flex().justify_end().w(gutter).pr(px(5.0)).child(
+                                        number.map(|number| number.to_string()).unwrap_or_default(),
+                                    )
+                                })),
                         )
-                    },
-                );
+                    })
+            }
+            .when_some(
+                anchor
+                    .zip(observed.as_ref())
+                    .filter(|_| viewport_width > feedback_width),
+                |line, ((side, number), observed)| {
+                    let observed = Rc::clone(observed);
+                    let scope = if staged { "已暂存" } else { "工作区" };
+                    line.child(
+                        div()
+                            .absolute()
+                            .left(pinned_x + viewport_width - feedback_width)
+                            .top_0()
+                            .bottom_0()
+                            .bg(background)
+                            .child(
+                                self.navigation_tooltip(
+                                    self.button(("line-feedback", index), "")
+                                        .w(feedback_width)
+                                        .h(px(22.0))
+                                        .px_0()
+                                        .child(icon("plus", 13.0, palette.muted))
+                                        .tab_index(0)
+                                        .tab_stop(
+                                            self.navigation_keyboard_enabled()
+                                                && self.layout.overlay.is_none(),
+                                        )
+                                        .focus(|button| button.bg(palette.hover))
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
+                                            shell.open_comment(
+                                                Rc::clone(&observed),
+                                                staged,
+                                                index,
+                                                format!(
+                                                    "{} · {side}行 {number} · {scope}",
+                                                    observed.path
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    "添加行反馈",
+                                ),
+                            ),
+                    )
+                },
+            );
+            if clipped {
+                return if target.is_some() && anchor.is_some() {
+                    div().child(
+                        div()
+                            .id(("diff-line-menu", index))
+                            .child(line.context_menu(|menu, _, _| menu)),
+                    )
+                } else {
+                    line
+                };
+            }
             let line = if let (Some(target), Some((side, number))) = (target.as_ref(), anchor) {
                 let target = target.clone();
                 let shell = cx.entity().downgrade();
@@ -1860,13 +1917,7 @@ impl Shell {
                 };
                 let copy = self.tr("复制路径和行号", "Copy Path and Line");
                 let comment = self.tr("添加行批注", "Add Line Comment");
-                let has_current_file = row.new_number.is_some()
-                    || self.files.changes.as_ref().is_some_and(|changes| {
-                        changes
-                            .files
-                            .iter()
-                            .any(|file| file.path == diff.path && !file.status.contains('D'))
-                    });
+                let has_current_file = row.new_number.is_some() || worktree_exists;
                 div()
                     .id(("diff-line-menu", index))
                     .child(line.context_menu(move |mut menu, window, _| {
@@ -1922,26 +1973,21 @@ impl Shell {
             } else {
                 line.into_any_element()
             };
-            Some(
-                div().flex().flex_col().child(line).children(
-                    feedback
-                        .iter()
-                        .filter(|item| {
-                            item.diff
-                                .as_ref()
-                                .is_some_and(|anchor| anchor.index == index)
-                        })
-                        .map(|item| {
-                            self.text(item.comment.clone(), 11.0, palette.text)
-                                .relative()
-                                .left(pinned_x)
-                                .w(viewport_width)
-                                .whitespace_normal()
-                                .bg(palette.subtle)
-                                .px_2()
-                                .py_1()
-                        }),
-                ),
+            let start = comments.partition_point(|&(i, _)| i < index);
+            div().flex().flex_col().child(line).children(
+                comments[start..]
+                    .iter()
+                    .take_while(|&&(i, _)| i == index)
+                    .map(|&(_, text)| {
+                        self.text(text.to_owned(), 11.0, palette.text)
+                            .relative()
+                            .left(pinned_x)
+                            .w(viewport_width)
+                            .whitespace_normal()
+                            .bg(palette.subtle)
+                            .px_2()
+                            .py_1()
+                    }),
             )
         });
         let body = div()
@@ -1951,13 +1997,27 @@ impl Shell {
             .items_start()
             .overflow_scroll()
             .track_scroll(&scroll)
-            .max_h(px(460.0))
+            .max_h(DIFF_HEIGHT)
             .border_t_1()
             .border_color(palette.line)
             .child(
                 div()
+                    .when_some(geometry.as_ref(), |el, g| el.w(g.width))
                     .on_children_prepainted(move |bounds, window, cx| {
-                        if let Some(first) = bounds.first() {
+                        let width = scroll.bounds().size.width;
+                        if let Some(comments) = &measure
+                            && (comments.is_empty() || width == viewport_width)
+                        {
+                            *layout.borrow_mut() = review_cache::Geometry::measure(
+                                width,
+                                &bounds,
+                                Rc::clone(comments),
+                            )
+                            .map(Rc::new);
+                        }
+                        if before.is_none()
+                            && let Some(first) = bounds.first()
+                        {
                             *offsets.borrow_mut() = hunk_rows
                                 .iter()
                                 .filter_map(|&index| {
@@ -1965,10 +2025,12 @@ impl Shell {
                                 })
                                 .collect();
                         }
-                        if scroll.bounds().size.width != viewport_width
+                        if width != viewport_width
                             || -scroll.offset().x != pinned_x
+                            || (can_window && -scroll.offset().y != top)
                         {
-                            window.defer(cx, |window, _| window.refresh());
+                            let review = window.current_view();
+                            window.defer(cx, move |_, cx| cx.notify(review));
                         }
                     })
                     .flex()
@@ -1978,7 +2040,13 @@ impl Shell {
                     .font_family("Menlo")
                     .text_size(px(11.0))
                     .whitespace_nowrap()
-                    .children(rows),
+                    .when_some(before.filter(|h| *h > px(0.)), |el, h| {
+                        el.child(div().flex_none().h(h))
+                    })
+                    .children(rows)
+                    .when_some(after.filter(|h| *h > px(0.)), |el, h| {
+                        el.child(div().flex_none().h(h))
+                    }),
             );
         let active = self.files.diff_hunk;
         div()

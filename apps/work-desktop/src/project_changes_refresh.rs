@@ -170,6 +170,7 @@ impl Panel {
         } else {
             self.diff_scroll = Default::default();
         }
+        self.review_cache.patch.take();
         self.diff_hunk = None;
         self.diff_hunk_offsets = Default::default();
         self.preview = None;
