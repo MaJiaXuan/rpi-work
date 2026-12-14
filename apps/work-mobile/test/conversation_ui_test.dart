@@ -1456,6 +1456,145 @@ void main() {
     expect(_enabled(t, _send), isTrue);
   });
 
+  testWidgets(
+    'manual reconnect can replace a stalled subscription on a reachable node',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'same';
+      final submission = await _open(t, node, draft: '保留');
+      node.autoSubscribe = false;
+      node.recovery.networkChanged('mobile:2');
+      await t.pump();
+      final stale = node.subscribe!;
+      node.recovery.verified(); // Catalog succeeded, session did not.
+      final retry = find.widgetWithText(TextButton, '重连');
+      expect(t.widget<TextButton>(retry).onPressed, isNull);
+      await t.pump(const Duration(seconds: 3));
+      expect(t.widget<TextButton>(retry).onPressed, isNotNull);
+      expect(_enabled(t, _send), isFalse);
+      node.frame = _snapshot(seq: 18, messages: [_saved]);
+      await t.tap(retry);
+      await t.pump();
+      expect(node.afterSequences, [7, 7, 18]);
+      stale();
+      await t.pump();
+      expect(_enabled(t, _send), isFalse);
+      node.subscribe!();
+      await t.pumpAndSettle();
+      expect(find.byType(WorkOfflineNotice), findsNothing);
+      expect(submission.draft, '保留');
+      expect(node.prompts, isEmpty);
+      expect(_enabled(t, _send), isTrue);
+    },
+  );
+
+  for (final phase in ['subscription', 'summary', 'snapshot']) {
+    testWidgets(
+      'a stalled $phase expires and late callbacks cannot undo a fresh sync',
+      (t) async {
+        final node = _Node()..frame = _snapshot(messages: [_saved]);
+        node.recovery
+          ..networkChanged('wifi:1')
+          ..ownerEpoch = 'same';
+        final submission = await _open(t, node, draft: '保留');
+        final summary = Completer<SessionSummary>();
+        final snapshot = Completer<SessionSnapshot>();
+        if (phase == 'summary') node.pendingSummary = summary;
+        if (phase == 'subscription') node.autoSubscribe = false;
+        if (phase == 'snapshot') {
+          node.snapshotRequest = snapshot;
+          await t.tap(_icon('重新同步'));
+        } else {
+          node.recovery.networkChanged('mobile:2');
+        }
+        await t.pump();
+        final late = node.subscribe!;
+        final obsolete = node.summary;
+        node.recovery.verified();
+        await t.pump(const Duration(seconds: 3));
+        expect(
+          find.text(switch (phase) {
+            'subscription' => '正在建立实时连接…',
+            'summary' => '正在核对会话状态…',
+            _ => '正在读取会话记录…',
+          }),
+          findsOneWidget,
+        );
+        expect(_enabled(t, _send), isFalse);
+        expect(find.text('已保存的消息'), findsOneWidget);
+        node
+          ..pendingSummary = null
+          ..snapshotRequest = null
+          ..autoSubscribe = true
+          ..frame = _snapshot(
+            seq: 22,
+            messages: [
+              {'role': 'user', 'content': '新记录'},
+            ],
+          );
+        await t.pump(Duration(seconds: phase == 'snapshot' ? 32 : 12));
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        expect(node.afterSequences.last, 22);
+        expect(node.recovery.lastFailure, LinkFailure.timeout);
+        if (phase == 'subscription') late();
+        summary.complete(obsolete);
+        snapshot.complete(_snapshot(messages: [_saved]));
+        await t.pump(const Duration(minutes: 1));
+        await t.pumpAndSettle();
+        expect(find.text('新记录'), findsOneWidget);
+        expect(find.text('已保存的消息'), findsNothing);
+        expect(_enabled(t, _send), isTrue);
+        expect(node.recovery.recoveries, 1);
+        expect(submission.draft, '保留');
+        expect(node.prompts, isEmpty);
+      },
+    );
+  }
+
+  testWidgets('failed replay retries from a fresh cursor without resending', (
+    t,
+  ) async {
+    final node = _Node();
+    node.recovery
+      ..networkChanged('wifi:1')
+      ..ownerEpoch = 'same';
+    await _open(t, node, draft: '保留');
+    node.autoSubscribe = false;
+    node.recovery.networkChanged('mobile:2');
+    await t.pump();
+    node.stream!.addError(const NodeException('replay stream closed'));
+    await t.pump();
+    node
+      ..autoSubscribe = true
+      ..frame = _snapshot(seq: 42, messages: [_saved]);
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(node.afterSequences, [7, 7, 42]);
+    expect(_enabled(t, _send), isTrue);
+    expect(node.prompts, isEmpty);
+  });
+
+  testWidgets(
+    'a later ready frame cannot leave a silent replay pending forever',
+    (t) async {
+      final node = _Node();
+      await _open(t, node, draft: '保留');
+      node.emit('ready', 8, {'lastSeq': 42});
+      await t.pump();
+      expect(_enabled(t, _send), isFalse);
+      node.frame = _snapshot(seq: 42, messages: [_saved]);
+      await t.pump(const Duration(seconds: 8));
+      await t.pump(const Duration(seconds: 1));
+      await t.pumpAndSettle();
+      expect(node.afterSequences, [7, 42]);
+      expect(_enabled(t, _send), isTrue);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
   testWidgets('052 live replay must reach the readback cursor before send', (
     t,
   ) async {

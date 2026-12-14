@@ -479,7 +479,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _historyEnd = false;
   bool _historyUnavailable = false;
   StreamSubscription<WireEvent>? _live;
-  Timer? _catchUpDeadline;
+  Timer? _syncDeadline;
+  Timer? _retryUnlock;
+  _ConversationText? _syncStep;
+  bool get _canRefresh => _retryUnlock?.isActive != true;
   String? _epoch;
   bool _incremental = false;
   NodeRecovery get _link => widget.node.recovery;
@@ -611,7 +614,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     WidgetsBinding.instance.removeObserver(this);
     _link.remove(_linkChanged);
     _link.liveActivity(_id, running: false, viewing: false);
-    _catchUpDeadline?.cancel();
+    _cancelSyncTimers();
     _receiptTimer?.cancel();
     _cancelLive();
     _rememberPromptPosition();
@@ -767,7 +770,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _link.suspend();
     _trace.interrupt();
     _generation++;
-    _catchUpDeadline?.cancel();
+    _cancelSyncTimers();
     _receiptTimer?.cancel();
     _cancelLive();
     setState(() => _online = false);
@@ -793,7 +796,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     _generation++;
     _receiptTimer?.cancel();
-    _catchUpDeadline?.cancel();
+    _cancelSyncTimers();
     _cancelLive();
     setState(() {
       _online = false;
@@ -803,7 +806,45 @@ class _ConversationScreenState extends State<ConversationScreen>
     _reportSessionStatus();
   }
 
+  void _setSyncStep(_ConversationText step) {
+    _syncStep = step;
+    if (_retryUnlock?.isActive == false) setState(() {});
+  }
+
+  void _cancelSyncTimers() {
+    _syncStep = null;
+    _syncDeadline?.cancel();
+    _syncDeadline = null;
+    _retryUnlock?.cancel();
+    _retryUnlock = null;
+  }
+
+  // A healthy catalog does not guarantee that this session can subscribe.
+  // Bound the whole phase, including transport setup and credential renewal.
+  void _expectSyncProgress(int generation, Duration limit) {
+    _syncDeadline?.cancel();
+    _syncDeadline = Timer(limit, () {
+      if (!_current(generation) || _caughtUp) return;
+      _liveFailed(
+        generation,
+        const TransportFailure(
+          'Session synchronization timed out.',
+          LinkFailure.timeout,
+        ),
+      );
+    });
+  }
+
+  void _expectReplay(int generation) {
+    _syncDeadline?.cancel();
+    _syncDeadline = Timer(const Duration(seconds: 8), () {
+      if (!_current(generation) || _caughtUp) return;
+      _liveFailed(generation, const TranscriptResyncRequired(0));
+    });
+  }
+
   Future<void> _manualSync() async {
+    if (!_canRefresh) return;
     _epoch = null;
     if (_link.manual()) return;
     await _sync();
@@ -822,7 +863,20 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final generation = ++_generation;
     _receiptTimer?.cancel();
-    _catchUpDeadline?.cancel();
+    _cancelSyncTimers();
+    _setSyncStep(('正在打开会话…', 'Opening session…'));
+    _expectSyncProgress(generation, const Duration(seconds: 35));
+    _retryUnlock = Timer(const Duration(seconds: 3), () {
+      if (!_current(generation) || _caughtUp) return;
+      setState(() {
+        if (_online) return;
+        _connectionError ??= (
+          '会话同步较慢。',
+          'Session sync is taking longer than usual.',
+        );
+        _loading = true;
+      });
+    });
     _readbackGeneration = _submission.sending ? null : generation;
     _cancelLive();
     final current = _transcript;
@@ -878,6 +932,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       SessionAccess? access;
       if (openError == null) {
         try {
+          _setSyncStep(('正在检查会话权限…', 'Checking session access…'));
           access = await widget.node.access(_id);
         } on NodeException catch (error) {
           if (error.authorizationLost ||
@@ -903,6 +958,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       _incremental = false;
       _epoch = null;
+      _setSyncStep(('正在读取会话记录…', 'Loading conversation history…'));
       final snapshot = await widget.node.snapshot(
         _id,
         limit: access?.snapshotLimit == true ? _limit : null,
@@ -959,6 +1015,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       widget.previewChanged?.call(projection.latestPreview);
       if (openError != null) {
+        _cancelSyncTimers();
         _firstPromptRevision = null;
         if (widget.node.keepsHistory) {
           _liveFailed(generation, openError);
@@ -972,6 +1029,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _subscribe(int generation, Transcript projection) {
+    _setSyncStep(('正在建立实时连接…', 'Connecting to live updates…'));
+    _expectSyncProgress(generation, const Duration(seconds: 15));
     _link.liveActivity(_id, running: projection.running);
     final cursor = projection.cursor;
     _live = widget.node
@@ -997,7 +1056,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _caughtUpNow() {
     if (!_caughtUp) return;
-    _catchUpDeadline?.cancel();
+    _cancelSyncTimers();
     _incremental = false;
     _link.verified(live: true);
     _finishEntry();
@@ -1205,6 +1264,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         event.type == 'agent_settled') {
       _link.liveActivity(_id, running: projection.running);
     }
+    // A ready frame may raise the replay target after the summary arrived.
+    if (wasCaughtUp && !_caughtUp) _expectReplay(generation);
     if (!wasCaughtUp && _caughtUp) _caughtUpNow();
     if (event.type == 'agent_settled') {
       if (widget.node.keepsHistory) {
@@ -1227,10 +1288,12 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   Future<void> _subscriptionReady(int generation, int cursor) async {
     if (!_current(generation)) return;
+    _expectSyncProgress(generation, const Duration(seconds: 15));
     if (_incremental && _epoch != _link.ownerEpoch) {
       _freshSnapshot(reopen: true);
       return;
     }
+    _setSyncStep(('正在核对会话状态…', 'Checking session status…'));
     try {
       final summary = await widget.node.getSession(_id);
       if (!_current(generation) || _live == null) return;
@@ -1268,12 +1331,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         _reportSessionStatus();
       }
       if (_incremental) unawaited(_refreshRuntimeSummary());
-      if (!_caughtUp) {
-        _catchUpDeadline = Timer(const Duration(seconds: 8), () {
-          if (!_current(generation) || _caughtUp) return;
-          _liveFailed(generation, const TranscriptResyncRequired(0));
-        });
-      }
+      if (!_caughtUp) _expectReplay(generation);
       _caughtUpNow();
       _checkReadback();
       _schedulePendingWork();
@@ -1294,8 +1352,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       return;
     }
     _cancelLive();
-    _catchUpDeadline?.cancel();
-    if (gap || _epoch == null) {
+    _cancelSyncTimers();
+    // A failed incremental attempt can repeatedly replay the same unusable
+    // event. Let the shared retry clock fetch a fresh snapshot next time.
+    if (gap || _incremental || _epoch == null) {
       _epoch = null;
       _trace.interrupt();
     }
@@ -1698,6 +1758,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         widget.reauthorize != null && widget.node.needsAuthorization
         ? widget.reauthorize
         : null;
+    final step = _canRefresh ? _syncStep : null;
     return WorkOfflineNotice(
       syncedAt: _lastSync,
       reconnecting: _loading && _link.available && _link.blocked == null,
@@ -1711,13 +1772,15 @@ class _ConversationScreenState extends State<ConversationScreen>
           ? context.tr('当前离线，网络恢复后自动连接', 'Offline. Reconnects automatically.')
           : _link.blocked == LinkFailure.certificate
           ? context.tr('节点证书验证失败', 'Certificate verification failed')
+          : _loading && step != null
+          ? context.tr(step.$1, step.$2)
           : _loading
           ? context.tr('正在重连…', 'Reconnecting…')
           : context.tr('连接已断开', 'Connection lost'),
       actionLabel: reauthorize != null
           ? context.tr('重新登录', 'Sign in again')
           : context.tr('重连', 'Reconnect'),
-      onPressed: _loading ? null : reauthorize ?? _manualSync,
+      onPressed: _canRefresh ? reauthorize ?? _manualSync : null,
     );
   }
 
@@ -3567,7 +3630,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           LucideIcons300.refreshCw,
           context.tr('重新同步', 'Resync'),
           _manualSync,
-          enabled: !_loading,
+          enabled: _canRefresh,
         ),
       shortcut(
         LucideIcons300.settings,
@@ -3813,7 +3876,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                     ),
                   IconButton(
                     tooltip: context.tr('重新同步', 'Resync'),
-                    onPressed: _loading ? null : _manualSync,
+                    onPressed: _canRefresh ? _manualSync : null,
                     icon: const Icon(LucideIcons300.refreshCw, size: 18),
                   ),
                 ],
@@ -3871,7 +3934,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                           'Syncing missed messages…',
                         ),
                         actionLabel: context.tr('重连', 'Reconnect'),
-                        onPressed: null,
+                        onPressed: _canRefresh ? _manualSync : null,
                         reconnecting: true,
                       )
                     else if (_loading && transcript != null)
