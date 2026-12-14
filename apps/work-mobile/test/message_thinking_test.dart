@@ -42,6 +42,102 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 void main() {
   final header = find.text('Reasoning');
   testWidgets(
+    'nested partial frames show progress even without top-level deltas',
+    (t) async {
+      final tr = _history([]);
+      var seq = 0;
+      for (final text in ['', 'First', 'First reply']) {
+        tr.apply(
+          _update(++seq, {
+            'messageId': 'a',
+            'assistantMessageEvent': {
+              'type': text.isEmpty ? 'thinking_delta' : 'text_delta',
+              'contentIndex': text.isEmpty ? 0 : 1,
+              'partial': _answer([
+                {'type': 'thinking', 'thinking': 'Review'},
+                if (text.isNotEmpty) {'type': 'text', 'text': text},
+              ]),
+            },
+          }),
+        );
+        await _show(t, tr);
+        expect(find.text('Review', findRichText: true), findsOneWidget);
+        expect(tr.streamingReply!.text, text);
+        expect(tr.messages, hasLength(1));
+      }
+    },
+  );
+
+  testWidgets('an empty thinking placeholder cannot mask live deltas', (
+    t,
+  ) async {
+    final tr = _history([]);
+    var seq = 0;
+    for (final part in ['Checking', ' status']) {
+      tr.apply(
+        _update(++seq, {
+          'eventType': 'thinking_delta',
+          'contentIndex': 0,
+          'delta': part,
+          'message': _answer([
+            {'type': 'thinking', 'thinking': ''},
+          ]),
+        }),
+      );
+      await _show(t, tr);
+      expect(
+        find.text(
+          seq == 1 ? 'Checking' : 'Checking status',
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+    }
+    tr.apply(
+      _update(++seq, {
+        'eventType': 'thinking_delta',
+        'contentIndex': 0,
+        'delta': 'hidden',
+        'message': _answer([
+          {'type': 'thinking', 'thinking': '', 'redacted': true},
+        ]),
+      }),
+    );
+    await _show(t, tr);
+    expect(header, findsNothing);
+    expect(tr.displayRows, isEmpty);
+  });
+
+  testWidgets(
+    'a mid-stream DeepSeek snapshot restores both channels before message_end',
+    (t) async {
+      Json frame(String text, String delta) => {
+        'eventType': 'text_delta',
+        'contentIndex': 1,
+        'delta': delta,
+        'messageId': 'active',
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {'type': 'thinking', 'thinking': 'Checking status'},
+            {'type': 'text', 'text': text},
+          ],
+        },
+      };
+      final tr = _history(
+        [],
+        events: [_update(1, frame('First part', ' part'))],
+      );
+      await _show(t, tr);
+      expect(find.text('Checking status', findRichText: true), findsOneWidget);
+      expect(tr.streamingReply!.text, 'First part');
+      tr.apply(_update(2, frame('First part two', ' two')));
+      expect(tr.streamingReply!.text, 'First part two');
+      expect(tr.messages, hasLength(1));
+    },
+  );
+
+  testWidgets(
     'unread thinking snapshots retain indexed fragments and whitespace',
     (t) async {
       final tr = _history([]);

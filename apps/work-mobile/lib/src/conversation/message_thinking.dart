@@ -25,6 +25,11 @@ class _Thinking {
   }) {
     if (hidden(data) || hidden(message) || hidden(update)) return null;
     if (content == null && kind == null) return previous;
+    final index = data['contentIndex'] ?? update['contentIndex'];
+    final slot = index is int && index >= 0 ? index : 0;
+    final value = kind == 'thinking_end'
+        ? update['content']
+        : data['delta'] ?? update['delta'];
     if (content is List || content is Json) {
       final blocks = content is List ? content : [content];
       Map<int, String>? snapshot;
@@ -36,7 +41,16 @@ class _Thinking {
         snapshot ??= {};
         if (block['thinking'] case final String text
             when block['type'] == 'thinking' && !hidden(block)) {
-          snapshot[index] = text;
+          // A partial frame can retain the empty thinking_start placeholder
+          // while its indexed delta already carries the new visible text.
+          if (index == slot &&
+              kind == 'thinking_delta' &&
+              text.isEmpty &&
+              value is String) {
+            snapshot[index] = (previous?.blocks.parts[index] ?? '') + value;
+          } else {
+            snapshot[index] = text;
+          }
         }
       }
       if (snapshot != null) {
@@ -44,12 +58,7 @@ class _Thinking {
       }
     }
     if (kind != 'thinking_delta' && kind != 'thinking_end') return previous;
-    final value = kind == 'thinking_end'
-        ? update['content']
-        : data['delta'] ?? update['delta'];
     if (value is! String) return previous;
-    final index = data['contentIndex'] ?? update['contentIndex'];
-    final slot = index is int && index >= 0 ? index : 0;
     if (kind == 'thinking_delta') {
       return _Thinking(_MessageBlocks.append(previous?.blocks, slot, value));
     }

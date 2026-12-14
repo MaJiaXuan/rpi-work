@@ -464,16 +464,27 @@ class Transcript {
   }
 
   void _applyMessage(Json data, String type, {int? seq}) {
-    final raw = data['message'];
-    final message = raw is Json ? raw : const <String, Object?>{};
-    final role = _role(message) ?? 'assistant';
-    if (role != 'user' && role != 'assistant') return;
-
     final update = data['assistantMessageEvent'];
     final delta = update is Json ? update : const <String, Object?>{};
     final kind = data['eventType'] ?? delta['type'];
+    final raw = data['message'];
+    final partial = delta['partial'];
+    final message = raw is Json
+        ? raw
+        : type == 'message_update' &&
+              partial is Json &&
+              _role(partial) == 'assistant'
+        ? partial
+        : const <String, Object?>{};
+    final role = _role(message) ?? 'assistant';
+    if (role != 'user' && role != 'assistant') return;
     final content = message['content'] ?? message['blocks'] ?? message['text'];
-    final isDelta = type == 'message_update' && kind == 'text_delta';
+    // Some bridges provide only a cumulative partial for a text update.
+    // Treat it as a snapshot instead of appending an empty delta.
+    final isDelta =
+        type == 'message_update' &&
+        kind == 'text_delta' &&
+        (data['delta'] ?? delta['delta']) != null;
     final thinkingUpdate =
         role == 'assistant' &&
         type == 'message_update' &&
@@ -514,7 +525,15 @@ class Transcript {
       final index = data['contentIndex'] ?? delta['contentIndex'];
       final slot = index is int && index >= 0 ? index : 0;
       final text = _publicText(data['delta'] ?? delta['delta']);
-      blocks = _MessageBlocks.append(previous?._blocks, slot, text);
+      // The first event after a reconnect may be the latest cumulative
+      // snapshot plus just its last delta. Seed from the full public block.
+      final cumulative =
+          previous == null && content is List && slot < content.length
+          ? _publicText(content[slot])
+          : '';
+      blocks = cumulative.isNotEmpty && cumulative.endsWith(text)
+          ? _MessageBlocks(_textBlocks(content))
+          : _MessageBlocks.append(previous?._blocks, slot, text);
     } else {
       final placeholder = content == '' || (content is List && content.isEmpty);
       if (content == null || (placeholder && type != 'message_end')) {

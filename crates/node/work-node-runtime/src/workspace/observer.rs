@@ -1,21 +1,24 @@
-//! Recover the in-flight part of a desktop transcript from the owner's retained events.
+//! Recover the in-flight part of a transcript from the owner's retained events.
 use std::collections::HashMap;
 
 use rpi_extcore::host::BufferedEvent;
 use work_core::api::events::main_compaction_progress;
 use work_node_api::api::SnapshotEvent;
 
-pub(super) fn compaction_event(history: Vec<BufferedEvent>, through: u64) -> Option<SnapshotEvent> {
-    history
+// Remote readers start their subscription after lastSeq. Preserve the latest
+// cumulative assistant frame at that boundary even when get_messages only
+// returns committed entries. Never replay an isolated delta as a whole reply.
+pub(super) fn remote_events(history: Vec<BufferedEvent>, through: u64) -> Vec<SnapshotEvent> {
+    live_events(history, through)
         .into_iter()
-        .rev()
-        .filter(|event| event.seq <= through)
-        .take_while(|event| !is_run_boundary(&event.value))
-        .find(|event| is_compaction_progress(&event.value))
-        .map(|event| SnapshotEvent {
-            seq: event.seq,
-            event: event.value,
+        .filter(|frame| {
+            let event = &frame.event;
+            is_compaction_progress(event)
+                || (event["type"] == "message_update"
+                    && event["message"]["role"] == "assistant"
+                    && event["message"]["content"].is_array())
         })
+        .collect()
 }
 
 fn is_run_boundary(event: &serde_json::Value) -> bool {
@@ -142,12 +145,40 @@ mod tests {
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].seq, seq);
             assert_eq!(main_compaction_progress(&events[0].event), Some(active));
-            let remote = compaction_event(history.clone(), through).unwrap();
-            assert_eq!(remote.seq, events[0].seq);
-            assert_eq!(remote.event, events[0].event);
+            assert_eq!(remote_events(history.clone(), through), events);
         }
-        assert!(compaction_event(history.clone(), 5).is_none());
+        assert!(remote_events(history.clone(), 5).is_empty());
         assert_eq!(live_events(history, 5), []);
+    }
+
+    #[test]
+    fn remote_snapshot_includes_only_the_current_partial_assistant_and_compaction() {
+        let history = vec![
+            event(1, "agent_start", json!({})),
+            event(2, "compaction_progress", json!({"active":false})),
+            event(3, "tool_execution_start", json!({"toolCallId":"other"})),
+            event(
+                4,
+                "message_update",
+                json!({"messageId":"a","eventType":"thinking_delta","delta":"A","message":{"role":"assistant","content":[{"type":"thinking","thinking":"A"}]}}),
+            ),
+            event(
+                5,
+                "message_update",
+                json!({"messageId":"a","eventType":"text_delta","delta":"B","message":{"role":"assistant","content":[{"type":"thinking","thinking":"A"},{"type":"text","text":"AB"}]}}),
+            ),
+            event(6, "message_end", json!({"message":{"role":"assistant"}})),
+            event(7, "agent_settled", json!({})),
+        ];
+        for through in [4, 5] {
+            let frames = remote_events(history.clone(), through);
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[0].seq, 2);
+            assert_eq!(frames[1].seq, through);
+            assert_eq!(frames[1].event["messageId"], "a");
+        }
+        assert_eq!(remote_events(history.clone(), 6).len(), 1);
+        assert!(remote_events(history, 7).is_empty());
     }
 
     #[test]

@@ -1453,15 +1453,16 @@ impl LocalWorkspace {
                 .await
                 .is_some_and(|current| Arc::ptr_eq(&current, &owner))
         {
-            // The service returns events emitted during the snapshot read. Keep
-            // the last compaction boundary from before that read for remote clients.
+            // The service includes events emitted during the read. Restore the
+            // active assistant from before the read, preserving sequence order.
             let through = snapshot
                 .events
                 .first()
                 .map_or(snapshot.last_seq, |event| event.seq.saturating_sub(1));
-            if let Some(event) = observer::compaction_event(owner.history(None).await, through) {
-                snapshot.events.insert(0, event);
-            }
+            snapshot.events.splice(
+                ..0,
+                observer::remote_events(owner.history(None).await, through),
+            );
         }
         Ok(snapshot)
     }
