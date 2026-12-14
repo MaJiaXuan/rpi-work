@@ -54,6 +54,8 @@ mod file_format;
 mod file_reference;
 #[path = "git_plugin.rs"]
 pub(crate) mod git_plugin;
+#[path = "composer/goal.rs"]
+mod goal;
 #[path = "help.rs"]
 mod help;
 #[path = "layout/mod.rs"]

@@ -78,6 +78,7 @@ pub(super) struct State {
     pub(super) commands: super::composer_commands::Menu,
     pub(super) slash_catalog: super::composer_commands::SessionCatalog,
     pub(super) btw: super::btw::Panel,
+    pub(super) goal: super::goal::Panel,
     pub(super) file_references: super::file_reference::Panel,
     pub(super) welcome_project_picker: bool,
     pub(super) inputs: super::editor::Inputs,
@@ -92,6 +93,7 @@ impl State {
             commands: Default::default(),
             slash_catalog: Default::default(),
             btw: Default::default(),
+            goal: super::goal::Panel::new(cx),
             file_references: Default::default(),
             welcome_project_picker: false,
             inputs: super::editor::Inputs::new(cx),
@@ -101,6 +103,7 @@ impl State {
     pub(super) fn reset_session(&mut self) {
         self.slash_catalog = Default::default();
         self.btw = Default::default();
+        self.goal.reset();
         self.config.reset_session();
     }
 }
@@ -544,7 +547,7 @@ impl Shell {
                     .children(self.btw_panel(cx))
                     .child(self.approvals(&controls, cx))
                     .children(self.composer_wait_indicator(cx))
-                    .child(self.queue_panel(&controls, cx))
+                    .children(self.composer_activity(&controls, reading_width, cx))
                     .children(self.file_reference_menu(cx))
                     .children(self.composer_command_menu(cx))
                     .children(self.composer_error_banner(cx))

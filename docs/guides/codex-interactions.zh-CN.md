@@ -42,6 +42,12 @@
 
 [桌面使用指南](desktop-user-guide.zh-CN.md) · [模型与供应商](provider-management.zh-CN.md) · [手机操作](../../apps/work-mobile/README.zh-CN.md) · [会话交互规则与验证场景](../architecture/session-interactions.md)
 
+## 桌面端的目标与队列
+
+会话已加载 `rpi-goal` 且节点支持读取目标状态时，当前目标显示在输入框上方。目标和「后续消息」共用一个面板。收起或滚动队列时，目标仍在底部，队列数量只统计消息。长目标可悬停查看全文。
+
+点暂停或继续图标控制目标，暂停期间不计时。点垃圾桶并确认会清除当前目标。点铅笔会将目标放入空白输入框，供你修改后检查。发送后会替换原目标，重新计时，并重置轮次和时间限制。已有草稿会保留。
+
 ## 验证
 
 桌面、移动端和隔离节点的可运行测试入口见 [测试说明](../../tests/README.zh-CN.md)。旧 Web 客户端的布局尺寸、Mermaid 和浏览器回归属于 [历史 Web 交互记录](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/codex-interactions.md)。

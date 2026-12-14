@@ -111,6 +111,8 @@ impl AssetSource for Icons {
                 r#"<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>"#
             }
             "play" => r#"<path d="M8 5v14l11-7Z"/>"#,
+            "circle-pause" => r#"<circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/>"#,
+            "circle-play" => r#"<circle cx="12" cy="12" r="9"/><path d="M10 8.5v7l5.5-3.5Z"/>"#,
             "file-pdf" => {
                 r#"<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6M8 17c2-1 4-4 4-7 0 2 1 5 4 6-3-1-6 0-8 1Z"/>"#
             }
