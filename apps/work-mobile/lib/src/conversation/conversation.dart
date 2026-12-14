@@ -332,6 +332,47 @@ class _PendingPrompt {
                 entry.role == previous.role));
   }
 
+  // Some nodes acknowledge a prompt without echoing it. Before the timeline
+  // is replaced, remember the first row after it as a second placement hint.
+  (String, String)? _following;
+
+  void rememberFollowing(Transcript? transcript) {
+    if (_following != null || transcript == null) return;
+    final rows = transcript.displayRows;
+    final before = anchor == null
+        ? -1
+        : rows.lastIndexWhere((row) => isAnchor(row.message));
+    if (before < 0 && (anchor != null || transcript.hasMore)) return;
+    if (before + 1 >= rows.length) return;
+    final next = rows[before + 1].message;
+    if (next.id case final id?) _following = (next.role, id);
+  }
+
+  int? positionIn(
+    List<TranscriptRow> rows, {
+    required bool hasMore,
+    required bool active,
+  }) {
+    if (anchor != null) {
+      final before = rows.lastIndexWhere((row) => isAnchor(row.message));
+      if (before >= 0) return before + 1;
+    }
+    if (_following case final following?) {
+      final after = rows.indexWhere(
+        (row) => (row.message.role, row.message.id) == following,
+      );
+      if (after >= 0) return after;
+    }
+    if (anchor == null && (!hasMore || (active && _following == null))) {
+      return 0;
+    }
+    // A missing anchor in a bounded snapshot is not the end of the chat.
+    // Leave the local copy available for an earlier page and late echoes.
+    return !accepted || (active && _following == null && rows.isEmpty)
+        ? rows.length
+        : null;
+  }
+
   bool takeEcho(Transcript transcript, Set<ChatMessage> claimed) {
     final messages = transcript.messages;
     final after = anchor == null ? -1 : messages.lastIndexWhere(isAnchor);
@@ -573,6 +614,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _catchUpDeadline?.cancel();
     _receiptTimer?.cancel();
     _cancelLive();
+    _rememberPromptPosition();
     _submission.removeListener(_submissionChanged);
     unawaited(_submission.flushDraft());
     _draftFocus.dispose();
@@ -872,6 +914,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           (snapshot.lastSeq >= widget.session.lastSeq
               ? widget.session.latestSettlement
               : null);
+      _rememberPromptPosition();
       setState(() {
         _transcript = projection;
         _lastSync = snapshot.syncedAt ?? DateTime.now();
@@ -971,7 +1014,15 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
   }
 
+  void _rememberPromptPosition() {
+    final prompt = _submission._activePrompt;
+    if (prompt != null && _submission._localPrompts.contains(prompt)) {
+      prompt.rememberFollowing(_transcript);
+    }
+  }
+
   void _settled() {
+    _rememberPromptPosition();
     _submission.cursor = null;
     _submission.unknown = false;
     _submission._activePrompt = null;
@@ -3965,20 +4016,17 @@ class _ConversationScreenState extends State<ConversationScreen>
       );
     }
     final rows = transcript.displayRows;
-    var unanchored = 0;
     for (final pending in _submission._localPrompts.reversed) {
-      final anchor = pending.anchor;
-      final anchorIndex = anchor == null
-          ? -1
-          : rows.lastIndexWhere((row) => pending.isAnchor(row.message));
-      rows.insert(
-        anchor == null
-            ? 0
-            : anchorIndex < 0
-            ? rows.length - unanchored++
-            : anchorIndex + 1,
-        (message: pending.message, previousTodoUpdates: []),
+      final position = pending.positionIn(
+        rows,
+        hasMore: transcript.hasMore,
+        active: identical(pending, _submission._activePrompt),
       );
+      if (position == null) continue;
+      rows.insert(position, (
+        message: pending.message,
+        previousTodoUpdates: [],
+      ));
     }
     final hasMore = transcript.hasMore;
     if (rows.isEmpty && dialogs.isEmpty && !hasMore) {

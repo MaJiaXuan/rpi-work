@@ -1886,6 +1886,98 @@ void main() {
     );
   });
 
+  testWidgets(
+    'a settled prompt outside the loaded history never jumps below newer replies',
+    (t) async {
+      const text = '登录时需要输入二次验证码吗？';
+      const anchor = {
+        'role': 'assistant',
+        'entryId': 'before',
+        'content': '上一条回复',
+      };
+      const reply = {
+        'role': 'assistant',
+        'entryId': 'answer',
+        'content': '登录方式已更新',
+      };
+      const later = {
+        'role': 'assistant',
+        'entryId': 'later',
+        'content': '目录导航测试已通过',
+      };
+      final node = _Node()..frame = _snapshot(messages: [anchor]);
+      final submission = await _open(t, node, draft: text);
+      await t.tap(_send);
+      await t.pumpAndSettle();
+      node.emit('agent_start', 8);
+      node.emit('message_end', 9, {'message': reply});
+      node.emit('agent_settled', 10);
+      await t.pumpAndSettle();
+      final bubble = find.widgetWithText(SelectableText, text);
+      expect(bubble, findsOneWidget);
+      await t.enterText(_input, '正在编辑的下一条');
+      Future<void> refresh(List<Json> messages, {bool hasMore = true}) async {
+        node.frame = _snapshot(
+          seq: 110,
+          status: 'running',
+          messages: messages,
+          hasMore: hasMore,
+        );
+        await t.tap(_icon('重新同步'));
+        await t.pumpAndSettle();
+      }
+
+      await refresh([later]);
+      expect(find.text('目录导航测试已通过'), findsOneWidget);
+      expect(bubble, findsNothing);
+      await refresh([reply, later]);
+      expect(bubble, findsOneWidget);
+      expect(
+        t.getTopLeft(bubble).dy,
+        lessThan(t.getTopLeft(find.text('登录方式已更新')).dy),
+      );
+      await refresh([
+        anchor,
+        {'role': 'user', 'entryId': 'saved', 'content': text},
+        reply,
+        later,
+      ], hasMore: false);
+      expect(bubble, findsOneWidget);
+      final tile = find.ancestor(
+        of: bubble,
+        matching: find.byType(ChatMessageTile),
+      );
+      expect(t.widget<ChatMessageTile>(tile).message.id, 'saved');
+      expect(submission.draft, '正在编辑的下一条');
+      expect(node.prompts, [text]);
+      expect(node.queuedTexts, isEmpty);
+    },
+  );
+
+  testWidgets('the first sent prompt stays out of a later partial page', (
+    t,
+  ) async {
+    const text = '第一条提问';
+    final node = _Node()..frame = _snapshot(hasMore: true);
+    await _open(t, node, draft: text);
+    await t.tap(_send);
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(SelectableText, text), findsOneWidget);
+    node.emit('agent_settled', 8);
+    await t.pumpAndSettle();
+    node.frame = _snapshot(
+      seq: 105,
+      hasMore: true,
+      messages: [
+        {'role': 'assistant', 'entryId': 'last', 'content': '另一个任务的回复'},
+      ],
+    );
+    await t.tap(_icon('重新同步'));
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(SelectableText, text), findsNothing);
+    expect(node.prompts, [text]);
+  });
+
   testWidgets('resync only merges a matching message after the send anchor', (
     t,
   ) async {
