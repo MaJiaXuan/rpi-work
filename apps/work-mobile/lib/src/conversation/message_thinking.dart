@@ -136,14 +136,57 @@ class _ThinkingSection extends StatelessWidget {
                 start: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
             ),
-            child: SelectableText(
-              message._thinkingText,
-              key: const PageStorageKey('thinking-body'),
-              style: theme.textTheme.bodyMedium?.copyWith(color: muted),
-              contextMenuBuilder: workEditableMenu,
-            ),
+            child: _ThinkingMarkdown(message._thinkingText),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// Build only when expanded. Use the chat code and inert image builders without
+// fetching project files or including this section in the reply's copy action.
+class _ThinkingMarkdown extends StatelessWidget {
+  const _ThinkingMarkdown(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final body = theme.textTheme.bodyMedium!.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    final preferences = WorkPreferences.of(context);
+    return SelectionArea(
+      key: const PageStorageKey('thinking-body'),
+      contextMenuBuilder: workReadOnlyMenu,
+      child: MarkdownBody(
+        data: text,
+        builders: chatPreviewBuilders(
+          showLineNumbers: preferences.showCodeLineNumbers,
+        ),
+        onTapLink: (_, href, _) => _openMessageLink(context, href),
+        styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
+          p: body,
+          listBullet: body,
+          listIndent: 20,
+          blockSpacing: 6,
+          h1: theme.textTheme.titleLarge,
+          h2: theme.textTheme.titleMedium,
+          h3: theme.textTheme.titleSmall,
+          code: body.copyWith(
+            fontFamily: 'monospace',
+            backgroundColor: colors.surfaceContainer,
+          ),
+          codeblockDecoration: BoxDecoration(
+            color: colors.surfaceContainer,
+            borderRadius: workControlRadius,
+          ),
+          tableColumnWidth: const FixedColumnWidth(144),
+          tableBorder: TableBorder.all(color: colors.outlineVariant),
+        ),
       ),
     );
   }

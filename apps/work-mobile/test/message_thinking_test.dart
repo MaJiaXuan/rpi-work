@@ -40,6 +40,76 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 void main() {
   final header = find.text('Reasoning');
   testWidgets(
+    'expanded thinking renders streamed Markdown and keeps images inert',
+    (t) async {
+      const title = 'Checking status normalization';
+      final tr = _history([])
+        ..apply(
+          _update(1, {
+            'eventType': 'thinking_delta',
+            'delta': '**Checking status',
+          }),
+        );
+      await _show(t, tr);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      tr.apply(
+        _update(2, {
+          'eventType': 'thinking_delta',
+          'delta': ' normalization**\n\n- Verify `status`\n\n![example](https://example.org/x.png)',
+        }),
+      );
+      await _show(t, tr);
+      final bold = find.byWidgetPredicate(
+        (widget) => widget is Text && widget.textSpan?.toPlainText() == title,
+      );
+      expect(bold, findsOneWidget);
+      final span = t.widget<Text>(bold).textSpan!;
+      bool hasBold(InlineSpan span) =>
+          span.style?.fontWeight == FontWeight.bold ||
+          (span is TextSpan && (span.children?.any(hasBold) ?? false));
+      expect(hasBold(span), isTrue);
+      expect(find.text('Verify status', findRichText: true), findsOneWidget);
+      expect(
+        find.text('Image (not loaded): example', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.byType(Image), findsNothing);
+      expect(find.byType(SelectionArea), findsOneWidget);
+      expect(tr.messages.single.text, isEmpty);
+    },
+  );
+
+  testWidgets('saved thinking renders headings and code on a narrow screen', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.resetDevicePixelRatio);
+    addTearDown(t.view.resetPhysicalSize);
+    final tr = _history([
+      _answer([
+        {
+          'type': 'thinking',
+          'thinking': '## Check status\n\n```dart\nfinal status = normalize(rawStatusFromServer);\n```',
+        },
+        {'type': 'text', 'text': 'Done'},
+      ]),
+    ]);
+    await _show(t, tr);
+    expect(find.byTooltip('Copy code'), findsNothing);
+    await t.tap(header);
+    await t.pumpAndSettle();
+    expect(find.text('Check status', findRichText: true), findsOneWidget);
+    expect(find.byTooltip('Copy code'), findsOneWidget);
+    expect(tr.messages.single.text, 'Done');
+    await t.tap(header);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Copy code'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
     'thinking is separate from answer, clipboard and session preview',
     (t) async {
       final copied = captureCopies(t);
@@ -282,7 +352,12 @@ void main() {
       await _show(t, tr);
       await t.tap(header);
       await t.pumpAndSettle();
-      expect(find.text('first\n\nlast'), findsOneWidget);
+      expect(find.text('first', findRichText: true), findsOneWidget);
+      expect(find.text('last', findRichText: true), findsOneWidget);
+      expect(
+        t.getTopLeft(find.text('first', findRichText: true)).dy,
+        lessThan(t.getTopLeft(find.text('last', findRichText: true)).dy),
+      );
       expect(tr.justCompletedReply, isNull);
     },
   );
