@@ -974,6 +974,11 @@ impl LocalWorkspace {
             stage.disable_cleanup(false);
             return Ok(None);
         };
+        if download.is_some_and(Lease::is_cancelled) {
+            // The receipt carries released sessions, but no write needs the stage.
+            stage.disable_cleanup(false);
+            return Ok(Some(PortalInstallReceipt { native, provenance }));
+        }
         let stage = stage.keep();
         let receipt = PortalInstallReceipt { native, provenance };
         std::fs::write(

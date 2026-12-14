@@ -1738,8 +1738,13 @@ impl Shell {
                 "安装"
             };
             let in_use = matches!(receipt.as_ref(), Some(Ok(Some(receipt))) if portal_install_in_use(&receipt.native));
+            let cancelled = match receipt.as_ref() {
+                Some(Ok(None)) => true,
+                Some(Ok(Some(receipt))) => portal_install_cancelled(&receipt.native),
+                _ => false,
+            };
             let (feedback, message) = match receipt.as_ref() {
-                Some(Ok(None)) => (
+                _ if cancelled => (
                     InstallFeedback::Unconfirmed,
                     format!(
                         "{} · {release}",
@@ -1839,7 +1844,6 @@ impl Shell {
                         scope.node != target.node || (target.scope == NativeScope::Project && scope.project != target.project)
                     });
                 }
-                let cancelled = matches!(receipt, Some(Ok(None)));
                 let install = &mut shell.resource_settings.portal_install;
                 install.pending.retain(|job| job.id != finish_id);
                 if review_focus.is_some() {
@@ -2298,6 +2302,10 @@ impl Shell {
     }
 }
 
+fn portal_install_cancelled(receipt: &work_core::api::NativeReceipt) -> bool {
+    !receipt.success && receipt.observation["data"]["outcome"] == "cancelled"
+}
+
 fn portal_install_in_use(receipt: &work_core::api::NativeReceipt) -> bool {
     !receipt.success
         && (receipt.observation["data"]["outcome"] == "inUse"
@@ -2746,7 +2754,12 @@ mod tests {
         receipt.observation =
             json!({"data": {"outcome": "unconfirmed"}, "error": "resource scope is in use"});
         assert!(!portal_install_in_use(&receipt));
+        receipt.observation =
+            json!({"data": {"outcome":"cancelled"}, "releasedSessions":["active"]});
+        assert!(portal_install_cancelled(&receipt));
+        assert!(!portal_install_in_use(&receipt));
         receipt.success = true;
+        assert!(!portal_install_cancelled(&receipt));
         receipt.observation = json!({"data": {"outcome": "inUse"}});
         assert!(!portal_install_in_use(&receipt));
     }

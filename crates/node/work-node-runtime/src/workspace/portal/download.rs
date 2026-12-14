@@ -1,6 +1,7 @@
 use super::{Duration, LocalError, NativeReceipt, WorkspaceError, conflict, invalid};
 use std::{collections::HashMap, sync::Mutex};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{MutexGuard, Semaphore, watch};
+use tokio::time::{Instant, sleep, timeout_at};
 use work_node_api::api::{PortalDownloadCancel, PortalDownloadProgress as Phase};
 
 struct Job {
@@ -47,6 +48,10 @@ impl Lease<'_> {
             *phase = next;
             true
         });
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        *self.phase.borrow() == Phase::Cancelled
     }
 
     pub(super) fn wait_for_scope(&self) {
@@ -145,6 +150,21 @@ pub(super) async fn cancelled(download: Option<&Lease<'_>>) {
     }
 }
 
+async fn retry_lock(
+    serial: &tokio::sync::Mutex<()>,
+    delay: Duration,
+    deadline: Instant,
+) -> Option<MutexGuard<'_, ()>> {
+    timeout_at(deadline, async {
+        sleep(delay).await;
+        serial.lock().await
+    })
+    .await
+    .ok()
+    // A ready lock can win the timeout on the same poll.
+    .filter(|_| Instant::now() < deadline)
+}
+
 // Only the explicit pre-write lease conflict can be retried. A missing receipt,
 // an interrupted write or an unknown native outcome must never be replayed.
 pub(super) async fn install_when_ready<Fut>(
@@ -157,46 +177,69 @@ where
 {
     const MAX_WAIT: Duration = Duration::from_secs(120);
     let mut delay = Duration::from_secs(2);
-    let mut first_conflict = None;
+    let mut deadline = None;
     let mut released = Vec::new();
-    loop {
-        let guard = tokio::select! {
-            biased;
-            () = cancelled(download) => return Ok(None),
-            guard = serial.lock() => guard,
-        };
-        if download.is_some_and(|job| !job.begin_install()) {
-            return Ok(None);
-        }
-        let mut native = run().await?;
+    let mut guard = tokio::select! {
+        biased;
+        () = cancelled(download) => return Ok(None),
+        guard = serial.lock() => guard,
+    };
+    if download.is_some_and(|job| !job.begin_install()) {
+        return Ok(None);
+    }
+    let mut native = loop {
+        let result = run().await;
         drop(guard);
+        let native = match result {
+            Ok(native) => native,
+            Err(error) if released.is_empty() => return Err(error),
+            Err(_) => {
+                break NativeReceipt {
+                    success: false,
+                    observation: serde_json::json!({"data":{"outcome":"unconfirmed"}}),
+                    diagnostics: String::new(),
+                };
+            }
+        };
         if let Some(ids) = native.observation["releasedSessions"].as_array() {
             released.extend(ids.iter().cloned());
         }
-        let busy = !native.success && native.observation["data"]["outcome"] == "inUse";
-        let start = first_conflict.get_or_insert_with(tokio::time::Instant::now);
-        let remaining = MAX_WAIT.saturating_sub(start.elapsed());
-        if busy
-            && !remaining.is_zero()
-            && let Some(job) = download
-        {
-            // Neither the portal serializer nor the workspace lifecycle write
-            // lease is held while other apps or active sessions finish.
-            job.wait_for_scope();
-            tokio::select! {
-                biased;
-                () = cancelled(download) => return Ok(None),
-                () = tokio::time::sleep(delay.min(remaining)) => {
+        let Some(job) = download else { break native };
+        if native.success || native.observation["data"]["outcome"] != "inUse" {
+            break native;
+        }
+        let until = *deadline.get_or_insert_with(|| Instant::now() + MAX_WAIT);
+        if Instant::now() >= until {
+            break native;
+        }
+        // Release the serializer during backoff. Never time out a native write.
+        job.wait_for_scope();
+        tokio::select! {
+            biased;
+            () = cancelled(download) => {},
+            lock = retry_lock(serial, delay, until) => {
+                let Some(lock) = lock else { break native };
+                if job.begin_install() {
+                    guard = lock;
                     delay = (delay * 2).min(Duration::from_secs(10));
                     continue;
-                },
-            }
+                }
+            },
         }
-        if !released.is_empty() {
-            native.observation["releasedSessions"] = released.into();
+        // A bare cancellation would hide the sessions the client must rebind.
+        if released.is_empty() {
+            return Ok(None);
         }
-        return Ok(Some(native));
+        break NativeReceipt {
+            success: false,
+            observation: serde_json::json!({"data":{"outcome":"cancelled"}}),
+            diagnostics: "Portal download cancelled".into(),
+        };
+    };
+    if !released.is_empty() {
+        native.observation["releasedSessions"] = released.into();
     }
+    Ok(Some(native))
 }
 
 #[cfg(test)]
@@ -277,6 +320,73 @@ mod tests {
         let (result, ()) = tokio::join!(biased; install, cancel);
         assert!(result.unwrap().is_none());
         assert_eq!(calls, 1);
+    }
+
+    #[tokio::test]
+    async fn cancelling_scope_wait_preserves_released_sessions() {
+        let downloads = Downloads::default();
+        let id = "a".repeat(64);
+        let job = downloads.register(&id, "a").unwrap();
+        let gate = tokio::sync::Mutex::new(());
+        let mut busy = receipt("inUse");
+        busy.observation["releasedSessions"] = serde_json::json!(["old"]);
+        let mut once = Some(busy);
+        let install = install_when_ready(&gate, Some(&job), || {
+            std::future::ready(Ok(once.take().expect("cancelled retry")))
+        });
+        let cancel = async { downloads.cancel(&id, "a").unwrap() };
+        let (result, outcome) = tokio::join!(biased; install, cancel);
+        assert_eq!(outcome, PortalDownloadCancel::Cancelled);
+        let result = result.unwrap().unwrap();
+        assert!(!result.success);
+        assert_eq!(result.observation["data"]["outcome"], "cancelled");
+        assert_eq!(result.observation["releasedSessions"][0], "old");
+    }
+
+    #[tokio::test]
+    async fn retry_deadline_includes_backoff_and_waiting_for_the_serializer() {
+        let gate = tokio::sync::Mutex::new(());
+        let guard = gate.lock().await;
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let lock = tokio::time::timeout(
+            Duration::from_secs(1),
+            retry_lock(&gate, Duration::ZERO, deadline),
+        )
+        .await
+        .expect("retry must stop while the serializer is locked");
+        assert!(lock.is_none());
+        assert!(Instant::now() >= deadline);
+        drop(guard);
+        assert!(retry_lock(&gate, Duration::ZERO, deadline).await.is_none());
+        assert!(
+            retry_lock(
+                &gate,
+                Duration::from_millis(50),
+                Instant::now() + Duration::from_millis(10)
+            )
+            .await
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_error_preserves_released_sessions_without_replay() {
+        let downloads = Downloads::default();
+        let id = "a".repeat(64);
+        let job = downloads.register(&id, "a").unwrap();
+        let gate = tokio::sync::Mutex::new(());
+        let mut busy = receipt("inUse");
+        busy.observation["releasedSessions"] = serde_json::json!(["old"]);
+        let mut results = [Ok(busy), Err(conflict("retry failed"))].into_iter();
+        let result = install_when_ready(&gate, Some(&job), || {
+            std::future::ready(results.next().expect("unsafe replay"))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!result.success);
+        assert_eq!(result.observation["data"]["outcome"], "unconfirmed");
+        assert_eq!(result.observation["releasedSessions"][0], "old");
     }
 
     #[tokio::test]
