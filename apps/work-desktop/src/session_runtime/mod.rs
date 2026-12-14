@@ -328,9 +328,9 @@ impl Shell {
                                             "独立审阅会话绑定失败，审阅尚未提交。",
                                         );
                                     }
+                                    cx.notify();
                                 }
                             }
-                            cx.notify();
                             shell.runtime.load_error.is_some()
                         })
                         .unwrap_or(true);

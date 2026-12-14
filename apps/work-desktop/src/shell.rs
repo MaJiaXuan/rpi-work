@@ -171,8 +171,7 @@ use std::time::Duration;
 
 use draft_storage::DraftKey;
 use gpui::{
-    Animation, AnimationExt, Context, Div, FocusHandle, Hsla, SharedString, Task, Window, div,
-    prelude::*, px, relative,
+    Context, Div, FocusHandle, Hsla, SharedString, Task, Window, div, prelude::*, px, relative,
 };
 use session_creation::{CreationError, SessionCreation};
 use work_client::ClientError;
@@ -234,6 +233,7 @@ pub struct Shell {
     runtime: session_runtime::State,
     composer: composer_view::State,
     status_clock: gpui::Entity<status_animation::Clock>,
+    sidebar_cache: sidebar::list::Cache,
     snapshot: Snapshot,
     node: Option<Node>,
     help_pending: bool,
@@ -330,6 +330,7 @@ impl Shell {
             runtime: session_runtime::State::default(),
             composer: composer_view::State::new(cx),
             status_clock: cx.new(|_| status_animation::Clock::default()),
+            sidebar_cache: sidebar::list::Cache::new(cx),
             session: session.filter(|_| fixture),
             project,
             snapshot,
@@ -461,15 +462,7 @@ impl Shell {
         let mark = icon(shape, 15.0, color);
         let leading = div().absolute().left_0().top(px(2.0));
         let leading = if feedback == InstallFeedback::Working {
-            leading.child(mark.with_animation(
-                id,
-                Animation::new(Duration::from_millis(900)).repeat(),
-                |ring, progress| {
-                    ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        progress * std::f32::consts::TAU,
-                    )))
-                },
-            ))
+            leading.child(self.status_spinner(id, Duration::from_millis(900), mark))
         } else {
             leading.child(mark)
         };

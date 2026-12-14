@@ -1,8 +1,8 @@
 //! Group adjacent tool calls and reasoning in their execution order.
 
+use super::status_animation::Mark;
 use super::{
-    Shell, desktop_plugins::Input as PluginInput, session_context, tool_progress, tool_result,
-    tool_timing,
+    Shell, desktop_plugins::Input as PluginInput, tool_progress, tool_result, tool_timing,
 };
 use crate::icons::icon;
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
@@ -11,6 +11,14 @@ use work_viewmodel::conversation::tool_display;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 
 impl Shell {
+    // Keep marks below the history banner and jump-to-latest button when
+    // those controls can overlap a row. Inline plugin views paint in place too.
+    fn overlay_tool_marks(&self) -> bool {
+        self.uses_transcript_cache()
+            && !self.transcript.reading.later_content()
+            && !self.transcript.earlier.has_status()
+    }
+
     pub(super) fn tool_state_icon(&self, status: &str, animate: bool) -> gpui::Stateful<Div> {
         let palette = self.palette;
         let (shape, color, label) = match status {
@@ -24,34 +32,42 @@ impl Shell {
                 self.tr("结果未观察", "Result unavailable"),
             ),
         };
-        let mark = icon(shape, 14.0, color);
         let slot = div().id("tool-status").size(px(14.0)).flex_none();
-        let slot = if status == "running" && animate {
+        let slot = if status != "running" || !animate {
+            slot.child(icon(shape, 14.0, color))
+        } else if self.overlay_tool_marks() {
+            slot.child(self.transcript.indicators.slot(Mark::ToolSpinner, color))
+        } else {
             slot.child(self.status_spinner(
                 "tool-running-spinner",
                 Duration::from_millis(800),
-                mark,
+                icon(shape, 14.0, color),
             ))
-        } else {
-            slot.child(mark)
         };
         self.navigation_tooltip(slot, label)
     }
 
     fn activity_progress_dot(&self, label: &'static str) -> gpui::Stateful<Div> {
         let color = self.palette.success;
-        let dot = self.status_animation(
-            "activity-progress-fade",
-            Duration::from_millis(1500),
-            move |phase| {
-                let pulse = (1.0 - (phase * std::f32::consts::TAU).cos()) * 0.5;
-                div()
-                    .size(px(6.0))
-                    .rounded_full()
-                    .bg(color)
-                    .opacity(0.35 + 0.65 * pulse)
-            },
-        );
+        let dot = if self.overlay_tool_marks() {
+            self.transcript
+                .indicators
+                .slot(Mark::ProgressDot, color)
+                .into_any_element()
+        } else {
+            self.status_animation(
+                "activity-progress-fade",
+                Duration::from_millis(1500),
+                move |phase| {
+                    div()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(color)
+                        .opacity(Mark::pulse(phase))
+                },
+            )
+            .into_any_element()
+        };
         self.navigation_tooltip(
             div()
                 .id("activity-progress")
@@ -63,16 +79,6 @@ impl Shell {
                 .child(dot),
             label,
         )
-    }
-
-    fn live_activity_detail(&self, detail: String) -> Div {
-        self.text(
-            detail,
-            self.preferences.activity_size() - 2.0,
-            self.palette.muted,
-        )
-        .min_w_0()
-        .truncate()
     }
 
     pub(super) fn activity_disclosure(
@@ -134,7 +140,7 @@ impl Shell {
                 .then(|| {
                     self.runtime
                         .tool_timings
-                        .group_duration(section, history, live, now)
+                        .group_timing(section, history, live, now)
                 })
                 .flatten();
             if let [ActivityItem::Tool { key, block }] = section
@@ -188,7 +194,7 @@ impl Shell {
         key: &str,
         items: &[ActivityItem],
         progress: Option<&'static str>,
-        duration: Option<Duration>,
+        duration: Option<tool_timing::ToolTiming>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let palette = self.palette;
@@ -227,13 +233,7 @@ impl Shell {
                     .when_some(progress, |button, label| {
                         button.child(self.activity_progress_dot(label))
                     })
-                    .children(
-                        self.activity_duration(
-                            duration
-                                .filter(|_| !open)
-                                .map(session_context::format_run_duration),
-                        ),
-                    ),
+                    .children(self.activity_duration(duration.filter(|_| !open), true, cx)),
             )
             .when(open, |group| {
                 group.child(
@@ -256,8 +256,13 @@ impl Shell {
             })
     }
 
-    fn activity_duration(&self, elapsed: Option<String>) -> Option<gpui::Stateful<Div>> {
-        let elapsed = elapsed?;
+    fn activity_duration(
+        &self,
+        timing: Option<tool_timing::ToolTiming>,
+        reasoning: bool,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Stateful<Div>> {
+        let elapsed = self.tool_duration_label(timing?, reasoning, cx)?;
         Some(
             self.navigation_tooltip(
                 div()
@@ -267,7 +272,7 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .child(icon("clock", 13.0, self.palette.muted))
-                    .child(self.live_activity_detail(elapsed)),
+                    .child(elapsed.min_w_0().truncate()),
                 self.tr("本组耗时", "Group elapsed time"),
             ),
         )
@@ -278,7 +283,7 @@ impl Shell {
         key: &str,
         items: &[ActivityItem],
         progress: Option<&'static str>,
-        duration: Option<Duration>,
+        duration: Option<tool_timing::ToolTiming>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let tools: Vec<_> = items
@@ -336,7 +341,7 @@ impl Shell {
         tools: &[&ToolView],
         open: bool,
         progress: Option<&'static str>,
-        duration: Option<Duration>,
+        duration: Option<tool_timing::ToolTiming>,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let (label, status) = self.tool_group_label(tools, open);
@@ -402,7 +407,7 @@ impl Shell {
                     button.child(self.activity_progress_dot(label))
                 },
             )
-            .children(self.activity_duration(duration.map(tool_timing::format_elapsed)))
+            .children(self.activity_duration(duration, false, cx))
             .child(
                 icon(
                     if open {

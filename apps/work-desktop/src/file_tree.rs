@@ -11,11 +11,15 @@ use work_core::api::FileEntry;
 use super::{Contents, Pending, Route, Shell};
 use crate::{icons::icon, shell::file_format::FileFormat, theme::Palette};
 
+#[path = "file_tree_cache.rs"]
+mod cache;
+
 #[path = "file_tree_operations.rs"]
 mod operations;
 
 #[derive(Default)]
 pub(super) struct Tree {
+    view: std::cell::OnceCell<Entity<cache::View>>,
     project: Option<String>,
     directories: HashMap<String, Directory>,
     scroll: ScrollHandle,
@@ -544,12 +548,7 @@ impl Shell {
         self.tree_operation_menu(menu, path, true, shell, cx)
     }
 
-    pub(super) fn file_tree(
-        &self,
-        width: Option<f32>,
-        height: f32,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    fn file_tree(&self, width: Option<f32>, height: f32, cx: &Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let keyboard = self.project_keyboard_enabled();
         // Reserve space for the row padding, file icon, and at least 30 px of name.

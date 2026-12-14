@@ -1,0 +1,157 @@
+//! Keep session spinners moving without rebuilding the navigation tree each frame.
+
+use super::Shell;
+use crate::shell::status_animation::{Layer, Mark};
+use gpui::{AnyView, Context, Entity, Render, WeakEntity, Window, div, prelude::*};
+
+pub(in crate::shell) struct Cache {
+    view: Entity<List>,
+    indicators: Layer,
+}
+
+struct List {
+    shell: WeakEntity<Shell>,
+    #[cfg(all(test, feature = "ui-tests"))]
+    renders: usize,
+}
+
+impl Cache {
+    pub(in crate::shell) fn new(cx: &mut Context<Shell>) -> Self {
+        let shell = cx.weak_entity();
+        let view = cx.new(|_| List {
+            shell,
+            #[cfg(all(test, feature = "ui-tests"))]
+            renders: 0,
+        });
+        cx.observe_self(|shell, cx| {
+            gpui::App::notify(cx, shell.sidebar_cache.view.entity_id());
+        })
+        .detach();
+        Self {
+            view,
+            indicators: Layer::default(),
+        }
+    }
+
+    pub(super) fn spinner_slot(&self, color: gpui::Hsla) -> impl IntoElement + use<> {
+        self.indicators.slot(Mark::SessionSpinner, color)
+    }
+}
+
+impl Render for List {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, feature = "ui-tests"))]
+        {
+            self.renders += 1;
+        }
+        let rows = self
+            .shell
+            .update(cx, |shell, cx| {
+                shell.sidebar_cache.indicators.clear();
+                shell.navigation_lists(window, cx)
+            })
+            .ok();
+        div().size_full().flex().flex_col().children(rows)
+    }
+}
+
+impl Shell {
+    pub(super) fn cached_navigation(&self) -> impl IntoElement + use<> {
+        let mut style = div().size_full();
+        let list =
+            AnyView::from(self.sidebar_cache.view.clone()).cached(std::mem::take(style.style()));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(list)
+            .child(self.sidebar_cache.indicators.overlay(&self.status_clock))
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, point, px, size};
+    use std::time::Duration;
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let executor = cx.executor();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut snapshot = crate::data::Snapshot::fixture();
+            snapshot.blocks.clear();
+            for index in 0..40 {
+                let mut session = snapshot.sessions[1].clone();
+                session.id = format!("session-{index}");
+                snapshot.sessions.push(session);
+            }
+            Shell::new(snapshot, None, window.appearance(), cx)
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        crate::Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    let shell = cx.update(|window, cx| {
+        crate::Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let positions = |cx: &gpui::App| shell.read(cx).sidebar_cache.indicators.centers();
+    let (initial, renders) = cx.update(|_, cx| {
+        (
+            positions(cx),
+            shell.read(cx).sidebar_cache.view.read(cx).renders,
+        )
+    });
+    assert!(!initial.is_empty());
+    for _ in 0..3 {
+        executor.advance_clock(Duration::from_millis(70));
+        cx.run_until_parked();
+    }
+    cx.update(|_, cx| {
+        assert_eq!(shell.read(cx).sidebar_cache.view.read(cx).renders, renders);
+        assert_eq!(positions(cx), initial);
+    });
+    let target = initial[0] - point(px(80.), px(0.));
+    cx.simulate_mouse_move(target, None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            shell
+                .read(cx)
+                .navigation
+                .hovered_session_row
+                .map(|row| row.0),
+            Some(0)
+        )
+    });
+    let wheel = |amount| ScrollWheelEvent {
+        position: target,
+        delta: ScrollDelta::Pixels(point(px(0.), px(amount))),
+        ..Default::default()
+    };
+    cx.simulate_event(wheel(-20.));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(positions(cx)[0].y, initial[0].y - px(20.)));
+    cx.simulate_event(wheel(-2000.));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(positions(cx).is_empty()));
+    cx.simulate_event(wheel(2000.));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(positions(cx), initial));
+
+    let next = target + point(px(0.), px(34.));
+    cx.simulate_mouse_move(next, None, Default::default());
+    cx.run_until_parked();
+    let expected = cx.update(|_, cx| shell.read(cx).navigation.hovered_session_row.unwrap().0);
+    assert_ne!(expected, 0);
+    cx.simulate_click(next, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(shell.read(cx).session, Some(expected)));
+}

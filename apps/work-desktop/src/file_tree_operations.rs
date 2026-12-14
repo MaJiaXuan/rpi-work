@@ -70,6 +70,12 @@ pub(super) struct Operations {
     pub(super) status: Option<(String, bool)>,
 }
 
+impl Operations {
+    pub(super) fn active(&self) -> bool {
+        self.form.is_some() || self.pending.is_some()
+    }
+}
+
 fn entry_path(directory: &str, name: &str) -> Option<String> {
     if name.trim().is_empty()
         || matches!(name, "." | "..")

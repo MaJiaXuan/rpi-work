@@ -6,8 +6,9 @@ use super::{
 };
 use crate::icons::icon;
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, img, prelude::*, px, relative};
-use std::time::Duration;
 use work_plugin_api::UiSlot;
+
+pub(super) mod list;
 
 struct SessionEntry<'a> {
     row: navigation::SessionRow<'a>,
@@ -88,14 +89,9 @@ impl Shell {
         self.create_session(SessionCreation::New, cx);
     }
 
-    pub(super) fn sidebar(
-        &mut self,
-        width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    pub(super) fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let lists = self.navigation_lists(window, cx);
+        let lists = self.cached_navigation();
         div()
             .flex()
             .flex_col()
@@ -662,11 +658,7 @@ impl Shell {
                             .w(px(24.0))
                             .flex_none()
                             .when(running, |slot| {
-                                slot.child(self.status_spinner(
-                                    "session-spinner",
-                                    Duration::from_millis(900),
-                                    icon("spinner", 13.0, palette.muted),
-                                ))
+                                slot.child(self.sidebar_cache.spinner_slot(palette.muted))
                             })
                             .when(!running && session.pinned && inactive.is_none(), |slot| {
                                 slot.child(icon("pin", 12.0, palette.muted))

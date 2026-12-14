@@ -411,7 +411,7 @@ impl Shell {
             .min_h(px(0.0))
             .when(rail > 0.0, |body| body.child(self.rail(cx)))
             .when(navigation > 0.0, |body| {
-                body.child(self.sidebar(navigation, window, cx))
+                body.child(self.sidebar(navigation, cx))
             })
             .when(!inspector_fullscreen, |body| {
                 body.child(self.conversation_columns(geometry, welcome, window, cx))
@@ -482,7 +482,7 @@ impl Shell {
                     .top_0()
                     .bottom_0()
                     .occlude()
-                    .child(self.sidebar(NAVIGATION_WIDTH, window, cx)),
+                    .child(self.sidebar(NAVIGATION_WIDTH, cx)),
             )
         })
         .when(inspector_drawer, |body| {

@@ -112,6 +112,11 @@ pub(super) fn format_run_duration(duration: Duration) -> String {
     }
 }
 
+pub(super) fn next_turn_tick(elapsed: Duration) -> Duration {
+    let step = if elapsed.as_secs() < 60 { 100 } else { 1000 };
+    Duration::from_millis((step - elapsed.subsec_millis() % step).into())
+}
+
 fn format_turn_duration(duration: Duration) -> String {
     let seconds = duration.as_secs();
     if seconds < 60 {
@@ -124,6 +129,7 @@ fn format_turn_duration(duration: Duration) -> String {
 
 pub(super) struct Panel {
     pub(super) open: bool,
+    clock: Option<Task<()>>,
     close: FocusHandle,
     capabilities: FocusHandle,
     scroll: ScrollHandle,
@@ -170,6 +176,7 @@ impl Panel {
     pub(super) fn new(cx: &Context<Shell>) -> Self {
         Self {
             open: false,
+            clock: None,
             close: cx.focus_handle(),
             capabilities: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -186,6 +193,7 @@ impl Panel {
 
     pub(super) fn reset(&mut self) {
         self.open = false;
+        self.clock = None;
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.compaction_details = None;
         self.clear_observation();
@@ -220,10 +228,29 @@ impl Shell {
     }
 
     pub(super) fn refresh_activity_clock(&mut self, cx: &Context<Self>) {
-        // The footer has its own clock. Only visible activity and the open
-        // context panel need the slower shell-wide refresh.
-        let panel_running = self.session_context.open && self.running_turn_duration().is_some();
-        self.runtime.tool_timings.refresh_elapsed(panel_running, cx);
+        let Some(elapsed) = self
+            .running_turn_duration()
+            .filter(|_| self.session_context.open)
+        else {
+            self.session_context.clock = None;
+            return;
+        };
+        if self.session_context.clock.is_none() {
+            let delay = if elapsed.as_secs() < 60 {
+                Duration::from_millis(250)
+            } else {
+                next_turn_tick(elapsed)
+            };
+            let timer = cx.background_executor().timer(delay);
+            self.session_context.clock = Some(cx.spawn(async move |shell, cx| {
+                timer.await;
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.session_context.clock = None;
+                    shell.refresh_activity_clock(cx);
+                    gpui::App::notify(cx, shell.composer.inputs.repaint.entity_id());
+                });
+            }));
+        }
     }
 
     pub(super) fn turn_duration_metric(&self) -> Option<(String, &'static str)> {
@@ -1016,6 +1043,16 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_ticks_follow_the_visible_precision() {
+        for (elapsed, delay) in [(0, 100), (59_950, 50), (60_000, 1_000), (61_123, 877)] {
+            assert_eq!(
+                next_turn_tick(Duration::from_millis(elapsed)),
+                Duration::from_millis(delay)
+            );
+        }
+    }
 
     #[test]
     fn usage_anchor_stays_on_the_retained_history_when_the_tail_page_advances() {

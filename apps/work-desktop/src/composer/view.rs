@@ -7,7 +7,6 @@ use super::{
 use crate::icons::icon;
 use crate::prompt::Draft;
 use gpui::{Context, Div, Entity, Task, WeakEntity, Window, div, prelude::*, px};
-use std::time::Duration;
 use work_core::RunPhase;
 use work_plugin_api::UiSlot;
 use work_viewmodel::observability::metrics::{grouped, percent, tokens};
@@ -25,7 +24,7 @@ struct Toolbar {
 // hidden windows and unmounted footers do not keep a clock running.
 struct TurnClock {
     shell: WeakEntity<Shell>,
-    tick: Option<Task<()>>,
+    tick: Option<(Option<usize>, Task<()>)>,
 }
 
 impl Render for TurnClock {
@@ -46,21 +45,26 @@ impl Render for TurnClock {
             .composer_metric("footer-turn-time", "timer", elapsed, tooltip)
             .into_any_element();
         if let Some(running) = running {
-            if self.tick.is_some() {
+            if self
+                .tick
+                .as_ref()
+                .is_some_and(|(session, _)| *session == shell.session)
+            {
                 return metric;
             }
-            // Align with the next tenth instead of accumulating render latency.
-            let delay = 100 - running.subsec_millis() % 100;
             let timer = cx
                 .background_executor()
-                .timer(Duration::from_millis(delay.into()));
-            self.tick = Some(cx.spawn(async move |clock, cx| {
-                timer.await;
-                let _ = clock.update(cx, |clock, cx| {
-                    clock.tick = None;
-                    cx.notify();
-                });
-            }));
+                .timer(session_context::next_turn_tick(running));
+            self.tick = Some((
+                shell.session,
+                cx.spawn(async move |clock, cx| {
+                    timer.await;
+                    let _ = clock.update(cx, |clock, cx| {
+                        clock.tick = None;
+                        cx.notify();
+                    });
+                }),
+            ));
         } else {
             self.tick = None;
         }

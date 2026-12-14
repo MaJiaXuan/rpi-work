@@ -10,10 +10,7 @@ mod background;
 mod storage;
 use std::time::Duration;
 
-use gpui::{
-    Animation, AnimationExt, Context, Div, SharedString, Stateful, Window, div, prelude::*, px,
-    relative,
-};
+use gpui::{Context, Div, SharedString, Stateful, Window, div, prelude::*, px, relative};
 use rpi_extcore::prompt::PromptBlock;
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
@@ -1816,14 +1813,10 @@ impl Shell {
             .size(px(28.0))
             .rounded(px(6.0))
             .when(feedback.is_some(), |button| {
-                button.child(icon("spinner", 15.0, palette.muted).with_animation(
+                button.child(self.status_spinner(
                     "queue-send-spinner",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |ring, progress| {
-                        ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            progress * std::f32::consts::TAU,
-                        )))
-                    },
+                    Duration::from_millis(900),
+                    icon("spinner", 15.0, palette.muted),
                 ))
             })
             .when(feedback.is_none(), |button| {

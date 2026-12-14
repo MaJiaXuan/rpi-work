@@ -6,9 +6,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight,
-    HighlightStyle, IntoElement, Pixels, ScrollHandle, SharedString, StyledText, Task, Window, div,
-    prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, HighlightStyle, IntoElement,
+    Pixels, ScrollHandle, SharedString, StyledText, Task, Window, div, prelude::*, px, relative,
 };
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use work_client::{ClientError, Diff, FileContent, FileListing, GitStatus, WorkspaceClient};
@@ -904,7 +903,7 @@ impl Shell {
             .when(split.is_none(), |panel| panel.flex_col())
             .flex_1()
             .min_h_0()
-            .child(self.file_tree(split.as_ref().map(|(width, _)| *width), height, cx))
+            .child(self.file_tree_element(split.as_ref().map(|(width, _)| *width), height, cx))
             .child(
                 div()
                     .flex()
@@ -1203,14 +1202,10 @@ impl Shell {
     }
 
     fn file_loading_icon(&self, id: impl Into<ElementId>, size: f32) -> impl IntoElement {
-        icon("spinner", size, self.palette.muted).with_animation(
+        self.status_spinner(
             id,
-            Animation::new(Duration::from_millis(900)).repeat(),
-            |ring, progress| {
-                ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                    progress * std::f32::consts::TAU,
-                )))
-            },
+            Duration::from_millis(900),
+            icon("spinner", size, self.palette.muted),
         )
     }
 

@@ -23,6 +23,13 @@ use super::{Row, present_rows, transcript_history, transcript_search, user_histo
 use crate::data::{SessionFrame, Snapshot};
 use work_viewmodel::{session_controls::PendingRequests, transcript::TranscriptOrder};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RowChange {
+    None,
+    StreamingTail,
+    All,
+}
+
 /// Rows and their history, geometry and focus must follow the same session.
 pub(super) struct State {
     pub(super) rows: Vec<Row>,
@@ -36,6 +43,7 @@ pub(super) struct State {
     pub(super) reading_keyboard_focus: bool,
     pub(super) reading: Reading,
     pub(super) view: gpui::Entity<View>,
+    pub(super) indicators: super::status_animation::Layer,
     order: TranscriptOrder,
 }
 
@@ -67,9 +75,12 @@ impl State {
             user_history: user_history::History::new(cx),
             reading_keyboard_focus: false,
             reading: Reading::default(),
+            indicators: Default::default(),
             view: cx.new(|_| View {
                 shell,
                 geometry: (0.0, 0.0),
+                #[cfg(all(test, feature = "ui-tests"))]
+                renders: 0,
             }),
             order,
         }
@@ -111,8 +122,23 @@ impl State {
     }
 
     /// New frames and older pages must use exactly the same ordering and row identity rules.
-    pub(super) fn refresh(&mut self, frame: &SessionFrame, pending: PendingRequests) {
-        self.history = self.earlier.merge(frame, &self.history);
+    pub(super) fn refresh(
+        &mut self,
+        frame: &SessionFrame,
+        pending: PendingRequests,
+        previous_stream: Option<&SessionFrame>,
+    ) -> RowChange {
+        let history = self.earlier.merge(frame, &self.history);
+        // The merged Arc changes on pagination as well as live history replacement.
+        // Only an unchanged prefix can keep its display order and search matches.
+        if let Some(previous) = previous_stream
+            && Arc::ptr_eq(&self.history, &history)
+            && let Some(tail) = self.rows.last_mut()
+            && tail.append_streaming_text(&previous.projection.blocks, &frame.projection.blocks)
+        {
+            return RowChange::StreamingTail;
+        }
+        self.history = history;
         self.rows = present_rows(
             &mut self.order,
             &frame.session_id,
@@ -122,20 +148,28 @@ impl State {
             pending,
             &self.rows,
         );
+        RowChange::All
     }
 }
 
 pub(super) struct View {
     pub(super) shell: WeakEntity<Shell>,
     pub(super) geometry: (f32, f32),
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) renders: usize,
 }
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, feature = "ui-tests"))]
+        {
+            self.renders += 1;
+        }
         let (inset, width) = self.geometry;
         let content = self
             .shell
             .update(cx, |shell, cx| {
+                shell.transcript.indicators.clear();
                 shell
                     .transcript(inset, width, window, cx)
                     .into_any_element()
@@ -877,6 +911,101 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn live_history_survives_appends_and_measures_during_tool_execution(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use work_core::{MessageBlock, RunPhase, RunProjection, ToolStatus};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        let shell = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        let history = Arc::new((0..64).map(|i| json!({
+            "entryId":format!("message-{i}"), "role":if i % 2 == 0 { "user" } else { "assistant" },
+            "content": format!("第 {i} 条历史消息")
+        })).collect::<Vec<_>>());
+        let frame = |text: &str| {
+            let mut projection = RunProjection::new("dark");
+            projection.phase = RunPhase::Text;
+            projection.blocks.push(MessageBlock::Text {
+                id: "reply".into(),
+                text: text.into(),
+            });
+            SessionFrame {
+                session_id: "dark".into(),
+                history: history.clone(),
+                message_page: Default::default(),
+                projection,
+                settlement: None,
+                access: None,
+                dialogs: vec![],
+                pending_resume: false,
+                event: "message_update".into(),
+                tool_call_id: None,
+                thinking_boundary: None,
+                compaction_active: None,
+                observed_at: std::time::Instant::now(),
+            }
+        };
+        cx.update(|_, cx| shell.update(cx, |shell, cx| {
+            let index = shell.session.unwrap();
+            let transcript = &mut shell.transcript;
+            transcript.search.open = true;
+            transcript.search.input.buffer.replace(None, "追加");
+            shell.apply_frame(index, frame("开始"), cx);
+            let rows = shell.transcript.rows.as_ptr();
+            assert_eq!(shell.transcript.search.active_row(), None);
+            shell.apply_frame(index, frame("开始追加"), cx);
+            assert_eq!(shell.transcript.rows.as_ptr(), rows);
+            assert_eq!(shell.transcript.search.active_row(), Some(64));
+            let mut changed = frame("开始追加。");
+            Arc::make_mut(&mut changed.history)[0]["content"] = json!("追加一条更正");
+            shell.apply_frame(index, changed, cx);
+            assert!(matches!(&shell.transcript.rows[0], Row::User {text, ..} if text == "追加一条更正"));
+            shell.transcript.search.reset();
+            let mut tool = frame("开始追加。");
+            tool.projection.phase = RunPhase::Tool;
+            tool.event = "tool_execution_start".into();
+            tool.tool_call_id = Some("call".into());
+            tool.projection.blocks.push(MessageBlock::ToolCall {
+                id:"call".into(), name:"read".into(), arguments:"{}".into(),
+                output:String::new(), status: ToolStatus::Running,
+            });
+            shell.apply_frame(index, tool, cx);
+        }));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let transcript = &shell.read(cx).transcript;
+            let state = transcript.reading.viewport.borrow();
+            let measured = state.measured_rows.as_ref().unwrap();
+            let keys: Vec<_> = transcript
+                .rows
+                .iter()
+                .map(|row| (row.key().to_owned(), row.has_durable_key()))
+                .collect();
+            let heights =
+                transcript
+                    .reading
+                    .reusable_row_heights(&transcript.scroll, &measured.input, &keys);
+            assert!(heights.iter().flatten().count() > 0);
+            assert_eq!(heights.last(), Some(&None));
+        });
+    }
 
     #[test]
     fn offscreen_rows_reuse_only_the_same_measurement_input() {

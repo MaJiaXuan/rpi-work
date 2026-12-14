@@ -123,6 +123,11 @@ struct Messages<'a> {
 }
 
 impl Shell {
+    // Plugin outlets are mounted during the workbench render pass.
+    pub(super) fn uses_transcript_cache(&self) -> bool {
+        self.session.is_some() && !self.desktop_plugins.has_transcript_outlets()
+    }
+
     pub(super) fn transcript_element(
         &mut self,
         inset: f32,
@@ -130,8 +135,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Transcript plugin outlets are mounted during the workbench's render pass.
-        if self.session.is_none() || self.desktop_plugins.has_transcript_outlets() {
+        if !self.uses_transcript_cache() {
             return self
                 .transcript(inset, reading_width, window, cx)
                 .into_any_element();
@@ -143,9 +147,17 @@ impl Shell {
                 cx.notify();
             });
         }
-        let mut bounds = div().flex_1().min_h_0().min_w_0().w_full();
-        AnyView::from(self.transcript.view.clone())
-            .cached(std::mem::take(bounds.style()))
+        let mut bounds = div().size_full();
+        let messages =
+            AnyView::from(self.transcript.view.clone()).cached(std::mem::take(bounds.style()));
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .w_full()
+            .child(messages)
+            .child(self.transcript.indicators.overlay(&self.status_clock))
             .into_any_element()
     }
 
@@ -343,6 +355,7 @@ impl Shell {
             history,
             ..
         } = *page;
+        let phase = &self.runtime.frame.as_ref()?.projection.phase;
         let font_size = self.preferences.font_size();
         let classic = self.preferences.classic;
         let compact = self.preferences.compact;
@@ -352,14 +365,13 @@ impl Shell {
             && !self.transcript.search.open
             && !self.transcript.focus.contains_focused(window, cx)
             && !self.desktop_plugins.has_transcript_outlets()
-            && self
-                .runtime
-                .frame
-                .as_ref()
-                .is_some_and(|frame| frame.projection.phase == RunPhase::Text))
+            && matches!(phase, RunPhase::Text | RunPhase::Tool))
         .then(|| {
-            let collapsed_activity =
-                !self.preferences.expand_tool_activity && !reading.any_open_activity(self.session);
+            // Tool output may still resize a card. During execution only reuse
+            // stable user and assistant rows above the interactive viewport.
+            let collapsed_activity = *phase == RunPhase::Text
+                && !self.preferences.expand_tool_activity
+                && !reading.any_open_activity(self.session);
             let stable = rows
                 .iter()
                 .enumerate()

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, Context, IntoElement, Window, div, prelude::*, px};
+use gpui::{Context, IntoElement, Window, div, prelude::*, px};
 use serde_json::Value;
 use work_client::ClientError;
 use work_core::api::{
@@ -519,14 +519,10 @@ impl Shell {
             .bg(if stop { palette.hover } else { palette.text })
             .when(spinning, |button| {
                 let color = if stop { palette.muted } else { palette.bg };
-                button.child(crate::icons::icon("spinner", 15.0, color).with_animation(
+                button.child(self.status_spinner(
                     "run-button-spinner",
-                    Animation::new(Duration::from_millis(900)).repeat(),
-                    |ring, progress| {
-                        ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            progress * std::f32::consts::TAU,
-                        )))
-                    },
+                    Duration::from_millis(900),
+                    crate::icons::icon("spinner", 15.0, color),
                 ))
             })
             .when(!spinning, |button| {

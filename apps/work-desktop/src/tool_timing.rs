@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Task};
+use gpui::{Context, Div, Task};
 use serde_json::Value;
 use work_core::{ConnectionState, MessageBlock, RunPhase, ToolStatus};
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
 
-use super::Shell;
+use super::{Shell, session_context};
 use crate::data::{SessionFrame, ThinkingBoundary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +75,8 @@ impl Timeline {
 pub(super) struct ToolTimings {
     tools: Timeline,
     thinking: Timeline,
-    clock: Option<Task<()>>,
+    wakeup: Option<(Instant, Task<()>)>,
+    last_tick: Option<Instant>,
 }
 
 impl ToolTimings {
@@ -86,6 +87,8 @@ impl ToolTimings {
         {
             self.tools.running.clear();
             self.thinking.running.clear();
+            self.wakeup = None;
+            self.last_tick = None;
             return;
         }
         match &frame.thinking_boundary {
@@ -115,6 +118,10 @@ impl ToolTimings {
             ("tool_execution_end", Some(id)) => self.tools.finish(id, frame.observed_at),
             _ => {}
         }
+        if self.tools.running.is_empty() && self.thinking.running.is_empty() {
+            self.wakeup = None;
+            self.last_tick = None;
+        }
     }
 
     pub(super) fn get(&self, id: &str) -> Option<ToolTiming> {
@@ -129,22 +136,44 @@ impl ToolTimings {
             })
     }
 
-    pub(super) fn group_duration(
+    #[cfg(test)]
+    fn group_duration(
         &self,
         items: &[ActivityItem],
         history: &[Value],
         live: bool,
         now: Instant,
     ) -> Option<Duration> {
+        self.group_timing(items, history, live, now)?.duration(now)
+    }
+
+    pub(super) fn group_timing(
+        &self,
+        items: &[ActivityItem],
+        history: &[Value],
+        live: bool,
+        now: Instant,
+    ) -> Option<ToolTiming> {
         let running_until = live.then_some(now);
-        if let Some((start, end)) = group_span(items.iter().map(|item| match item {
-            ActivityItem::Tool { block, .. } => self.tools.interval(&block.id, running_until),
-            ActivityItem::Note { key, .. } => self.thinking.interval(key, running_until),
-        })) {
-            return end.checked_duration_since(start);
+        let mut running = false;
+        let intervals = items.iter().map(|item| {
+            let (timeline, id) = match item {
+                ActivityItem::Tool { block, .. } => (&self.tools, &block.id),
+                ActivityItem::Note { key, .. } => (&self.thinking, key),
+            };
+            running |= timeline.running.contains_key(id);
+            timeline.interval(id, running_until)
+        });
+        if let Some((start, end)) = group_span(intervals) {
+            return if running {
+                Some(ToolTiming::Running(Some(start)))
+            } else {
+                end.checked_duration_since(start).map(ToolTiming::Finished)
+            };
         }
         if let [ActivityItem::Tool { block, .. }] = items {
-            return recorded_tool_duration(block, history).map(|(_, duration)| duration);
+            return recorded_tool_duration(block, history)
+                .map(|(_, duration)| ToolTiming::Finished(duration));
         }
         let (start, end) = group_span(items.iter().map(|item| {
             let ActivityItem::Tool { block, .. } = item else {
@@ -154,7 +183,7 @@ impl ToolTimings {
             let end = Duration::from_millis(result["timestamp"].as_u64()?);
             Some((end.checked_sub(duration)?, end))
         }))?;
-        end.checked_sub(start)
+        end.checked_sub(start).map(ToolTiming::Finished)
     }
 
     #[cfg(test)]
@@ -166,26 +195,85 @@ impl ToolTimings {
         self.thinking.running.contains_key(key)
     }
 
-    pub(super) fn refresh_elapsed(&mut self, run_is_timed: bool, cx: &Context<Shell>) {
-        let mut active = self
-            .tools
-            .running
-            .values()
-            .chain(self.thinking.running.values());
-        if !run_is_timed && !active.any(Option::is_some) {
-            self.clock = None;
-        } else if self.clock.is_none() {
-            let executor = cx.background_executor().clone();
-            self.clock = Some(cx.spawn(async move |shell, cx| {
-                loop {
-                    executor.timer(Duration::from_millis(250)).await;
-                    if shell.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
+    #[cfg(all(test, feature = "ui-tests"))]
+    pub(super) fn tick_pending(&self) -> bool {
+        self.wakeup.is_some()
     }
+
+    fn schedule_tick(&mut self, due: Instant, cx: &Context<Shell>) {
+        // Coalesce parallel labels and preserve the four-tick-per-second cap.
+        let due = self
+            .last_tick
+            .map_or(due, |last| due.max(last + Duration::from_millis(250)));
+        if self
+            .wakeup
+            .as_ref()
+            .is_some_and(|(pending, _)| *pending <= due)
+        {
+            return;
+        }
+        let timer = cx
+            .background_executor()
+            .timer(due.saturating_duration_since(Instant::now()));
+        let task = cx.spawn(async move |shell, cx| {
+            timer.await;
+            let _ = shell.update(cx, |shell, cx| {
+                let timings = &mut shell.runtime.tool_timings;
+                timings.wakeup = None;
+                timings.last_tick = Some(Instant::now());
+                shell.repaint_transcript(cx);
+            });
+        });
+        self.wakeup = Some((due, task));
+    }
+}
+
+impl Shell {
+    pub(super) fn tool_duration_label(
+        &self,
+        timing: ToolTiming,
+        reasoning: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let elapsed = timing.duration(Instant::now())?;
+        let text = if reasoning {
+            session_context::format_run_duration(elapsed)
+        } else {
+            format_elapsed(elapsed)
+        };
+        let label = self.text(
+            text,
+            self.preferences.activity_size() - 2.0,
+            self.palette.muted,
+        );
+        let ToolTiming::Running(Some(start)) = timing else {
+            return Some(label);
+        };
+        // Rows outside the viewport still participate in layout. Only a label
+        // inside the scroll clip should rearm the one-shot transcript timer.
+        let due = start + next_label_boundary(elapsed, reasoning);
+        let owner = cx.weak_entity();
+        Some(label.on_children_prepainted(move |bounds, window, cx| {
+            let clip = window.content_mask().bounds;
+            if !clip.is_empty() && bounds.iter().any(|child| child.intersects(&clip)) {
+                let _ = owner.update(cx, |shell, cx| {
+                    shell.runtime.tool_timings.schedule_tick(due, cx);
+                });
+            }
+        }))
+    }
+}
+
+fn next_label_boundary(elapsed: Duration, reasoning: bool) -> Duration {
+    let seconds = elapsed.as_secs();
+    // Preserve the previous quarter-second cadence while showing fractions.
+    let step = if seconds == 0 || (reasoning && seconds < 60) {
+        250
+    } else {
+        1000
+    };
+    Duration::from_secs(seconds)
+        + Duration::from_millis(((elapsed.subsec_millis() / step + 1) * step).into())
 }
 
 fn recorded_tool_duration<'a>(
@@ -212,6 +300,25 @@ fn group_span<T: Ord>(mut intervals: impl Iterator<Item = Option<(T, T)>>) -> Op
 mod tests {
     use super::*;
     use work_core::{RunProjection, SettlementOutcome};
+
+    #[test]
+    fn label_wakeups_align_to_the_start_of_each_activity() {
+        for (elapsed, tool, reasoning) in [
+            (99, 250, 250),
+            (250, 500, 500),
+            (999, 1_000, 1_000),
+            (1_234, 2_000, 1_250),
+            (59_999, 60_000, 60_000),
+            (60_000, 61_000, 61_000),
+        ] {
+            let now = Duration::from_millis(elapsed);
+            assert_eq!(next_label_boundary(now, false), Duration::from_millis(tool));
+            assert_eq!(
+                next_label_boundary(now, true),
+                Duration::from_millis(reasoning)
+            );
+        }
+    }
 
     #[test]
     fn elapsed_label_shows_tenths_below_one_second_and_whole_seconds_afterward() {

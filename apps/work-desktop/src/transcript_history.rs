@@ -68,6 +68,10 @@ pub(super) struct History {
 }
 
 impl History {
+    pub(super) fn has_status(&self) -> bool {
+        self.request.is_some() || self.error.is_some()
+    }
+
     pub(super) fn cancel_read(&mut self) {
         self.request = None;
         self.scan = None;
@@ -321,7 +325,7 @@ impl Shell {
                         .reading
                         .preserve_top_on_prepend(&self.transcript.scroll);
                     let pending = self.pending_session_requests();
-                    self.transcript.refresh(frame, pending);
+                    self.transcript.refresh(frame, pending, None);
                     changed = true;
                     None
                 } else {
@@ -346,7 +350,7 @@ impl Shell {
         let more = self.transcript.earlier.has_more(frame);
         self.transcript.earlier.error = error;
         if changed {
-            self.refresh_transcript_search(true);
+            self.refresh_transcript_search(super::transcript::RowChange::All);
         }
         if self.transcript.earlier.scan.is_some() {
             if self.transcript.earlier.error.is_none() && more {
@@ -366,7 +370,7 @@ impl Shell {
                 && error.is_some()
                 && !self.transcript.search.input.buffer.text.trim().is_empty())
             || self.transcript.user_history.browsing()
-            || (!loading && error.is_none())
+            || !self.transcript.earlier.has_status()
         {
             return None;
         }

@@ -5,10 +5,30 @@ use crate::data::SessionFrame;
 use crate::prompt::Draft;
 use gpui::{Context, SharedString, Window};
 use std::time::Duration;
-use work_core::{ConnectionState, RunPhase, SettlementOutcome};
+use work_core::{ConnectionState, MessageBlock, RunPhase, SettlementOutcome};
 use work_viewmodel::session_controls::{
     PendingRequests, SessionControls, SessionObservation, controls,
 };
+
+// Only consecutive deltas for the same text block leave session chrome unchanged.
+fn streaming_text(frame: &SessionFrame) -> Option<&str> {
+    if frame.event != "message_update"
+        || frame.projection.phase != RunPhase::Text
+        || frame.projection.connection != ConnectionState::Online
+        || frame.pending_resume
+        || !frame.dialogs.is_empty()
+        || frame.thinking_boundary.is_some()
+        || frame.tool_call_id.is_some()
+        || frame.compaction_active.is_some()
+        || frame.projection.compaction_active == Some(true)
+    {
+        return None;
+    }
+    match frame.projection.blocks.last()? {
+        MessageBlock::Text { id, .. } => Some(id),
+        _ => None,
+    }
+}
 
 impl Shell {
     pub(crate) fn update_window_activity(&mut self, window: &Window) {
@@ -195,19 +215,44 @@ impl Shell {
         }
     }
 
+    pub(super) fn repaint_transcript(&self, cx: &mut Context<Self>) {
+        let target = if self.uses_transcript_cache() {
+            self.transcript.view.entity_id()
+        } else {
+            self.composer.inputs.repaint.entity_id()
+        };
+        gpui::App::notify(cx, target);
+    }
+
     pub(super) fn apply_frame(
         &mut self,
         index: usize,
         frame: SessionFrame,
         cx: &mut Context<Self>,
     ) {
+        let text_only = streaming_text(&frame).is_some_and(|id| {
+            self.runtime.frame.as_ref().is_some_and(|previous| {
+                streaming_text(previous) == Some(id)
+                    && previous.session_id == frame.session_id
+                    && previous.projection.run_id == frame.projection.run_id
+                    && previous.projection.generation == frame.projection.generation
+                    && previous.projection.blocks.len() == frame.projection.blocks.len()
+                    && previous.access == frame.access
+            })
+        }) && !self.creation.awaiting_bind()
+            && !self.runtime.actions.contains_key(&index)
+            && !self.queue.operation_pending(index)
+            && !self.queue.has_deferred(index)
+            && !self.composer.config.has_pending_choices(self.session);
+
         self.observe_session_frame(index, &frame, cx);
         self.queue.observe(index, &frame);
         self.observe_requests(index, &frame, cx);
         let pending = self.pending_session_requests();
-        self.transcript.refresh(&frame, pending);
+        let previous = self.runtime.frame.as_ref().filter(|_| text_only);
+        let change = self.transcript.refresh(&frame, pending, previous);
         self.transcript.session = Some(index);
-        self.refresh_transcript_search(true);
+        self.refresh_transcript_search(change);
         self.trace_session_event(&frame.event);
         let final_access = matches!(frame.event.as_str(), "" | "access" | "connection_online");
         let refresh_queue = final_access
@@ -267,6 +312,11 @@ impl Shell {
             self.composer.config.reset_observation();
         }
         self.send_deferred_prompt(cx);
+        if text_only {
+            self.repaint_transcript(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn pending_session_requests(&self) -> PendingRequests {

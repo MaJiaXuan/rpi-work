@@ -65,6 +65,60 @@ impl ReplyActions {
 }
 
 impl Row {
+    // A projected text block has one copy target and no history-owned attachments.
+    // Leave tagged reasoning, corrections and changes to sibling blocks to the
+    // full conversation presenter. Reparse the whole answer since later Markdown
+    // delimiters can change the interpretation of its beginning.
+    pub(super) fn append_streaming_text(
+        &mut self,
+        previous: &[MessageBlock],
+        next: &[MessageBlock],
+    ) -> bool {
+        let Some((
+            MessageBlock::Text {
+                id: old_id,
+                text: old,
+            },
+            before,
+        )) = previous.split_last()
+        else {
+            return false;
+        };
+        let Some((MessageBlock::Text { id, text }, after)) = next.split_last() else {
+            return false;
+        };
+        let Self::Assistant {
+            key,
+            durable_key: false,
+            source,
+            streaming: true,
+            view,
+            attachments,
+            reply: Some(reply),
+        } = self
+        else {
+            return false;
+        };
+        if old_id != id
+            || key.strip_prefix("text/") != Some(id.as_str())
+            || !attachments.is_empty()
+            || reply.entry_id.is_some()
+            || reply.parts.len() != 1
+            || source != old
+            || text.trim_start().starts_with('<')
+            || !text.starts_with(old)
+            || before != after
+        {
+            return false;
+        }
+        if text.len() != old.len() {
+            source.push_str(&text[old.len()..]);
+            *view = Rc::new(markdown::present_streaming(source));
+            reply.parts[0] = Rc::clone(view);
+        }
+        true
+    }
+
     pub(super) fn key(&self) -> &str {
         match self {
             Self::User { key, .. }
@@ -422,6 +476,67 @@ mod activity_tests {
     use super::*;
     use crate::shell::tool_activity::{activity_sections, sole_running_tool};
     use serde_json::json;
+
+    #[test]
+    fn streaming_tail_updates_copy_and_falls_back_for_structural_changes() {
+        let mut run = RunProjection::new("s");
+        run.phase = RunPhase::Text;
+        let blocks = |note: &str, text: &str| {
+            [
+                MessageBlock::Thinking {
+                    id: "plan".into(),
+                    text: note.into(),
+                },
+                MessageBlock::Text {
+                    id: "reply".into(),
+                    text: text.into(),
+                },
+            ]
+        };
+        let old = blocks("thinking", "**回答");
+        let next = blocks("thinking", "**回答** 完成");
+        let render = |blocks: &[MessageBlock]| {
+            present_rows(
+                &mut TranscriptOrder::default(),
+                "s",
+                &[],
+                blocks,
+                Some(&run),
+                Default::default(),
+                &[],
+            )
+        };
+        let mut rows = render(&old);
+        let tail = rows.last_mut().unwrap();
+        assert!(tail.append_streaming_text(&old, &next));
+        let Row::Assistant {
+            source,
+            view,
+            reply: Some(reply),
+            ..
+        } = tail
+        else {
+            panic!()
+        };
+        assert_eq!(source, "**回答** 完成");
+        assert!(Rc::ptr_eq(view, &reply.parts[0]));
+        let full = render(&next);
+        let (_, expected) = full.last().unwrap().reply_target().unwrap();
+        assert_eq!(view.copy_text, expected.parts[0].copy_text);
+        for changed in [
+            blocks("changed", "**回答** 完成。"),
+            blocks("thinking", "replacement"),
+            blocks("thinking", "<think>hidden</think>visible"),
+        ] {
+            assert!(!tail.append_streaming_text(&next, &changed));
+        }
+        let tagged = blocks("thinking", "<think>hidden</think>visible");
+        let mut rows = render(&tagged);
+        assert!(!rows.last_mut().unwrap().append_streaming_text(
+            &tagged,
+            &blocks("thinking", "<think>hidden</think>visible more")
+        ));
+    }
 
     #[test]
     fn streaming_markdown_is_reused_only_until_the_answer_settles() {

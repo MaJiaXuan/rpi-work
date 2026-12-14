@@ -10,7 +10,6 @@ use super::{
 use crate::icons::icon;
 use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px, relative};
 use serde_json::Value;
-use std::time::Instant;
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::tool_display;
 use work_viewmodel::conversation::transcript_view::ToolView;
@@ -85,7 +84,7 @@ struct ToolSummary<'a> {
     group: Option<&'a str>,
     open: bool,
     expandable: bool,
-    elapsed: Option<String>,
+    elapsed: Option<Div>,
     status_items: Vec<AnyElement>,
 }
 
@@ -120,9 +119,7 @@ impl Shell {
             .then(|| self.runtime.tool_timings.get(&block.id))
             .flatten();
         let animate = matches!(timing, Some(tool_timing::ToolTiming::Running(_)));
-        let elapsed = timing
-            .and_then(|timing| timing.duration(Instant::now()))
-            .map(tool_timing::format_elapsed);
+        let elapsed = timing.and_then(|timing| self.tool_duration_label(timing, false, cx));
         let progress = self.delegate_progress(block);
         let live_images = std::mem::take(&mut result.live_images);
 
@@ -365,11 +362,7 @@ impl Shell {
                 )
             })
             .when_some(elapsed, |row, elapsed| {
-                row.child(
-                    self.text(elapsed, size - 2.0, palette.muted)
-                        .font_family(rich_text::CODE_FONT)
-                        .flex_none(),
-                )
+                row.child(elapsed.font_family(rich_text::CODE_FONT).flex_none())
             })
             .when(expandable, |row| {
                 row.child(

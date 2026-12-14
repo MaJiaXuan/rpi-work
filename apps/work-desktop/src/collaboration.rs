@@ -1640,23 +1640,19 @@ impl Shell {
                         .h(px(5.))
                         .rounded_full()
                         .bg(palette.subtle)
-                        .child(
-                            div()
-                                .absolute()
-                                .h_full()
-                                .w(gpui::relative(0.28))
-                                .rounded_full()
-                                .bg(palette.info)
-                                .with_animation(
-                                    "web-install-progress",
-                                    Animation::new(Duration::from_millis(1400)).repeat(),
-                                    |bar, t| {
-                                        bar.left(gpui::relative(
-                                            0.72 * (1.0 - (2.0 * t - 1.0).abs()),
-                                        ))
-                                    },
-                                ),
-                        ),
+                        .child(self.status_animation(
+                            "web-install-progress",
+                            Duration::from_millis(1400),
+                            move |t| {
+                                div()
+                                    .absolute()
+                                    .h_full()
+                                    .w(gpui::relative(0.28))
+                                    .rounded_full()
+                                    .bg(palette.info)
+                                    .left(gpui::relative(0.72 * (1.0 - (2.0 * t - 1.0).abs())))
+                            },
+                        )),
                 )
             })
             .when_some(panel.web_install_error.as_ref(), |card, error| {
@@ -3084,14 +3080,10 @@ impl Shell {
             .rounded_full()
             .bg(palette.info.opacity(0.06));
         let mark = if loading {
-            mark.child(radar.with_animation(
+            mark.child(self.status_spinner(
                 "nearby-radar-sweep",
-                Animation::new(Duration::from_millis(2200)).repeat(),
-                |icon, progress| {
-                    icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        progress * std::f32::consts::TAU,
-                    )))
-                },
+                Duration::from_millis(2200),
+                radar,
             ))
         } else {
             mark.child(radar)

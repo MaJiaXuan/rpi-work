@@ -1,5 +1,9 @@
 //! Repeat small status animations without notifying the workbench on every display frame.
 
+#[path = "status_animation/layer.rs"]
+mod layer;
+pub(super) use layer::{Layer, Mark};
+
 use super::Shell;
 use gpui::{
     AnyElement, App, Bounds, Context, Element, ElementId, Entity, EntityId, GlobalElementId,
@@ -16,10 +20,13 @@ pub(super) struct Clock {
 }
 
 impl Clock {
-    fn request(&mut self, transcript: EntityId, window: &Window, cx: &mut Context<Self>) {
-        if window.current_view() == transcript {
-            self.transcript = Some(transcript);
-        }
+    pub(super) fn request(
+        &mut self,
+        transcript: Option<EntityId>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.transcript = transcript.or(self.transcript);
         if self.tick.is_some() {
             return;
         }
@@ -46,7 +53,7 @@ impl Clock {
 impl Shell {
     pub(super) fn status_spinner(
         &self,
-        id: &'static str,
+        id: impl Into<ElementId>,
         period: Duration,
         ring: Svg,
     ) -> Indicator {
@@ -141,8 +148,13 @@ impl Element for Indicator {
     ) {
         element.paint(window, cx);
         if bounds.intersects(&window.content_mask().bounds) {
-            self.clock
-                .update(cx, |clock, cx| clock.request(self.transcript, window, cx));
+            self.clock.update(cx, |clock, cx| {
+                clock.request(
+                    (window.current_view() == self.transcript).then_some(self.transcript),
+                    window,
+                    cx,
+                )
+            });
         }
     }
 }
@@ -211,4 +223,150 @@ fn sidebar_ticks_leave_the_transcript_cached(cx: &mut gpui::TestAppContext) {
     executor.advance_clock(Duration::from_millis(70));
     cx.run_until_parked();
     cx.update(|_, cx| assert!(view.read(cx).status_clock.read(cx).tick.is_none()));
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn tool_ticks_reuse_the_transcript(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        Workbench,
+        data::{SessionFrame, Snapshot},
+    };
+    use gpui::{AppContext as _, px, size};
+    use work_core::{MessageBlock, RunPhase, RunProjection, ToolStatus};
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let executor = cx.executor();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    let shell = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let history = std::sync::Arc::new(
+        (0..40)
+            .map(|i| {
+                serde_json::json!({
+                    "entryId": format!("history-{i}"),
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("Message {i}")
+                })
+            })
+            .collect::<Vec<_>>(),
+    );
+    let send = |running: bool, cx: &mut App| {
+        shell.update(cx, |shell, cx| {
+            let index = shell.session.unwrap();
+            let session_id = shell.snapshot.sessions[index].id.clone();
+            let mut projection = RunProjection::new(&session_id);
+            projection.phase = RunPhase::Tool;
+            projection.blocks.push(MessageBlock::ToolCall {
+                id: "call".into(),
+                name: "ls".into(),
+                arguments: "{}".into(),
+                output: String::new(),
+                status: if running {
+                    ToolStatus::Running
+                } else {
+                    ToolStatus::Completed
+                },
+            });
+            shell.apply_frame(
+                index,
+                SessionFrame {
+                    session_id,
+                    history: history.clone(),
+                    message_page: Default::default(),
+                    projection,
+                    settlement: None,
+                    access: None,
+                    dialogs: vec![],
+                    pending_resume: false,
+                    event: if running {
+                        "tool_execution_start"
+                    } else {
+                        "tool_execution_end"
+                    }
+                    .into(),
+                    tool_call_id: Some("call".into()),
+                    thinking_boundary: None,
+                    compaction_active: None,
+                    observed_at: Instant::now() - Duration::from_secs(4),
+                },
+                cx,
+            );
+        })
+    };
+    cx.update(|_, cx| send(true, cx));
+    cx.run_until_parked();
+    let renders = |cx: &App| shell.read(cx).transcript.view.read(cx).renders;
+    for expanded in [false, true] {
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.expand_tool_activity = expanded;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        // Allow the new card height and scroll anchor to settle before counting
+        // animation-only frames.
+        executor.advance_clock(Duration::from_millis(70));
+        cx.run_until_parked();
+        let before = cx.update(|_, cx| renders(cx));
+        assert!(before > 0);
+        let layer = cx.update(|_, cx| shell.read(cx).transcript.indicators.clone());
+        let positions = layer.centers();
+        assert_eq!(positions.len(), 1, "expanded={expanded}");
+        let paints = layer.paints.get();
+        for _ in 0..3 {
+            executor.advance_clock(Duration::from_millis(70));
+            cx.run_until_parked();
+        }
+        assert!(layer.paints.get() >= paints + 3);
+        assert_eq!(layer.centers(), positions);
+        cx.update(|_, cx| assert_eq!(renders(cx), before, "expanded={expanded}"));
+    }
+    let timer = |cx: &App| shell.read(cx).runtime.tool_timings.tick_pending();
+    let layer = cx.update(|_, cx| shell.read(cx).transcript.indicators.clone());
+    let position = cx.update(|_, cx| {
+        assert!(timer(cx));
+        shell.read(cx).transcript.scroll.bounds().center()
+    });
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(1100.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(layer.centers().is_empty());
+    // A tick already scheduled before scrolling can drain, but cannot rearm.
+    executor.advance_clock(Duration::from_millis(1100));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(!timer(cx));
+        shell.update(cx, |shell, cx| {
+            shell.show_latest_messages();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(layer.centers().len(), 1);
+    cx.update(|_, cx| {
+        assert!(timer(cx));
+        send(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(layer.centers().is_empty());
+    cx.update(|_, cx| assert!(!timer(cx)));
 }

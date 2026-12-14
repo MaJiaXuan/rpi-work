@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, Focusable, FontWeight, ScrollHandle, Task,
-    Window, div, point, prelude::*, px,
+    AnyElement, Context, Div, Focusable, FontWeight, ScrollHandle, Task, Window, div, point,
+    prelude::*, px,
 };
 use gpui_component::{
     button::Button,
@@ -667,14 +667,10 @@ impl Shell {
                     .child(icon(mark, 12.0, color)),
             )
         } else {
-            button.child(icon("spinner", 20.0, color).with_animation(
+            button.child(self.status_spinner(
                 "catalog-progress-spin",
-                Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                |ring, progress| {
-                    ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        progress * std::f32::consts::TAU,
-                    )))
-                },
+                std::time::Duration::from_millis(900),
+                icon("spinner", 20.0, color),
             ))
         };
         self.navigation_tooltip(button, label)

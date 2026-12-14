@@ -5,7 +5,7 @@ use gpui::{
 
 use super::{
     ActivityItem, Row, Shell, ToolView, editor::SearchInput, message_attachments, tool_result,
-    transcript_history::SearchScope,
+    transcript::RowChange, transcript_history::SearchScope,
 };
 use crate::icons::icon;
 use serde_json::Value;
@@ -162,7 +162,7 @@ impl Find {
         self.jump = false;
     }
 
-    fn refresh(&mut self, rows: &[Row], history: &[Value], rows_changed: bool) -> bool {
+    fn refresh(&mut self, rows: &[Row], history: &[Value], change: RowChange) -> bool {
         if !self.open {
             return false;
         }
@@ -178,8 +178,33 @@ impl Find {
         } else {
             false
         };
-        if !query_changed && !rows_changed {
-            return false;
+        if !query_changed {
+            if change == RowChange::None || self.query.is_empty() {
+                return false;
+            }
+            if change == RowChange::StreamingTail
+                && let Some(Row::Assistant { key, view, .. }) = rows.last()
+            {
+                // Only the final assistant hit can appear or disappear. Markdown
+                // completion can remove previously searchable delimiters.
+                let row = rows.len() - 1;
+                let matched = self.matches.last().is_some_and(|hit| hit.row == row);
+                let matches = view.copy_text.to_lowercase().contains(&self.query);
+                if matches && !matched {
+                    self.matches.push(Hit {
+                        row,
+                        key: key.clone(),
+                        tool_preview: None,
+                    });
+                } else if !matches && matched {
+                    self.matches.pop();
+                }
+                if self.current.is_none_or(|index| index >= self.matches.len()) {
+                    self.current = (!self.matches.is_empty()).then_some(0);
+                    self.jump = self.current.is_some();
+                }
+                return false;
+            }
         }
         let previous = self.current.map(|index| self.matches[index].key.as_str());
         let matches = search_rows(rows, history, &self.query, self.tools);
@@ -266,10 +291,10 @@ impl Shell {
         {
             self.focus_composer(window);
         }
-        self.refresh_transcript_search(false);
+        self.refresh_transcript_search(RowChange::None);
     }
 
-    pub(super) fn refresh_transcript_search(&mut self, rows_changed: bool) {
+    pub(super) fn refresh_transcript_search(&mut self, change: RowChange) {
         let rows = if self.session.is_some() && self.session == self.transcript.session {
             self.transcript.rows.as_slice()
         } else {
@@ -278,14 +303,14 @@ impl Shell {
         if self
             .transcript
             .search
-            .refresh(rows, &self.transcript.history, rows_changed)
+            .refresh(rows, &self.transcript.history, change)
         {
             self.transcript.earlier.cancel_search();
         }
     }
 
     pub(super) fn step_transcript_search(&mut self, previous: bool, cx: &mut Context<Self>) {
-        self.refresh_transcript_search(false);
+        self.refresh_transcript_search(RowChange::None);
         let find = &mut self.transcript.search;
         if let Some(current) = find.current {
             let len = find.matches.len();
@@ -367,7 +392,7 @@ impl Shell {
                     ))
                     .on_click(cx.listener(|shell, event: &gpui::ClickEvent, window, cx| {
                         shell.transcript.search.tools = !shell.transcript.search.tools;
-                        shell.refresh_transcript_search(true);
+                        shell.refresh_transcript_search(RowChange::All);
                         if event.mouse_position().is_some() {
                             shell.transcript.search.input.focus.focus(window);
                         }
