@@ -30,7 +30,7 @@ futures-core = "0.3"
 futures-util = "0.3"
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 work-node-api = { path = "../../foundation/work-node-api", version = "0.1.0" }
 
 [target.'cfg(all(unix, not(target_os = "android")))'.dependencies]

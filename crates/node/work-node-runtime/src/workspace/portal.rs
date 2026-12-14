@@ -4,6 +4,7 @@
 use super::resources::{conflict, digest, immutable, invalid, plain_directory};
 use super::{LocalError, LocalWorkspace, Path, PathBuf, WorkspaceError};
 use futures_util::StreamExt;
+mod accelerator;
 mod download;
 pub(super) use download::Downloads;
 use download::{Lease, cancelled};
@@ -19,6 +20,7 @@ use std::{
     time::Duration,
 };
 use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url};
+use work_node_api::api::portal_failure as failure;
 use work_node_api::api::{
     NativeKind, NativeManagement, NativeReceipt, NativeResource, NativeScope, PortalApi,
     PortalCatalog, PortalDownloadCancel, PortalInstall, PortalInstallReceipt, PortalOrigin,
@@ -37,6 +39,78 @@ const MAX_LIBRARY: u64 = 128 * 1024 * 1024;
 fn unavailable(message: &'static str) -> WorkspaceError {
     LocalError::PortalUnavailable(message).into()
 }
+fn installer_failure(path: &Path) -> WorkspaceError {
+    let mut bytes = Vec::new();
+    if let Ok(file) = std::fs::File::open(path.join("installer.log")) {
+        let _ = file.take(16 * 1024).read_to_end(&mut bytes);
+    }
+    // Prefer the final installer error over a warning from an earlier mirror.
+    let output = String::from_utf8_lossy(&bytes);
+    let detail = output
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("error:"))
+        .unwrap_or(&output)
+        .to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|s| detail.contains(s));
+    unavailable(
+        if has(&[
+            "sha-256 mismatch",
+            "checksum mismatch",
+            "sha256 mismatch",
+            "digest mismatch",
+            "hash mismatch",
+        ]) {
+            failure::INTEGRITY
+        } else if has(&[
+            "has no archive for",
+            "unsupported target",
+            "unsupported platform",
+        ]) {
+            failure::TARGET
+        } else if has(&["http 404", "404 not found", "status code: 404"]) {
+            if detail.contains("manifest") {
+                failure::MANIFEST_MISSING
+            } else {
+                failure::ARCHIVE_MISSING
+            }
+        } else if has(&["http 401", "401 unauthorized", "http 403", "403 forbidden"]) {
+            failure::DENIED
+        } else if has(&["timed out", "timeout", "deadline exceeded"]) {
+            failure::TIMEOUT
+        } else if has(&[
+            "invalid package release",
+            "invalid package archive",
+            "invalid package manifest",
+        ]) {
+            failure::INVALID_RELEASE
+        } else if has(&[
+            "connect",
+            "dns",
+            "error sending request",
+            "network",
+            "certificate",
+        ]) {
+            failure::NETWORK
+        } else {
+            failure::UNKNOWN
+        },
+    )
+}
+
+fn fallback_failure(error: WorkspaceError, missing: bool) -> WorkspaceError {
+    match &error {
+        WorkspaceError::Local(LocalError::PortalUnavailable(message)) if missing => {
+            match *message {
+                failure::TIMEOUT => unavailable(failure::MIRROR_MISS_TIMEOUT),
+                failure::NETWORK => unavailable(failure::MIRROR_MISS_NETWORK),
+                _ => error,
+            }
+        }
+        _ => error,
+    }
+}
+
 pub(super) fn repository(value: &str) -> Option<&str> {
     let slug = value.strip_prefix("https://github.com/")?;
     let mut parts = slug.split('/');
@@ -399,6 +473,12 @@ fn installer(
         .env("RPI_CODING_AGENT_DIR", stage.join("agent"))
         .stdin(Stdio::null());
     if let Some(manifest) = manifest {
+        if manifest.host_str() == Some("127.0.0.1") {
+            for key in ["NO_PROXY", "no_proxy"] {
+                let previous = std::env::var(key).unwrap_or_default();
+                command.env(key, format!("127.0.0.1,{previous}"));
+            }
+        }
         command.args([
             "package",
             "install",
@@ -1041,6 +1121,82 @@ impl LocalWorkspace {
         })
     }
 
+    async fn acquire_portal_package(
+        &self,
+        request: &PortalInstall,
+        network: Option<&NetworkSettings>,
+        download: Option<&Lease<'_>>,
+    ) -> Result<Option<(tempfile::TempDir, PathBuf, Value)>, WorkspaceError> {
+        let key = "RPI_WORK_PACKAGE_RELEASES_URL";
+        let publisher = work_downloads::bundled_url(key).map_err(|error| invalid(&error))?;
+        let primary = network
+            .map_or_else(|| optional_url(key), |network| network.url(key))
+            .map_err(|error| invalid(&error))?
+            .ok_or_else(|| invalid("Missing package publisher"))?;
+        let fallback = package_manifest_url(publisher.clone(), request);
+        let cdn = network.map_or_else(
+            || official_cdn_asset(&fallback),
+            |network| network.cdn_asset(&fallback),
+        );
+        let configured = (primary != publisher
+            || network.is_some_and(|settings| settings.url_override(key).is_some()))
+        .then(|| package_manifest_url(primary, request));
+        let domestic =
+            official_cdn_asset(&fallback).filter(|candidate| cdn.as_ref() != Some(candidate));
+        let mut missing = false;
+        let mut attempted = Vec::new();
+        for candidate in configured.into_iter().chain(cdn).chain(domestic) {
+            if candidate == fallback || attempted.contains(&candidate) {
+                continue;
+            }
+            attempted.push(candidate.clone());
+            match tokio::time::timeout(
+                Duration::from_secs(40),
+                self.acquire_portal_from(request, network, Some(candidate.clone()), None, download),
+            )
+            .await
+            {
+                Ok(Ok(result)) => return Ok(result),
+                Err(_)
+                | Ok(Err(WorkspaceError::Local(LocalError::PortalUnavailable(failure::TIMEOUT))))
+                    if official_cdn_asset(&fallback).as_ref() == Some(&candidate) =>
+                {
+                    let relay = tokio::select! {
+                        biased;
+                        () = cancelled(download) => return Ok(None),
+                        relay = accelerator::Relay::buffered(&candidate, network, request) => relay,
+                    };
+                    if let Some(relay) = relay
+                        && let Ok(result) = self
+                            .acquire_accelerated(request, network, download, &candidate, &relay)
+                            .await
+                    {
+                        return Ok(result);
+                    }
+                }
+                Ok(Err(WorkspaceError::Local(LocalError::PortalUnavailable(reason)))) => {
+                    missing |=
+                        matches!(reason, failure::MANIFEST_MISSING | failure::ARCHIVE_MISSING);
+                }
+                _ => {}
+            }
+        }
+        let relay = tokio::select! {
+            biased;
+            () = cancelled(download) => return Ok(None),
+            relay = accelerator::Relay::prepare(&fallback, network, &attempted) => relay,
+        };
+        if let Some(relay) = relay {
+            let result = self.acquire_accelerated(request, network, download, &fallback, &relay);
+            if let Ok(Ok(result)) = tokio::time::timeout(Duration::from_secs(40), result).await {
+                return Ok(result);
+            }
+        }
+        self.acquire_portal_from(request, network, Some(fallback), None, download)
+            .await
+            .map_err(|error| fallback_failure(error, missing))
+    }
+
     async fn acquire_portal_release(
         &self,
         request: &PortalInstall,
@@ -1048,34 +1204,8 @@ impl LocalWorkspace {
         download: Option<&Lease<'_>>,
     ) -> Result<Option<(tempfile::TempDir, PathBuf, Value)>, WorkspaceError> {
         if matches!(request.kind, Some(NativeKind::Package | NativeKind::Skill)) {
-            let key = "RPI_WORK_PACKAGE_RELEASES_URL";
-            let publisher = work_downloads::bundled_url(key).map_err(|error| invalid(&error))?;
-            let primary = network
-                .map_or_else(|| optional_url(key), |network| network.url(key))
-                .map_err(|error| invalid(&error))?
-                .ok_or_else(|| invalid("Missing package publisher"))?;
-            let fallback = package_manifest_url(publisher.clone(), request);
-            let cdn = network.map_or_else(
-                || official_cdn_asset(&fallback),
-                |network| network.cdn_asset(&fallback),
-            );
-            let configured = (primary != publisher
-                || network.is_some_and(|settings| settings.url_override(key).is_some()))
-            .then(|| package_manifest_url(primary, request));
-            let domestic =
-                official_cdn_asset(&fallback).filter(|candidate| cdn.as_ref() != Some(candidate));
-            for candidate in configured.into_iter().chain(cdn).chain(domestic) {
-                if let Ok(Ok(result)) = tokio::time::timeout(
-                    Duration::from_secs(40),
-                    self.acquire_portal_from(request, network, Some(candidate), None, download),
-                )
-                .await
-                {
-                    return Ok(result);
-                }
-            }
             return self
-                .acquire_portal_from(request, network, Some(fallback), None, download)
+                .acquire_portal_package(request, network, download)
                 .await;
         }
         let cdn = extension_cdn(request, network)?;
@@ -1094,6 +1224,32 @@ impl LocalWorkspace {
         }
         self.acquire_portal_from(request, network, None, None, download)
             .await
+    }
+
+    async fn acquire_accelerated(
+        &self,
+        request: &PortalInstall,
+        network: Option<&NetworkSettings>,
+        download: Option<&Lease<'_>>,
+        origin: &Url,
+        relay: &accelerator::Relay,
+    ) -> Result<Option<(tempfile::TempDir, PathBuf, Value)>, WorkspaceError> {
+        let acquire =
+            self.acquire_portal_from(request, network, Some(relay.url.clone()), None, download);
+        tokio::select! {
+            biased;
+            () = cancelled(download) => Ok(None),
+            result = acquire => {
+                let mut acquired = result?;
+                // verified_package checked the exact temporary URL. Report the
+                // publisher address rather than the expired loopback port.
+                if let Some((_, _, receipt)) = &mut acquired {
+                    receipt["data"]["resource"]["source"] = Value::from(origin.as_str());
+                }
+                Ok(acquired)
+            }
+            () = relay.serve() => Err(unavailable(failure::NETWORK)),
+        }
     }
 
     async fn acquire_portal_from(
@@ -1158,15 +1314,10 @@ impl LocalWorkspace {
             let _ = child.kill().await;
             let _ = child.wait().await;
             let _ = stage.keep();
-            return Err(unavailable(
-                "prebuilt acquisition timed out; no native installation was attempted",
-            ));
+            return Err(unavailable(failure::TIMEOUT));
         };
         if !status.success() {
-            let _ = stage.keep();
-            return Err(unavailable(
-                "prebuilt acquisition failed (platform, SDK ABI, release or network); no native installation was attempted. Inspect the node portal staging installer.log",
-            ));
+            return Err(installer_failure(&stage.keep()));
         }
         let verify_request = request.clone();
         tokio::task::spawn_blocking(move || {
@@ -1192,7 +1343,48 @@ mod tests {
     use super::*;
     use serde_json::json;
     use work_node_api::api::NativeScope;
-    fn request() -> PortalInstall {
+    #[test]
+    fn installer_diagnoses_are_bounded_sanitized_and_preserve_mirror_misses() {
+        let stage = tempfile::tempdir().unwrap();
+        let classify = |line: &str| {
+            std::fs::write(stage.path().join("installer.log"), line).unwrap();
+            let WorkspaceError::Local(LocalError::PortalUnavailable(reason)) =
+                installer_failure(stage.path())
+            else {
+                panic!("expected acquisition error")
+            };
+            reason
+        };
+        let manifest = classify(
+            "error: Agent package manifest at https://private.test/secret: HTTP status client error (404 Not Found)",
+        );
+        assert_eq!(manifest, failure::MANIFEST_MISSING);
+        assert_eq!(
+            classify("error: HTTP 404 Not Found"),
+            failure::ARCHIVE_MISSING
+        );
+        assert_eq!(
+            classify("error: package archive size or SHA-256 mismatch"),
+            failure::INTEGRITY
+        );
+        assert_eq!(
+            classify("error: package demo has no archive for test-arch"),
+            failure::TARGET
+        );
+        assert_eq!(classify("error: /sensitive/local/path"), failure::UNKNOWN);
+        let timeout = classify("warning: accelerator HTTP 404\nerror: download timed out");
+        assert_eq!(timeout, failure::TIMEOUT);
+        assert_eq!(
+            fallback_failure(unavailable(timeout), true).to_string(),
+            unavailable(failure::MIRROR_MISS_TIMEOUT).to_string()
+        );
+        assert_eq!(
+            fallback_failure(unavailable(timeout), false).to_string(),
+            unavailable(failure::TIMEOUT).to_string()
+        );
+    }
+
+    pub(super) fn request() -> PortalInstall {
         PortalInstall {
             name: "rpi-todo".into(),
             version: "0.3.4".into(),

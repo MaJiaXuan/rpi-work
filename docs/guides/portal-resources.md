@@ -47,13 +47,22 @@ Override [build defaults](../../config/downloads.json) with matching environment
 | `RPI_WORK_SKILLS_PORTAL_URL`, `RPI_WORK_EXTENSIONS_PORTAL_URL`, `RPI_WORK_PACKAGES_PORTAL_URL` | Type overrides, blank uses shared |
 | `RPI_CDN_BASE_URL` | Extension archives including rpi-node, default `https://assets.bigfisharc.cn` |
 | `RPI_WORK_PROVIDER_CDN_URL` | Provider fallback when the general CDN is unset |
+| `RPI_GITHUB_DOWNLOAD_PREFIX` | GitHub archive accelerator, default `https://gh-proxy.org/`. Clear to skip the accelerator. |
 | `RPI_WORK_PACKAGE_RELEASES_URL` | Package mirror, default `https://github.com` |
 | `RPI_WORK_UPDATE_METADATA_URL`, `RPI_WORK_UPDATE_RELEASES_URL` | App releases |
 | `RPI_WORK_APP_DOWNLOAD_URL` | Collaboration APK link and QR |
 | `RPI_WORK_RUNTIME_METADATA_URL`, `RPI_WORK_RUNTIME_RELEASES_URL` | rpi releases |
 | `RPI_WORK_ANDROID_ASSET_REDIRECT_HOSTS` | Comma-separated Android redirect hosts |
 
-Serve `/api/packages` and `/api/packages/<name>`. Under `<owner>/<repo>/releases/download/` provide `<name>-v<version>/release.json` for packages or `v<version>/<name>.json` for skill bundles with adjacent archives. Official downloads try CDN then the same GitHub version in fresh staging. rpi resolves extension manifests and CDN fallback. Use GitHub Releases metadata and `download/v<version>/<asset>`. Signatures and digests remain required. Catalogs accept HTTP(S). Use HTTPS for releases and mirrors, with loopback HTTP also supported for packages.
+Serve `/api/packages` and `/api/packages/<name>`. Under `<owner>/<repo>/releases/download/` provide `<name>-v<version>/release.json` for packages or `v<version>/<name>.json` for skill bundles with adjacent archives.
+
+The node tries the configured package mirror and CDN, then the official CDN. If the official CDN times out, the node can buffer and verify the platform archive before handing it to older hosts with shorter transfer deadlines.
+
+When mirrors fail, the node tries the GitHub accelerator selected in **Settings → Download Network**, then the original release. The manifest must come from the publisher or match the SHA-256 from GitHub. A temporary loopback listener serves this manifest and either redirects declared ZIPs to the accelerator or serves a verified archive. The host still verifies size and digest. Cancelling the download stops the listener.
+
+Download tasks distinguish missing releases, network timeouts, unsupported platforms and verification failures. After correcting the source, select **Review installation**, check the version and scope, then confirm installation.
+
+rpi resolves extension manifests and CDN fallback. Use GitHub Releases metadata and `download/v<version>/<asset>`. Signatures and digests remain required. Catalogs accept HTTP(S). Use HTTPS for releases and mirrors, with loopback HTTP also supported for packages.
 
 ## Reproduce
 
