@@ -2,7 +2,7 @@
 
 Usage: python3 tests/e2e/desktop-tools.py /absolute/work-desktop /absolute/rpi
        python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
-Requires a graphical session on macOS or Linux, Unix sockets and Python 3.11+.
+Requires a graphical session on macOS, Windows or Linux and Python 3.11+.
 """
 
 import base64
@@ -18,7 +18,7 @@ import threading
 import time
 import tomllib
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,14 +43,33 @@ def stop(process):
             process.wait()
 
 
-def seed(desktop, env, project, root):
-    address = str(root / "seed.sock")
-    secret = secrets.token_hex(32)
+@contextmanager
+def control_channel(address):
+    if os.name == "nt":
+        # The local service accepts HTTP over a byte-mode named pipe on Windows.
+        with open(address, "r+b", buffering=0) as pipe:
+            class PipeSocket:
+                def sendall(self, data):
+                    if pipe.write(data) != len(data):
+                        raise OSError("Incomplete local service request")
 
-    def api(route, data):
+                def makefile(self, mode):
+                    return pipe
+
+            yield PipeSocket()
+    else:
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(25)
             sock.connect(address)
+            yield sock
+
+
+def seed(desktop, env, project, root):
+    address = rf"\\.\pipe\workrpi-{uuid.uuid4()}" if os.name == "nt" else str(root / "seed.sock")
+    secret = secrets.token_hex(32)
+
+    def api(route, data):
+        with control_channel(address) as sock:
             connection = http.client.HTTPConnection("work-control.invalid")
             connection.sock = sock
             connection.request("POST", "/api/v1/" + route, body=json.dumps(data), headers={
@@ -69,12 +88,32 @@ def seed(desktop, env, project, root):
         try:
             child.stdin.write(secret + "\n")
             child.stdin.flush()
-            assert json.loads(child.stdout.readline())
+            ready = child.stdout.readline()
+            assert ready and json.loads(ready), "Local service did not start"
             created = api("projects", {"name": "Desktop tools test", "path": str(project)})
             return api("sessions", {"projectId": created["project"]["id"]})["sessionId"]
         finally:
             child.stdin.close()
             stop(child)
+
+
+FORM = b"""<!doctype html><meta name="viewport" content="width=device-width"><title>Tools</title>
+    <form id="form"><input id="field" required><br>
+    <select id="choice"><option value="a">A<option value="b">B</select>
+    <input id="check" type="checkbox"><button id="apply" type="button">Apply</button></form>
+    <div id="result">Empty</div><div style="height:1800px"></div><div id="end">End</div>
+    <script>
+    console.error('fixture error');
+    const find = id => document.getElementById(id);
+    find('apply').onclick = () => find('result').textContent = 'Clicked';
+    find('form').onsubmit = event => {
+        event.preventDefault();
+        if (find('result').textContent === 'Clicked' && find('field').value === 'Example'
+            && find('choice').value === 'b' && find('check').checked) {
+            find('result').textContent = 'Submitted';
+        }
+    };
+    </script>"""
 
 
 class Model(BaseHTTPRequestHandler):
@@ -88,6 +127,13 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path in ("/form", "/next"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"""<!doctype html><title>Tools</title><h2 id="next">Next</h2>"""
+                             if self.path == "/next" else FORM)
+            return
         if self.path == "/browser-check":
             self.server.page_visits += 1
         elif self.path in ("/ready", "/clicked", "/scrolled"):
@@ -119,9 +165,23 @@ class Model(BaseHTTPRequestHandler):
             return
 
         index = len(self.server.seen)
+        result = previous = None
         outputs = [message for message in body["messages"] if message["role"] == "tool"]
-        self.server.seen.append(outputs[-1]["content"] if outputs else None)
-        if index and self.server.calls[index - 1][0] == "browser.screenshot":
+        content = outputs[-1]["content"] if outputs else None
+        # Resolve runtime-generated IDs from the same tool replies a model receives.
+        if index:
+            previous = self.server.calls[index - 1][0]
+            try:
+                result = tool_result(content)
+                if previous == "browser.list":
+                    self.server.first_tab = result["active"]
+                elif previous == "browser.create_profile":
+                    self.server.profile = result["profile"]
+            except (KeyError, TypeError, ValueError):
+                self.server.failure = (previous, content)
+                self.send_error(400, "Invalid tool reply")
+                return
+        if previous == "browser.screenshot":
             images = [part["image_url"]["url"] for message in body["messages"]
                       if isinstance(message.get("content"), list) for part in message["content"]
                       if part.get("type") == "image_url"]
@@ -129,13 +189,17 @@ class Model(BaseHTTPRequestHandler):
                 prefix, data = images[-1].split(",", 1)
                 assert prefix == "data:image/jpeg;base64"
                 self.server.snapshots.append(base64.b64decode(data, validate=True))
+        self.server.seen.append(result)
         if index < len(self.server.calls):
             action, arguments = self.server.calls[index]
+            if callable(arguments):
+                arguments = arguments()
+                self.server.calls[index] = (action, arguments)
             if action == "browser.reload":
                 until(lambda: self.server.events.count("/ready") >= 1)
             elif action == "browser.viewport" and arguments["mode"] == "mobile":
                 until(lambda: self.server.events.count("/ready") >= 2)
-            elif action == "browser.screenshot" and self.server.calls[index - 1][0] == "browser.scroll":
+            elif action == "browser.screenshot" and previous == "browser.scroll":
                 self.server.scrolled.wait(timeout=3)
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": f"call_{index}", "type": "function",
@@ -162,17 +226,60 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+EXPECTED_STATUS = {
+    "commands.run": "dispatched", "settings.open": "opened", "settings.close": "closed",
+    "sessions.open": "selected", "files.save": "unchanged", "files.close": "close_requested",
+    "git.open": "opened", "changes.open": "opened", "browser.navigate": "navigation_requested",
+    "browser.back": "navigation_requested", "browser.forward": "navigation_requested",
+    "browser.wait_for": "visible", "browser.focus": "focused", "browser.fill": "filled",
+    "browser.select_option": "selected", "browser.set_checked": "checked",
+    "browser.click_element": "clicked", "browser.submit": "submit_requested",
+    "browser.scroll_into_view": "scrolled_into_view", "browser.upload_status": "idle",
+}
+
+
+def tool_result(content):
+    if isinstance(content, list):
+        content = "".join(part["text"] for part in content if part.get("type") == "text")
+    return json.loads(content)
+
+
 def check_results(server):
     shots = iter(server.snapshots)
-    for (action, args), content in zip(server.calls, server.seen[1:], strict=True):
-        if isinstance(content, list):
-            content = "".join(part["text"] for part in content if part.get("type") == "text")
-        try:
-            result = json.loads(content)
-        except ValueError as exc:
-            raise AssertionError((action, content)) from exc
-        if action == "capabilities":
-            assert any(item["action"] == "mcp.add" for item in result["actions"])
+    for (action, args), result in zip(server.calls, server.seen[1:], strict=True):
+        if action in EXPECTED_STATUS:
+            assert result["status"] == EXPECTED_STATUS[action], (action, result)
+        elif action == "workspace.state":
+            assert result["session"] == server.session and result["project"]
+        elif action == "projects.list":
+            assert any(p["name"] == "Desktop tools test" for p in result["projects"])
+        elif action == "sessions.list":
+            assert any(s["id"] == server.session for s in result["sessions"])
+        elif action == "preferences.get":
+            assert result["messageWidth"] == "narrow" and result["expandToolActivity"] is True
+        elif action == "browser.elements":
+            assert any(e["role"] == "textbox" and e["selector"] for e in result["elements"]), result
+        elif action == "browser.read_text":
+            assert result["text"] == {"#result": "Submitted", "#end": "End"}[args["selector"]], result
+        elif action == "browser.console_errors":
+            assert any(e["message"] == "fixture error" for e in result["errors"]), result
+        elif action == "browser.create_profile":
+            assert result["name"] == args["name"] and result["profile"] != "default"
+        elif action == "browser.tile":
+            assert result["count"] == len(set(result["profiles"])) == args["count"]
+            expected = [server.profile, "default"] if args["count"] == 2 else ["default"]
+            assert result["profiles"] == expected, result
+        elif action == "browser.select":
+            assert result["id"] == server.first_tab and result["status"] == "selected"
+        elif action == "browser.list":
+            assert len(result["tabs"]) == 1 and result["active"] == result["tabs"][0]
+        elif action == "browser.profiles":
+            assert "default" in result["profiles"]
+        elif action == "resources.status":
+            assert not result["pending"]
+        elif action == "capabilities":
+            available = {item["action"] for item in result["actions"]}
+            assert {action for action, _ in server.calls} <= available
         elif action == "files.open":
             assert result["path"] == "sample.txt"
         elif action == "files.tabs":
@@ -180,7 +287,7 @@ def check_results(server):
         elif action == "preferences.update":
             assert result["expandToolActivity"] is True and result["messageWidth"] == "narrow"
         elif action == "browser.open":
-            assert result["status"] == "opened"
+            assert result["status"] == "opened" and result["profile"] == args.get("profile", "default")
         elif action == "browser.reload":
             assert result["status"] == "reload_requested"
         elif action == "browser.viewport":
@@ -210,6 +317,8 @@ def check_results(server):
             assert result == {"name": "example", "status": "saved"}
         elif action == "mcp.list":
             assert result["servers"] == [{"name": "example", "transport": "http"}]
+        else:
+            raise AssertionError(("Missing check", action))
         print("PASS", action, flush=True)
     assert len(server.snapshots) == 2 and server.snapshots[0] != server.snapshots[1], "Scroll produced identical screenshots"
 
@@ -244,8 +353,8 @@ def run_native_browser():
 
 
 def run(desktop, rpi):
-    with tempfile.TemporaryDirectory(prefix="wrdt-", dir="/tmp") as directory, ExitStack() as stack:
-        root = Path(directory)
+    with tempfile.TemporaryDirectory(prefix="wrdt-") as directory, ExitStack() as stack:
+        root = Path(directory).resolve()
         agent, project, config, temp = (root / name for name in ("agent", "project", "config", "tmp"))
         for path in (agent, project, config, temp):
             path.mkdir(mode=0o700)
@@ -265,6 +374,9 @@ def run(desktop, rpi):
         version = tomllib.loads(manifest.read_text())["package"]["version"]
         (config / "changelog-seen").mkdir()
         (config / "changelog-seen" / version).touch()
+        # Use a one-shot caller. A persistent Host can outlive the fixture and
+        # its secondary socket exceeds SUN_LEN under standard macOS TMPDIRs.
+        (config / "gpui-host.json").write_text(json.dumps({"enabled": False}))
         (config / "settings.json").write_text(json.dumps({
             "automaticUpdates": False, "showUpdateNotices": False,
         }))
@@ -275,9 +387,10 @@ def run(desktop, rpi):
             and not key.upper().endswith(("_API_KEY", "_AUTH_TOKEN", "_PROXY"))
         }
         env.update(
-            RPI_WORK_CONFIG_DIR=str(config), RPI_CODING_AGENT_DIR=str(agent),
+            RPI_WORK_HOME=str(root / "work"), RPI_WORK_CONFIG_DIR=str(config), RPI_CODING_AGENT_DIR=str(agent),
             RPI_WORK_DATA_DIR=str(root / "data"), RPI_WORK_PROJECTS_ROOT=str(root),
-            RPI_WORK_RPI_BIN=rpi, TMPDIR=str(temp), RPI_DISABLE_UPDATE_CHECK="1",
+            RPI_WORK_RPI_BIN=rpi, TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp),
+            RPI_NODE_EASYTIER="0", RPI_DISABLE_UPDATE_CHECK="1",
             RPI_OFFLINE="1", NO_PROXY="127.0.0.1,localhost",
         )
         session = seed(desktop, env, project, root)
@@ -287,17 +400,33 @@ def run(desktop, rpi):
 
         def extension():
             assert window.poll() is None
-            return next((p for p in temp.glob("rpiw-*/libdesktop_tools.*")
+            library = "desktop_tools.dll" if os.name == "nt" else "libdesktop_tools.*"
+            return next((p for p in temp.glob(f"rpiw-*/{library}")
                          if (p.parent / "desktop-tools/inbox").is_dir()), None)
 
         library = until(extension)
         print("Native workbench ready with embedded extension", flush=True)
+        server.session = session
         server.calls = [
             ("capabilities", {}),
+            ("workspace.state", {}),
+            ("projects.list", {}),
+            ("sessions.list", {}),
+            ("sessions.open", {"id": session}),
+            ("commands.run", {"id": "workbench.settings.open"}),
+            ("settings.open", {"section": "settings-appearance"}),
+            ("settings.close", {}),
             ("files.open", {"path": "sample.txt", "line": 1}),
             ("files.tabs", {}),
             ("preferences.update", {"changes": {"messageWidth": "narrow", "expandToolActivity": True}}),
+            ("preferences.get", {}),
+            ("files.save", {}),
+            ("files.close", {}),
+            ("changes.open", {}),
+            ("git.open", {}),
             ("browser.open", {"url": origin + "/browser-check"}),
+            ("browser.list", {}),
+            ("browser.profiles", {}),
             ("browser.reload", {}),
             ("browser.viewport", {"mode": "mobile"}),
             ("browser.screenshot", {}),
@@ -307,7 +436,37 @@ def run(desktop, rpi):
             *([("browser.annotate", {"enabled": True}), ("browser.annotate", {"enabled": False})]
               if sys.platform == "darwin" else []),
             ("browser.viewport", {"mode": "fit"}),
+            ("browser.navigate", {"url": origin + "/form"}),
+            ("browser.wait_for", {"selector": "#field"}),
+            ("browser.upload_status", {}),
+            ("browser.elements", {}),
+            ("browser.console_errors", {}),
+            ("browser.focus", {"selector": "#field"}),
+            ("browser.fill", {"selector": "#field", "text": "Example"}),
+            ("browser.select_option", {"selector": "#choice", "value": "b"}),
+            ("browser.set_checked", {"selector": "#check", "checked": True}),
+            ("browser.click_element", {"selector": "#apply"}),
+            ("browser.submit", {"selector": "#form"}),
+            ("browser.read_text", {"selector": "#result"}),
+            ("browser.scroll_into_view", {"selector": "#end"}),
+            ("browser.read_text", {"selector": "#end"}),
+            ("browser.scroll_into_view", {"selector": "#field"}),
+            ("browser.navigate", {"url": origin + "/next"}),
+            ("browser.wait_for", {"selector": "#next"}),
+            ("browser.back", {}),
+            ("browser.wait_for", {"selector": "#field"}),
+            ("browser.forward", {}),
+            ("browser.wait_for", {"selector": "#next"}),
+            ("browser.create_profile", {"name": "Test account"}),
+            ("browser.open", lambda: {"url": origin + "/form", "profile": server.profile}),
+            ("browser.wait_for", {"selector": "#field", "timeout_ms": 10000}),
+            ("browser.tile", {"count": 2}),
+            ("browser.select", lambda: {"id": server.first_tab}),
+            ("browser.wait_for", {"selector": "#next"}),
+            ("browser.tile", {"count": 1}),
             ("browser.close", {}),
+            ("browser.close", {}),
+            ("resources.status", {}),
             ("resources.list", {"kind": "extension"}),
             ("resources.install", {"kind": "extension", "name": "local-example", "source": str(library)}),
             ("mcp.add", {"name": "example", "url": origin + "/mcp"}),
@@ -315,6 +474,7 @@ def run(desktop, rpi):
             ("mcp.list", {}),
         ]
         server.seen = []
+        server.failure = None
         # The caller uses the selected session ID and its own history directory.
         caller = subprocess.Popen(
             [desktop, "--mode", "rpc", "--session-id", session, "--session-dir", str(root / "test-caller"),
@@ -328,13 +488,16 @@ def run(desktop, rpi):
         stack.callback(caller.stdin.close)
 
         def completed():
-            assert caller.poll() is None
+            assert server.failure is None, server.failure
+            assert window.poll() is None, "Workbench exited during tool dispatch"
+            assert caller.poll() is None, f"Caller exited after {len(server.seen)} calls"
             return len(server.seen) > len(server.calls)
 
         until(completed, 100)
         check_results(server)
         assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
         assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
+        print(f"PASS {len(server.calls)} calls across {len({name for name, _ in server.calls})} actions")
 
 
 if __name__ == "__main__":

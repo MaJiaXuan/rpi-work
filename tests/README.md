@@ -24,6 +24,16 @@ Real process smoke tests are ignored by default. Use isolated working and agent 
 | `transport_fixtures` / `installed_rpi_runtime_passes_rpc_handshake` | `RPI_WORK_RPI_BIN` points to installed rpi |
 | `transport_fixtures` / `installed_acp_adapter_passes_handshake` | `RPI_WORK_ACP_SMOKE_BIN` points to an ACP stdio adapter. `RPI_WORK_ACP_SMOKE_ARGS` accepts a JSON array of strings. |
 
+### Desktop tools
+
+Run these checks from an interactive desktop with Python 3.11+ and a compatible `rpi` executable. Use macOS 14 or newer for named WebKit profiles, Windows with the WebView2 Runtime, or Linux with X11 and WebKitGTK. On Windows, pass the `.exe` paths for both programs.
+
+```sh
+python3 tests/e2e/desktop-tools.py /path/to/work-desktop /path/to/rpi
+```
+
+The test opens a real window with a temporary project, agent directory and settings. A loopback model calls the bundled extension to test sessions, files, settings, browser navigation, forms, screenshots, tiled profiles, resource previews and MCP configuration. The installation check stops at the trust prompt. On macOS, `python3 tests/e2e/desktop-tools.py --native-browser` also checks native WebKit controls and profile isolation across restarts.
+
 On macOS build desktop and a compatible rpi-web extension with frontend assets first. The test installs it temporarily, uses Chromium and local model responses, and checks installation, password, domains, refresh during streaming and session continuity after disabling Web.
 
 ```sh

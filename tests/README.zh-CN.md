@@ -26,6 +26,16 @@ Flutter 测试在 `apps/work-mobile` 下运行 `flutter analyze` 和 `flutter te
 
 运行指定用例时给测试二进制传 `--ignored --exact`。部分 rpi 版本在初始化 RPC 时需要可解析的 provider 配置，即使测试没有发送模型提示。
 
+### 桌面工具
+
+在图形桌面中使用 Python 3.11 及以上版本和兼容的 `rpi` 可执行文件。命名容器测试需要 macOS 14 及以上版本、安装 WebView2 Runtime 的 Windows 或使用 X11 和 WebKitGTK 的 Linux。Windows 上请传入两个程序的 `.exe` 路径。
+
+```sh
+python3 tests/e2e/desktop-tools.py /path/to/work-desktop /path/to/rpi
+```
+
+测试会在临时项目、Agent 目录和设置下打开真实窗口。本机回环服务模拟模型调用内置扩展，检查会话、文件、设置、网页导航、表单、截图、容器分屏、资源预览和 MCP 配置。安装测试停在信任确认步骤。macOS 上还可运行 `python3 tests/e2e/desktop-tools.py --native-browser` 检查 WebKit 原生控件和重启后的账号隔离。
+
 macOS 的 rpi-web 桌面联调使用真实桌面节点、rpi 扩展和 Chromium，模型输出由本机测试服务控制。先构建桌面和包含前端资源的兼容扩展，再运行以下命令。测试在临时目录安装扩展，验证安装门槛、密码、信任域名、进行中回复的刷新恢复，以及关闭 Web 后同一原生会话继续运行。
 
 ```sh
