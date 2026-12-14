@@ -2,7 +2,7 @@
 
 **English** · [简体中文](acp-backends.zh-CN.md)
 
-In desktop Settings, open extension feature controls and select a default backend advertised by the node. RPI is the initial default. Claude, Codex, OpenCode and Pi use their own `configOptions` for models and reasoning.
+Open **Settings → Agents → Default agent** on the desktop and select an agent advertised by the node. RPI is the initial default. Claude, Codex, OpenCode and Pi use their own `configOptions` for models and reasoning.
 
 ## Switching sessions
 

@@ -10,18 +10,16 @@ pub(super) enum Entry {
     Collaboration,
     Discovery,
     Web,
-    Chat,
     RpiHost,
     Git,
 }
 
 impl Entry {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::Goal,
         Self::Collaboration,
         Self::Discovery,
         Self::Web,
-        Self::Chat,
         Self::RpiHost,
         Self::Git,
     ];
@@ -32,7 +30,6 @@ impl Entry {
             Self::Collaboration => "collaboration",
             Self::Discovery => "discovery",
             Self::Web => "web",
-            Self::Chat => "chatIntegrations",
             Self::RpiHost => "rpiHost",
             Self::Git => "git",
         }
@@ -44,14 +41,13 @@ impl Entry {
             Self::Collaboration => locale.text("工作协同快捷入口", "Collaboration Shortcut"),
             Self::Discovery => locale.text("发现附近节点", "Discover Nearby Nodes"),
             Self::Web => locale.text("Web 访问入口", "Web Access"),
-            Self::Chat => locale.text("接入聊天软件", "Chat Integrations"),
             Self::RpiHost => locale.text("rpi Host 管理", "rpi Host Management"),
             Self::Git => locale.text("Git 快捷操作", "Git Actions"),
         }
     }
 
     pub const fn default_visible(self) -> bool {
-        matches!(self, Self::Discovery | Self::Web | Self::Chat | Self::Git)
+        matches!(self, Self::Discovery | Self::Web | Self::Git)
             || (cfg!(unix) && matches!(self, Self::RpiHost))
     }
 }
@@ -128,7 +124,6 @@ pub(super) fn matches_extension_name(resource: &NativeResource, name: &str) -> b
 
 pub(super) const GOAL_PACKAGE: &str = "rpi-goal";
 pub(super) const WEB_PACKAGE: &str = "rpi-web";
-pub(super) const GOAL_INSTALL: &str = "rpi install rpi-goal";
 
 #[cfg(test)]
 mod tests {
@@ -137,7 +132,7 @@ mod tests {
 
     #[test]
     fn existing_preferences_keep_existing_entries_and_new_entries_are_opt_in() {
-        let mut visibility = Visibility::load(&json!({"mcp": true}));
+        let mut visibility = Visibility::load(&json!({"mcp": true, "chatIntegrations": false}));
         assert!(!visibility.shows(Entry::Goal));
         assert!(!visibility.shows(Entry::Collaboration));
         assert!(visibility.shows(Entry::Discovery));
@@ -147,6 +142,7 @@ mod tests {
         assert!(restored.shows(Entry::Goal));
         assert!(!restored.shows(Entry::Web));
         assert!(visibility.value().get("mcp").is_none());
+        assert!(visibility.value().get("chatIntegrations").is_none());
     }
 
     #[test]

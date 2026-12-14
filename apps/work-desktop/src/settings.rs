@@ -11,6 +11,9 @@ mod file;
 mod git_draft;
 #[path = "settings/host_path.rs"]
 mod host_path;
+#[path = "settings/integrations.rs"]
+mod integrations;
+pub(super) use integrations::Integration;
 #[path = "settings/theme_files.rs"]
 mod theme_files;
 #[path = "settings/desktop_tools.rs"]
@@ -46,7 +49,7 @@ use super::project_management::cycle_dialog_focus;
 use super::{
     InstallFeedback, Shell,
     editor::{Buffer, Layout},
-    feature_entries::{self, Entry, Visibility},
+    feature_entries::{Entry, Visibility},
 };
 use crate::{
     icons::icon,
@@ -443,12 +446,12 @@ enum Section {
     Appearance,
     Notifications,
     Configuration,
+    Agents,
     Shortcuts,
     Archives,
     Skills,
     ResourceCatalog,
     ResourceConfiguration,
-    FeatureEntries,
     DesktopTools,
     ChatIntegrations,
     Collaboration,
@@ -497,6 +500,13 @@ impl Section {
                     glyph: "code-xml",
                     labels: ("模型", "Models"),
                     terms: "配置 configuration 供应商管理 服务商管理 模型 默认 全局 API 密钥 Base URL provider management key model default",
+                },
+                SectionLink {
+                    section: Self::Agents,
+                    id: "settings-agents",
+                    glyph: "sparkles",
+                    labels: ("智能体", "Agents"),
+                    terms: "扩展功能入口 Extension Feature Visibility agent 设置",
                 },
                 SectionLink {
                     section: Self::Shortcuts,
@@ -559,22 +569,15 @@ impl Section {
                     section: Self::DesktopTools,
                     id: "settings-desktop-tools",
                     glyph: "terminal-square",
-                    labels: ("桌面工具", "Desktop Tools"),
-                    terms: "desktop-tools 桌面内置 工具启用 停用 内置动作 workbench actions",
-                },
-                SectionLink {
-                    section: Self::FeatureEntries,
-                    id: "settings-feature-entries",
-                    glyph: "settings",
-                    labels: ("扩展功能入口", "Extension Feature Visibility"),
-                    terms: "目标模式 goal 功能开关 菜单 Host 模式 域名称 最大会话数 闲置超时 area native-host MCP 服务器 URL rpi-mcp-adapter",
+                    labels: ("工具与 MCP", "Tools & MCP"),
+                    terms: "桌面工具 Desktop Tools desktop-tools 桌面内置 工具启用 停用 内置动作 workbench actions",
                 },
                 SectionLink {
                     section: Self::ChatIntegrations,
                     id: "settings-chat-integrations",
                     glyph: "message-circle",
-                    labels: ("接入聊天软件", "Chat Integrations"),
-                    terms: "飞书 企业微信 机器人 feishu lark wecom im-message",
+                    labels: ("聊天机器人", "Chatbots"),
+                    terms: "接入聊天软件 Chat Integrations 飞书 企业微信 机器人 feishu lark wecom rpi-im-message",
                 },
                 SectionLink {
                     section: Self::About,
@@ -596,12 +599,8 @@ impl Section {
         locale.text(entry.labels.0, entry.labels.1)
     }
 
-    fn visible(self, entries: &feature_entries::Visibility) -> bool {
-        match self {
-            Self::Skills => false,
-            Self::ChatIntegrations => entries.shows(Entry::Chat),
-            _ => true,
-        }
+    fn visible(self) -> bool {
+        self != Self::Skills
     }
 
     fn resource_kinds(self) -> &'static [NativeKind] {
@@ -675,13 +674,13 @@ settings_fields! {
         control: ("settings-locale", 0usize),
     },
     AgentBackend {
-        section: FeatureEntries,
-        labels: ("默认执行后端", "Default agent backend"),
+        section: Agents,
+        labels: ("默认智能体", "Default agent"),
         description: (
-            "为新对话选择 Agent。点击路径可更换本机 CLI。",
-            "Choose an agent for new chats. Click a path to change its local CLI.",
+            "仅影响新对话，已有对话继续使用原智能体。点击路径可更换本机 CLI。",
+            "Existing chats keep their agent. Click a path to change the local CLI for new chats.",
         ),
-        terms: "agent 后端 执行 ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
+        terms: "默认执行后端 Default agent backend 登录 安装 连接测试 login install test ACP CLI 可执行文件 路径 executable path RPI Claude Codex OpenCode Pi",
         control: ("settings-agent-backend", 0usize),
     },
     Context {
@@ -754,14 +753,42 @@ settings_fields! {
         terms: "头像 助手 回复 AI 自定义 avatar assistant profile picture",
         control: AvatarRole::Assistant.switch_id(),
     },
+    RpiHost {
+        section: Agents,
+        labels: ("Host 模式", "Host Mode"),
+        description: ("管理 RPI 会话宿主。", "Manage the RPI session host."),
+        terms: "RPI 宿主 域名称 最大会话数 闲置超时 area native-host",
+        control: ("agent-install-guide", 0usize),
+    },
+    McpServers {
+        section: DesktopTools,
+        labels: ("MCP 服务器", "MCP Servers"),
+        description: ("配置本机 MCP 服务器。", "Configure local MCP servers."),
+        terms: "Streamable HTTP URL rpi-mcp-adapter mcp.json",
+        control: "tools-mcp",
+    },
+    GoalShortcut {
+        section: General,
+        labels: (Entry::Goal.label(Locale::ZhCn), Entry::Goal.label(Locale::EnUs)),
+        description: ("在侧栏显示目标模式的安装和使用指引。", "Show Goal Mode setup and usage in the sidebar."),
+        terms: "快捷入口 功能开关 侧栏 Quick Access rpi-goal shortcut sidebar",
+        control: Entry::Goal.key(),
+    },
+    GitShortcut {
+        section: General,
+        labels: (Entry::Git.label(Locale::ZhCn), Entry::Git.label(Locale::EnUs)),
+        description: ("在本机项目的变更面板中显示 Git 快捷操作。", "Show Git actions in the Changes panel of local projects."),
+        terms: "快捷入口 功能开关 Quick Access git shortcut",
+        control: Entry::Git.key(),
+    },
     CollaborationShortcut {
-        section: Appearance,
+        section: General,
         labels: (Entry::Collaboration.label(Locale::ZhCn), Entry::Collaboration.label(Locale::EnUs)),
         description: (
             "在桌面侧栏和窄窗导航中显示工作协同快捷入口。",
             "Show the Collaboration shortcut in the sidebar and compact navigation.",
         ),
-        terms: "侧栏 工作协作 shortcut sidebar",
+        terms: "侧栏 工作协作 Quick Access shortcut sidebar",
         control: Entry::Collaboration.key(),
     },
     DeviceName {
@@ -1076,7 +1103,7 @@ pub(super) struct Panel {
     search_results: Vec<Destination>,
     search_scroll: ScrollHandle,
     last_query: String,
-    last_entry_visibility: (bool, bool),
+    install_for: Option<Integration>,
     title_focus: FocusHandle,
     content_focus: FocusHandle,
     row_focus: Vec<(Field, FocusHandle)>,
@@ -1164,10 +1191,7 @@ impl Panel {
             search_results: Vec::new(),
             search_scroll: ScrollHandle::new(),
             last_query: String::new(),
-            last_entry_visibility: (
-                preferences.entries.shows(Entry::Chat),
-                preferences.entries.shows(Entry::RpiHost),
-            ),
+            install_for: None,
             title_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
             row_focus: Field::ALL
@@ -1202,23 +1226,15 @@ impl Panel {
         (panel, preferences)
     }
 
-    fn update_search(
-        &mut self,
-        query: &str,
-        entries: &feature_entries::Visibility,
-        plugin_matches: usize,
-        cx: &Context<Shell>,
-    ) {
-        let visibility = (entries.shows(Entry::Chat), entries.shows(Entry::RpiHost));
-        if self.last_query != query || self.last_entry_visibility != visibility {
+    fn update_search(&mut self, query: &str, plugin_matches: usize, cx: &Context<Shell>) {
+        if self.last_query != query {
             self.last_query = query.to_owned();
-            self.last_entry_visibility = visibility;
             self.search_results = if query.is_empty() {
                 Vec::new()
             } else {
                 search_destinations(query)
                     .into_iter()
-                    .filter(|result| result.section.visible(entries))
+                    .filter(|result| result.section.visible())
                     .collect()
             };
             self.search_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -1440,7 +1456,6 @@ impl Shell {
             self.finish_notice = None;
             self.clear_session_alert();
         }
-        self.apply_feature_visibility();
     }
 
     pub(super) fn edit_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1543,18 +1558,9 @@ impl Shell {
             return;
         }
         self.dismiss_drawer(window);
-        self.settings.section = Section::FeatureEntries;
+        self.settings.section = Section::General;
         self.open_settings(window, cx);
-        self.settings.browse = false;
-        self.focus_settings_title(window);
-        cx.notify();
-    }
-
-    fn read_feature_status(&mut self, cx: &mut Context<Self>) {
-        self.read_agent_backends(cx);
-        self.read_rpi_host_preferences(cx);
-        self.read_resource_catalog(cx);
-        self.read_mcp_config(cx);
+        self.select_settings_destination(Integration::Goal.destination(), window, cx);
     }
 
     pub(super) fn read_collaboration_status(&mut self, cx: &mut Context<Self>) {
@@ -1675,7 +1681,7 @@ impl Shell {
         } else if section == Section::Configuration {
             self.refresh_open_provider_catalog(cx);
         } else {
-            self.prepare_settings_resources(cx);
+            self.prepare_settings_resources(window, cx);
         }
     }
 
@@ -1749,10 +1755,15 @@ impl Shell {
         }
     }
 
-    fn prepare_settings_resources(&mut self, cx: &mut Context<Self>) {
+    fn prepare_settings_resources(&mut self, window: &Window, cx: &mut Context<Self>) {
         let scroll = self.settings.content_scroll.clone();
         match self.settings.section {
-            Section::ResourceCatalog => self.open_resource_catalog(Some(scroll), true, cx),
+            Section::ResourceCatalog => match self.settings.install_for {
+                Some(integration) => {
+                    self.open_extension_catalog(integration.package(), scroll, window, cx)
+                }
+                None => self.open_resource_catalog(Some(scroll), true, cx),
+            },
             Section::ResourceConfiguration => self.prepare_resource_configuration(scroll),
             section if !section.resource_kinds().is_empty() => self.read_resource_catalog(cx),
             _ => (),
@@ -1785,16 +1796,11 @@ impl Shell {
             self.read_connection_history();
             self.read_collaboration_status(cx);
         }
-        self.prepare_settings_resources(cx);
+        self.prepare_settings_resources(window, cx);
         if self.settings.section == Section::Configuration {
             self.read_provider_catalog(cx);
         }
-        if self.settings.section == Section::FeatureEntries {
-            self.read_feature_status(cx);
-        }
-        if self.settings.section == Section::ChatIntegrations {
-            self.read_chat_integrations(cx);
-        }
+        self.read_integration_settings(cx);
         self.settings.compact = window.viewport_size().width <= px(super::COMPACT_NAVIGATION_WIDTH);
         if self.settings.compact {
             self.settings.browse_focus.focus(window);
@@ -1825,6 +1831,7 @@ impl Shell {
         self.mcp_settings.leave(cx);
         self.plugin_ui.settings = None;
         self.settings.open = false;
+        self.settings.install_for = None;
         self.settings.git_draft = Default::default();
         self.settings.selected_desktop_actions.clear();
         self.settings.agent_backends_request = None;
@@ -1899,7 +1906,7 @@ impl Shell {
     pub(super) fn mcp_editor_visible(&self) -> bool {
         self.settings.open
             && !(self.settings.compact && self.settings.browse)
-            && self.settings.section == Section::FeatureEntries
+            && self.mcp_selected()
             && self.mcp_settings.editing()
     }
 
@@ -1917,6 +1924,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        // Older desktop-tools clients used this id for the default agent picker.
+        let id = if id == "settings-feature-entries" {
+            "settings-agents"
+        } else {
+            id
+        };
         let link = Section::NAVIGATION
             .iter()
             .flat_map(|(_, links)| links.iter())
@@ -1974,6 +1987,14 @@ impl Shell {
         if destination.section != Section::DesktopTools {
             panel.selected_desktop_actions.clear();
         }
+        if destination.section != Section::ResourceCatalog
+            || panel.section == Section::ResourceCatalog
+        {
+            panel.install_for = None;
+        }
+        if destination.field == Some(Field::RpiHost) {
+            panel.agent_install_guide = Some("rpi");
+        }
         panel.section = destination.section;
         panel.target = destination.field;
         panel.reveal = true;
@@ -1996,22 +2017,20 @@ impl Shell {
             self.read_connection_history();
             self.read_collaboration_status(cx);
         }
-        self.prepare_settings_resources(cx);
-        if destination.section == Section::FeatureEntries {
-            self.read_feature_status(cx);
-        } else if destination.section == Section::ChatIntegrations {
-            self.read_chat_integrations(cx);
-        } else if !matches!(
-            destination.section,
-            Section::Collaboration | Section::ResourceCatalog | Section::ResourceConfiguration
-        ) && destination.section.resource_kinds().is_empty()
+        self.prepare_settings_resources(window, cx);
+        if !self.read_integration_settings(cx)
+            && !matches!(
+                destination.section,
+                Section::Collaboration | Section::ResourceCatalog | Section::ResourceConfiguration
+            )
+            && destination.section.resource_kinds().is_empty()
         {
             self.reset_resource_catalog();
         }
         if destination.section != Section::ChatIntegrations {
             self.chat_integrations = Default::default();
         }
-        if destination.section != Section::FeatureEntries {
+        if !self.mcp_selected() {
             self.mcp_settings.leave(cx);
         }
         if destination.section == Section::Configuration {
@@ -2108,8 +2127,7 @@ impl Shell {
             return;
         }
         let plugin_matches = self.plugin_settings_matches(query).count();
-        self.settings
-            .update_search(query, &self.preferences.entries, plugin_matches, cx);
+        self.settings.update_search(query, plugin_matches, cx);
         if select {
             if let Some(&first) = self.settings.search_results.first() {
                 self.select_settings_destination(first, window, cx);
@@ -2185,7 +2203,7 @@ impl Shell {
                 list = list.children(links.iter().zip(focus.by_ref()).map(
                     |(entry, (_, _, focus))| {
                         let tab = entry.section;
-                        if !tab.visible(&self.preferences.entries) {
+                        if !tab.visible() {
                             return div().into_any_element();
                         }
                         self.setting_navigation_button(entry.id)
@@ -2606,8 +2624,7 @@ impl Shell {
         } else {
             self.plugin_settings_matches(query).count()
         };
-        self.settings
-            .update_search(query, &self.preferences.entries, plugin_matches, cx);
+        self.settings.update_search(query, plugin_matches, cx);
         let titlebar_height = if cfg!(target_os = "macos") { 38.0 } else { 0.0 };
         let content_width = if section == Section::Collaboration {
             802.0
@@ -2681,11 +2698,8 @@ impl Shell {
                     self.project_resources_settings(catalog_width, window, cx)
                         .into_any_element(),
                 )],
-                Section::DesktopTools => self.desktop_tool_rows(catalog_width, cx),
-                Section::FeatureEntries => vec![
-                    self.agent_backend_setting(catalog_width, cx),
-                    SettingsRow(None, self.feature_entry_settings(cx).into_any_element()),
-                ],
+                Section::DesktopTools => self.tools_settings(catalog_width, cx),
+                Section::Agents => vec![self.agent_backend_setting(catalog_width, cx)],
                 Section::ChatIntegrations => vec![SettingsRow(
                     None,
                     self.chat_integration_settings(cx).into_any_element(),
@@ -2986,7 +3000,8 @@ impl Shell {
                                     matches!(
                                         section,
                                         Section::DesktopTools | Section::DownloadNetwork
-                                    ) && !form_open
+                                    ) && !self.mcp_selected()
+                                        && !form_open
                                         && self.plugin_ui.settings.is_none(),
                                     |body| {
                                         body.child(
@@ -3283,7 +3298,7 @@ impl Shell {
     }
 
     pub(super) fn read_agent_backends(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.open || self.settings.section != Section::FeatureEntries {
+        if !self.settings.open || self.settings.section != Section::Agents {
             return;
         }
         self.load_agent_sources(cx);
@@ -3307,7 +3322,7 @@ impl Shell {
     }
 
     fn general_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
-        vec![
+        let mut rows = vec![
             self.language_setting(cx),
             self.settings_heading(self.tr("聊天", "Chat"), true),
             self.settings_row(
@@ -3349,7 +3364,9 @@ impl Shell {
                     cx.listener(|shell, _, window, cx| shell.show_background_mode(window, cx)),
                 ),
             ),
-        ]
+        ];
+        rows.extend(self.quick_entry_settings(cx));
+        rows
     }
 
     fn update_setting(&self, stacked: bool, cx: &mut Context<Self>) -> SettingsRow {
@@ -3644,86 +3661,6 @@ impl Shell {
         )
     }
 
-    pub(super) fn apply_feature_visibility(&mut self) {
-        if !self.settings.section.visible(&self.preferences.entries) {
-            self.chat_integrations = Default::default();
-            self.search.clear();
-            self.settings.section = Section::FeatureEntries;
-        }
-    }
-
-    fn feature_entry_settings(&self, cx: &mut Context<Self>) -> Div {
-        let palette = self.palette;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.text(
-                self.tr("入口开关保存在本机。节点共享和 Web 访问权限在「工作协同」中管理。", "Visibility preferences are saved on this device. Manage node sharing and web access in Collaboration."),
-                13.0,
-                palette.muted,
-            ))
-            .children(Entry::ALL.into_iter().filter_map(|entry| {
-                let detail = match entry {
-                    Entry::Goal => self.tr("在侧栏显示目标模式的检查和安装入口。", "Show Goal Mode setup in the sidebar."),
-                    Entry::Collaboration | Entry::Discovery | Entry::Web | Entry::RpiHost => return None,
-                    Entry::Chat => self.tr("在设置中显示飞书和企业微信机器人配置。", "Show Feishu and WeCom bot configuration in Settings."),
-                    Entry::Git => self.tr("在本机项目的变更面板中显示 Git 快捷操作。", "Show Git actions in the Changes panel of local projects."),
-                };
-                let visible = self.preferences.entries.shows(entry);
-                let row = div()
-                    .border_t_1()
-                    .border_color(palette.line)
-                    .pt_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        self.text(entry.label(self.preferences.locale), 14.0, palette.text)
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .child(self.text(detail, 12.0, palette.muted).mt_1()),
-                            )
-                            .child(
-                                self.setting_switch(entry.key(), visible)
-                                    .flex_none()
-                                    .on_click(cx.listener(move |shell, _, _, cx| {
-                                        shell.preferences.entries.toggle(entry);
-                                        shell.apply_feature_visibility();
-                                        if entry == Entry::Git {
-                                            shell.reset_project_files(cx);
-                                        }
-                                        shell.save_device_preferences();
-                                        if entry == Entry::Goal && shell.preferences.entries.shows(entry)
-                                        {
-                                            shell.read_feature_status(cx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .when(visible && entry == Entry::Goal, |row| {
-                        row.child(self.goal_entry_status(cx))
-                    });
-                Some(row)
-            }))
-            .child(self.mcp_feature_settings(cx))
-            .child(self.rpi_host_settings(cx))
-            .child(
-                div().child(
-                    self.setting_choice("feature-status-refresh", self.tr("重新检查依赖", "Recheck Dependencies"), false)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.read_feature_status(cx))),
-                ),
-            )
-    }
-
     fn collaboration_settings_rows(
         &self,
         narrow: bool,
@@ -3807,62 +3744,6 @@ impl Shell {
             ),
         }
         rows
-    }
-
-    fn goal_entry_status(&self, cx: &Context<Self>) -> Div {
-        let palette = self.palette;
-        let installed = self.confirmed_extension(feature_entries::GOAL_PACKAGE);
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .mt_2()
-            .child(self.text(
-                format!(
-                    "{} · {}",
-                    feature_entries::GOAL_PACKAGE,
-                    self.extension_status(feature_entries::GOAL_PACKAGE)
-                ),
-                13.0,
-                palette.text,
-            ))
-            .child(self.text(
-                if installed {
-                    self.tr("在执行节点重新启动 rpi，确认会话已加载扩展，再输入 /goal status。", "Restart rpi on the execution node, confirm the session loaded the extension, then run /goal status.")
-                } else {
-                    self.tr("在当前节点安装 rpi-goal，完成后重新检查依赖。", "Install rpi-goal on the current node, then recheck dependencies.")
-                },
-                12.0,
-                palette.muted,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(!installed, |row| {
-                        row.child(
-                            self.setting_choice("goal-copy-install", self.tr("复制安装命令", "Copy Install Command"), false)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        feature_entries::GOAL_INSTALL.into(),
-                                    ));
-                                })),
-                        )
-                    })
-                    .child(
-                        self.setting_choice(
-                            "goal-guide",
-                            if installed {
-                                self.tr("目标模式用法", "Goal Mode Guide")
-                            } else {
-                                self.tr("安装说明", "Installation Guide")
-                            },
-                            false,
-                        )
-                        .on_click(self.configured_link_action("RPI_WORK_GOAL_GUIDE_URL")),
-                    ),
-            )
     }
 
     fn settings_json_editor(
@@ -4220,19 +4101,6 @@ impl Shell {
             ));
         }
         rows.extend([
-            self.settings_heading(self.tr("菜单与侧栏", "Menu and Sidebar"), true),
-            self.settings_row(
-                Field::CollaborationShortcut,
-                self.setting_switch(
-                    Entry::Collaboration.key(),
-                    self.preferences.entries.shows(Entry::Collaboration),
-                )
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.preferences.entries.toggle(Entry::Collaboration);
-                    shell.save_device_preferences();
-                    cx.notify();
-                })),
-            ),
             self.settings_heading(self.tr("Git 面板", "Git Panel"), true),
             self.settings_row(
                 Field::GitTreeView,
@@ -4627,6 +4495,8 @@ impl Shell {
             && field != Field::CodeNumbers
             && field != Field::GitTreeView
             && field != Field::GitShowDirectory
+            && field != Field::GoalShortcut
+            && field != Field::GitShortcut
             && field != Field::CollaborationShortcut
             && field != Field::NearbyDiscovery
             && field != Field::NotifyFinish);
@@ -4772,6 +4642,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_and_integration_navigation_stays_visible_without_a_chat_toggle() {
+        let visible: Vec<_> = Section::NAVIGATION
+            .iter()
+            .flat_map(|(_, links)| *links)
+            .filter(|entry| entry.section.visible())
+            .map(|entry| entry.section)
+            .collect();
+        assert!(
+            visible
+                .windows(2)
+                .any(|pair| pair == [Section::Configuration, Section::Agents])
+        );
+        assert!(
+            visible
+                .windows(2)
+                .any(|pair| pair == [Section::DesktopTools, Section::ChatIntegrations])
+        );
+        assert!(!visible.contains(&Section::Skills));
+    }
+
+    #[test]
+    fn extension_guides_return_to_the_same_page_as_a_package_search() {
+        for guide in [Integration::Goal, Integration::Mcp, Integration::Chat] {
+            let destination = guide.destination();
+            let results = search_destinations(guide.package());
+            assert!(
+                results.first().is_some_and(
+                    |hit| hit.section == destination.section && hit.field == destination.field
+                ),
+                "{}",
+                guide.package()
+            );
+        }
+    }
+
+    #[test]
     fn every_settings_field_is_searchable_by_both_localized_labels() {
         for &field in Field::ALL {
             for locale in Locale::OPTIONS {
@@ -4864,31 +4770,19 @@ mod tests {
                 Section::ResourceConfiguration,
                 None,
             ),
-            ("扩展功能入口", Section::FeatureEntries, None),
-            ("功能入口", Section::FeatureEntries, None),
-            (
-                "默认执行后端",
-                Section::FeatureEntries,
-                Some(Field::AgentBackend),
-            ),
-            (
-                "CLI 可执行文件",
-                Section::FeatureEntries,
-                Some(Field::AgentBackend),
-            ),
-            (
-                "Extension Feature Visibility",
-                Section::FeatureEntries,
-                None,
-            ),
+            ("扩展功能入口", Section::Agents, None),
+            ("功能入口", Section::Agents, None),
+            ("默认执行后端", Section::Agents, Some(Field::AgentBackend)),
+            ("CLI 可执行文件", Section::Agents, Some(Field::AgentBackend)),
+            ("Extension Feature Visibility", Section::Agents, None),
             (
                 "工作协同快捷入口",
-                Section::Appearance,
+                Section::General,
                 Some(Field::CollaborationShortcut),
             ),
             (
                 "Collaboration Shortcut",
-                Section::Appearance,
+                Section::General,
                 Some(Field::CollaborationShortcut),
             ),
             (
@@ -4930,7 +4824,19 @@ mod tests {
             ("App updates", Section::About, Some(Field::AppUpdate)),
             ("飞书", Section::ChatIntegrations, None),
             ("wecom", Section::ChatIntegrations, None),
-            ("native-host", Section::FeatureEntries, None),
+            ("native-host", Section::Agents, Some(Field::RpiHost)),
+            ("智能体", Section::Agents, None),
+            ("Desktop Tools", Section::DesktopTools, None),
+            ("MCP", Section::DesktopTools, Some(Field::McpServers)),
+            (
+                "rpi-mcp-adapter",
+                Section::DesktopTools,
+                Some(Field::McpServers),
+            ),
+            ("rpi-goal", Section::General, Some(Field::GoalShortcut)),
+            ("Git 快捷操作", Section::General, Some(Field::GitShortcut)),
+            ("接入聊天软件", Section::ChatIntegrations, None),
+            ("rpi-im-message", Section::ChatIntegrations, None),
             ("关于", Section::About, None),
             ("ABOUT", Section::About, None),
             ("捐赠", Section::About, None),

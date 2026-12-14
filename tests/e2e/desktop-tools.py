@@ -280,6 +280,10 @@ def check_results(server):
         elif action == "capabilities":
             available = {item["action"] for item in result["actions"]}
             assert {action for action, _ in server.calls} <= available
+            sections = [section["id"] for section in result["settings"]]
+            assert sections[sections.index("settings-configuration") + 1] == "settings-agents"
+            assert "settings-feature-entries" not in sections
+            assert {"settings-desktop-tools", "settings-chat-integrations"} <= set(sections)
         elif action == "files.open":
             assert result["path"] == "sample.txt"
         elif action == "files.tabs":
@@ -379,6 +383,7 @@ def run(desktop, rpi):
         (config / "gpui-host.json").write_text(json.dumps({"enabled": False}))
         (config / "settings.json").write_text(json.dumps({
             "automaticUpdates": False, "showUpdateNotices": False,
+            "featureEntries": {"chatIntegrations": False, "goal": True},
         }))
 
         env = {
@@ -387,6 +392,8 @@ def run(desktop, rpi):
             and not key.upper().endswith(("_API_KEY", "_AUTH_TOKEN", "_PROXY"))
         }
         env.update(
+            # Messaging profiles resolve USERPROFILE before HOME, independently of the model directory.
+            USERPROFILE=str(root),
             RPI_WORK_HOME=str(root / "work"), RPI_WORK_CONFIG_DIR=str(config), RPI_CODING_AGENT_DIR=str(agent),
             RPI_WORK_DATA_DIR=str(root / "data"), RPI_WORK_PROJECTS_ROOT=str(root),
             RPI_WORK_RPI_BIN=rpi, TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp),
@@ -415,6 +422,10 @@ def run(desktop, rpi):
             ("sessions.open", {"id": session}),
             ("commands.run", {"id": "workbench.settings.open"}),
             ("settings.open", {"section": "settings-appearance"}),
+            ("settings.open", {"section": "settings-agents"}),
+            ("settings.open", {"section": "settings-desktop-tools"}),
+            ("settings.open", {"section": "settings-chat-integrations"}),
+            ("settings.open", {"section": "settings-general"}),
             ("settings.close", {}),
             ("files.open", {"path": "sample.txt", "line": 1}),
             ("files.tabs", {}),

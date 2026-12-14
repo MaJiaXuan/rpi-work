@@ -148,7 +148,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn rpi_host_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rpi_host_settings(&self, cx: &Context<Self>) -> Div {
         let panel = &self.rpi_hosts;
         let enabled = panel.preferences.as_ref().is_none_or(|prefs| prefs.enabled);
         let ready = cfg!(unix) && panel.preferences.is_some() && !panel.reading && !panel.saving;

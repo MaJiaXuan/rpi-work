@@ -272,7 +272,14 @@ impl Shell {
         }
     }
 
+    pub(super) fn can_review_extension(&self) -> bool {
+        self.node.is_some() && self.resource_settings.pending.is_none()
+    }
+
     pub(super) fn confirmed_extension(&self, name: &str) -> bool {
+        if !self.can_review_extension() {
+            return false;
+        }
         self.resource_settings
             .catalog
             .as_ref()
@@ -420,6 +427,7 @@ impl Shell {
         };
         let (body, actions) = self.resource_content(tab, width, window, cx);
         div()
+            .children(self.extension_return_link(cx))
             .child(body)
             .children(actions.map(|actions| actions.mt_4()))
     }

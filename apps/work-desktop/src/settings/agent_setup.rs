@@ -25,13 +25,11 @@ impl Shell {
         self.settings.setup.status = None;
         self.open_settings(window, cx);
         if self.settings.open {
-            self.settings.agent_install_guide = LOCAL_AGENTS
-                .iter()
-                .find(|p| p.0 == backend && p.0 != "rpi")
-                .map(|p| p.0);
+            self.settings.agent_install_guide =
+                LOCAL_AGENTS.iter().find(|p| p.0 == backend).map(|p| p.0);
             self.select_settings_destination(
                 Destination {
-                    section: Section::FeatureEntries,
+                    section: Section::Agents,
                     field: Some(Field::AgentBackend),
                 },
                 window,

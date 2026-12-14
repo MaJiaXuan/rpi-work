@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{
-    ClipboardItem, Context, Div, Entity, EntityInputHandler, Focusable, Window, div, prelude::*, px,
+    ClipboardItem, Context, Div, Entity, EntityInputHandler, Focusable, Window, div, prelude::*,
 };
 use gpui_component::input::{Input, InputState};
 use serde_json::{Value, json};
@@ -16,9 +16,6 @@ use super::{
     Shell,
     mcp_config::{ConfigError, config_path, http_url, load, parse_endpoint, save},
 };
-
-const PACKAGE: &str = "rpi-mcp-adapter";
-const INSTALL: &str = "rpi install rpi-mcp-adapter";
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -249,18 +246,9 @@ impl Shell {
     pub(super) fn mcp_feature_settings(&self, cx: &mut Context<Self>) -> Div {
         let palette = self.palette;
         let panel = &self.mcp_settings;
-        let card = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .gap_3()
-            .p_3()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.line)
-            .child(self.text(self.tr("MCP 服务器", "MCP Servers"), 15.0, palette.text));
+        let card = div().flex().flex_col().min_w_0().gap_3();
         if !self.mcp_config_is_local() {
-            return card.child(self.text(
+            return card.debug_selector(|| "mcp-requires-local".into()).child(self.text(
                 if self.node.is_none() {
                     self.tr(
                         "打开本机工作区后即可配置 MCP 服务器。",
@@ -276,25 +264,14 @@ impl Shell {
                 palette.muted,
             ));
         }
-        let installed = self.confirmed_extension(PACKAGE);
-        card.child(self.text(format!("{PACKAGE} · {}", self.extension_status(PACKAGE)), 13.0, palette.muted))
-            .when(!installed, |card| card.child(self.text(self.tr(
-                "在本机终端运行安装命令，安装后刷新并在新会话中启用扩展。",
-                "Run the install command in a local terminal. Refresh, then enable the extension in a new session.",
-            ), 13.0, palette.muted)))
-            .child(div().flex().flex_wrap().gap_2()
-                .when(!installed, |row| row.child(self.setting_choice("mcp-copy-install", self.tr("复制安装命令", "Copy Install Command"), false)
-                    .on_click(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into())))))
-                .child(self.setting_choice("mcp-guide", self.tr("使用文档", "Documentation"), false)
-                    .on_click(self.configured_link_action("RPI_WORK_MCP_GUIDE_URL")))
-                .child(self.setting_choice("mcp-refresh", self.tr("刷新", "Refresh"), false)
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        shell.read_resource_catalog(cx);
-                        shell.read_mcp_config(cx);
-                    }))))
+        card.when(panel.editor.is_none(), |card| card.child(self.extension_guide(super::settings::Integration::Mcp, cx)))
             .when_some(panel.config.as_ref().filter(|_| panel.editor.is_none()), |card, (path, config)| {
                 let servers = config["mcpServers"].as_object().expect("loaded MCP servers map");
-                card.children(servers.iter().map(|(name, server)| {
+                card.child(div().flex().items_center().justify_between().gap_2().flex_wrap()
+                    .child(self.text(self.tr("本机服务器", "Local Servers"), 15., palette.text))
+                    .child(self.setting_choice("mcp-add", self.tr("添加 MCP 服务器", "Add MCP Server"), false)
+                        .on_click(cx.listener(|shell, _, window, cx| shell.edit_mcp_server(None, window, cx)))))
+                .children(servers.iter().map(|(name, server)| {
                     let endpoint = http_url(server);
                     let parsed_url = endpoint.and_then(parse_endpoint);
                     let enabled = server["enabled"].as_bool() != Some(false);
@@ -329,8 +306,6 @@ impl Shell {
                                 }))
                         )))
                 }))
-                .child(div().child(self.setting_choice("mcp-add", self.tr("添加 MCP 服务器", "Add MCP Server"), false)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.edit_mcp_server(None, window, cx)))))
             })
             .when_some(panel.editor.as_ref(), |card, editor| card.child(div().flex().flex_col().gap_2()
                 .capture_action(cx.listener(|shell, _: &gpui_component::input::Escape, window, cx| {

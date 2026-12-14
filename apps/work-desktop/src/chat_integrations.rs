@@ -7,8 +7,6 @@ use serde_json::{Map, Value, json};
 
 use super::{Shell, session_storage};
 
-pub(super) const PACKAGE: &str = "rpi-im-message";
-
 type Object = Map<String, Value>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,10 +18,10 @@ enum Platform {
 impl Platform {
     const ALL: [Self; 2] = [Self::Feishu, Self::Wecom];
 
-    fn title(self) -> &'static str {
+    fn title(self, locale: super::settings::Locale) -> &'static str {
         match self {
-            Self::Feishu => "飞书",
-            Self::Wecom => "企业微信",
+            Self::Feishu => locale.text("飞书", "Feishu"),
+            Self::Wecom => locale.text("企业微信", "WeCom"),
         }
     }
 
@@ -48,12 +46,12 @@ impl Platform {
         }
     }
 
-    fn instructions(self) -> &'static str {
+    fn instructions(self, locale: super::settings::Locale) -> &'static str {
         match self {
             Self::Feishu => {
-                "在飞书开放平台启用应用机器人，使用长连接订阅 im.message.receive_v1，并开通消息权限。"
+                locale.text("在飞书开放平台启用应用机器人，使用长连接订阅 im.message.receive_v1，并开通消息权限。", "Enable the app bot in Feishu, subscribe to im.message.receive_v1 over a long connection and grant messaging permissions.")
             }
-            Self::Wecom => "在企业微信中创建智能机器人，选择长连接方式，获取 Bot ID 和 Secret。",
+            Self::Wecom => locale.text("在企业微信中创建智能机器人，选择长连接方式，获取 Bot ID 和 Secret。", "Create a WeCom bot with a long connection and get its Bot ID and Secret."),
         }
     }
 }
@@ -381,13 +379,21 @@ impl Shell {
             body = body
                 .child(
                     self.text(
-                        format!("{} · {}", draft.platform.title(), draft.name),
+                        format!(
+                            "{} · {}",
+                            draft.platform.title(self.preferences.locale),
+                            draft.name
+                        ),
                         16.0,
                         palette.text,
                     )
                     .font_weight(FontWeight::MEDIUM),
                 )
-                .child(self.text(draft.platform.instructions(), 13.0, palette.muted))
+                .child(self.text(
+                    draft.platform.instructions(self.preferences.locale),
+                    13.0,
+                    palette.muted,
+                ))
                 .children(Field::ALL.map(|field| self.chat_field(draft, field, cx)))
                 .child(self.text(
                     "会话 ID 用逗号分隔，留空接受所有可向机器人发消息的会话。",
@@ -400,7 +406,7 @@ impl Shell {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(self.text("自动回复", 14.0, palette.text))
+                        .child(self.text(self.tr("自动回复", "Auto-reply"), 14.0, palette.text))
                         .child(
                             self.setting_switch(
                                 "chat-auto-reply",
@@ -430,62 +436,40 @@ impl Shell {
                         .flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(self.setting_choice("chat-save", "保存配置", true).on_click(
-                            cx.listener(|shell, _, window, cx| shell.save_chat_profile(window, cx)),
-                        ))
-                        .child(self.setting_choice("chat-cancel", "取消", false).on_click(
-                            cx.listener(|shell, _, window, cx| shell.cancel_chat_edit(window, cx)),
-                        )),
+                        .child(
+                            self.setting_choice(
+                                "chat-save",
+                                self.tr("保存配置", "Save Profile"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| shell.save_chat_profile(window, cx),
+                            )),
+                        )
+                        .child(
+                            self.setting_choice("chat-cancel", self.tr("取消", "Cancel"), false)
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.cancel_chat_edit(window, cx)
+                                })),
+                        ),
                 );
             return body;
         }
-        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
-        body = body
-            .child(self.text(
-                format!("{PACKAGE} · {}", self.extension_status(PACKAGE)),
-                13.0,
-                palette.text,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(!self.confirmed_extension(PACKAGE), |row| {
-                        row.child(
-                            self.setting_choice("chat-copy-install", "复制安装命令", false)
-                                .on_click(|_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        "rpi install rpi-im-message".into(),
-                                    ))
-                                }),
-                        )
-                    })
-                    .child(
-                        self.setting_choice("chat-guide", "接入说明", false)
-                            .on_click(self.configured_link_action("RPI_WORK_CHAT_GUIDE_URL")),
-                    )
-                    .child(
-                        self.setting_choice("chat-refresh", "刷新状态", false)
-                            .on_click(
-                                cx.listener(|shell, _, _, cx| shell.read_chat_integrations(cx)),
-                            ),
-                    ),
-            );
-        if !local {
+        if !self.node.as_ref().is_some_and(crate::data::Node::is_local) {
             return body.child(self.text(
-                "请在运行机器人的电脑上打开本机工作台填写配置。",
+                self.tr("请在运行机器人的电脑上打开本机工作台，安装扩展并填写配置。", "Open the local workbench on the bot computer to install the extension and set up profiles."),
                 13.0,
                 palette.muted,
             ));
         }
+        body = body.child(self.extension_guide(super::settings::Integration::Chat, cx));
         let profiles = panel
             .config
             .as_ref()
             .and_then(|config| config.get("profiles"))
             .and_then(Value::as_object);
         body.child(self.text(
-            "配置和密钥写入本机 ~/.rpi/agent/im.json。启动时，RPI_IM_CONFIG 和项目 .rpi/im.json 优先。",
+            self.tr("配置和密钥写入本机 ~/.rpi/agent/im.json。启动时，RPI_IM_CONFIG 和项目 .rpi/im.json 优先。", "Profiles and secrets are saved to ~/.rpi/agent/im.json. RPI_IM_CONFIG and the project’s .rpi/im.json take precedence at startup."),
             13.0,
             palette.muted,
         ))
@@ -498,7 +482,7 @@ impl Shell {
                     }
             });
             let add = self
-                .setting_choice(("chat-add", platform as usize), "添加机器人", false)
+                .setting_choice(("chat-add", platform as usize), self.tr("添加机器人", "Add Bot"), false)
                 .on_click(cx.listener(move |shell, _, window, cx| {
                     shell.open_chat_edit(platform, None, window, cx);
                 }));
@@ -511,14 +495,15 @@ impl Shell {
                 .border_color(palette.line)
                 .pt_3()
                 .child(
-                    self.text(platform.title(), 15.0, palette.text)
-                        .font_weight(FontWeight::MEDIUM),
+                    div().flex().items_center().justify_between().gap_2().flex_wrap()
+                        .child(self.text(platform.title(self.preferences.locale), 15.0, palette.text)
+                            .font_weight(FontWeight::MEDIUM))
+                        .when(profiles.is_some(), |header| header.child(add)),
                 )
-                .child(self.text(platform.instructions(), 13.0, palette.muted))
+                .child(self.text(platform.instructions(self.preferences.locale), 13.0, palette.muted))
                 .children(matching.enumerate().map(|(index, (name, _))| {
                     self.chat_profile_row(platform, index, name, cx)
                 }))
-                .when(profiles.is_some(), |card| card.child(div().child(add)))
         }))
     }
 
@@ -537,18 +522,25 @@ impl Shell {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
         let command = format!("rpi --im-message-server --im-profile {name}");
+        let row_id = index * Platform::ALL.len() + platform as usize;
         div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(self.text(profile.clone(), 13.0, palette.text))
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(self.text(
+                format!("{} · {}", profile, self.tr("已配置", "Configured")),
+                13.0,
+                palette.text,
+            ))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        self.setting_choice(("chat-edit", index), "编辑", false)
+                        self.setting_choice(("chat-edit", row_id), self.tr("编辑", "Edit"), false)
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.open_chat_edit(platform, Some(profile.clone()), window, cx);
                             })),
@@ -556,8 +548,8 @@ impl Shell {
                     .when(safe_name, |row| {
                         row.child(
                             self.setting_choice(
-                                ("chat-start-command", index),
-                                "复制启动命令",
+                                ("chat-start-command", row_id),
+                                self.tr("复制启动命令", "Copy Start Command"),
                                 false,
                             )
                             .on_click(move |_, _, cx| {
