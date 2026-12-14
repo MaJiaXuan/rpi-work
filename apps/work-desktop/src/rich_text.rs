@@ -448,6 +448,7 @@ impl Markdown<'_> {
                 column = column.child(
                     div()
                         .id(("block", index))
+                        .debug_selector(|| format!("markdown-block-{index}"))
                         .min_w_0()
                         .mt(px(block_gap(nodes, index, gap)))
                         .child(block),
@@ -619,6 +620,9 @@ impl Markdown<'_> {
                 _ => None,
             })
             .collect();
+        // Enforce the same minimum during cell measurement and final table layout.
+        // Otherwise a narrow viewport can wrap more lines than the table reserves.
+        const MIN_CELL_WIDTH: f32 = 128.0;
         let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0).max(1);
         let cell_width = relative(1.0 / columns as f32);
         let cell_font_size = self.font_size - 2.0;
@@ -640,10 +644,11 @@ impl Markdown<'_> {
                     .flex()
                     .flex_col()
                     .w_full()
-                    .min_w(px(columns as f32 * 128.0))
+                    .min_w(px(columns as f32 * MIN_CELL_WIDTH))
                     .children(rows.into_iter().enumerate().map(|(row, cells)| {
                         div()
                             .id(("row", row))
+                            .debug_selector(|| format!("markdown-row-{columns}-{row}"))
                             .flex()
                             .flex_none()
                             .when(row > 0, |row| {
@@ -660,7 +665,7 @@ impl Markdown<'_> {
                                     div()
                                         .flex_none()
                                         .w(cell_width)
-                                        .min_w_0()
+                                        .min_w(px(MIN_CELL_WIDTH))
                                         .min_h(px(cell_line_height + 16.0))
                                         .px(px(12.0))
                                         .py(px(8.0))
@@ -1209,6 +1214,72 @@ impl Inline {
 mod tests {
     use super::*;
     use work_viewmodel::conversation::markdown;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn long_tables_do_not_overlap_following_blocks(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        // Vary cell lengths across wrap thresholds at different font metrics.
+        let mut text = String::from(
+            "| 城市 | 管理员 | 编号 | 仓库 | 本月 | 上月 |\n|---|---|---|---|---|---|\n",
+        );
+        for index in 1..=89 {
+            let warehouse = "仓".repeat(1 + index % 16);
+            let code = "1".repeat(1 + index % 20);
+            text.push_str(&format!(
+                "| 武汉 | 管理员{index} | {code} | {warehouse} | 10.098 | 10.548 |\n"
+            ));
+        }
+        text.push_str(
+            "\n## 对比结果\n\n汇总如下。\n\n| 城市 | 原始数据 | 调整后 |\n|---|---|---|\n",
+        );
+        for _ in 0..5 {
+            text.push_str(
+                "| 天津 | 第一配送中心 10.253 / 第二配送中心 10.721 | 第三配送中心 10.733 |\n",
+            );
+        }
+        text.push_str("\n注：按月统计。\n\n## 文件\n\n- `report.csv` 完整结果\n");
+        let mut snapshot = crate::data::Snapshot::fixture();
+        snapshot.blocks = vec![work_core::MessageBlock::Text {
+            id: "tables".into(),
+            text,
+        }];
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        for width in [993., 460., 370., 1160.] {
+            cx.simulate_resize(gpui::size(px(width), px(822.)));
+            cx.run_until_parked();
+            let bounds = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+                cx.debug_bounds(selector).expect(selector)
+            };
+            let first = bounds(cx, "markdown-block-0");
+            let last_row = bounds(cx, "markdown-row-6-89");
+            let heading = bounds(cx, "markdown-block-1");
+            let second = bounds(cx, "markdown-block-3");
+            let wrapped = bounds(cx, "markdown-row-3-5");
+            let note = bounds(cx, "markdown-block-4");
+            assert!(
+                last_row.size.width > first.size.width,
+                "expected horizontal overflow"
+            );
+            assert!(
+                last_row.bottom() <= first.bottom(),
+                "first table overflow at {width}"
+            );
+            assert!(heading.top() > first.bottom());
+            assert!(
+                wrapped.bottom() <= second.bottom(),
+                "second table overflow at {width}"
+            );
+            assert!(note.top() > second.bottom());
+        }
+    }
 
     #[test]
     fn inspector_previews_load_public_images_without_enabling_other_messages() {
