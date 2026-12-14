@@ -119,6 +119,20 @@ impl InspectorBundle {
         }) {
             return Err("Each component panel must match an inspector.tabs contribution ID".into());
         }
+        // The bundle shares its actions across tabs. Require at least one tab
+        // that can use project grants. Runtime admission checks the actual tab.
+        if component
+            .actions
+            .values()
+            .any(|action| crate::PROJECT_OPERATIONS.contains(&action.capability.as_str()))
+            && !manifest.contributions.iter().any(|item| {
+                matches!(item, Contribution::Ui {
+                slot: UiSlot::InspectorTabs, scope: crate::UiScope::Project, id, ..
+            } if component.panels.iter().any(|panel| panel.id == *id))
+            })
+        {
+            return Err("Project operations require a project-scoped inspector tab".into());
+        }
         if Self::entries(component).len() != bundle.files.len()
             || bundle.files.iter().any(|(entry, html)| {
                 !portable_path(&format!("panels/{entry}"))

@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 mod agent_flow;
 mod completions;
+mod project;
 mod state;
 use state::{StateField, Subscription};
 
@@ -63,6 +64,7 @@ struct Mount {
     _state: Task<()>,
     subscriptions: BTreeMap<StateField, Subscription>,
     completions: completions::Registration,
+    last_notice: Option<std::time::Instant>,
     theme: PanelTheme,
 }
 
@@ -362,7 +364,7 @@ impl Shell {
                     .ok()
                     .and_then(Result::ok)
                     .flatten();
-                let navigation = admitted_action.as_ref().and_then(|(_, navigation)| *navigation);
+                let mut navigation = admitted_action.as_ref().and_then(|(_, navigation)| *navigation);
                 let action = admitted_action.map(|(action, _)| action);
                 let trace_read = action.as_ref().is_some_and(|action| action.capability == READ_SESSION_TRACE);
                 let result = if let Some(action) = action.as_ref() {
@@ -382,6 +384,18 @@ impl Shell {
                     match authorized {
                         Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
                             Err("The session trace cursor expired. Refresh the trace.".into())
+                        }
+                        Ok(admission) if work_plugin_api::PROJECT_OPERATIONS.contains(&action.capability.as_str()) => {
+                            drop(admission);
+                            project::invoke_operation(&this, cx, &token_for_calls, &action.capability, request.arguments, navigation).await
+                        }
+                        Ok(admission) if action.capability == "desktop.openProjectSession" => {
+                            drop(admission);
+                            project::confirm(&this,cx,&token_for_calls,request.arguments,navigation).await.map(|(value,selected_revision)|{
+                                // Selecting the approved conversation advances navigation by design.
+                                navigation=Some(selected_revision);
+                                value
+                            })
                         }
                         Ok(admission) if matches!(action.capability.as_str(), "desktop.startAgentFlow" | "desktop.controlAgentFlow") => {
                             drop(admission);
@@ -462,6 +476,7 @@ impl Shell {
             _state: state,
             subscriptions: BTreeMap::new(),
             completions: Default::default(),
+            last_notice: None,
             theme,
         });
     }
@@ -588,6 +603,15 @@ async fn invoke(
                 {
                     return Err("Inspector action requires the local node".into());
                 }
+                if action.capability == "desktop.listProjectModels" {
+                    if arguments != json!({}) {
+                        return Err("模型目录不接受参数。".into());
+                    }
+                    project::binding(shell)?;
+                    return Ok(Dispatch::Query(
+                        shell.node.as_ref().ok_or("节点不可用。")?.project_models(),
+                    ));
+                }
                 if action.capability == "desktop.openAgentFlowWorker" {
                     return agent_flow::open_worker(shell, arguments, cx).map(Dispatch::Immediate);
                 }
@@ -642,6 +666,29 @@ async fn invoke(
                         mount.completions = registration;
                         cx.notify();
                         Ok(Dispatch::Immediate(json!({"count":count})))
+                    }
+                    "desktop.notify" => {
+                        let notice = parse_draft(arguments)?;
+                        if notice.text.len() > 256 || notice.text.contains(char::is_control) {
+                            return Err("Expected a single line up to 256 bytes".into());
+                        }
+                        let text = format!("[{}] {}", surface.key.plugin, notice.text);
+                        let mount = shell
+                            .plugin_ui
+                            .inspector_document
+                            .as_mut()
+                            .and_then(InspectorDocument::interactive)
+                            .and_then(|panel| panel.mount.as_mut())
+                            .ok_or("Inspector panel closed")?;
+                        if mount
+                            .last_notice
+                            .is_some_and(|t| t.elapsed() < Duration::from_secs(4))
+                        {
+                            return Ok(Dispatch::Immediate(json!({"shown":false})));
+                        }
+                        mount.last_notice = Some(std::time::Instant::now());
+                        shell.show_workbench_notice(text, Duration::from_secs(4), cx);
+                        Ok(Dispatch::Immediate(json!({"shown":true})))
                     }
                     "desktop.insertDraft" => {
                         let draft = parse_draft(arguments)?;

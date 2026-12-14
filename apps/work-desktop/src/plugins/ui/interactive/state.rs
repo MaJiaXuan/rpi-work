@@ -13,6 +13,7 @@ pub(super) enum StateField {
     Session,
     Workspace,
     Chat,
+    Tools,
     Input,
     Theme,
     AgentFlow,
@@ -35,6 +36,7 @@ impl StateField {
             Self::Session,
             Self::Workspace,
             Self::Chat,
+            Self::Tools,
             Self::Input,
             Self::Theme,
             Self::AgentFlow,
@@ -48,6 +50,7 @@ impl StateField {
             Self::Session => "desktop.observeSession",
             Self::Workspace => "desktop.observeWorkspace",
             Self::Chat => "desktop.observeChat",
+            Self::Tools => "desktop.observeTools",
             Self::Input => "desktop.observeInput",
             Self::Theme => "desktop.observeTheme",
             Self::AgentFlow => "desktop.observeAgentFlow",
@@ -59,6 +62,7 @@ impl StateField {
             Self::Session => "session",
             Self::Workspace => "workspace",
             Self::Chat => "chat",
+            Self::Tools => "tools",
             Self::Input => "input",
             Self::Theme => "theme",
             Self::AgentFlow => "agentFlow",
@@ -97,6 +101,21 @@ impl StateField {
                 json!({"messages": rows})
             }
             Self::Chat => Value::Null,
+            Self::Tools if shell.session.is_some() && shell.transcript.session == shell.session => {
+                use work_viewmodel::conversation::transcript_view::ActivityItem;
+                let mut tools = shell.transcript.rows.iter().rev().filter_map(|row| match row {
+                    Row::Activity {items, ..} => Some(items.iter().rev()),
+                    _ => None,
+                }).flatten().filter_map(|item| match item {
+                    ActivityItem::Tool {block,..} => Some(json!({
+                        "id":bounded_text(&block.id, 128), "name":bounded_text(&block.name,128), "status":block.status
+                    })),
+                    _ => None,
+                }).take(12).collect::<Vec<_>>();
+                tools.reverse();
+                json!({"tools":tools})
+            }
+            Self::Tools => Value::Null,
             Self::Input => shell.drafts.get(&shell.draft_key()).map_or_else(
                 || json!({"text": "", "truncated": false}),
                 |draft| {

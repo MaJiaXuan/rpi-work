@@ -264,6 +264,8 @@ rpi-work install ./review-workbench-panel.tar
 | `desktop.readLangfuseTrace` | `session` 作用域专用。`{ "type": "traces", "cursor"? }` 分页读取绑定会话的逻辑根。`{ "type": "observations", "traceId": "…", "cursor"? }` 分页读取同一 Trace 下的节点。`{ "type": "detail", "traceId": "…", "observationId": "…" }` 读取单节点详情。返回 `{ rows, nextCursor }`，游标用于继续相同查询。节点读取数据目录中的 `langfuse-read.json`，验证 Trace 归属后向 Langfuse v2 发出只读请求。 |
 | 节点能力，例如 `node.sharing.read` | 使用能力定义的 JSON 参数。宿主通过当前节点已有的组件目录选择启用且获准提供该能力的组件，沿用节点认证与本机限制，并核对调用时的组件摘要。节点须支持带摘要的组件调用。 |
 
+[桌面插件 SDK 与宿主接口](../../crates/foundation/work-plugin-api/sdk/README.md) 列出了文件、Git、后台测试、HTTPS、模型请求、工具状态及通知的权限、参数和限制。
+
 #### 输入框补全
 
 固定候选写在 `plugin.json` 的 `contributions` 中，面板未打开时也可使用。只填词条和可选说明，不带 `action`、`icon`、`metric`、`tool` 或表单字段。

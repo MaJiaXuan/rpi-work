@@ -324,6 +324,37 @@ async fn supervised_local_client_uses_ipc_for_requests_and_realtime() {
         matches!(unauthorized.projects().await, Err(work_client::ClientError::Api { status, .. }) if status.as_u16() == 401)
     );
     let local = WorkClient::local_control_ipc(&endpoint, capability).unwrap();
+    let facade = work_client::WorkspaceClient::Remote(local.clone());
+    let project = &local.projects().await.unwrap()[0].id;
+    assert!(
+        facade
+            .create_restricted_session(project, &["bash"])
+            .await
+            .is_err()
+    );
+    let remote =
+        work_client::WorkspaceClient::new(&format!("http://{}/", f.server.address())).unwrap();
+    assert!(
+        remote
+            .create_restricted_session(project, &["read"])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reqwest::Client::new()
+            .post(format!(
+                "http://{}/api/v1/local/restricted-session",
+                f.server.address()
+            ))
+            .header("cookie", &f.cookie)
+            .header("x-rpi-web", "1")
+            .json(&json!({"project":project,"tools":["read"]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
     assert!(local.is_local_control());
     assert!(local.auth().await.unwrap().authenticated);
     f.server.sharing_control().set_enabled(false);
@@ -588,4 +619,73 @@ async fn concurrent_get_state_queries_do_not_consume_mutation_reservations() {
 
     drop(client);
     f.finish().await;
+}
+
+/// The desktop talks to a supervised node through IPC, even on the same Mac.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "use an isolated PROJECT_FIXTURE_RPI and local-only model catalog"]
+async fn restricted_session_with_native_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let owner = Arc::new(
+        LocalWorkspace::with_session_dir(
+            std::env::var_os("PROJECT_FIXTURE_RPI").unwrap().into(),
+            root.join("data"),
+            Some(root.join("sessions")),
+        )
+        .unwrap(),
+    );
+    let endpoint = dir.path().join("ws.sock");
+    let capability = work_node_service::random_secret().unwrap();
+    let config = ServerConfig {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: capability.clone(),
+        allowed_hosts: vec![],
+        node_id: "isolated-client-hub-node".into(),
+        assets: None,
+        web_proxy: false,
+        allow_sharing: false,
+    };
+    let mut private =
+        HttpServer::start_control_ipc(owner.clone(), config, capability.clone(), endpoint.clone())
+            .unwrap();
+    let client = work_client::WorkspaceClient::Remote(
+        WorkClient::local_control_ipc(&endpoint, &capability).unwrap(),
+    );
+    let p = client
+        .create_project_directory("local", root.join("project"), false)
+        .await
+        .unwrap();
+    for tools in [&["read"][..], &[], &["read", "edit", "write"]] {
+        let id = client
+            .create_restricted_session(&p.id, tools)
+            .await
+            .unwrap();
+        assert_eq!(
+            client.get_session(&id).await.unwrap().project_id.as_ref(),
+            Some(&p.id)
+        );
+        let conn = client.connect_session(id.clone()).await.unwrap();
+        assert!(conn.messages().is_empty());
+        client
+            .command_data::<Value>(
+                &id,
+                "set_model",
+                json!({"provider":"fixture","modelId":"analyst","rememberDefault":false}),
+            )
+            .await
+            .unwrap();
+        let state = client.runtime_state(&id).await.unwrap();
+        assert_eq!(state.model_id.as_deref(), Some("analyst"));
+        let resources = client.native_session_resources(&id).await.unwrap();
+        assert_eq!(resources.executable, Some(true));
+        let actual = resources.actual.unwrap();
+        let names = actual["modelEffectiveTools"].as_array().unwrap();
+        assert_eq!(names.len(), tools.len());
+        assert!(tools.iter().all(|t| names.iter().any(|v| v == *t)));
+        client.rename_session(&id, "Review").await.unwrap();
+    }
+    private.drain().await.unwrap();
+    owner.shutdown().await;
 }

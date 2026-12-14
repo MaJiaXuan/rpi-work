@@ -42,6 +42,16 @@ impl LocalWorkspace {
             .await
             .map_err(Into::into)
     }
+    pub async fn create_restricted_session(
+        &self,
+        project: &str,
+        tools: &[&str],
+    ) -> Result<String, ClientError> {
+        self.owner
+            .create_restricted_session(project, tools)
+            .await
+            .map_err(Into::into)
+    }
     pub async fn control_session(&self) -> Result<String, ClientError> {
         self.owner.control_session().await.map_err(Into::into)
     }

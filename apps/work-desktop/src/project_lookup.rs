@@ -378,7 +378,7 @@ impl Shell {
         menu
     }
 
-    fn open_file_history(
+    pub(in crate::shell) fn open_file_history(
         &mut self,
         path: String,
         compare: bool,

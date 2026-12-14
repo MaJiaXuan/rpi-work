@@ -222,6 +222,8 @@ Map action IDs to capabilities under `actions` for all tabs in the bundle. Devic
 - Session-only `desktop.readLangfuseTrace` takes `type` of `traces`, `observations` with `traceId`, or `detail` with trace and observation IDs. Continue the same query with its cursor. The node reads `langfuse-read.json`, verifies ownership and queries Langfuse v2 read-only.
 - Node actions like `node.sharing.read` require an enabled, authorized component with digest-aware invocation. Existing node auth and local restrictions apply.
 
+The [desktop plugin SDK and host API guide](../../crates/foundation/work-plugin-api/sdk/README.md) documents the individual grants, arguments and limits for files, Git, background tests, HTTPS, model requests, tool state and notices.
+
 #### Composer completions
 
 Declare persistent choices in `plugin.json` under `contributions`. These work with the panel closed. Omit actions, icons, metrics, tools and settings fields.

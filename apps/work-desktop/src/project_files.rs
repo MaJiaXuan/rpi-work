@@ -344,6 +344,12 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn has_open_document(&self, project: &str, path: &str) -> bool {
+        self.documents
+            .keys()
+            .any(|id| id.project == project && id.path == path)
+    }
+
     pub(super) fn staging_files(&self) -> bool {
         self.git_file_write.is_some()
     }

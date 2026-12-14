@@ -1502,9 +1502,22 @@ impl LocalWorkspace {
             generation: None,
         })
     }
-    /// Create a local review session with no inherited resources or model tools.
-    /// Use exact selection at startup. Legacy active-tools state is not an allowlist.
     pub async fn create_review_session(&self, project: &str) -> Result<String, WorkspaceError> {
+        self.create_restricted_session(project, &[]).await
+    }
+    /// Start an isolated session without inheriting resources. Only the
+    /// fixed native file and command tools are selectable on this path.
+    pub async fn create_restricted_session(
+        &self,
+        project: &str,
+        tools: &[&str],
+    ) -> Result<String, WorkspaceError> {
+        if !matches!(
+            tools,
+            [] | ["read"] | ["read", "edit", "write"] | ["read", "edit", "write", "bash"]
+        ) {
+            return Err(invalid("unsupported session tool selection"));
+        }
         let lease = self.inner.lifecycle.clone().read_owned().await;
         let service = self.project_service(project)?;
         let selection = ResourceSelection {
@@ -1513,7 +1526,13 @@ impl LocalWorkspace {
             skills: Vec::new(),
             extensions: Vec::new(),
             instructions: Vec::new(),
-            tools: ResourceTools::None {},
+            tools: if tools.is_empty() {
+                ResourceTools::None {}
+            } else {
+                ResourceTools::Only {
+                    names: tools.iter().map(|s| (*s).to_owned()).collect(),
+                }
+            },
         };
         selection.validate().map_err(resource_error)?;
         let request = service::CreateSessionRequest {
@@ -1524,7 +1543,7 @@ impl LocalWorkspace {
         result["sessionId"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| invalid("review session has no identity"))
+            .ok_or_else(|| invalid("restricted session has no identity"))
     }
     pub async fn native_create(
         &self,

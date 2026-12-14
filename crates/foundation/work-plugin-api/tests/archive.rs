@@ -224,6 +224,25 @@ fn desktop_inspector_bundle_is_bound_to_the_archive_and_only_claims_its_entries(
         .is_err()
     );
 
+    let mut project_only: serde_json::Value = serde_json::from_slice(component).unwrap();
+    project_only["actions"] = serde_json::json!({
+        "read": {"capability": "desktop.files.read", "localOnly": true}
+    });
+    let project_only = serde_json::to_vec(&project_only).unwrap();
+    let archive = Archive::parse(&build(plugin, &project_only, html, false), host).unwrap();
+    let stored = archive.inspector_bundle().unwrap().to_stored().unwrap();
+    let mut wrong_scope: serde_json::Value = serde_json::from_slice(plugin).unwrap();
+    wrong_scope["contributions"][1]["scope"] = serde_json::json!("device");
+    let wrong_scope = serde_json::to_vec(&wrong_scope).unwrap();
+    assert!(Archive::parse(&build(&wrong_scope, &project_only, html, false), host).is_err());
+    assert!(
+        work_plugin_api::InspectorBundle::from_stored(
+            &stored,
+            &serde_json::from_slice(&wrong_scope).unwrap()
+        )
+        .is_err()
+    );
+
     let mut with_actions: serde_json::Value = serde_json::from_slice(component).unwrap();
     with_actions["actions"] = serde_json::json!({
         "draft": {"capability": "desktop.insertDraft"},

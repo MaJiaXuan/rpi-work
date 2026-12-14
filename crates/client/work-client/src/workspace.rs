@@ -171,6 +171,32 @@ impl WorkspaceClient {
             }
         }
     }
+    /// Create a native session with a fixed tool policy on the local owner.
+    pub async fn create_restricted_session(
+        &self,
+        project: &str,
+        tools: &[&str],
+    ) -> Result<String, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                #[derive(Deserialize)]
+                struct Created {
+                    #[serde(rename = "sessionId")]
+                    session_id: String,
+                }
+                let result: Created = client
+                    .post(
+                        "api/v1/local/restricted-session",
+                        serde_json::json!({"project":project,"tools":tools}),
+                    )
+                    .await?;
+                Ok(result.session_id)
+            }
+            Self::Remote(_) => Err(unsupported("create_restricted_session", "http-sse")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client.create_restricted_session(project, tools).await,
+        }
+    }
     /// Native model/auth control context, created lazily without a user project.
     pub async fn control_session(&self) -> Result<String, ClientError> {
         match self {
