@@ -1,0 +1,302 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:work_mobile/src/conversation/transcript.dart';
+import 'package:work_mobile/src/node/work_node.dart';
+
+import 'content_actions_test.dart' show captureCopies, showContent;
+
+Transcript _history(List<Json> messages, {List<WireEvent> events = const []}) =>
+    Transcript.fromSnapshot(
+      SessionSnapshot(
+        sessionId: 'thinking-test',
+        status: 'ready',
+        lastSeq: events.length,
+        messages: messages,
+        events: events,
+        pendingDialogs: const [],
+        hasMore: false,
+      ),
+    );
+
+Json _answer(Object content) => {
+  'role': 'assistant',
+  'entryId': 'a',
+  'content': content,
+};
+WireEvent _update(int seq, Json data) =>
+    WireEvent(type: 'message_update', seq: seq, data: data);
+
+Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
+  t,
+  ListView(
+    children: [
+      for (final row in transcript.displayRows)
+        ChatMessageTile(message: row.message),
+    ],
+  ),
+);
+
+void main() {
+  final header = find.text('Reasoning');
+  testWidgets(
+    'thinking is separate from answer, clipboard and session preview',
+    (t) async {
+      final copied = captureCopies(t);
+      final answer = _answer([
+        {
+          'type': 'thinking',
+          'thinking': 'Checking the inputs',
+          'thinkingSignature': 'opaque',
+        },
+        {'type': 'text', 'text': 'Ready'},
+      ]);
+      final transcript = _history(
+        [answer],
+        events: [
+          WireEvent(type: 'message_end', seq: 1, data: {'message': answer}),
+        ],
+      );
+      await _show(t, transcript);
+      expect(header, findsOneWidget);
+      expect(find.text('Checking the inputs'), findsNothing);
+      expect(transcript.latestPreview, 'Ready');
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(find.text('Checking the inputs'), findsOneWidget);
+      expect(find.textContaining('opaque'), findsNothing);
+      await t.tap(find.byTooltip('Copy reply as Markdown'));
+      await t.pumpAndSettle();
+      expect(copied, ['Ready']);
+      await t.pump(const Duration(seconds: 5));
+      await t.pumpAndSettle();
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(find.text('Checking the inputs'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'compact thinking streams before the answer and snapshots replace deltas',
+    (t) async {
+      final tr = _history([]);
+      final first = _update(1, {
+        'eventType': 'thinking_delta',
+        'contentIndex': 0,
+        'delta': 'Check',
+      });
+      tr
+        ..apply(first)
+        ..apply(first);
+      await _show(t, tr);
+      expect(header, findsOneWidget);
+      expect(find.byTooltip('Copy reply as Markdown'), findsNothing);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      tr.apply(
+        _update(2, {
+          'assistantMessageEvent': {
+            'type': 'thinking_delta',
+            'contentIndex': 0,
+            'delta': ' inputs',
+          },
+        }),
+      );
+      await _show(t, tr);
+      expect(find.text('Check inputs'), findsOneWidget);
+      tr.apply(
+        _update(3, {
+          'eventType': 'text_delta',
+          'contentIndex': 1,
+          'delta': 'OK',
+        }),
+      );
+      await _show(t, tr);
+      expect(find.text('Check inputs'), findsOneWidget);
+      expect(tr.messages.single.text, 'OK');
+      tr.apply(
+        WireEvent(
+          type: 'message_end',
+          seq: 4,
+          data: {
+            'message': _answer([
+              {'type': 'thinking', 'thinking': 'Checked inputs'},
+              {'type': 'text', 'text': 'Done'},
+            ]),
+          },
+        ),
+      );
+      await _show(t, tr);
+      expect(find.text('Checked inputs'), findsOneWidget);
+      expect(tr.justCompletedReply!.text, 'Done');
+      expect(tr.messages.single.text, 'Done');
+    },
+  );
+
+  testWidgets(
+    'thinking-only turns stay between tools and do not create an empty reply',
+    (t) async {
+      final tr = _history([
+        {
+          'role': 'toolResult',
+          'toolCallId': '1',
+          'toolName': 'read',
+          'content': 'one',
+        },
+        _answer([
+          {'type': 'thinking', 'thinking': 'Checking files'},
+        ]),
+        {
+          'role': 'toolResult',
+          'toolCallId': '2',
+          'toolName': 'read',
+          'content': 'two',
+        },
+      ]);
+      expect(transcriptActivityGroups(tr.displayRows).length, 3);
+      await _show(t, tr);
+      expect(header, findsOneWidget);
+      expect(find.byTooltip('Copy reply as Markdown'), findsNothing);
+      expect(tr.latestPreview, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'redacted or malformed content and user blocks cannot create thinking cards',
+    (t) async {
+      final tr = _history([
+        {
+          'role': 'user',
+          'content': [
+            {'type': 'thinking', 'thinking': 'opaque'},
+          ],
+        },
+        _answer([
+          {'type': 'thinking', 'redacted': true, 'thinking': 'opaque'},
+          {'type': 'thinking', 'text': 'opaque'},
+          {'type': 'reasoning', 'reasoning': 'opaque'},
+          {'type': 'text', 'text': 'visible'},
+        ]),
+      ]);
+      await _show(t, tr);
+      expect(header, findsNothing);
+      expect(find.textContaining('opaque', findRichText: true), findsNothing);
+      expect(tr.latestPreview, 'visible');
+    },
+  );
+  testWidgets('only leading assistant tags are separated from answer text', (
+    t,
+  ) async {
+    for (final tag in ['think', 'thinking', 'reasoning']) {
+      final tr = _history([_answer('<$tag>Checking files</$tag>\nReady')]);
+      await _show(t, tr);
+      expect(header, findsOneWidget);
+      expect(tr.latestPreview, 'Ready');
+      expect(tr.messages.single.text, 'Ready');
+    }
+    for (final example in [
+      'Example: <think>test</think>',
+      '    <think>code</think>',
+      '```\n<think>example</think>\n```',
+    ]) {
+      expect(_history([_answer(example)]).messages.single.text, example);
+    }
+    expect(
+      _history([
+        {'role': 'user', 'content': '<think>example</think>'},
+      ]).messages.single.text,
+      '<think>example</think>',
+    );
+  });
+
+  testWidgets(
+    'snapshot and delta do not duplicate text, final redaction clears it',
+    (t) async {
+      final tr = _history([])
+        ..apply(
+          _update(1, {
+            'eventType': 'thinking_delta',
+            'delta': 'step',
+            'message': _answer([
+              {'type': 'thinking', 'thinking': 'step'},
+            ]),
+          }),
+        );
+      await _show(t, tr);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(find.text('step'), findsOneWidget);
+      tr.apply(
+        WireEvent(
+          type: 'message_end',
+          seq: 2,
+          data: {
+            'message': _answer([
+              {'type': 'thinking', 'redacted': true, 'thinking': 'step'},
+            ]),
+          },
+        ),
+      );
+      await _show(t, tr);
+      expect(header, findsNothing);
+      expect(tr.justCompletedReply, isNull);
+      expect(tr.displayRows, isEmpty);
+    },
+  );
+  testWidgets(
+    'independent indexed summaries stay ordered through compact completion',
+    (t) async {
+      final tr = _history([])
+        ..apply(
+          _update(1, {
+            'eventType': 'thinking_delta',
+            'contentIndex': 2,
+            'delta': 'last',
+          }),
+        )
+        ..apply(
+          _update(2, {
+            'eventType': 'thinking_delta',
+            'contentIndex': 0,
+            'delta': 'start',
+          }),
+        )
+        ..apply(
+          _update(3, {
+            'assistantMessageEvent': {
+              'type': 'thinking_end',
+              'contentIndex': 0,
+              'content': 'first',
+            },
+          }),
+        )
+        ..apply(
+          const WireEvent(
+            type: 'message_end',
+            seq: 4,
+            data: {
+              'message': {'role': 'assistant'},
+            },
+          ),
+        );
+      await _show(t, tr);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(find.text('first\n\nlast'), findsOneWidget);
+      expect(tr.justCompletedReply, isNull);
+    },
+  );
+
+  test('text-stream tag fragments are not exposed as answer text', () {
+    final tr = _history([]);
+    var seq = 0;
+    void append(String text) =>
+        tr.apply(_update(++seq, {'eventType': 'text_delta', 'delta': text}));
+    append('<thi');
+    expect(tr.messages.single.text, isEmpty);
+    append('nk>Checking</thi');
+    expect(tr.messages.single.text, isEmpty);
+    append('nk>\nOK');
+    expect(tr.messages.single.text, 'OK');
+  });
+}

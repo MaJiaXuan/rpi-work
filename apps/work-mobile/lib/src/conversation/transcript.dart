@@ -28,6 +28,7 @@ import 'skill_prompt.dart';
 import 'tool_icons.dart';
 
 part 'message_reading.dart';
+part 'message_thinking.dart';
 part 'structured_tools.dart';
 part 'tool_diff.dart';
 
@@ -140,7 +141,11 @@ class Transcript {
     final rows = <TranscriptRow>[];
     for (final message in _messages) {
       // Tool-only assistant messages already get their own tool cards.
-      if (message.role == 'assistant' && message.text.trim().isEmpty) continue;
+      if (message.role == 'assistant' &&
+          !message._hasThinking &&
+          message.text.trim().isEmpty) {
+        continue;
+      }
       final previous = rows.lastOrNull;
       if (previous != null &&
           isTodoUpdate(previous.message) &&
@@ -364,8 +369,16 @@ class Transcript {
     final kind = data['eventType'] ?? delta['type'];
     final content = message['content'] ?? message['blocks'] ?? message['text'];
     final isDelta = type == 'message_update' && kind == 'text_delta';
-    if (content == null && !isDelta && message.isEmpty) return;
-    if (type == 'message_update' && content == null && !isDelta) return;
+    final thinkingUpdate =
+        role == 'assistant' &&
+        type == 'message_update' &&
+        (kind == 'thinking_delta' || kind == 'thinking_end');
+    if (content == null &&
+        !isDelta &&
+        !thinkingUpdate &&
+        (message.isEmpty || type == 'message_update')) {
+      return;
+    }
 
     final id = _messageId(message) ?? _messageId(data);
     final active = role == 'assistant' ? _activeAssistant : null;
@@ -423,6 +436,17 @@ class Transcript {
           ? id ?? previous?.id ?? (seq == null ? null : 'event:$seq')
           : null,
       blocks: blocks,
+      displayIdentity: previous?._displayIdentity ?? id,
+      thinking: role == 'assistant'
+          ? _Thinking.project(
+              previous: previous?._thinking,
+              data: data,
+              message: message,
+              update: delta,
+              content: content,
+              kind: thinkingUpdate ? kind : null,
+            )
+          : null,
       hasImage: images.isNotEmpty || (incomplete && _hasImageContent(content)),
       incompleteDraft: incomplete,
       images: images,
@@ -446,7 +470,9 @@ class Transcript {
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;
     if (role == 'assistant') {
       if (type == 'message_end' || previous?._complete == true) _usage = null;
-      if (type == 'message_end' && previous?._complete != true) {
+      if (type == 'message_end' &&
+          previous?._complete != true &&
+          projected.text.trim().isNotEmpty) {
         _justCompletedReply = projected;
       }
       if (type != 'message_end') {
@@ -555,7 +581,10 @@ class ChatMessage {
     this._timestamp,
     this._successful = true,
     this._usage,
-  }) : _blocks = Map.unmodifiable(blocks);
+    this._thinking,
+    Object? displayIdentity,
+  }) : _displayIdentity = displayIdentity ?? Object(),
+       _blocks = Map.unmodifiable(blocks);
 
   ChatMessage.pendingPrompt(
     String text, {
@@ -592,6 +621,15 @@ class ChatMessage {
   final Object? _timestamp;
   final bool _successful;
   final Json? _usage;
+  final Object _displayIdentity;
+  final _Thinking? _thinking;
+  late final String _thinkingText = [
+    if (_thinking?.text case final String text when text.isNotEmpty) text,
+    if (_tagged case (final note, _)
+        when note.isNotEmpty && note != _thinking?.text)
+      note,
+  ].join('\n\n');
+  bool get _hasThinking => role == 'assistant' && _thinkingText.isNotEmpty;
   (String, String, Object?) get _historyKey => (role, text, _timestamp);
   final String? toolName;
   final String? toolStatus;
@@ -648,9 +686,14 @@ class ChatMessage {
   }
 
   // Desktop text attachments and project references carry their own spacing.
-  String get _body => _blocks.values
+  late final String _rawBody = _blocks.values
       .where((text) => text.isNotEmpty)
       .join(role == 'assistant' ? '\n\n' : '');
+
+  late final (String, String)? _tagged = role == 'assistant'
+      ? _taggedThinking(_rawBody, streaming: !_complete)
+      : null;
+  String get _body => _tagged?.$2 ?? _rawBody;
 
   String get text => textFor();
 
@@ -844,7 +887,13 @@ class ChatMessageTile extends StatelessWidget {
     }
     if (message.isTool) return _toolTile(context, theme);
     final text = message.textFor(context: context);
-    if (text.trim().isEmpty) return const SizedBox.shrink();
+    final thinking = message._hasThinking
+        ? _ThinkingSection(
+            message: message,
+            onExpansionChanged: onToolExpansionChanged,
+          )
+        : null;
+    if (text.trim().isEmpty) return thinking ?? const SizedBox.shrink();
     final user = message.role == 'user';
     final copyReply = workCopyItem(
       context,
@@ -1068,6 +1117,7 @@ class ChatMessageTile extends StatelessWidget {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                ?thinking,
                 if (showMetadata) metadata,
                 _FoldableReply(
                   key: message._complete ? ObjectKey(message) : null,
