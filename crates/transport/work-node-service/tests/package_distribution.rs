@@ -115,12 +115,20 @@ async fn authenticated_distribution_shares_owner_without_executing_packages() {
                         .unwrap()
                 )
             );
-            assert_eq!(initial.packages.len(), 3);
-            assert!(
-                initial
-                    .packages
-                    .iter()
-                    .all(|p| p.manifest.version == "1.0.0" && !p.acquired)
+            assert!(initial.packages.iter().all(|p| !p.acquired));
+            let mut versions: Vec<_> = initial
+                .packages
+                .iter()
+                .map(|p| (p.manifest.id.as_str(), p.manifest.version.as_str()))
+                .collect();
+            versions.sort_unstable();
+            assert_eq!(
+                versions,
+                [
+                    ("rpi-work-base", "1.0.1"),
+                    ("rpi-work-developer", "1.0.0"),
+                    ("work-basics", "1.0.1"),
+                ]
             );
             assert_eq!(
                 initial
