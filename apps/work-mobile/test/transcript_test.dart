@@ -79,6 +79,57 @@ Transcript _snapshot({
 );
 
 void main() {
+  test('preview trims the first line before applying the rune limit', () {
+    final stem = '𠀀' * 159;
+    for (final (text, expected) in [
+      ('$stem  x\nnext', '$stem '),
+      ('$stem  x', '$stem '),
+      ('$stem  \r\nnext', stem),
+      ('  hello \rworld', 'hello'),
+      ('\n\n a𠀀b', 'a𠀀b'),
+    ]) {
+      expect(
+        _snapshot(
+          messages: [
+            {'role': 'user', 'content': text},
+          ],
+        ).latestPreview,
+        expected,
+      );
+    }
+  });
+
+  test('preview and prompt presence follow history, edits and replay', () {
+    final transcript = _snapshot(
+      messages: [
+        {'role': 'assistant', 'content': '𠀀' * 170},
+      ],
+    );
+    expect(transcript.hasUserMessages, isFalse);
+    expect(transcript.latestPreview, '𠀀' * 160);
+    expect(transcript.latestPreview, '𠀀' * 160);
+    WireEvent prompt(String text) => WireEvent(
+      type: 'message_end',
+      data: {
+        'message': {'role': 'user', 'id': 'p', 'content': text},
+      },
+    );
+    transcript.apply(prompt('first   \r\nsecond'));
+    expect(transcript.hasUserMessages, isTrue);
+    expect(transcript.latestPreview, 'first');
+    transcript.apply(prompt('edited'));
+    expect(transcript.messages, hasLength(2));
+    expect(transcript.latestPreview, 'edited');
+    final replay = _snapshot(
+      messages: const [
+        {'role': 'assistant', 'content': 'hello'},
+      ],
+      events: [prompt('replay')],
+    );
+    expect(replay.hasUserMessages, isTrue);
+    expect(replay.latestPreview, 'replay');
+  });
+
   test(
     'message revision tracks unsequenced edits independently of the cursor',
     () {

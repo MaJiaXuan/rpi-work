@@ -30,17 +30,22 @@ class WorkCodeContent {
        lines = const LineSplitter().convert(text),
        _replacement = false {
     if (isDiff) _numberDiff();
-    _measureColumns();
   }
 
-  void _measureColumns() {
-    columns = lines.fold(0, (longest, line) {
+  // Wrapped and side-by-side views never need the horizontal scroll extent.
+  late final int columns = _measureColumns();
+
+  int _measureColumns() {
+    var longest = 0;
+    for (final line in lines) {
+      if (line.length * 4 <= longest) continue;
       var width = 0;
       for (final rune in line.runes) {
         width += rune == 9 ? 4 : (rune >= 0x2e80 ? 2 : 1);
       }
-      return math.max(longest, width);
-    });
+      longest = math.max(longest, width);
+    }
+    return longest;
   }
 
   WorkCodeContent.replacement(this.lines)
@@ -53,15 +58,14 @@ class WorkCodeContent {
         '-' => _LineKind.removed,
         _ => _LineKind.plain,
       };
-      _diff[index] = (
+      _record(index, (
         oldLine: null,
         newLine: null,
         oldPath: null,
         path: null,
         kind: kind,
-      );
+      ));
     }
-    _measureColumns();
   }
 
   final List<String> lines;
@@ -71,14 +75,22 @@ class WorkCodeContent {
   String? get completePatch => hasCompleteDiff ? _originalPatch : null;
   bool hasCompleteDiff = false;
 
-  late final int added = _diff.values
-      .where((row) => row.kind == _LineKind.added)
-      .length;
-  late final int removed = _diff.values
-      .where((row) => row.kind == _LineKind.removed)
-      .length;
-  final _diff = <int, _DiffLine>{};
-  late final int columns;
+  int _added = 0;
+  int _removed = 0;
+  int get added => _added;
+  int get removed => _removed;
+
+  // A diff uses source line numbers as dense, zero-based indices.
+  late final _diff = List<_DiffLine?>.filled(lines.length, null);
+  _DiffLine? _row(int? index) =>
+      !isDiff || index == null || index >= lines.length ? null : _diff[index];
+
+  void _record(int index, _DiffLine row) {
+    _diff[index] = row;
+    if (row.kind == _LineKind.added) _added++;
+    if (row.kind == _LineKind.removed) _removed++;
+  }
+
   int _lastLine = 0;
 
   int get numberWidth => (isDiff ? _lastLine : lines.length).toString().length;
@@ -165,7 +177,7 @@ class WorkCodeContent {
           _lastLine,
           math.max(row.oldLine ?? 0, row.newLine ?? 0),
         );
-        _diff[index] = row;
+        _record(index, row);
       } else if (first != '\\') {
         valid = false;
         oldRemaining = newRemaining = 0;
@@ -184,11 +196,11 @@ List<_Pair> _splitRows(WorkCodeContent code) {
   var i = 0;
   while (i < code.lines.length) {
     final start = i;
-    while (code._diff[i]?.kind == _LineKind.removed) {
+    while (code._row(i)?.kind == _LineKind.removed) {
       i++;
     }
     final middle = i;
-    while (code._diff[i]?.kind == _LineKind.added) {
+    while (code._row(i)?.kind == _LineKind.added) {
       i++;
     }
     if (start == i) {
@@ -455,7 +467,7 @@ class _CodeRows extends StatelessWidget {
           final pair = pairs?[index];
           if (pair == null ||
               (pair.left == pair.right &&
-                  code._diff[pair.left]?.oldLine == null)) {
+                  code._row(pair.left)?.oldLine == null)) {
             return _cell(
               context,
               index: pair?.left ?? index,
@@ -525,7 +537,7 @@ class _CodeRows extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     if (index == null) return ColoredBox(color: colors.surfaceContainerLow);
     final code = view.code;
-    final row = code._diff[index];
+    final row = code._row(index);
     final line = code.lines[index];
     final selected = !code.isDiff && view.targetLine == index + 1;
     final dark = colors.brightness == Brightness.dark;

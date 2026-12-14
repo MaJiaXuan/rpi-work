@@ -7,6 +7,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
+import 'package:work_mobile/src/work_language.dart';
 
 Transcript _snapshot(List<Json> messages) => Transcript.fromSnapshot(
   SessionSnapshot(
@@ -56,6 +57,88 @@ Future<void> _show(WidgetTester tester, ChatMessage message) =>
     );
 
 void main() {
+  testWidgets('a projected tool still follows the current language', (
+    tester,
+  ) async {
+    final message = _snapshot([
+      _call('bash', {'command': 'echo ok'}),
+      _result('bash', 'ok'),
+    ]).messages.last;
+    expect(structuredToolSummary(message), '命令 · echo ok');
+    for (final language in [WorkLanguage.english, WorkLanguage.chinese]) {
+      await tester.pumpWidget(
+        WorkLanguageScope(
+          language: language,
+          select: (_) async => true,
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Builder(
+              builder: (context) =>
+                  Text(structuredToolSummary(message, context: context)!),
+            ),
+          ),
+        ),
+      );
+      expect(
+        find.text(
+          language == WorkLanguage.english
+              ? 'Command · echo ok'
+              : '命令 · echo ok',
+        ),
+        findsOneWidget,
+      );
+    }
+  });
+
+  test('command previews preserve rune and line boundaries', () {
+    final prefix = '𠀀' * 120;
+    for (final (command, label) in [
+      ('  $prefix\r\n', prefix),
+      ('${prefix}x', '$prefix…'),
+      ('echo  \r\nnext', 'echo  …'),
+      ('echo\rnext', 'echo…'),
+    ]) {
+      final message = _snapshot([
+        _call('bash', {'command': command}),
+        _result('bash', 'ok'),
+      ]).messages.last;
+      expect(structuredToolSummary(message), '命令 · $label');
+    }
+  });
+
+  test('tool projections follow progress, corrections and failures', () {
+    final transcript = _snapshot([]);
+    void update(String type, String result, {bool failed = false}) {
+      transcript.apply(
+        WireEvent(
+          type: 'tool_execution_$type',
+          data: {
+            'toolCallId': 'x',
+            'toolName': 'todo',
+            'result': result,
+            'isError': failed,
+          },
+        ),
+      );
+    }
+
+    update('start', '');
+    expect(structuredToolSummary(transcript.messages.single), '任务进度');
+    update('update', '1/2 completed');
+    final prior = transcript.messages.single;
+    expect(isTodoUpdate(prior), isTrue);
+    expect(structuredToolSummary(prior), '任务进度 · 1/2 项已完成');
+    update('end', '2/2 completed');
+    expect(
+      structuredToolSummary(transcript.messages.single),
+      '任务进度 · 2/2 项已完成',
+    );
+    expect(structuredToolSummary(prior), '任务进度 · 1/2 项已完成');
+    update('end', '2/2 completed', failed: true);
+    expect(isTodoUpdate(transcript.messages.single), isFalse);
+    expect(structuredToolSummary(transcript.messages.single), isNull);
+  });
+
   testWidgets(
     'consecutive todo cards expose prior tool-only assistant updates',
     (tester) async {

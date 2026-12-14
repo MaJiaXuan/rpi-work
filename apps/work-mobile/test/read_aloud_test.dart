@@ -113,8 +113,16 @@ $long''',
         ),
       ),
     );
+    IconButton secondControl() => tester.widget<IconButton>(
+      find.descendant(
+        of: find.byKey(second),
+        matching: find.byType(IconButton),
+      ),
+    );
+    final inactive = secondControl();
     await tester.tap(find.byKey(first));
     await tester.pump();
+    expect(secondControl(), same(inactive));
     await tester.tap(find.byKey(second));
     await tester.pump();
     await tester.tap(find.byKey(second));

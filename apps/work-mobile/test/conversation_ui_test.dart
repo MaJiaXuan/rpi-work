@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/work_controls.dart';
 import 'package:work_mobile/src/work_theme.dart';
+import 'package:work_mobile/src/conversation/agent_model_picker.dart';
 import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/conversation/draft_attachment.dart';
@@ -71,6 +72,48 @@ class _CountedMarks extends UnmodifiableListView<HistoryMark> {
 }
 
 void main() {
+  testWidgets('model search picks up refreshed entries and callbacks', (
+    tester,
+  ) async {
+    final node = _Node();
+    String? picked;
+    Future<void> show(String label) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgentModelPicker(
+              node: node,
+              title: 'Models',
+              levels: const [],
+              models: [
+                PickerEntry(
+                  'id',
+                  label,
+                  false,
+                  () => picked = label,
+                  provider: 'Vendor',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show('Alpha');
+    final search = find.byKey(const ValueKey('agent-model-search'));
+    await tester.enterText(search, 'ALP  vendor');
+    await tester.pumpAndSettle();
+    expect(find.text('Alpha'), findsOneWidget);
+    await show('Beta');
+    expect(find.text('Beta'), findsNothing);
+    await tester.enterText(search, 'vEndor beta');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Beta'));
+    expect(picked, 'Beta');
+  });
+
   testWidgets('typing in a long thread preserves the visible history', (
     t,
   ) async {

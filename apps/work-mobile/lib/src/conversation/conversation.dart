@@ -3697,8 +3697,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         transcript != null && transcript.messages.length > transcript.toolCount;
     final hasTools = transcript != null && transcript.toolCount > 0;
     final hasQuestions =
-        _hasNativeHistory ||
-        transcript?.messages.any((message) => message.role == 'user') == true;
+        _hasNativeHistory || transcript?.hasUserMessages == true;
     _SessionShortcut shortcut(
       IconData icon,
       String label,

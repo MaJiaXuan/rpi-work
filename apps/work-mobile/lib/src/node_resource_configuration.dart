@@ -166,8 +166,9 @@ class _ResourceScreenState extends State<_ResourceScreen> {
     bool editing,
   ) {
     if (draft.mainPackage.isEmpty) return const [];
-    final options = config.instructionOptions(draft.mainPackage);
+    final options = config.instructionOptions(draft.mainPackage).toSet();
     final selected = draft.packageInstructions;
+    final checkedPaths = selected.toSet();
     return [
       ExpansionTile(
         tilePadding: EdgeInsets.zero,
@@ -193,7 +194,7 @@ class _ResourceScreenState extends State<_ResourceScreen> {
                   : Text(
                       context.tr('已保存，当前不可用', 'Saved, currently unavailable'),
                     ),
-              value: selected.contains(path),
+              value: checkedPaths.contains(path),
               onChanged: editing && options.contains(path)
                   ? (checked) => setState(
                       () => _draft = draft.edit(
@@ -215,9 +216,10 @@ class _ResourceScreenState extends State<_ResourceScreen> {
     NodeResourceSelection draft,
     bool editing,
   ) {
-    final registered = config.registeredTools;
+    final registered = config.registeredTools?.toSet();
     final selected = draft.toolNames;
-    final saved = config.saved?.toolNames ?? const <String>[];
+    final checkedTools = selected.toSet();
+    final saved = config.saved?.toolNames.toSet() ?? const <String>{};
     final options = {...?registered, ...saved, ...selected};
     final mode = draft.tools['mode'];
     return [
@@ -274,7 +276,7 @@ class _ResourceScreenState extends State<_ResourceScreen> {
                       'Saved name, registration unverified',
                     ),
                   ),
-            value: selected.contains(name),
+            value: checkedTools.contains(name),
             onChanged:
                 editing &&
                     (registered?.contains(name) == true || saved.contains(name))
@@ -312,8 +314,9 @@ class _ResourceScreenState extends State<_ResourceScreen> {
             .toList() ??
         [];
     final selected = draft?.selected(_kind) ?? [];
+    final checkedRefs = selected.toSet();
     final missing = selected.where(
-      (ref) => !choices.any((r) => r.reference == ref),
+      (ref) => config?.isAvailable(_kind, ref) != true,
     );
     void choose(String ref) =>
         setState(() => _draft = draft!.choose(_kind, ref, saved!));
@@ -489,7 +492,7 @@ class _ResourceScreenState extends State<_ResourceScreen> {
                         if (choice.version case final v? when v.isNotEmpty) v,
                       ].join(' · '),
                     ),
-                    value: selected.contains(choice.reference),
+                    value: checkedRefs.contains(choice.reference),
                     onChanged: editing ? (_) => choose(choice.reference) : null,
                   ),
                 for (final ref in missing)

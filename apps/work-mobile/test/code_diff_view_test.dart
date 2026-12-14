@@ -16,6 +16,27 @@ Widget _app(Widget child, {bool wrap = true}) => WorkLanguageScope(
 );
 
 void main() {
+  test('deferred widths and change counts keep original code semantics', () {
+    final source = WorkCodeContent('x\n\t好𠀀a');
+    expect(source.columns, 9);
+    expect(source.columns, 9);
+    expect(WorkCodeContent('').columns, 0);
+    final patch = WorkCodeContent(
+      '--- a/file\n+++ b/file\n@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+last',
+      isDiff: true,
+    );
+    expect(patch.hasCompleteDiff, isTrue);
+    expect((patch.added, patch.removed), (2, 1));
+    final edit = WorkCodeContent.replacement([
+      ' file',
+      '-old',
+      '-old2',
+      '+new',
+    ]);
+    expect((edit.added, edit.removed), (1, 2));
+    expect(edit.columns, 5);
+  });
+
   testWidgets(
     'long unwrapped changes keep both columns visible on narrow screens',
     (t) async {

@@ -841,6 +841,33 @@ void main() {
     expect(find.textContaining('opaque', findRichText: true), findsNothing);
   });
 
+  testWidgets(
+    'tool diff counts CRLF once and respects the last unterminated line',
+    (tester) async {
+      for (final additions in [1997, 1998]) {
+        final patch = [
+          '--- a/file.txt',
+          '+++ b/file.txt',
+          '@@ -0,0 +1,$additions @@',
+          ...List.filled(additions, '+added'),
+        ].join('\r\n');
+        final transcript = _snapshot()
+          ..apply(
+            _tool('end', 1, {
+              'toolName': 'edit',
+              'details': {'patch': patch},
+              'result': 'ok',
+            }),
+          );
+        await _render(tester, transcript);
+        expect(
+          _text('+$additions'),
+          additions == 1997 ? findsOneWidget : findsNothing,
+        );
+      }
+    },
+  );
+
   testWidgets('tool diff renders recorded patch with line numbers and counts', (
     tester,
   ) async {

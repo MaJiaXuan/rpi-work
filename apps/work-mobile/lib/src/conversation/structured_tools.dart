@@ -10,79 +10,80 @@ bool isTodoUpdate(ChatMessage message) =>
     message.isTool &&
     _structuredToolName(message) == 'todo' &&
     !_structuredToolFailed(message) &&
-    (_toolWaiting(message) || _todoProgress(message) != null);
+    (_toolWaiting(message) || message._structuredTool != null);
+
+// A tool event replaces its ChatMessage. Share only its projection, leaving
+// locale, theme and widget creation to the current build.
+typedef _StructuredTool = ({
+  String zh,
+  String en,
+  Widget Function(BuildContext, ThemeData) details,
+});
+
+_StructuredTool? _parseStructuredTool(ChatMessage message) {
+  switch (_structuredToolName(message)) {
+    case 'todo':
+      final progress = _todoProgress(message);
+      if (progress == null) return null;
+      return (
+        zh: '任务进度 · ${progress.done}/${progress.total} 项已完成',
+        en: 'Task progress · ${progress.done}/${progress.total} complete',
+        details: (context, theme) => _todoDetails(context, progress, theme),
+      );
+    case 'ask' || 'ask_user':
+      final questions = _askQuestions(message);
+      if (questions == null) return null;
+      final prompts = questions.map((item) => item.prompt).join(' · ');
+      return (
+        zh: '询问用户 · $prompts',
+        en: 'Ask user · $prompts',
+        details: (context, theme) =>
+            _askDetails(context, message, questions, theme),
+      );
+    case 'delegate_task':
+      final task = _delegation(message);
+      if (task == null) return null;
+      final line = _toolSummaryLine(task.task);
+      return (
+        zh: '委派任务 · $line',
+        en: 'Delegate task · $line',
+        details: (context, theme) =>
+            _delegationDetails(context, message, task, theme),
+      );
+    case final name when isShellTool(name):
+      final command = _shellCommand(message);
+      if (command == null) return null;
+      final line = _toolSummaryLine(command);
+      return (
+        zh: '命令 · $line',
+        en: 'Command · $line',
+        details: (context, theme) =>
+            _shellDetails(context, message, command, theme),
+      );
+    default:
+      return null;
+  }
+}
 
 String? structuredToolSummary(ChatMessage message, {BuildContext? context}) {
-  final labels = switch (_structuredToolName(message)) {
-    'todo' => switch (_todoProgress(message)) {
-      final progress? => (
-        '任务进度 · ${progress.done}/${progress.total} 项已完成',
-        'Task progress · ${progress.done}/${progress.total} complete',
-      ),
-      null => isTodoUpdate(message) ? ('任务进度', 'Task progress') : null,
-    },
-    'ask' || 'ask_user' => switch (_askQuestions(message)) {
-      final questions? => (
-        '询问用户 · ${questions.map((item) => item.prompt).join(' · ')}',
-        'Ask user · ${questions.map((item) => item.prompt).join(' · ')}',
-      ),
-      null => null,
-    },
-    'delegate_task' => switch (_delegation(message)) {
-      final task? => (
-        '委派任务 · ${_toolSummaryLine(task.task)}',
-        'Delegate task · ${_toolSummaryLine(task.task)}',
-      ),
-      null => null,
-    },
-    final name when isShellTool(name) => switch (_shellCommand(message)) {
-      final command? => (
-        '命令 · ${_toolSummaryLine(command)}',
-        'Command · ${_toolSummaryLine(command)}',
-      ),
-      null => null,
-    },
-    _ => null,
-  };
-  if (labels == null) return null;
-  return context?.tr(labels.$1, labels.$2) ?? labels.$1;
+  final tool = message._structuredTool;
+  if (tool != null) return context?.tr(tool.zh, tool.en) ?? tool.zh;
+  if (!isTodoUpdate(message)) return null;
+  return context?.tr('任务进度', 'Task progress') ?? '任务进度';
 }
 
 Widget? structuredToolDetails(ChatMessage message, ThemeData theme) {
-  final name = _structuredToolName(message);
-  return switch (name) {
-    'todo' => switch (_todoProgress(message)) {
-      final progress? => Builder(
-        builder: (context) => _todoDetails(context, progress, theme),
-      ),
-      null when isTodoUpdate(message) => Builder(
-        builder: (context) => Text(
-          context.tr('等待任务进度', 'Waiting for task progress'),
-          style: theme.textTheme.bodySmall,
-        ),
-      ),
-      null => null,
-    },
-    'ask' || 'ask_user' => switch (_askQuestions(message)) {
-      final questions? => Builder(
-        builder: (context) => _askDetails(context, message, questions, theme),
-      ),
-      null => null,
-    },
-    'delegate_task' => switch (_delegation(message)) {
-      final task? => Builder(
-        builder: (context) => _delegationDetails(context, message, task, theme),
-      ),
-      null => null,
-    },
-    _ when isShellTool(name) => switch (_shellCommand(message)) {
-      final command? => Builder(
-        builder: (context) => _shellDetails(context, message, command, theme),
-      ),
-      null => null,
-    },
-    _ => null,
-  };
+  final tool = message._structuredTool;
+  if (tool != null) {
+    return Builder(builder: (context) => tool.details(context, theme));
+  }
+  if (!isTodoUpdate(message)) return null;
+  return Builder(
+    builder: (context) => Text(
+      context.tr('等待任务进度', 'Waiting for task progress'),
+      style: theme.textTheme.bodySmall,
+    ),
+  );
 }
 
 // Keep the full target available on long press, including the path and line
@@ -170,10 +171,14 @@ Widget? structuredToolDetails(ChatMessage message, ThemeData theme) {
 }
 
 String _toolSummaryLine(String text) {
-  final lines = text.trim().split(RegExp(r'[\r\n]'));
-  final runes = lines.first.runes.take(121).toList();
-  return '${String.fromCharCodes(runes.take(120))}'
-      '${lines.length > 1 || runes.length > 120 ? '…' : ''}';
+  final source = text.trim();
+  final runes = source.runes.iterator;
+  for (var i = 0; runes.moveNext(); i++) {
+    if (i == 120 || runes.current == 10 || runes.current == 13) {
+      return '${source.substring(0, runes.rawIndex)}…';
+    }
+  }
+  return source;
 }
 
 bool _structuredToolFailed(ChatMessage message) =>

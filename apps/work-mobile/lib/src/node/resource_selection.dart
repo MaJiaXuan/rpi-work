@@ -133,7 +133,14 @@ class NodeResourceSelection {
     'supplementaryInstructions': supplementaryInstructions,
   };
   bool sameAs(NodeResourceSelection other) =>
-      jsonEncode(_json) == jsonEncode(other._json);
+      identical(this, other) ||
+      (mainPackage == other.mainPackage &&
+          supplementaryInstructions == other.supplementaryInstructions &&
+          tools['mode'] == other.tools['mode'] &&
+          listEquals(toolNames, other.toolNames) &&
+          listEquals(packageInstructions, other.packageInstructions) &&
+          listEquals(skills, other.skills) &&
+          listEquals(extensions, other.extensions));
   List<String> selected(ResourceKind kind) => switch (kind) {
     ResourceKind.package => [if (mainPackage.isNotEmpty) mainPackage],
     ResourceKind.skill => skills,
@@ -141,8 +148,15 @@ class NodeResourceSelection {
   };
   List<String> get toolNames =>
       tools['mode'] == 'only' ? tools['names'] as List<String> : const [];
-  bool get instructionsTooLong =>
-      utf8.encode(supplementaryInstructions).length > 64 * 1024;
+  bool get instructionsTooLong {
+    const limit = 64 * 1024;
+    // A UTF-16 code unit costs at most three UTF-8 bytes, including a lone
+    // surrogate. Only ambiguous lengths need the exact encoded byte count.
+    final length = supplementaryInstructions.length;
+    if (length <= limit ~/ 3) return false;
+    if (length > limit) return true;
+    return utf8.encode(supplementaryInstructions).length > limit;
+  }
 
   NodeResourceSelection edit({
     List<String>? packageInstructions,
@@ -310,6 +324,15 @@ class NodeResourceConfiguration {
           desired: false,
         );
 
+  // Discovery supplies an immutable snapshot. Reuse its availability index
+  // for form validation and saved references that are missing from the list.
+  late final _available = {
+    for (final r in resources)
+      if (r.available) (r.kind, r.reference),
+  };
+  bool isAvailable(ResourceKind kind, String reference) =>
+      _available.contains((kind, reference));
+
   bool canApply(NodeResourceSelection selection) {
     if (busySession || applying || saved == null || selection.sameAs(saved!)) {
       return false;
@@ -339,13 +362,7 @@ class NodeResourceConfiguration {
     }
     if (selection.mainPackage.isEmpty) return false;
     return ResourceKind.values.every(
-      (kind) => selection
-          .selected(kind)
-          .every(
-            (ref) => resources.any(
-              (r) => r.kind == kind && r.reference == ref && r.available,
-            ),
-          ),
+      (kind) => selection.selected(kind).every((ref) => isAvailable(kind, ref)),
     );
   }
 }

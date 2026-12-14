@@ -2024,6 +2024,24 @@ void main() {
     },
   );
 
+  testWidgets('sidebar reorders sessions replaced in the same catalog list', (
+    tester,
+  ) async {
+    final sessions = [
+      _session('a', 'Alpha old', updated: 1),
+      _session('b', 'Alpha recent', updated: 5),
+    ];
+    await _show(tester, _Node(_catalog(sessions: sessions)));
+    expect(find.text('Alpha old'), findsOneWidget);
+    sessions[0] = _session('a', 'Alpha updated', updated: 8);
+    await _search(tester, 'alpha');
+    expect(find.text('Alpha old'), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Alpha updated')).dy,
+      lessThan(tester.getTopLeft(find.text('Alpha recent')).dy),
+    );
+  });
+
   testWidgets('036 pinned section precedes recents sorted newest first', (
     tester,
   ) async {
@@ -2541,6 +2559,16 @@ void main() {
         await tester.enterText(panelSearch, '  seConD ');
         await tester.pumpAndSettle();
         expect(second.hitTestable(), findsOneWidget);
+        await tester.enterText(panelSearch, 'second workx');
+        await tester.pumpAndSettle();
+        expect(second, findsNothing);
+        await tester.enterText(panelSearch, ' second work ');
+        await tester.pumpAndSettle();
+        expect(second, findsOneWidget);
+        await tester.enterText(panelSearch, '');
+        await tester.pumpAndSettle();
+        expect(first, findsOneWidget);
+        expect(second, findsOneWidget);
         await tester.enterText(panelSearch, 'betA');
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('switch-a')), findsNothing);

@@ -11,6 +11,23 @@ import 'content_actions_test.dart'
     show captureCopies, chooseMessageAction, message, showContent;
 
 void main() {
+  test(
+    'restore keeps over-limit text intact and accepts eight files',
+    () async {
+      for (final count in [8, 9, 200]) {
+        final text = [
+          'draft',
+          for (var i = 0; i < count; i++) '[附件：$i.txt]\nitem$i',
+        ].join('\n');
+        final original = message({'role': 'user', 'content': text});
+        final draft = await original.restoreDraft();
+        expect(draft.attachments, hasLength(count == 8 ? 8 : 0));
+        expect(draft.text, count == 8 ? 'draft' : text);
+        expect(DraftAttachment.promptText(draft.text, draft.attachments), text);
+      }
+    },
+  );
+
   for (final reading in [false, true]) {
     for (final compact in [false, true]) {
       testWidgets(

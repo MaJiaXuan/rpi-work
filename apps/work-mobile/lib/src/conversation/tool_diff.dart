@@ -52,10 +52,22 @@ class _ToolDiff {
     return _requested(message);
   }
 
-  static bool _fits(String text) =>
-      text.length <= _maxBytes &&
-      utf8.encode(text).length <= _maxBytes &&
-      const LineSplitter().convert(text).length <= _maxLines;
+  static bool _fits(String text) {
+    if (text.length > _maxBytes) return false;
+    // Count like LineSplitter without allocating every line of a rejected
+    // patch. CRLF is one separator and a trailing separator adds no empty row.
+    var lines = 0;
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (unit != 10 && unit != 13) continue;
+      lines++;
+      if (unit == 13 && i + 1 < text.length && text.codeUnitAt(i + 1) == 10) {
+        i++;
+      }
+      if (lines == _maxLines && i + 1 < text.length) return false;
+    }
+    return utf8.encode(text).length <= _maxBytes;
+  }
 
   static _ToolDiff? _requested(ChatMessage message) {
     if (!const {

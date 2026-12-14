@@ -119,11 +119,14 @@ class _ReplyReadAloudState extends State<ReplyReadAloud>
   Object _anonymousOwner = Object();
   Object get _owner => widget._identity ?? _anonymousOwner;
 
+  late bool _playing;
+
   @override
-  bool get wantKeepAlive => _playback.owner.value == _owner;
+  bool get wantKeepAlive => _playing;
 
   @override
   void initState() {
+    _playing = _playback.owner.value == _owner;
     super.initState();
     _playback.owner.addListener(_playbackChanged);
   }
@@ -135,6 +138,7 @@ class _ReplyReadAloudState extends State<ReplyReadAloud>
         widget._identity != oldWidget._identity) {
       _playback.releaseManualReply(oldWidget._identity ?? _anonymousOwner);
       _anonymousOwner = Object();
+      _playing = _playback.owner.value == _owner;
       updateKeepAlive();
     }
   }
@@ -147,7 +151,9 @@ class _ReplyReadAloudState extends State<ReplyReadAloud>
   }
 
   void _playbackChanged() {
-    setState(() {});
+    final playing = _playback.owner.value == _owner;
+    if (playing == _playing) return;
+    setState(() => _playing = playing);
     updateKeepAlive();
   }
 

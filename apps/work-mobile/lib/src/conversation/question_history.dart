@@ -117,9 +117,9 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
 
   void _useLoadedQuestions() {
     _loadedQuestions = [
-      for (final (index, message) in widget.messages.indexed)
-        if (message.role == 'user') index,
-    ].reversed.toList(growable: false);
+      for (var i = widget.messages.length - 1; i >= 0; i--)
+        if (widget.messages[i].role == 'user') i,
+    ];
     _reading = false;
     _window = null;
     _rows = const [];
@@ -435,12 +435,11 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
 
   Widget _buildQuestions() {
     final loaded = _loadedQuestions;
-    final native = _questions?.questions.reversed.toList(growable: false);
-    final indices = loaded
-        ?.skip(_loadedPage * _questionPageSize)
-        .take(_questionPageSize)
-        .toList(growable: false);
-    final count = indices?.length ?? native?.length ?? 0;
+    final native = _questions?.questions;
+    final start = _loadedPage * _questionPageSize;
+    final count = loaded == null
+        ? native?.length ?? 0
+        : (loaded.length - start).clamp(0, _questionPageSize);
     if (count == 0) {
       return Center(
         child: Text(
@@ -459,8 +458,10 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       itemCount: count,
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
-        final loadedIndex = indices?[index];
-        final question = native?[index];
+        final loadedIndex = loaded?[start + index];
+        final question = loaded == null
+            ? native![native.length - 1 - index]
+            : null;
         final preview = loadedIndex != null
             ? String.fromCharCodes(
                 widget.messages[loadedIndex]
@@ -470,14 +471,15 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
               )
             : skillPreview(question!.preview);
         final hasImages = question?.hasImages ?? false;
-        final text = preview.trim().isEmpty
+        final trimmed = preview.trim();
+        final text = trimmed.isEmpty
             ? (hasImages
                   ? context.tr('图片附件', 'Image attachment')
                   : context.tr('提问', 'Question'))
-            : preview.trim();
+            : trimmed;
         return ListTile(
           title: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis),
-          subtitle: hasImages && preview.trim().isNotEmpty
+          subtitle: hasImages && trimmed.isNotEmpty
               ? Text(context.tr('含图片附件', 'Has image attachments'))
               : null,
           trailing: const Icon(LucideIcons300.chevronRight),

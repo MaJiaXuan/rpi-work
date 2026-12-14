@@ -118,6 +118,49 @@ Json _desired(Json target) {
 }
 
 void main() {
+  test(
+    'selection equality includes policy, order, duplicates and exact text',
+    () {
+      const empty = NodeResourceSelection.empty;
+      final a = empty.edit(
+        packageInstructions: ['a', 'b'],
+        toolNames: ['x', 'y'],
+        supplementaryInstructions: 'é ',
+      );
+      expect(
+        a.sameAs(
+          a.edit(packageInstructions: ['a', 'b'], toolNames: ['x', 'y']),
+        ),
+        isTrue,
+      );
+      expect(a.sameAs(a.edit(packageInstructions: ['b', 'a'])), isFalse);
+      expect(a.sameAs(a.edit(toolNames: ['y', 'x'])), isFalse);
+      expect(a.sameAs(a.edit(toolNames: ['x', 'y', 'y'])), isFalse);
+      expect(a.sameAs(a.edit(supplementaryInstructions: 'é')), isFalse);
+      expect(empty.sameAs(empty.edit(toolMode: 'none')), isFalse);
+      for (final kind in ResourceKind.values) {
+        expect(a.sameAs(a.choose(kind, 'item', empty)), isFalse);
+      }
+    },
+  );
+
+  test('instruction limit is in UTF-8 bytes including surrogate pairs', () {
+    for (final value in [
+      'a' * 65536,
+      'a' * 65537,
+      '好' * 21845,
+      '好' * 21846,
+      '😀' * 16384,
+      '😀' * 16385,
+      '\ud800' * 21846,
+    ]) {
+      final draft = NodeResourceSelection.empty.edit(
+        supplementaryInstructions: value,
+      );
+      expect(draft.instructionsTooLong, utf8.encode(value).length > 65536);
+    }
+  });
+
   for (final (description, failedSave, conflict) in [
     ('failed refresh retains edits through a conflict', false, true),
     ('failed save recovery permits only an exact retry', true, false),
@@ -279,6 +322,9 @@ void main() {
       final config = await node.resourceConfiguration('p', sessionId: 's');
       final saved = config.saved!;
       expect(config.instructionOptions('pkg'), ['GUIDE.md']);
+      expect(config.isAvailable(ResourceKind.package, 'pkg'), isTrue);
+      expect(config.isAvailable(ResourceKind.skill, 'pkg'), isFalse);
+      expect(config.isAvailable(ResourceKind.package, 'missing'), isFalse);
       expect(
         config.canApply(
           saved.edit(toolNames: ['find'], packageInstructions: ['GUIDE.md']),

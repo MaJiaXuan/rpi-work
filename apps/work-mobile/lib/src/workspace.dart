@@ -1460,14 +1460,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     unawaited(_refresh(manual: true));
   }
 
-  List<SessionSummary> _switcherSessions() {
-    final sessions = [...?_catalog?.sessions];
-    if (_selected case final current?
-        when !sessions.any((session) => session.id == current.id)) {
-      sessions.add(current);
-    }
-    return sessions..sort(_compareSessions);
-  }
+  List<SessionSummary> _switcherSessions() =>
+      _sidebar.orderedSessions(_catalog, _selected);
 
   Map<String, String> get _projectNames => {
     for (final project in _catalog?.projects ?? const <WorkProject>[])
@@ -1589,6 +1583,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         .toList();
     final projectNames = _projectNames;
     var query = '';
+    var matches = sessions;
     final picked = await showWorkPanel<SessionSummary>(
       context,
       title: '切换会话',
@@ -1596,20 +1591,33 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       avoidKeyboard: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setPanelState) {
-          final matches = sessions.where(
-            (session) => _matchesSession(
-              session,
-              projectNames[session.projectId],
-              query,
-            ),
-          );
           return Column(
             children: [
               if (sessions.isNotEmpty) ...[
                 TextField(
                   contextMenuBuilder: workEditableMenu,
-                  onChanged: (value) =>
-                      setPanelState(() => query = value.trim().toLowerCase()),
+                  onChanged: (value) {
+                    final next = value.trim().toLowerCase();
+                    if (next == query) return;
+                    setPanelState(() {
+                      // A longer substring can only narrow the previous hits.
+                      final candidates = next.startsWith(query)
+                          ? matches
+                          : sessions;
+                      query = next;
+                      matches = query.isEmpty
+                          ? sessions
+                          : candidates
+                                .where(
+                                  (session) => _matchesSession(
+                                    session,
+                                    projectNames[session.projectId],
+                                    query,
+                                  ),
+                                )
+                                .toList();
+                    });
+                  },
                   decoration: InputDecoration(
                     labelText: context.tr(
                       '搜索会话标题或项目名',

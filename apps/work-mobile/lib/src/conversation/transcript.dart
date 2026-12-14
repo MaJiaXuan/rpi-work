@@ -105,6 +105,9 @@ class Transcript {
   final _messages = <ChatMessage>[];
   final _messagePositions = <(String, String), int>{};
   final _toolPositions = <String, int>{};
+  // Replacements preserve role and history merging only removes duplicates.
+  bool _hasUserMessages = false;
+  bool get hasUserMessages => _hasUserMessages;
   int get toolCount => _toolPositions.length;
 
   // The map follows transcript insertion order. Materialize its positions
@@ -267,6 +270,9 @@ class Transcript {
 
   List<PendingDialog> get dialogs => List.unmodifiable(_dialogs.values);
 
+  static final _previewPrefix = RegExp(r'^[^\r\n]{1,160}', unicode: true);
+  static final _lineBreak = RegExp(r'[\r\n]');
+
   String get latestPreview => latestPreviewFor();
 
   String latestPreviewFor({BuildContext? context}) {
@@ -278,9 +284,17 @@ class Transcript {
       }
       final text = message.textFor(context: context).trim();
       if (text.isEmpty) continue;
-      final lineEnd = text.indexOf(RegExp(r'[\r\n]'));
-      final line = lineEnd < 0 ? text : text.substring(0, lineEnd).trimRight();
-      return String.fromCharCodes(line.runes.take(160));
+      final prefix = _previewPrefix.stringMatch(text)!;
+      final trimmed = prefix.trimRight();
+      if (prefix.length == trimmed.length) return prefix;
+      // A space at the cutoff belongs in the preview if the line continues
+      // with more text. Preserve the original trim-before-truncate order.
+      final end = text.indexOf(_lineBreak, prefix.length);
+      if (end < 0) return prefix;
+      if (end == prefix.length) return trimmed;
+      return text.substring(0, end).trimRight().length < prefix.length
+          ? trimmed
+          : prefix;
     }
     return '';
   }
@@ -560,6 +574,7 @@ class Transcript {
     } else {
       _replaceMessage(position, projected);
     }
+    if (role == 'user') _hasUserMessages = true;
     final projectedId = projected.id;
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;
     if (role == 'assistant') {
@@ -800,6 +815,7 @@ class ChatMessage {
   final Object? rawToolResult;
   final String? _toolPatch;
   final String? _completeToolPatch;
+  late final _StructuredTool? _structuredTool = _parseStructuredTool(this);
   late final _ToolDiff? _diff = _ToolDiff.forMessage(this);
   final String? toolError;
   bool get isTool => role == 'tool';

@@ -117,11 +117,13 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
   // Mobile serializes text files into the prompt. Keep other formats (including
   // desktop references) inline. Only detach files that round-trip byte for byte.
   final body = message._body;
+  // One extra match is enough to rule out a recoverable prompt.
+  final remaining = 8 - files.length;
   final headers = RegExp(
     r'^\[附件：([^\]\r\n]+)\]\n',
     multiLine: true,
-  ).allMatches(body).toList();
-  if (headers.isNotEmpty && headers.length + files.length <= 8) {
+  ).allMatches(body).take(remaining + 1).toList();
+  if (headers.isNotEmpty && headers.length <= remaining) {
     final prefix = headers.first.start;
     final draft = prefix == 0 ? '' : body.substring(0, prefix - 1);
     final recovered = [...files];

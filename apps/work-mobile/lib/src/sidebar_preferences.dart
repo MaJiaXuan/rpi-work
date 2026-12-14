@@ -78,9 +78,40 @@ class _SidebarPreferences {
   bool has(String key) => values[key] == '1';
   IconData? icon(String key) => _sidebarIcons[values[key]]?.$1;
 
+  List<SessionSummary> _source = const [];
+  List<SessionSummary> _sorted = const [];
+  SessionSummary? _current;
+
+  // The sidebar is recreated on node changes. Compare with a snapshot so
+  // a catalog refreshed in place cannot leave stale entries or ordering.
+  List<SessionSummary> orderedSessions(
+    WorkspaceCatalog? catalog,
+    SessionSummary? current,
+  ) {
+    final source = catalog?.sessions ?? const <SessionSummary>[];
+    if (identical(_current, current) && listEquals(_source, source)) {
+      return _sorted;
+    }
+    _source = List.of(source, growable: false);
+    _current = current;
+    final sessions = List.of(source, growable: current != null);
+    if (current != null && !source.any((s) => s.id == current.id)) {
+      sessions.add(current);
+    }
+    return _sorted = sessions..sort(_compareSessions);
+  }
+
   List<WorkProject> orderedProjects(WorkspaceCatalog? catalog, String order) {
     if (catalog == null) return const [];
     final positions = {for (final (i, p) in catalog.projects.indexed) p.id: i};
+    final pinned = {
+      for (final p in catalog.projects)
+        if (has('pin:${p.id}')) p.id,
+    };
+    final names = {
+      if (order == 'name')
+        for (final p in catalog.projects) p: p.name.toLowerCase(),
+    };
     final latest = <String, int>{};
     if (order == 'recent') {
       for (final session in catalog.sessions) {
@@ -91,10 +122,10 @@ class _SidebarPreferences {
       }
     }
     return [...catalog.projects]..sort((a, b) {
-      final pinned = has('pin:${a.id}');
-      if (pinned != has('pin:${b.id}')) return pinned ? -1 : 1;
+      final firstPinned = pinned.contains(a.id);
+      if (firstPinned != pinned.contains(b.id)) return firstPinned ? -1 : 1;
       final relative = switch (order) {
-        'name' => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        'name' => names[a]!.compareTo(names[b]!),
         'recent' => (latest[b.id] ?? 0).compareTo(latest[a.id] ?? 0),
         _ => 0,
       };

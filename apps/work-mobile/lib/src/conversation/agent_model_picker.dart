@@ -172,6 +172,7 @@ class _AgentModelPickerState extends State<AgentModelPicker> {
   late String _tab = widget.backend;
   List<AgentBackend> _agents = const [AgentBackend.rpi];
   String _query = '';
+  final _searchText = <(PickerEntry, String)?>[];
   bool _failed = false;
   int? _preview;
 
@@ -428,6 +429,25 @@ class _AgentModelPickerState extends State<AgentModelPicker> {
     );
   }
 
+  List<PickerEntry> _matchingModels(List<PickerEntry> models, String query) {
+    if (query.isEmpty) return models;
+    final terms = query.split(RegExp(r'\s+'));
+    final matches = <PickerEntry>[];
+    // Index labels only while searching. Compare each immutable entry so
+    // model refreshes also replace callbacks and selection state.
+    _searchText.length = models.length;
+    for (var i = 0; i < models.length; i++) {
+      final m = models[i];
+      var entry = _searchText[i];
+      if (entry == null || !identical(entry.$1, m)) {
+        entry = (m, '${m.id} ${m.label} ${m.provider}'.toLowerCase());
+        _searchText[i] = entry;
+      }
+      if (terms.every(entry.$2.contains)) matches.add(m);
+    }
+    return matches;
+  }
+
   Widget _results(List<AgentBackend> agents) {
     final colors = Theme.of(context).colorScheme;
     final matches =
@@ -445,13 +465,7 @@ class _AgentModelPickerState extends State<AgentModelPicker> {
               b.id.toLowerCase() == _query ? 0 : 1,
             ),
           );
-    final terms = _query.split(RegExp(r'\s+'));
-    final models = _query.isEmpty
-        ? widget.models
-        : widget.models.where((m) {
-            final text = '${m.id} ${m.label} ${m.provider}'.toLowerCase();
-            return terms.every(text.contains);
-          }).toList();
+    final models = _matchingModels(widget.models, _query);
     final notices = [
       if (widget.notice != null) widget.notice!,
       if (_failed)
