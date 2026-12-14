@@ -106,6 +106,9 @@ class _ThinkingSection extends StatelessWidget {
       minLeadingWidth: 16,
       horizontalTitleGap: 8,
       child: ExpansionTile(
+        // Show the first live fragment immediately. PageStorage keeps a
+        // manual collapse in effect as more fragments and the answer arrive.
+        initiallyExpanded: !message._complete,
         key: PageStorageKey((
           message._sessionId,
           'thinking',

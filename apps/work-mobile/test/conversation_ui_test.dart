@@ -1443,6 +1443,51 @@ void main() {
     },
   );
 
+  testWidgets(
+    'live thinking is visible before completion and respects manual collapse',
+    (t) async {
+      final node = _Node()..frame = _snapshot(status: 'running');
+      await _open(t, node);
+      await t.pumpAndSettle();
+      var seq = 7;
+      Future<void> update(String chunk) async {
+        node.emit('message_update', ++seq, {
+          'messageId': 'streaming',
+          'eventType': 'thinking_delta',
+          'contentIndex': 0,
+          'delta': chunk,
+        });
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 16));
+      }
+
+      await update('检查');
+      expect(find.text('检查', findRichText: true).hitTestable(), findsOneWidget);
+      await update('连接');
+      expect(
+        find.text('检查连接', findRichText: true).hitTestable(),
+        findsOneWidget,
+      );
+      await t.tap(find.text('思考过程'));
+      await t.pumpAndSettle();
+      await update('状态');
+      expect(find.text('检查连接状态', findRichText: true), findsNothing);
+      node.emit('message_update', ++seq, {
+        'messageId': 'streaming',
+        'eventType': 'text_delta',
+        'contentIndex': 1,
+        'delta': '已完成',
+      });
+      await t.pumpAndSettle();
+      expect(find.text('检查连接状态', findRichText: true), findsNothing);
+      expect(find.text('已完成', findRichText: true), findsOneWidget);
+      await t.tap(find.text('思考过程'));
+      await t.pumpAndSettle();
+      expect(find.text('检查连接状态', findRichText: true), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('051 subscription handshake displays connecting and gates send', (
     t,
   ) async {

@@ -51,6 +51,10 @@ void main() {
       final right = find.byIcon(LucideIcons300.chevronRight);
       final down = find.byIcon(LucideIcons300.chevronDown);
       final leading = find.byIcon(LucideIcons300.listChecks);
+      expect(down, findsOneWidget);
+      expect(find.text('Checking'), findsOneWidget);
+      await t.tap(down);
+      await t.pumpAndSettle();
       final center = t.getCenter(right);
       expect(t.getSize(right), const Size.square(15));
       expect(center.dy, closeTo(t.getCenter(leading).dy, 0.5));
@@ -95,8 +99,6 @@ void main() {
           }),
         );
       await _show(t, tr);
-      await t.tap(header);
-      await t.pumpAndSettle();
       tr.apply(
         _update(2, {
           'eventType': 'thinking_delta',
@@ -205,8 +207,7 @@ void main() {
       await _show(t, tr);
       expect(header, findsOneWidget);
       expect(find.byTooltip('Copy reply as Markdown'), findsNothing);
-      await t.tap(header);
-      await t.pumpAndSettle();
+      expect(find.text('Check'), findsOneWidget);
       tr.apply(
         _update(2, {
           'assistantMessageEvent': {
@@ -337,8 +338,6 @@ void main() {
           }),
         );
       await _show(t, tr);
-      await t.tap(header);
-      await t.pumpAndSettle();
       expect(find.text('step'), findsOneWidget);
       tr.apply(
         WireEvent(
