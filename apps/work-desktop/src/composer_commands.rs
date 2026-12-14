@@ -17,6 +17,7 @@ enum Command {
     Compact,
     Skills,
     SuggestedSkill(String),
+    Completion(String),
     Template(String),
     Native(usize),
 }
@@ -368,7 +369,15 @@ impl Shell {
         let key = self.draft_key();
         let input = &self.drafts.get(&key)?.input;
         let (text, head) = input.completion_text()?;
-        let (range, name) = command_query(text, head)?;
+        let (range, name) = command_query(text, head).or_else(|| {
+            let token = text.get(..head)?.trim_start();
+            let name = token.strip_prefix('/')?;
+            let (command, _) = name.split_once(' ')?;
+            (is_slash_name(command)
+                && text[head..].trim().is_empty()
+                && !self.plugin_completions(token).is_empty())
+            .then_some((head - token.len()..head, name))
+        })?;
         Some((key, input.revision, range, name))
     }
 
@@ -565,6 +574,19 @@ impl Shell {
                 ));
             }
         }
+        if skill_filter.is_none() {
+            for (token, label) in self.plugin_completions(&format!("/{name}")) {
+                if !Command::OPTIONS
+                    .iter()
+                    .any(|(_, command, _, _)| command.eq_ignore_ascii_case(&token))
+                    && !options
+                        .iter()
+                        .any(|option| option.1.eq_ignore_ascii_case(&token))
+                {
+                    options.push((Command::Completion(token.clone()), token, label, "blocks"));
+                }
+            }
+        }
         // Prefer the exact command, then an exact skill name typed without its namespace.
         options.sort_by_key(|(_, token, _, _)| {
             let token = &token[1..];
@@ -597,6 +619,12 @@ impl Shell {
         if command == Command::Skills {
             self.open_skill_directory(cx);
             self.focus_composer(window);
+            return;
+        }
+        if let Command::Completion(token) = &command {
+            self.insert_completion_token(range, token);
+            self.focus_composer(window);
+            cx.notify();
             return;
         }
         let replacement = match &command {
@@ -642,12 +670,18 @@ impl Shell {
             }
             _ => String::new(),
         };
+        let offer_arguments = matches!(command, Command::Native(_) | Command::Compact)
+            && replacement.ends_with(' ')
+            && !self.plugin_completions(&replacement).is_empty();
         self.replace_command(range, &replacement);
+        if offer_arguments {
+            self.composer.commands.dismissed = false;
+        }
         match command {
             Command::New => self.open_new_conversation(window, cx),
             Command::Status => self.open_session_context(window, cx),
             Command::Review => self.run_review(cx),
-            Command::Skills => unreachable!(),
+            Command::Skills | Command::Completion(_) => unreachable!(),
             Command::Template(_)
             | Command::Native(_)
             | Command::SuggestedSkill(_)
@@ -656,6 +690,22 @@ impl Shell {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn insert_completion_token(&mut self, mut range: Range<usize>, token: &str) {
+        let key = self.draft_key();
+        let input = &mut self.drafts.edit(key).input;
+        let mut replacement = token.to_owned();
+        // Advance past an existing separator without duplicating it or losing the suffix.
+        if let Some(separator) = input.text[range.end..].chars().next() {
+            range.end += separator.len_utf8();
+            replacement.push(separator);
+        } else {
+            replacement.push(' ');
+        }
+        input.replace_completion(range, &replacement);
+        // Completing a command can immediately expose its argument candidates.
+        self.composer.commands = Menu::default();
     }
 
     fn replace_command(&mut self, range: Range<usize>, replacement: &str) {
@@ -735,6 +785,34 @@ impl Shell {
         }
         cx.notify();
         true
+    }
+
+    pub(super) fn completion_button(
+        &self,
+        index: usize,
+        selected: usize,
+        token: &str,
+        label: &str,
+        shape: &'static str,
+    ) -> gpui::Stateful<gpui::Div> {
+        let palette = self.palette;
+        self.button(("composer-command", index), "")
+            .debug_selector(|| format!("completion-{token}"))
+            .justify_start()
+            .gap_2()
+            .when(index == selected, |button| button.bg(palette.subtle))
+            .flex_none()
+            .child(icon(shape, 14.0, palette.muted).flex_none())
+            .child(
+                self.text(token.to_owned(), 12.0, palette.text)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                self.text(label.to_owned(), 12.0, palette.muted)
+                    .min_w_0()
+                    .truncate(),
+            )
     }
 
     pub(super) fn composer_command_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -844,14 +922,7 @@ impl Shell {
                 .p_1()
                 .children(options.into_iter().enumerate().map(
                     |(index, (command, token, label, shape))| {
-                        self.button(("composer-command", index), "")
-                            .justify_start()
-                            .gap_2()
-                            .when(index == selected, |button| button.bg(palette.subtle))
-                            .flex_none()
-                            .child(icon(shape, 14.0, palette.muted).flex_none())
-                            .child(self.text(token, 12.0, palette.text).flex_none())
-                            .child(self.text(label, 12.0, palette.muted).min_w_0().truncate())
+                        self.completion_button(index, selected, &token, &label, shape)
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.run_composer_command(command.clone(), window, cx)
                             }))

@@ -141,6 +141,7 @@ impl Bundle {
                 && !matches!(
                     action.capability.as_str(),
                     "desktop.insertDraft"
+                        | "desktop.setComposerCompletions"
                         | "desktop.usageNodes"
                         | "desktop.queryUsage"
                         | "desktop.queryUsageEntries"

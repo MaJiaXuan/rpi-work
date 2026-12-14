@@ -1,4 +1,4 @@
-//! File reference completion uses the selected node's project directory API.
+//! Inline @ and # completions. Only file references query the node's project directory.
 
 use std::ops::Range;
 
@@ -19,8 +19,28 @@ use super::{
 #[derive(Clone, PartialEq, Eq)]
 struct Scope {
     draft: DraftKey,
-    project: String,
+    // Only @file queries have a directory source. # references stay local.
+    project: Option<String>,
     directory: String,
+    trigger: char,
+}
+
+struct Matches {
+    range: Range<usize>,
+    plugins: Vec<(String, String)>,
+    files: Vec<usize>,
+}
+
+impl Matches {
+    fn len(&self) -> usize {
+        self.plugins.len() + self.files.len()
+    }
+
+    fn file(&self, index: usize) -> Option<usize> {
+        self.files
+            .get(index.checked_sub(self.plugins.len())?)
+            .copied()
+    }
 }
 
 #[derive(Default)]
@@ -118,8 +138,7 @@ fn query(text: &str, head: usize) -> Option<(Range<usize>, &str, &str)> {
 
 impl Shell {
     fn reference_query(&self) -> Option<(Scope, Range<usize>, &str)> {
-        if self.node.is_none()
-            || !self.navigation_keyboard_enabled()
+        if !self.navigation_keyboard_enabled()
             || self.layout.overlay.is_some()
             || self.composer.commands.add.is_some()
         {
@@ -131,13 +150,25 @@ impl Shell {
             return None;
         }
         let (text, head) = buffer.completion_text()?;
-        let (range, directory, name) = query(text, head)?;
-        let project = self.snapshot.projects.get(self.project?)?.id.clone();
+        let (range, directory, name) = query(text, head).or_else(|| {
+            let prefix = text.get(..head)?;
+            let token = prefix.split_whitespace().next_back()?;
+            let name = token.strip_prefix('#')?;
+            (prefix.ends_with(token) && !text[head..].starts_with(|c: char| !c.is_whitespace()))
+                .then_some((head - token.len()..head, "", name))
+        })?;
+        let trigger = text[range.clone()].chars().next()?;
+        let project = self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .filter(|_| trigger == '@' && self.node.is_some())
+            .map(|project| project.id.clone());
         Some((
             Scope {
                 draft,
                 project,
                 directory: directory.into(),
+                trigger,
             },
             range,
             name,
@@ -180,10 +211,13 @@ impl Shell {
         let (Some(node), Some(scope)) = (self.node.as_ref(), panel.scope.clone()) else {
             return;
         };
+        let Some(project) = scope.project.clone() else {
+            return;
+        };
         let cursor = panel.next_page();
         panel.error = false;
         let read = node.read_project(
-            scope.project.clone(),
+            project,
             Route::Directory {
                 path: scope.directory.clone(),
                 cursor: cursor.clone(),
@@ -223,19 +257,48 @@ impl Shell {
         cx.notify();
     }
 
-    fn file_reference_matches(&self) -> Option<(Range<usize>, Vec<usize>)> {
+    fn file_reference_matches(&self) -> Option<Matches> {
         let (scope, range, name) = self.reference_query()?;
         if self.composer.file_references.scope.as_ref() != Some(&scope) {
             return None;
         }
-        Some((range, self.composer.file_references.matching_entries(name)))
+        // Quoted paths and directory traversal belong exclusively to the file picker.
+        let plugins = if range.len() == 1 + name.len() {
+            self.plugin_completions(&format!("{}{name}", scope.trigger))
+        } else {
+            Vec::new()
+        };
+        if scope.project.is_none() && plugins.is_empty() {
+            return None;
+        }
+        Some(Matches {
+            range,
+            plugins,
+            files: self.composer.file_references.matching_entries(name),
+        })
+    }
+
+    fn insert_plugin_reference(&mut self, token: &str, cx: &mut Context<Self>) {
+        let Some(matches) = self.file_reference_matches() else {
+            return;
+        };
+        if !matches
+            .plugins
+            .iter()
+            .any(|(candidate, _)| candidate == token)
+        {
+            return;
+        }
+        self.insert_completion_token(matches.range, token);
+        self.composer.file_references.reset();
+        cx.notify();
     }
 
     fn insert_file_reference(&mut self, path: &str, directory: bool, cx: &mut Context<Self>) {
-        let Some((range, entries)) = self.file_reference_matches() else {
+        let Some(Matches { range, files, .. }) = self.file_reference_matches() else {
             return;
         };
-        if !entries
+        if !files
             .into_iter()
             .filter_map(|index| self.composer.file_references.entry(index))
             .any(|entry| entry.path == path && (entry.kind == "directory") == directory)
@@ -260,7 +323,7 @@ impl Shell {
     }
 
     pub(super) fn file_reference_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some((_, entries)) = self.file_reference_matches() else {
+        let Some(entries) = self.file_reference_matches() else {
             return false;
         };
         let len = entries.len() + usize::from(self.composer.file_references.has_page_row());
@@ -284,9 +347,11 @@ impl Shell {
                 );
             }
             "tab" | "enter" if len > 0 => {
-                if let Some(entry) = entries
-                    .get(index)
-                    .and_then(|&index| self.composer.file_references.entry(index))
+                if let Some((token, _)) = entries.plugins.get(index) {
+                    self.insert_plugin_reference(token, cx);
+                } else if let Some(entry) = entries
+                    .file(index)
+                    .and_then(|index| self.composer.file_references.entry(index))
                 {
                     let (path, directory) = (entry.path.clone(), entry.kind == "directory");
                     self.insert_file_reference(&path, directory, cx);
@@ -429,7 +494,7 @@ impl Shell {
     }
 
     pub(super) fn file_reference_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (_, entries) = self.file_reference_matches()?;
+        let entries = self.file_reference_matches()?;
         let palette = self.palette;
         let panel = &self.composer.file_references;
         let row_count = entries.len() + usize::from(panel.has_page_row());
@@ -465,9 +530,22 @@ impl Shell {
                             cx.processor(move |shell, range: Range<usize>, _, cx| {
                                 range
                                     .map(|index| {
+                                        if let Some((token, label)) = entries.plugins.get(index) {
+                                            let token = token.clone();
+                                            return shell
+                                                .completion_button(
+                                                    index, selected, &token, label, "blocks",
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |shell, _, window, cx| {
+                                                        shell.insert_plugin_reference(&token, cx);
+                                                        shell.focus_composer(window);
+                                                    },
+                                                ));
+                                        }
                                         let entry = entries
-                                            .get(index)
-                                            .and_then(|&i| shell.composer.file_references.entry(i));
+                                            .file(index)
+                                            .and_then(|i| shell.composer.file_references.entry(i));
                                         shell.file_reference_row(index, entry, selected, cx)
                                     })
                                     .collect()
@@ -518,4 +596,139 @@ mod tests {
         assert_eq!(query("@../secret", 10), None);
         assert_eq!(query("@/tmp", 5), None);
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn plugin_completions_share_the_composer_and_file_picker(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
+    use serde_json::json;
+    let contributions: Vec<_> = ["@alice", "@alex", "#审查", "/team", "/team add", "/status"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, title)| {
+            json!({
+                "type":"ui", "id":format!("choice-{i}"), "slot":"composer.completions",
+                "scope":"project", "title":title
+            })
+        })
+        .collect();
+    let store = Store(
+        serde_json::from_value(json!({"records":[{
+            "manifest":{"schemaVersion":2,"id":"team","version":"1.0.0","name":"Team",
+                "engines":{"work":"^0.1.59"},"contributions":contributions},
+            "enabled":true,"sha256":"b".repeat(64)
+        }]}))
+        .unwrap(),
+    );
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::shell::editor::bind_keys(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            );
+            shell.desktop_plugins.set_archives(store);
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1280.), px(840.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let input = |cx: &mut gpui::VisualTestContext, text: &str| {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                let key = shell.draft_key();
+                let input = &mut shell.drafts.edit(key).input;
+                input.select_all();
+                input.replace(None, text);
+                shell.focus_composer(window);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    let text = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            shell
+                .drafts
+                .get(&shell.draft_key())
+                .unwrap()
+                .input
+                .text
+                .clone()
+        })
+    };
+    input(cx, "请 @al");
+    assert!(cx.debug_bounds("completion-@alice").is_some());
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.composer.file_references.listing = Some(FileListing {
+                path: String::new(),
+                pagination: None,
+                entries: vec![FileEntry {
+                    path: "alice.rs".into(),
+                    name: "alice.rs".into(),
+                    kind: "file".into(),
+                    size: 0,
+                }],
+            });
+            let matches = shell.file_reference_matches().unwrap();
+            assert_eq!(matches.len(), 3);
+            assert_eq!(matches.file(2), Some(0));
+            cx.notify();
+        })
+    });
+    cx.simulate_keystrokes("down tab");
+    assert_eq!(text(cx), "请 @alex ");
+    input(cx, "用 #审");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "用 #审查 ");
+    input(cx, "请 🐟 @al 处理");
+    cx.simulate_keystrokes("left left left");
+    cx.run_until_parked();
+    let point = cx.debug_bounds("completion-@alice").unwrap().center();
+    cx.simulate_click(point, Default::default());
+    cx.run_until_parked();
+    assert_eq!(text(cx), "请 🐟 @alice 处理");
+    cx.simulate_input("先");
+    assert_eq!(text(cx), "请 🐟 @alice 先处理");
+    input(cx, "/te");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "/team ");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "/team add ");
+    input(cx, "/sta");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(text(cx), "");
+    cx.simulate_keystrokes("escape");
+    input(cx, "#审");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(view.read(cx).file_reference_matches().is_none()));
+    assert_eq!(text(cx), "#审");
+    input(cx, "name@al");
+    cx.update(|_, cx| assert!(view.read(cx).file_reference_matches().is_none()));
+    input(cx, "@al");
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.desktop_plugins.set_archives(Store::default());
+            shell.insert_plugin_reference("@alice", cx);
+        })
+    });
+    assert_eq!(text(cx), "@al");
 }

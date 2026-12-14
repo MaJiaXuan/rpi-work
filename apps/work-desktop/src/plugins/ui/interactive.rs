@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 mod agent_flow;
+mod completions;
 mod state;
 use state::{StateField, Subscription};
 
@@ -61,6 +62,7 @@ struct Mount {
     _watch: Task<()>,
     _state: Task<()>,
     subscriptions: BTreeMap<StateField, Subscription>,
+    completions: completions::Registration,
     theme: PanelTheme,
 }
 
@@ -459,6 +461,7 @@ impl Shell {
             _watch: watch,
             _state: state,
             subscriptions: BTreeMap::new(),
+            completions: Default::default(),
             theme,
         });
     }
@@ -623,6 +626,23 @@ async fn invoke(
                     ));
                 }
                 match action.capability.as_str() {
+                    "desktop.setComposerCompletions" => {
+                        if surface.binding.project.is_none() {
+                            return Err("Composer completions require a project".into());
+                        }
+                        let registration = completions::Registration::parse(arguments)?;
+                        let count = registration.len();
+                        let mount = shell
+                            .plugin_ui
+                            .inspector_document
+                            .as_mut()
+                            .and_then(InspectorDocument::interactive)
+                            .and_then(|panel| panel.mount.as_mut())
+                            .ok_or("Inspector panel closed")?;
+                        mount.completions = registration;
+                        cx.notify();
+                        Ok(Dispatch::Immediate(json!({"count":count})))
+                    }
                     "desktop.insertDraft" => {
                         let draft = parse_draft(arguments)?;
                         if surface.binding.project.is_none()

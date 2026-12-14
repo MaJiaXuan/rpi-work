@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>输入补全</title>
+<style>
+  body { color-scheme: light dark; font: 14px/1.6 system-ui; margin: 16px }
+  button { font: inherit; padding: 4px 10px; cursor: pointer }
+</style>
+<h2>团队补全</h2>
+<p>在输入框试试 <code>@reviewer</code>、<code>#checklist</code> 和 <code>/team</code>。按 Tab 补全，按 Esc 关闭。</p>
+<p>启用后还可补全 <code>@设计</code>、<code>#排版</code> 和 <code>/team list</code>。示例只演示文本补全。</p>
+<button disabled>启用动态候选</button>
+<p role="status">等待连接工作台…</p>
+<script>
+  const button = document.querySelector('button');
+  const statusText = document.querySelector('[role=status]');
+  const items = [
+    {token: '@设计', description: '设计 Agent'},
+    {token: '#排版', description: '排版检查'},
+    {token: '/team list', description: '列出成员'}
+  ];
+  function connect(event) {
+    if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+        event.data.protocol !== 1 || event.ports.length !== 1) return;
+    window.removeEventListener('message', connect);
+    const port = event.ports[0];
+    let enabled = false, seq = 0;
+    button.disabled = false;
+    statusText.textContent = '当前仅使用固定候选。';
+    button.onclick = () => {
+      button.disabled = true;
+      port.postMessage({type:'call', id:String(++seq), action:'update', arguments:{items:enabled ? [] : items}});
+    };
+    port.onmessage = ({data}) => {
+      if (data?.type !== 'result' || data.id !== String(seq)) return;
+      button.disabled = false;
+      if (data.error) { statusText.textContent = data.error; return; }
+      enabled = data.value.count > 0;
+      button.textContent = enabled ? '清空动态候选' : '启用动态候选';
+      statusText.textContent = `当前有 ${data.value.count} 条动态候选。关闭面板后自动清空。`;
+    };
+  }
+  window.addEventListener('message', connect);
+  parent.postMessage({type:'rpi-component-ready', protocol:1}, '*');
+</script>
+</html>

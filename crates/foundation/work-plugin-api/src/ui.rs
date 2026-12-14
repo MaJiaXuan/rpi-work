@@ -22,6 +22,8 @@ pub enum UiSlot {
     InspectorTabs,
     #[serde(rename = "composer.actions")]
     ComposerActions,
+    #[serde(rename = "composer.completions")]
+    ComposerCompletions,
     #[serde(rename = "composer.footer.items")]
     ComposerFooterItems,
     #[serde(rename = "settings.menu.items")]
@@ -123,6 +125,25 @@ pub struct UiCondition {
 }
 
 impl UiSlot {
+    /// Static contributions and live panel registrations use the same syntax.
+    pub fn valid_completion(token: &str, description: Option<&str>) -> bool {
+        if !text(token, 120, false) || description.is_some_and(|s| !text(s, 240, false)) {
+            return false;
+        }
+        let word = |s: &str| {
+            s.chars().any(char::is_alphanumeric)
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        };
+        if let Some(name) = token.strip_prefix(['@', '#']) {
+            return word(name);
+        }
+        token.strip_prefix('/').is_some_and(|body| {
+            let mut parts = body.split(' ');
+            parts.next().is_some_and(work_node_api::api::is_slash_name) && parts.all(word)
+        })
+    }
+
     fn requires_session(self) -> bool {
         matches!(
             self,
@@ -199,6 +220,15 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
         return false;
     };
 
+    if *slot == UiSlot::ComposerCompletions {
+        return UiSlot::valid_completion(title, body.as_deref())
+            && action.is_none()
+            && metric.is_none()
+            && icon.is_none()
+            && tool.is_none()
+            && fields.is_empty()
+            && tool_progress_style.is_none();
+    }
     if !text(title, 120, false)
         || body.as_deref().is_some_and(|body| !text(body, 2048, true))
         || ((slot.requires_session() || metric.is_some()) && *scope != UiScope::Session)

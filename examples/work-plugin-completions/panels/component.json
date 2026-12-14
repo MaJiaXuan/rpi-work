@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "example.completions",
+  "version": "1.0.0",
+  "title": "输入补全",
+  "description": "更新当前项目面板的补全候选。",
+  "panels": [{"id":"choices", "title":"补全示例", "slot":"inspector.tabs", "entry":"choices.html", "protocol":1}],
+  "actions": {"update": {"capability":"desktop.setComposerCompletions"}}
+}

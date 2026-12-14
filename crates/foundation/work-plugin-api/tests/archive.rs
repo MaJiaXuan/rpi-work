@@ -365,3 +365,48 @@ fn client_module_rejects_unclaimed_resources_and_escapes_html_delimiters() {
         assert!(Archive::parse(&build(manifest), "0.1.37").is_err());
     }
 }
+
+#[test]
+fn composer_completion_example_accepts_only_visible_single_line_tokens() {
+    let plugin = include_bytes!("../../../../examples/work-plugin-completions/plugin.json");
+    let component =
+        include_bytes!("../../../../examples/work-plugin-completions/panels/component.json");
+    let html = include_bytes!("../../../../examples/work-plugin-completions/panels/choices.html");
+    let mut tar = tar::Builder::new(Vec::new());
+    add(&mut tar, "plugin.json", plugin);
+    add(&mut tar, "panels/component.json", component);
+    add(&mut tar, "panels/choices.html", html);
+    let archive = Archive::parse(&tar.into_inner().unwrap(), "0.1.59").unwrap();
+    let panel = archive.inspector_bundle().unwrap();
+    assert_eq!(
+        panel.actions()["update"].capability,
+        "desktop.setComposerCompletions"
+    );
+    let mut manifest = archive.manifest().clone();
+    for token in [
+        "",
+        "@",
+        "#",
+        "@a b",
+        "@dir/file",
+        "#a\nb",
+        "/",
+        "/foo  bar",
+        "abc",
+        "@a\u{202e}",
+    ] {
+        let Contribution::Ui { title, .. } = &mut manifest.contributions[0] else {
+            unreachable!()
+        };
+        *title = token.into();
+        assert!(manifest.validate("0.1.59").is_err(), "{token:?}");
+    }
+    let Contribution::Ui { title, action, .. } = &mut manifest.contributions[0] else {
+        unreachable!()
+    };
+    *title = "@开发".into();
+    *action = Some(work_plugin_api::UiAction::InsertDraft {
+        text: "different".into(),
+    });
+    assert!(manifest.validate("0.1.59").is_err());
+}

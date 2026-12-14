@@ -171,6 +171,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `conversation.tool.result` | 工具结果下方卡片 | `session`，`tool` 为精确工具名称 |
 | `inspector.tabs` | 右侧页签 | 点「×」关闭单个标签。可从右栏「⋯」菜单或通过 `openPanel` 重新打开 |
 | `composer.actions` | 输入区工具栏 | 需要 `action` |
+| `composer.completions` | 输入框补全 | `title` 是插入的完整词条，`text` 可填写说明。支持 `scope`、`order` 和 `when` |
 | `composer.footer.items` | 输入区页脚 | 使用 `metric` 时为 `session` |
 | `settings.menu.items` | 设置导航动作 | 打开插件设置页或右侧页签 |
 | `settings.sections` | 可搜索的插件设置页 | `fields` 支持 `toggle` 和 `choice` |
@@ -262,6 +263,30 @@ rpi-work install ./review-workbench-panel.tar
 | `desktop.readSessionTrace` | `session` 作用域专用。传 `{}` 读取绑定会话的最新一页，传 `{ "cursor": nextCursor }` 从同一面板返回的游标向前读取。响应含按原生顺序排列的 `messages`、`nextCursor`（无更多页时为 `null`）及 `olderUnavailable`（节点缺少所需分页元数据时为 `true`）。消息包含用户输入、模型请求、工具调用与结果或上下文摘要。文本预览使用 `{ text, truncated }`。 |
 | `desktop.readLangfuseTrace` | `session` 作用域专用。`{ "type": "traces", "cursor"? }` 分页读取绑定会话的逻辑根。`{ "type": "observations", "traceId": "…", "cursor"? }` 分页读取同一 Trace 下的节点。`{ "type": "detail", "traceId": "…", "observationId": "…" }` 读取单节点详情。返回 `{ rows, nextCursor }`，游标用于继续相同查询。节点读取数据目录中的 `langfuse-read.json`，验证 Trace 归属后向 Langfuse v2 发出只读请求。 |
 | 节点能力，例如 `node.sharing.read` | 使用能力定义的 JSON 参数。宿主通过当前节点已有的组件目录选择启用且获准提供该能力的组件，沿用节点认证与本机限制，并核对调用时的组件摘要。节点须支持带摘要的组件调用。 |
+
+#### 输入框补全
+
+固定候选写在 `plugin.json` 的 `contributions` 中，面板未打开时也可使用。只填词条和可选说明，不带 `action`、`icon`、`metric`、`tool` 或表单字段。
+
+```json
+{"type":"ui","slot":"composer.completions","id":"reviewer","scope":"project","title":"@reviewer","text":"评审 Agent"}
+```
+
+动态候选由绑定项目的交互面板发布。在 `panels/component.json` 的 `actions` 中声明 `"update":{"capability":"desktop.setComposerCompletions"}` 并授权。通过已连接的面板端口发送下列消息。
+
+```js
+port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
+  {token: '@设计', description: '设计 Agent'}, {token: '#排版'},
+  {token: '/team'}, {token: '/team list', description: '列出成员'}
+]}});
+```
+
+- 每次调用整体替换当前挂载的候选，返回 `{count}`。传 `{items:[]}` 清空，面板卸载后自动失效。最多 100 项，忽略大小写后不可重复，整个请求仍受参数大小限制。任一条无效时保留上次列表。
+- 词条最多 120 个 UTF-8 字节，单行说明最多 240 字节。`@` 和 `#` 后可用中英文等字母、数字及 `-_.:`，至少含一个字母或数字。`/` 后用合法命令名，参数用单个空格分隔，每个参数遵循上述单词规则。命令名和完整参数候选分别声明。
+- `@` 和 `#` 在行首或空白后按前缀匹配。`@` 候选与项目文件共用菜单，带引号的文件名或含 `/` 的路径只查文件。斜杠命令在草稿开头匹配，已有命令和模板优先。动态候选优先于同名固定候选。
+- 用方向键选中候选，Tab、Enter 或鼠标点击写入草稿，Esc 关闭。插件收不到原始按键和草稿，观察输入需要单独授权 `desktop.observeInput`。补全仅写入显示的词条，不自动发送、分派 Agent 或执行技能。宿主调用技能仍使用 `/skill:名称`。
+
+[可运行的示例清单](../../examples/work-plugin-completions/plugin.json)和[面板代码](../../examples/work-plugin-completions/panels/choices.html)展示了两种方式。需要使用支持该挂载点和能力的桌面及安装器。
 
 #### 用量分时统计和增量同步
 

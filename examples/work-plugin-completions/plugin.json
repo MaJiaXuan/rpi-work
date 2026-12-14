@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "id": "example.completions",
+  "name": "输入补全示例",
+  "version": "1.0.0",
+  "engines": {"work": "^0.1.59"},
+  "contributions": [
+    {"type":"ui", "id":"agent", "slot":"composer.completions", "scope":"project", "title":"@reviewer", "text":"评审 Agent"},
+    {"type":"ui", "id":"skill", "slot":"composer.completions", "scope":"project", "title":"#checklist", "text":"评审清单"},
+    {"type":"ui", "id":"team", "slot":"composer.completions", "scope":"project", "title":"/team", "text":"团队命令示例"},
+    {"type":"ui", "id":"open", "slot":"composer.actions", "scope":"project", "title":"补全示例", "action":{"type":"openPanel", "target":"choices"}},
+    {"type":"ui", "id":"choices", "slot":"inspector.tabs", "scope":"project", "title":"补全示例", "text":"在输入框键入 @、# 或 /team 试用。"}
+  ]
+}

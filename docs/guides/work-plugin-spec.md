@@ -152,6 +152,7 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `inspector.tabs` | Right pane tabs. Click × to close a tab. Reopen it from the ⋯ menu or with `openPanel`. |
 | `inspector.menu` | Right pane menu with pinning |
 | `composer.actions`, `composer.controls`, `composer.footer.items` | Toolbar actions, panel or draft controls and footer. Metrics require session scope. |
+| `composer.completions` | Set `title` to the token and `text` to an optional description. Supports `scope`, `order` and `when`. |
 | `settings.menu.items`, `settings.sections` | Navigation and searchable toggle/choice settings |
 | `session.row.menu`, `session.title.view` | Selected session row or View menu with optional session |
 | `markdown.code.block`, `markdown.code.after` | Wrap or replace native code rendering or add content below a language matched by `tool` |
@@ -220,6 +221,30 @@ Map action IDs to capabilities under `actions` for all tabs in the bundle. Devic
 - Session-only `desktop.readSessionTrace` takes `{}` for the latest page or a same-panel cursor for older messages. Check native-order `messages`, nullable `nextCursor`, `olderUnavailable` and truncated previews.
 - Session-only `desktop.readLangfuseTrace` takes `type` of `traces`, `observations` with `traceId`, or `detail` with trace and observation IDs. Continue the same query with its cursor. The node reads `langfuse-read.json`, verifies ownership and queries Langfuse v2 read-only.
 - Node actions like `node.sharing.read` require an enabled, authorized component with digest-aware invocation. Existing node auth and local restrictions apply.
+
+#### Composer completions
+
+Declare persistent choices in `plugin.json` under `contributions`. These work with the panel closed. Omit actions, icons, metrics, tools and settings fields.
+
+```json
+{"type":"ui","slot":"composer.completions","id":"reviewer","scope":"project","title":"@reviewer","text":"Review agent"}
+```
+
+An interactive panel bound to a project can publish live choices. Declare `"update":{"capability":"desktop.setComposerCompletions"}` under `actions` in `panels/component.json`, grant the capability and send the following message on the connected panel port.
+
+```js
+port.postMessage({type: 'call', id: '1', action: 'update', arguments: {items: [
+  {token: '@design', description: 'Design agent'}, {token: '#layout'},
+  {token: '/team'}, {token: '/team list', description: 'List members'}
+]}});
+```
+
+- Each call replaces the entire list for this mount and returns `{count}`. Send `{items:[]}` to clear it. Unmounting discards the list. Supply up to 100 case-insensitively unique tokens within the panel argument budget. Invalid updates leave the previous list intact.
+- Tokens are limited to 120 UTF-8 bytes and optional single-line descriptions to 240 bytes. Names after `@` and `#` accept Unicode letters and numbers plus `-_.:` and require at least one letter or number. Follow `/` with a valid command name and optional single-space-separated arguments using the same word rules. Register the command and its argument suggestions separately.
+- Inline `@` and `#` prefixes match at the start of input or after whitespace. The `@` menu also lists project files. Quoted references and paths containing `/` only offer files. Slash commands match at the start of the draft. Existing commands and templates take priority. Live choices precede identical static tokens.
+- Use arrow keys to select, Tab, Enter or a click to insert, and Escape to dismiss. Registration grants no access to keystrokes or draft contents. `desktop.observeInput` requires a separate grant. Completion inserts the visible token only. Sending, dispatching agents and invoking skills are separate operations. Use `/skill:name` for native skill invocation.
+
+See the [example manifest](../../examples/work-plugin-completions/plugin.json) and [panel](../../examples/work-plugin-completions/panels/choices.html). Both the desktop and installer must support this slot and capability.
 
 #### Time ranges and incremental usage
 
