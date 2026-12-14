@@ -17,7 +17,7 @@ use super::{
     Shell,
     message_attachments::ImagePolicy,
     text_selection::{
-        LinkTarget, SelectableRegion, SelectionFragments, TextBlock, highlight_selection,
+        LinkRef, LinkTarget, SelectableRegion, SelectionFragments, TextBlock, highlight_selection,
     },
 };
 use crate::{icons::icon, theme::Palette};
@@ -845,11 +845,13 @@ impl Markdown<'_> {
     fn inline(&self, nodes: &[Node]) -> impl IntoElement {
         let mut inline = Inline::default();
         for node in nodes {
+            let in_workbench = self.fragments.opens_links_in_inspector();
             inline.push(
                 node,
                 InlineStyle::default(),
                 self.palette,
-                self.fragments.opens_links_in_inspector(),
+                in_workbench,
+                in_workbench,
             );
         }
         SelectableInline {
@@ -1192,11 +1194,18 @@ struct InlineStyle {
 struct Inline {
     text: String,
     highlights: Vec<(Range<usize>, InlineStyle)>,
-    links: Vec<(Range<usize>, String)>,
+    links: Vec<(Range<usize>, LinkRef)>,
 }
 
 impl Inline {
-    fn push(&mut self, node: &Node, mut style: InlineStyle, palette: Palette, bare_links: bool) {
+    fn push(
+        &mut self,
+        node: &Node,
+        mut style: InlineStyle,
+        palette: Palette,
+        bare_links: bool,
+        project_links: bool,
+    ) {
         match node {
             Node::Text { text } if bare_links && !style.code => {
                 self.write_links(text, style, palette)
@@ -1213,14 +1222,20 @@ impl Inline {
                         alt
                     };
                     self.write(label, style);
-                    self.links.push((start..self.text.len(), url.clone()));
+                    self.links
+                        .push((start..self.text.len(), LinkRef::Url(url.clone())));
                 } else {
                     style.highlight.color = Some(palette.muted);
                     self.write(&format!("图片（未加载）：{alt}"), style);
                 }
             }
-            Node::Link { href, children } => {
-                if href.is_some() {
+            Node::Link {
+                href,
+                path,
+                children,
+            } => {
+                let path = path.as_ref().filter(|_| project_links);
+                if href.is_some() || path.is_some() {
                     style.highlight.color = Some(palette.info);
                     style.highlight.underline = Some(UnderlineStyle {
                         thickness: px(1.0),
@@ -1231,14 +1246,22 @@ impl Inline {
                 let start = self.text.len();
                 let links = self.links.len();
                 for child in children {
-                    self.push(child, style, palette, false);
+                    self.push(child, style, palette, false, project_links);
                 }
                 if let Some(url) = href {
                     if self.text[start..].trim().is_empty() {
                         self.write(url, style);
                     }
                     self.links.truncate(links);
-                    self.links.push((start..self.text.len(), url.clone()));
+                    self.links
+                        .push((start..self.text.len(), LinkRef::Url(url.clone())));
+                } else if let Some(path) = path {
+                    if self.text[start..].trim().is_empty() {
+                        self.write(path, style);
+                    }
+                    self.links.truncate(links);
+                    self.links
+                        .push((start..self.text.len(), LinkRef::File(path.clone())));
                 }
             }
             Node::Element { tag, children, .. } => {
@@ -1260,7 +1283,7 @@ impl Inline {
                     _ => {}
                 }
                 for child in children {
-                    self.push(child, style, palette, bare_links);
+                    self.push(child, style, palette, bare_links, project_links);
                 }
             }
             Node::Details { summary, .. } => self.write(summary, style),
@@ -1324,7 +1347,8 @@ impl Inline {
                 ..Default::default()
             });
             self.write(address, link_style);
-            self.links.push((start_of_link..self.text.len(), url));
+            self.links
+                .push((start_of_link..self.text.len(), LinkRef::Url(url)));
             end = start + address.len();
         }
         self.write(&text[end..], style);
@@ -1567,7 +1591,9 @@ mod tests {
                 "http://[::1]"
             ]
         );
-        assert_eq!(inline.links[2].1, "https://www.example.com/");
+        assert!(
+            matches!(&inline.links[2].1, LinkRef::Url(url) if url == "https://www.example.com/")
+        );
     }
 
     #[test]
@@ -1581,13 +1607,19 @@ mod tests {
         let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
         let mut inline = Inline::default();
         for node in children {
-            inline.push(node, InlineStyle::default(), palette, true);
+            inline.push(node, InlineStyle::default(), palette, true, true);
         }
         assert_eq!(
             inline
                 .links
                 .iter()
-                .map(|(range, url)| (&inline.text[range.clone()], url.as_str()))
+                .map(|(range, link)| {
+                    let text = &inline.text[range.clone()];
+                    match link {
+                        LinkRef::Url(url) => (text, url.as_str()),
+                        LinkRef::File(path) => (text, path.as_str()),
+                    }
+                })
                 .collect::<Vec<_>>(),
             [
                 (
@@ -1601,6 +1633,38 @@ mod tests {
     }
 
     #[test]
+    fn project_file_links_are_clickable_and_escapes_stay_plain() {
+        let view = markdown::present("[正文](docs/article.md) 与 [越界](../secret.md)");
+        let Node::Element { children, .. } = &view.nodes[0] else {
+            panic!("expected paragraph");
+        };
+        let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+        let mut inline = Inline::default();
+        for node in children {
+            inline.push(node, InlineStyle::default(), palette, true, true);
+        }
+        assert_eq!(inline.text, "正文 与 越界");
+        assert_eq!(inline.links.len(), 1);
+        let (range, link) = &inline.links[0];
+        assert_eq!(&inline.text[range.clone()], "正文");
+        assert!(matches!(link, LinkRef::File(path) if path == "docs/article.md"));
+        assert!(inline.highlights.iter().any(|(range, style)| {
+            &inline.text[range.clone()] == "正文"
+                && style.highlight.color == Some(palette.info)
+                && style.highlight.underline.is_some()
+        }));
+
+        // A preview has no single project to resolve against, so the same
+        // reference stays plain instead of opening an unrelated project file.
+        let mut preview = Inline::default();
+        for node in children {
+            preview.push(node, InlineStyle::default(), palette, true, false);
+        }
+        assert!(preview.links.is_empty());
+        assert_eq!(preview.text, "正文 与 越界");
+    }
+
+    #[test]
     fn inline_ranges_follow_utf8_and_only_validated_links_are_clickable() {
         let view = markdown::present(
             "中文 **加粗** [安全 `路径` ](https://example.com/) [原文](file:///tmp/x) ![示例](https://example.com/image.png)",
@@ -1611,13 +1675,15 @@ mod tests {
         let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
         let mut inline = Inline::default();
         for node in children {
-            inline.push(node, InlineStyle::default(), palette, true);
+            inline.push(node, InlineStyle::default(), palette, true, true);
         }
         assert_eq!(inline.links.len(), 2);
         assert_eq!(&inline.text[inline.links[0].0.clone()], "安全 路径 ");
-        assert_eq!(inline.links[0].1, "https://example.com/");
+        assert!(matches!(&inline.links[0].1, LinkRef::Url(url) if url == "https://example.com/"));
         assert_eq!(&inline.text[inline.links[1].0.clone()], "示例");
-        assert_eq!(inline.links[1].1, "https://example.com/image.png");
+        assert!(
+            matches!(&inline.links[1].1, LinkRef::Url(url) if url == "https://example.com/image.png")
+        );
         assert!(inline.text.contains("原文 示例"));
         assert!(inline.highlights.iter().any(|(range, style)| {
             &inline.text[range.clone()] == "加粗"

@@ -33,11 +33,22 @@ pub(super) enum LinkTarget {
     Inspector,
 }
 
+/// A rendered inline target. Text that never passed either allow-list stays
+/// plain, so a reply cannot turn prose into a navigation capability.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum LinkRef {
+    Url(String),
+    File(String),
+}
+
 impl LinkTarget {
-    fn open(self, url: &str, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::External => cx.open_url(url),
-            Self::Inspector => super::Shell::open_message_link(url, window, cx),
+    fn open(self, link: &LinkRef, window: &mut Window, cx: &mut App) {
+        match link {
+            LinkRef::File(path) => super::Shell::open_message_file_link(path, window, cx),
+            LinkRef::Url(url) => match self {
+                Self::External => cx.open_url(url),
+                Self::Inspector => super::Shell::open_message_link(url, window, cx),
+            },
         }
     }
 }
@@ -410,7 +421,7 @@ fn byte_offset(layout: &TextLayout, source: &str, position: Point<Pixels>) -> us
 
 fn link_at(
     layout: &TextLayout,
-    links: &[(Range<usize>, String)],
+    links: &[(Range<usize>, LinkRef)],
     position: Point<Pixels>,
 ) -> Option<usize> {
     let offset = layout.index_for_position(position).ok()?;
@@ -433,7 +444,7 @@ impl SelectionFragments {
         cx: &mut App,
         source: SharedString,
         block: TextBlock,
-        links: Vec<(Range<usize>, String)>,
+        links: Vec<(Range<usize>, LinkRef)>,
         build: impl FnOnce(Option<Range<usize>>, Hsla) -> StyledText,
     ) -> AnyElement {
         let palette = self.palette;
@@ -535,13 +546,18 @@ impl SelectionFragments {
                     if link_at(&link_layout, &links, click.up.position) != Some(link) {
                         return;
                     }
-                    let (_, url) = &links[link];
+                    let (_, target) = &links[link];
                     if super::primary_modifier(click.down.modifiers) {
-                        cx.open_url(url);
+                        match target {
+                            LinkRef::Url(url) => cx.open_url(url),
+                            LinkRef::File(path) => {
+                                super::Shell::open_message_file_link(path, window, cx);
+                            }
+                        }
                         return;
                     }
                     // Give a second press time to select the link text instead.
-                    let url = url.clone();
+                    let link = target.clone();
                     state.update(cx, |selection, cx| {
                         let delay = cx.background_executor().timer(double_click_interval());
                         selection.pending_link =
@@ -552,7 +568,7 @@ impl SelectionFragments {
                                         .update(cx, |selection, _| selection.pending_link = None)
                                         .is_ok()
                                     {
-                                        link_target.open(&url, window, cx);
+                                        link_target.open(&link, window, cx);
                                     }
                                 });
                             }));
@@ -575,7 +591,9 @@ impl SelectionFragments {
                             && link_at(&cursor_layout, &links, pointer) == Some(link)
                         {
                             let view = super::navigation::tooltip_view(
-                                links[link].1.clone().into(),
+                                match &links[link].1 {
+                                    LinkRef::Url(url) | LinkRef::File(url) => url.clone().into(),
+                                },
                                 palette,
                                 cx,
                             );

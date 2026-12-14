@@ -99,6 +99,7 @@ fn nodes(handle: &Handle, depth: usize, remaining: &mut usize, allow_links: bool
                 }
                 "a" => Node::Link {
                     href: attr("href").and_then(|href| safe_href(&href)),
+                    path: None,
                     children: children(remaining),
                 },
                 "img" => Node::Image {

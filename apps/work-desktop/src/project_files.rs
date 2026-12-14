@@ -527,6 +527,34 @@ impl Shell {
             .child(self.text(format!("−{}", counts.removed), 11.0, self.palette.danger))
     }
 
+    /// Follow a project-relative file link from a rendered reply. The parser has
+    /// already rejected absolute paths, schemes, traversal and hidden entries;
+    /// the node re-checks browsability before reading, so this only routes the
+    /// click into the existing source viewer instead of a browser.
+    pub(super) fn open_message_file_link(path: &str, window: &mut Window, cx: &mut gpui::App) {
+        let Some(path) = work_viewmodel::conversation::markdown::safe_project_path(path) else {
+            return;
+        };
+        let shell = window
+            .root::<gpui_component::Root>()
+            .flatten()
+            .and_then(|root| crate::workbench(root.read(cx), cx));
+        let Some(shell) = shell else {
+            return;
+        };
+        shell.update(cx, |shell, cx| {
+            let Some(selected) = shell
+                .project
+                .and_then(|index| shell.snapshot.projects.get(index))
+                .filter(|selected| !selected.removed)
+            else {
+                return;
+            };
+            let project = selected.id.clone();
+            shell.open_tool_source(&project, &path, None, window, cx);
+        });
+    }
+
     pub(super) fn open_tool_source(
         &mut self,
         project: &str,
@@ -2195,6 +2223,57 @@ impl Shell {
                     .child(StyledText::new(text).with_highlights(highlights)),
             )
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn message_file_links_open_in_the_files_pane_and_reject_escapes(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        Workbench,
+        data::{Node, Snapshot},
+    };
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            Shell::new(
+                Snapshot::fixture().column_catalog(),
+                Some(Node::column_test_node()),
+                window.appearance(),
+                cx,
+            )
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |shell, _| shell.project = Some(0));
+        Shell::open_message_file_link("docs/article.md", window, cx);
+        view.update(cx, |shell, _| {
+            assert_eq!(shell.files.tab, Tab::Files);
+            assert!(matches!(
+                &shell.files.route,
+                Some(Route::Source(path)) if path == "docs/article.md"
+            ));
+        });
+        Shell::open_message_file_link("../secret.md", window, cx);
+        view.update(cx, |shell, _| {
+            assert!(matches!(
+                &shell.files.route,
+                Some(Route::Source(path)) if path == "docs/article.md"
+            ));
+        });
+    });
 }
 
 #[cfg(test)]

@@ -219,4 +219,4 @@ Open **Settings → General → Background Mode** in the local workbench on macO
 
 ## Formatting replies
 
-Use Markdown headings, lists, tables and fenced code with language names. Give verified file paths with optional line numbers for the Files pane. HTTP(S) links open in the browser and supported images can preview inline. Supply alt text and describe essential results. Mermaid renders as code. Check node and model capabilities before assuming attachments reached the model.
+Use Markdown headings, lists, tables and fenced code with language names. Give verified file paths with optional line numbers for the Files pane. HTTP(S) links open in the browser, project-relative file links open in the Files pane, and supported images can preview inline. Absolute paths, parent traversal, hidden directories and local schemes stay plain text. Supply alt text and describe essential results. Mermaid renders as code. Check node and model capabilities before assuming attachments reached the model.

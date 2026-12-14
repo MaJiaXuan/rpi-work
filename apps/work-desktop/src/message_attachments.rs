@@ -1521,6 +1521,7 @@ fn markdown_attachment(children: &[Node]) -> Option<(Kind, &str, &str)> {
     let [
         Node::Link {
             href: Some(url),
+            path: _,
             children,
         },
     ] = children

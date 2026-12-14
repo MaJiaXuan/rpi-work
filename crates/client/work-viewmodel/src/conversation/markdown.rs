@@ -35,7 +35,12 @@ pub enum Node {
         start: Option<u64>,
     },
     Link {
+        /// An explicit HTTP(S) destination, safe to hand to a browser.
         href: Option<String>,
+        /// A read-only project-relative file suggestion. The node decides
+        /// whether the file exists and is browsable.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
         children: Vec<Self>,
     },
     Image {
@@ -137,6 +142,38 @@ pub fn safe_href(value: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
+/// A project-relative file link may only name an ordinary descendant of the
+/// project root. Absolute paths, schemes, credentials, traversal, hidden and
+/// generated directories never become clickable: the desktop hands this string
+/// to the node, so accepting a wider shape would grant a file capability that a
+/// reply could otherwise acquire just by looking like a document.
+#[must_use]
+pub fn safe_project_path(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 4096 {
+        return None;
+    }
+    if value.contains(['\\', ':', '#'])
+        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+        || value.starts_with('/')
+    {
+        return None;
+    }
+    value
+        .split('/')
+        .all(|part| !part.is_empty() && part != "." && part != ".." && !hidden(part))
+        .then(|| value.to_owned())
+}
+
+fn hidden(name: &str) -> bool {
+    // Match the node's project browsing policy so a link cannot reach entries
+    // the file tree deliberately hides.
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        ".git" | ".rpi" | "node_modules" | "target" | ".deploy"
+    ) || name.starts_with(".env")
+}
+
 fn heading(level: HeadingLevel) -> Element {
     match level {
         HeadingLevel::H1 => Element::H1,
@@ -169,8 +206,14 @@ fn start_node(tag: Tag<'_>, stack: &[Node]) -> Node {
         Tag::Strong => Element::Strong,
         Tag::Strikethrough => Element::Del,
         Tag::Link { dest_url, .. } => {
+            let href = safe_href(&dest_url);
+            let path = href
+                .is_none()
+                .then(|| safe_project_path(&dest_url))
+                .flatten();
             return Node::Link {
-                href: safe_href(&dest_url),
+                href,
+                path,
                 children: Vec::new(),
             };
         }
@@ -178,6 +221,7 @@ fn start_node(tag: Tag<'_>, stack: &[Node]) -> Node {
             // Keep the destination until the closing tag, when the alt text is available.
             return Node::Link {
                 href: Some(dest_url.into_string()),
+                path: None,
                 children: Vec::new(),
             };
         }
@@ -227,7 +271,7 @@ fn finish_node(
     resolve_image: &impl Fn(&str) -> Option<String>,
 ) -> Node {
     if end == TagEnd::Image
-        && let Node::Link { href, children } = node
+        && let Node::Link { href, children, .. } = node
     {
         let source = href.as_deref().unwrap_or_default();
         let href = safe_href(source);
@@ -706,6 +750,55 @@ mod tests {
             panic!("expected paragraph");
         };
         assert!(matches!(children.as_slice(), [Node::Text { text }] if text == &output.copy_text));
+    }
+
+    #[test]
+    fn project_relative_file_links_stay_read_only_and_inside_the_project() {
+        for path in ["docs/article.md", "a/b/c.zip", "README.md", "Makefile"] {
+            assert_eq!(safe_project_path(path).as_deref(), Some(path), "{path}");
+        }
+        for path in [
+            "",
+            "/etc/passwd",
+            "//example.org/a",
+            "../secret",
+            "docs/../../secret",
+            "./README.md",
+            "docs//a.md",
+            "docs/",
+            "C:/Windows/win.ini",
+            "file:///tmp/a",
+            "docs\\a.md",
+            "docs/a.md#part",
+            "#part",
+            ".git/config",
+            ".rpi/settings.json",
+            "node_modules/pkg/index.js",
+            "target/debug/rpi",
+            ".env",
+            "docs/a b.md",
+        ] {
+            assert!(safe_project_path(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn table_file_links_become_project_paths_not_external_hrefs() {
+        let output = view(
+            "| 文件 | 用途 |\n|---|---|\n| [素材包](docs/social/workrpi-wechat-beta.zip) | 下载 |\n| [外链](https://example.org/a) | 网页 |\n| [越界](../secret.md) | 拦截 |",
+        );
+        let rows = output["nodes"][0]["children"][1]["children"]
+            .as_array()
+            .unwrap();
+        let cell = &rows[0]["children"][0]["children"][0];
+        assert_eq!(cell["path"], "docs/social/workrpi-wechat-beta.zip");
+        assert!(cell["href"].is_null());
+        let external = &rows[1]["children"][0]["children"][0];
+        assert_eq!(external["href"], "https://example.org/a");
+        assert!(external.get("path").is_none());
+        let blocked = &rows[2]["children"][0]["children"][0];
+        assert!(blocked["href"].is_null());
+        assert!(blocked.get("path").is_none());
     }
 
     #[test]

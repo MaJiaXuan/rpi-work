@@ -26,6 +26,7 @@ impl Notes {
             && let [
                 Node::Link {
                     href: Some(url),
+                    path: _,
                     children,
                 },
             ] = children.as_slice()
