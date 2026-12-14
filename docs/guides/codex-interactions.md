@@ -26,8 +26,8 @@ Use Enter to send and Shift+Enter for a new line outside IME composition. Ordere
 | During a run | Desktop | Mobile |
 | --- | --- | --- |
 | Queue text | Enter shows **Node · Queued** | **Add to message queue** |
-| Send sooner | The up arrow sends text, text file contents and local project attachment paths to this run. Remote images wait for the next turn. **Sent · Awaiting processing** confirms delivery. A tool may finish first. | **Send now** requests withdrawal and prioritizes the next available send if successful. The current run continues. |
-| Prioritize | Play button | **Next turn** |
+| Send sooner | The up arrow sends text, text file contents and local project attachment paths to this run. Remote images wait for the next turn. **Sent · Awaiting processing** confirms delivery. A tool may finish first. | **Send now** sends queued plain text to the current task once the node confirms withdrawal. A tool may finish first. |
+| Prioritize | Play button | **Send next** |
 | Attachments, pending changes or earlier local items | **Local · Waiting** continues across session switches. | **Save on this device and send when idle** resumes after returning and syncing. |
 | Restart | **Local · Review** | **Paused locally · Check delivery** |
 | Uncertain delivery | **Verify Delivery** checks without resending. | **Go back** and check before choosing **Send anyway**. |

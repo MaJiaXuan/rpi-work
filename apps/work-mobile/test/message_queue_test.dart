@@ -40,6 +40,71 @@ void main() {
     }
   });
 
+  test('steer requires a matching receipt and a nonempty entry ID', () async {
+    final requests = <Json>[];
+    late Json data;
+    final node = await _node((input) {
+      requests.add(input);
+      return _reply('queue_message', data);
+    });
+    Future<bool> send() =>
+        node.enqueueMessage(_session, _message, deliverAs: 'steer');
+    data = {'accepted': true, 'queue': 'steer', 'entryId': 's1'};
+    expect(await send(), isTrue);
+    expect(requests.single, {
+      'type': 'queue_message',
+      'deliverAs': 'steer',
+      'message': _message,
+    });
+    data = {'accepted': false};
+    expect(await send(), isFalse);
+    for (final invalid in [
+      {'queue': 'steer', 'entryId': ' '},
+      {'queue': 'followUp', 'entryId': 'q1'},
+      {'queue': 'steer'},
+    ]) {
+      data = {'accepted': true, ...invalid};
+      await expectLater(
+        send(),
+        throwsA(
+          isA<NodeException>().having(
+            (e) => e.outcomeUnknown,
+            'uncertain',
+            true,
+          ),
+        ),
+      );
+    }
+  });
+
+  test('use complete original text and reject mixed queue content', () async {
+    final block = {'type': 'text', 'text': _message};
+    final node = await _node(
+      (_) => _reply('get_queue', {
+        'count': 2,
+        'items': [
+          for (final mixed in [false, true])
+            {
+              'entryId': 'q$mixed',
+              'queue': 'followUp',
+              'text': 'preview…',
+              'message': {
+                'message': {
+                  'content': [
+                    block,
+                    if (mixed) {'type': 'image'},
+                  ],
+                },
+              },
+            },
+        ],
+      }),
+    );
+    final items = await node.getQueue(_session);
+    expect(items.first.editableText, _message);
+    expect(items.last.canEdit, isFalse);
+  });
+
   for (final scenario in [
     'send next',
     'restore draft',

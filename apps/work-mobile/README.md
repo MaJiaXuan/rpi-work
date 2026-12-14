@@ -34,7 +34,7 @@ Each message accepts up to 4 PNG or JPEG images in sessions with ordered content
 
 During a run the composer shows Send when it contains text or attachments and Stop when empty. A disabled arrow preserves your draft.
 
-- **Add to message queue** queues plain text on supported nodes. **Send now** first requests withdrawal, then prioritizes the next available send on the phone. Claimed messages are never duplicated.
+- **Add to message queue** queues plain text on supported nodes. **Send now** withdraws a queued text message and sends it to the current task after the node confirms withdrawal. A running tool may finish first. The phone skips messages already claimed by the node. **Send next** prioritizes a later turn.
 - With attachments, pending changes or earlier local items choose **Save on this device and send when idle**. Keep up to 8 local follow-ups per session. Failed saves retain the draft. **Waiting on this device** resumes after the original session syncs and becomes idle.
 - After restart, **Paused locally · Check delivery** means check history, queue and model. Choose **Next turn**, **Restore to composer** or remove. Restore missing attachments manually.
 - If delivery is uncertain, choose **Go back**. Use **Send anyway** only after confirming it was missed. [Desktop and mobile differences](../../docs/guides/codex-interactions.md) · [Interaction rules](../../docs/architecture/session-interactions.md)

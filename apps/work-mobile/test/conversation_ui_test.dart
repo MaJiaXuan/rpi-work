@@ -2281,7 +2281,7 @@ void main() {
         ..queueItems = [_QueueItem('q1', '优先发送')];
       await _open(t, node);
       await t.pumpAndSettle();
-      await t.tap(_icon('立即发送'));
+      await t.tap(_icon('下一轮优先'));
       await t.pumpAndSettle();
       final callsBeforeLock = List.of(window.calls);
       window.lock();
@@ -2313,7 +2313,7 @@ void main() {
         ..queueItems = [_QueueItem('q1', '保留')];
       await _open(t, node);
       await t.pumpAndSettle();
-      await t.tap(_icon('立即发送'));
+      await t.tap(_icon('下一轮优先'));
       await t.pumpAndSettle();
       final summary = node.pendingSummary = Completer<SessionSummary>();
       window.lock();
@@ -2531,7 +2531,7 @@ void main() {
         ..cancelRequest = Completer<void>();
       await _open(t, node);
       await t.pumpAndSettle();
-      await t.tap(_icon('立即发送'));
+      await t.tap(_icon('下一轮优先'));
       await t.pump();
       window.lock();
       await t.pump();
@@ -2684,45 +2684,120 @@ void main() {
     });
   }
 
-  testWidgets('follow-ups can return to the composer or run next', (t) async {
-    final node = _Node()
-      ..commands = {
-        'prompt',
-        'abort',
-        'queue_message',
-        'get_queue',
-        'cancel_queued',
-      }
-      ..frame = _snapshot(status: 'running')
-      ..queueItems = [_QueueItem('q1', '放回这一条'), _QueueItem('q2', '优先这一条')];
-    final submission = await _open(t, node, draft: '原有草稿');
-    await t.pumpAndSettle();
-    expect(find.text('后续消息'), findsOneWidget);
-    expect(
-      t.getBottomLeft(find.text('后续消息')).dy,
-      lessThan(t.getTopLeft(_input).dy),
-    );
+  testWidgets(
+    'send now hands a follow-up to the running task before settlement',
+    (t) async {
+      final node = _Node()
+        ..commands = {
+          'prompt',
+          'abort',
+          'queue_message',
+          'get_queue',
+          'cancel_queued',
+        }
+        ..frame = _snapshot(status: 'running')
+        ..queueItems = [_QueueItem('q1', '放回这一条'), _QueueItem('q2', '优先这一条')];
+      final submission = await _open(t, node, draft: '原有草稿');
+      await t.pumpAndSettle();
+      expect(find.text('后续消息'), findsOneWidget);
+      expect(
+        t.getBottomLeft(find.text('后续消息')).dy,
+        lessThan(t.getTopLeft(_input).dy),
+      );
 
-    await t.tap(_icon('放回草稿').first);
-    await t.pumpAndSettle();
-    expect(submission.draft, '原有草稿\n\n放回这一条');
-    expect(_editor(t).controller.text, submission.draft);
+      await t.tap(_icon('放回草稿').first);
+      await t.pumpAndSettle();
+      expect(submission.draft, '原有草稿\n\n放回这一条');
+      expect(_editor(t).controller.text, submission.draft);
 
+      await t.tap(_icon('立即发送'));
+      await t.pumpAndSettle();
+      expect(node.cancelledEntries, ['q1', 'q2']);
+      expect(node.queuedTexts, ['优先这一条']);
+      expect(node.deliveryModes, ['steer']);
+      expect(node.prompts, isEmpty);
+      expect(find.text('已发送给当前任务，正在执行的工具可能会先完成。'), findsOneWidget);
+      node.emit('agent_settled', 8);
+      await t.pumpAndSettle();
+      expect(node.queuedTexts, ['优先这一条']);
+      expect(node.prompts, isEmpty);
+      expect(submission.draft, '原有草稿\n\n放回这一条');
+      expect(find.text('后续消息'), findsNothing);
+    },
+  );
+
+  _Node runningWithQueue() => _Node()
+    ..commands = {'prompt', 'get_queue', 'cancel_queued', 'queue_message'}
+    ..frame = _snapshot(status: 'running')
+    ..queueItems = [_QueueItem('q1', '更改方向')];
+
+  testWidgets('settlement during recall keeps the message paused', (t) async {
+    final node = runningWithQueue()..cancelRequest = Completer<void>();
+    await _open(t, node);
+    await t.pumpAndSettle();
     await t.tap(_icon('立即发送'));
+    await t.pump();
+    node.emit('agent_settled', 8);
+    await t.pump();
+    node.cancelRequest!.complete();
     await t.pumpAndSettle();
-    expect(node.cancelledEntries, ['q1', 'q2']);
     expect(node.queuedTexts, isEmpty);
     expect(node.prompts, isEmpty);
-    expect(find.text('优先这一条 · 下一轮优先'), findsOneWidget);
-
-    node.emit('agent_settled', 8);
-    await t.pumpAndSettle();
-    expect(node.prompts, ['优先这一条']);
-    expect(submission.draft, '原有草稿\n\n放回这一条');
-    expect(find.text('后续消息'), findsNothing);
+    expect(find.text('更改方向 · 已暂停'), findsOneWidget);
   });
 
-  testWidgets('Send now spins on the selected row during dispatch', (t) async {
+  testWidgets('rejected steer can be retried without a second recall', (
+    t,
+  ) async {
+    final node = runningWithQueue()..acceptQueue = false;
+    final submission = await _open(t, node, draft: '正在编辑');
+    await t.pumpAndSettle();
+    await t.tap(_icon('立即发送'));
+    await t.pumpAndSettle();
+    expect(find.text('更改方向 · 已暂停'), findsOneWidget);
+    expect(submission.draft, '正在编辑');
+    node
+      ..acceptQueue = true
+      ..exposeAcceptedQueue = true;
+    await t.tap(_icon('立即发送'));
+    await t.pumpAndSettle();
+    expect(node.cancelledEntries, ['q1']);
+    expect(node.deliveryModes, ['steer', 'steer']);
+    expect(find.text('更改方向 · 已发送 · 等待处理'), findsOneWidget);
+    expect(_icon('立即发送'), findsNothing);
+  });
+
+  for (final confirmed in [false, true]) {
+    testWidgets(
+      'uncertain steer checks the queue kind without replay ($confirmed)',
+      (t) async {
+        final node = runningWithQueue()..queueFailure = _unknown;
+        final submission = await _open(t, node, draft: '另一个草稿');
+        await t.pumpAndSettle();
+        await t.tap(_icon('立即发送'));
+        await t.pumpAndSettle();
+        expect(find.text('更改方向 · 等待节点确认'), findsOneWidget);
+        node.queueItems.add(
+          _QueueItem('new', '更改方向', confirmed ? 'steer' : 'followUp'),
+        );
+        node.emit('queue_enqueued', 8);
+        await t.pump(const Duration(seconds: 1));
+        await t.pumpAndSettle();
+        expect(submission.queueOutcomeUnknown, !confirmed);
+        node.emit('agent_settled', 9);
+        await t.pumpAndSettle();
+        expect(node.deliveryModes, ['steer']);
+        expect(node.prompts, isEmpty);
+        expect(submission.draft, '另一个草稿');
+        expect(
+          find.text('更改方向 · 已暂停'),
+          confirmed ? findsNothing : findsOneWidget,
+        );
+      },
+    );
+  }
+
+  testWidgets('Send next spins on the selected row during dispatch', (t) async {
     const text = '优先这一条';
     final node = _Node()
       ..commands = {'prompt', 'get_queue', 'cancel_queued'}
@@ -2733,19 +2808,19 @@ void main() {
     await _open(t, node);
     await t.pumpAndSettle();
 
-    final sendNow = _icon('立即发送');
+    final sendNext = _icon('下一轮优先');
     final sending = _icon('正在发送');
     final spinner = find.descendant(
       of: sending,
       matching: find.byType(CircularProgressIndicator),
     );
-    final buttonSize = t.getSize(sendNow.first);
-    await t.tap(sendNow.first);
+    final buttonSize = t.getSize(sendNext.first);
+    await t.tap(sendNext.first);
     await t.pump();
     expect(node.cancelledEntries, ['q1']);
     expect(spinner, findsOneWidget);
     expect(t.getSize(sending), buttonSize);
-    expect(sendNow, findsOneWidget);
+    expect(sendNext, findsOneWidget);
     expect(_enabled(t, sending), isFalse);
 
     node.cancelRequest!.complete();
@@ -2760,13 +2835,13 @@ void main() {
     await t.pump();
     expect(spinner, findsOneWidget);
     expect(t.getSize(sending), buttonSize);
-    expect(sendNow, findsOneWidget);
+    expect(_icon('立即发送'), findsOneWidget);
 
     node.promptRequest!.completeError(_unknown);
     await t.pumpAndSettle();
     expect(sending, findsNothing);
     expect(find.text('$text · 等待节点确认'), findsOneWidget);
-    expect(_enabled(t, sendNow.first), isFalse);
+    expect(_enabled(t, _icon('立即发送').first), isFalse);
   });
 
   testWidgets('a rejected priority follow-up remains available for retry', (
@@ -3161,7 +3236,10 @@ Json _dialog(String id, String method, {List<Json>? options}) => {
 };
 
 class _QueueItem extends Fake implements QueuedMessage {
-  _QueueItem(this.entryId, this.text);
+  _QueueItem(this.entryId, this.text, [this.queue = 'followUp']);
+
+  @override
+  final String queue;
 
   @override
   final String entryId;
@@ -3171,6 +3249,8 @@ class _QueueItem extends Fake implements QueuedMessage {
   bool get isPending => true;
   @override
   bool get canEdit => true;
+  @override
+  String get editableText => text;
 }
 
 class _RuntimeModel extends Fake implements RuntimeModel {
@@ -3262,7 +3342,9 @@ class _Node extends Fake implements WorkNode {
   NodeException? queueFailure;
   List<QueuedMessage> queueItems = [];
   bool exposeAcceptedQueue = false;
+  bool acceptQueue = true;
   final queuedTexts = <String>[];
+  final deliveryModes = <String>[];
   final cancelledEntries = <String>[];
   final availableModels = [
     _RuntimeModel('provider-a', '第一个模型'),
@@ -3335,9 +3417,13 @@ class _Node extends Fake implements WorkNode {
     String deliverAs = 'followUp',
   }) async {
     queuedTexts.add(text);
+    deliveryModes.add(deliverAs);
     if (queueFailure case final error?) throw error;
+    if (!acceptQueue) return false;
     if (exposeAcceptedQueue) {
-      queueItems.add(_QueueItem('queued-${queuedTexts.length}', text));
+      queueItems.add(
+        _QueueItem('queued-${queuedTexts.length}', text, deliverAs),
+      );
     }
     return true;
   }

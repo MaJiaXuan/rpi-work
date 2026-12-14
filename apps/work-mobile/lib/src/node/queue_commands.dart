@@ -20,16 +20,23 @@ class QueuedMessage {
     _ => false,
   };
 
-  bool get canEdit =>
-      text.trim().isNotEmpty && (_message == null || _textOnly(_message));
+  // A queue preview may be truncated. Preserve the original message and
+  // never withdraw a mixed-content item to send just its visible text.
+  String? get editableText {
+    Object? value = _message;
+    if (value is Json && value['message'] is Json) value = value['message'];
+    if (value is Json && value.containsKey('content')) value = value['content'];
+    final original = switch (value) {
+      null => text,
+      String body => body,
+      {'type': 'text', 'text': String body} => body,
+      [{'type': 'text', 'text': String body}] => body,
+      _ => null,
+    };
+    return original != null && original.trim().isNotEmpty ? original : null;
+  }
 
-  static bool _textOnly(Object? value) => switch (value) {
-    String() => true,
-    List<Object?>() => value.every(_textOnly),
-    Json() when value.containsKey('content') => _textOnly(value['content']),
-    Json() => value['type'] == 'text',
-    _ => false,
-  };
+  bool get canEdit => editableText != null;
 }
 
 enum QueueCancellation { cancelled, alreadyCleared, alreadyConsumed }

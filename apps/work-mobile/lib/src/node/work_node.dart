@@ -1099,7 +1099,16 @@ class WorkNode {
     'queue_message',
     {'message': text, 'deliverAs': deliverAs},
     mutation: true,
-    decode: (data) => _boolean(data['accepted']),
+    decode: (data) {
+      final accepted = _boolean(data['accepted']);
+      if (accepted &&
+          deliverAs == 'steer' &&
+          (data['queue'] != 'steer' ||
+              _string(data['entryId']).trim().isEmpty)) {
+        throw const FormatException();
+      }
+      return accepted;
+    },
   );
 
   Future<void> abort(String id) => _command(id, 'abort', const {});

@@ -44,6 +44,8 @@ class MessageQueuePanel extends StatefulWidget {
     required this.restoreDraft,
     required this.priority,
     required this.prioritize,
+    this.running = false,
+    this.sendNow,
     this.onPriorityTransfer,
     required this.removePriority,
     required this.keepCopy,
@@ -63,6 +65,8 @@ class MessageQueuePanel extends StatefulWidget {
   final void Function(String) restoreDraft;
   final void Function(PriorityMessage)? restoreLocal;
   final List<PriorityMessage> priority;
+  final bool running;
+  final ValueChanged<PriorityMessage>? sendNow;
   final void Function(PriorityMessage) prioritize;
   final ValueChanged<bool>? onPriorityTransfer;
   final void Function(PriorityMessage) removePriority;
@@ -175,7 +179,10 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
   Future<void> _actOnNodeItem(QueuedMessage item, _QueueAction action) async {
     if (!_canCancel || !_items.contains(item)) return;
     final restore = widget.restoreDraft;
-    final prioritize = widget.prioritize;
+    final text = item.editableText;
+    if (action != _QueueAction.remove && text == null) return;
+    final send = _useSteer(text) ? widget.sendNow : widget.prioritize;
+    if (action == _QueueAction.send && send == null) return;
     final keepCopy = widget.keepCopy;
     final transfer = action == _QueueAction.send
         ? widget.onPriorityTransfer
@@ -196,9 +203,9 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         // the cancellation was in flight. The callbacks own the session draft.
         switch (action) {
           case _QueueAction.send:
-            prioritize(PriorityMessage(item.text));
+            send!(PriorityMessage(text!));
           case _QueueAction.edit:
-            restore(item.text);
+            restore(text!);
           case _QueueAction.remove:
             break;
         }
@@ -224,7 +231,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         if (action != _QueueAction.remove) {
           keepCopy(
             PriorityMessage(
-              item.text,
+              text!,
               stage: PriorityMessageStage.recallUnconfirmed,
             ),
           );
@@ -288,34 +295,54 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
     ],
   );
 
+  bool _useSteer(String? text) =>
+      widget.running &&
+      widget.commands.contains('queue_message') &&
+      text != null &&
+      !text.trimLeft().startsWith('/');
+
   Widget _nodeRow(QueuedMessage item) {
+    final steer = _useSteer(item.editableText);
+    final next = widget.running && !steer;
     final available = _canCancel && !_uncertainEntries.contains(item.entryId);
-    return _row(item.text, [
-      if (item.canEdit && widget.commands.contains('prompt'))
+    return _row(
+      item.text,
+      [
+        if (item.queue == 'followUp' &&
+            item.canEdit &&
+            (steer || widget.commands.contains('prompt')))
+          _button(
+            next ? '下一轮优先' : '立即发送',
+            next ? 'Send next' : 'Send now',
+            next ? LucideIcons300.play : LucideIcons300.arrowUp,
+            available && (!steer || widget.sendNow != null)
+                ? () => _actOnNodeItem(item, _QueueAction.send)
+                : null,
+            sending: _sendingEntryId == item.entryId,
+          ),
+        if (item.canEdit)
+          _button(
+            '放回草稿',
+            'Restore to composer',
+            LucideIcons300.pencil,
+            available ? () => _actOnNodeItem(item, _QueueAction.edit) : null,
+          ),
         _button(
-          '立即发送',
-          'Send now',
-          LucideIcons300.arrowUp,
-          available ? () => _actOnNodeItem(item, _QueueAction.send) : null,
-          sending: _sendingEntryId == item.entryId,
+          '移除',
+          'Remove',
+          LucideIcons300.x,
+          available ? () => _actOnNodeItem(item, _QueueAction.remove) : null,
         ),
-      if (item.canEdit)
-        _button(
-          '放回草稿',
-          'Restore to composer',
-          LucideIcons300.pencil,
-          available ? () => _actOnNodeItem(item, _QueueAction.edit) : null,
-        ),
-      _button(
-        '移除',
-        'Remove',
-        LucideIcons300.x,
-        available ? () => _actOnNodeItem(item, _QueueAction.remove) : null,
-      ),
-    ]);
+      ],
+      status: item.queue == 'steer'
+          ? context.tr('已发送 · 等待处理', 'Sent · Awaiting processing')
+          : null,
+    );
   }
 
   Widget _priorityRow(PriorityMessage item) {
+    final steer = item.local == null && _useSteer(item.text);
+    final next = item.local != null || (widget.running && !steer);
     final available = item.stage != PriorityMessageStage.sending;
     // The priority stage also locks the row while delivery is being verified.
     final sending = !available && widget.prioritySending;
@@ -325,10 +352,16 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         if (item.stage != PriorityMessageStage.recallUnconfirmed &&
             item.local?.missingFiles != true)
           _button(
-            item.local == null ? '立即发送' : '下一轮优先',
-            item.local == null ? 'Send now' : 'Send next',
-            LucideIcons300.arrowUp,
-            available ? () => widget.prioritize(item) : null,
+            next ? '下一轮优先' : '立即发送',
+            next ? 'Send next' : 'Send now',
+            next ? LucideIcons300.play : LucideIcons300.arrowUp,
+            available &&
+                    (!steer ||
+                        (widget.sendNow != null &&
+                            widget.canMutate() &&
+                            !_writing))
+                ? () => (steer ? widget.sendNow! : widget.prioritize)(item)
+                : null,
             sending: sending,
           ),
         _button(

@@ -303,6 +303,7 @@ class _PendingPrompt {
   final ChatMessage? anchor;
   final int cursor;
   bool accepted = false;
+  bool steer = false;
   VoidCallback? consumeDraft;
   final receipt = Completer<bool>();
 
@@ -1165,7 +1166,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       unawaited(_refreshRuntimeSummary());
       _checkReadback();
-    } else if (!wasCaughtUp && _caughtUp) {
+    } else if ((!wasCaughtUp && _caughtUp) ||
+        (_submission.queueOutcomeUnknown && event.type.contains('queue'))) {
       _checkReadback();
     }
     _schedulePendingWork();
@@ -1280,7 +1282,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     running: _transcript?.running == true,
     dialogs: _transcript?.dialogs.isNotEmpty == true,
     cancelling: _cancelling,
-    submitting: _submission.sending || _submission._savingFollowUp,
+    submitting:
+        _submission.sending ||
+        _submission._savingFollowUp ||
+        _submission._transferringPriority,
     awaiting: _submission.cursor != null,
     uncertain:
         _submission.unknown ||
@@ -1572,9 +1577,11 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   Future<bool> _submitQueued(
     String text, {
-    required VoidCallback consumeDraft,
+    VoidCallback? consumeDraft,
+    bool Function()? sameTurn,
   }) async {
     final submission = _submission;
+    final steer = sameTurn != null;
     _readbackGeneration = null;
     setState(() {
       _actionError = null;
@@ -1593,23 +1600,28 @@ class _ConversationScreenState extends State<ConversationScreen>
           if (error.authorizationLost) rethrow;
         }
       }
-      if (!mounted || !_canFinishEnqueue) {
+      if (!mounted || !_canFinishEnqueue || (steer && !sameTurn())) {
         return false;
       }
       pending = _PendingPrompt(ChatMessage.pendingPrompt(text), _transcript!)
+        ..steer = steer
         ..consumeDraft = consumeDraft;
-      if (submission._writer != null) {
+      if (!steer && submission._writer != null) {
         await submission._beforeDelivery();
         if (!mounted) return false;
         if (!_canFinishEnqueue) {
           return false;
         }
       }
-      final accepted = await widget.node.enqueueMessage(_id, text);
+      final accepted = await widget.node.enqueueMessage(
+        _id,
+        text,
+        deliverAs: steer ? 'steer' : 'followUp',
+      );
       if (accepted) {
         pending.confirm();
         if (mounted) _queueUpdates.value++;
-      } else if (mounted) {
+      } else if (mounted && !steer) {
         setState(
           () => _actionError = (
             '节点未接受这条排队消息，草稿已保留。',
@@ -2113,7 +2125,8 @@ class _ConversationScreenState extends State<ConversationScreen>
           items.any(
             (item) =>
                 !prior.contains(item.entryId) &&
-                item.text.trim() == queued.message.text.trim(),
+                item.queue == (queued.steer ? 'steer' : 'followUp') &&
+                item.editableText?.trim() == queued.message.text.trim(),
           );
       // A running node can consume an item between the snapshot and this read.
       // Wait for its turn to settle so a user-message echo can still confirm it.
@@ -2776,18 +2789,88 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   bool get _canMutateQueue => mounted && _actions.mutateQueue;
 
+  Future<void> _sendNow(
+    SessionSubmission submission,
+    PriorityMessage message,
+    bool Function() sameTurn,
+  ) async {
+    // Withdrawal already succeeded. Retain the full text on its original
+    // session even if the user navigated away or the run ended meanwhile.
+    message.stage = PriorityMessageStage.paused;
+    if (!submission._priorityQueue.contains(message)) {
+      submission._priorityQueue.add(message);
+    }
+    if (!sameTurn() ||
+        !_canFinishEnqueue ||
+        submission.sending ||
+        submission.unknown ||
+        submission.queueOutcomeUnknown) {
+      submission.refresh();
+      if (mounted) {
+        showWorkNotice(
+          context,
+          context.tr(
+            '任务状态已变化，消息已保留。',
+            'The task changed. Your message was kept.',
+          ),
+        );
+      }
+      return;
+    }
+    message.stage = PriorityMessageStage.sending;
+    submission.refresh();
+    var accepted = false;
+    try {
+      accepted = await _submitQueued(message.text, sameTurn: sameTurn);
+    } on NodeException catch (error) {
+      if (mounted) _actionFailed(error);
+    } finally {
+      if (accepted) {
+        submission._removePriority(message);
+      } else {
+        message.stage = PriorityMessageStage.paused;
+        submission.refresh();
+      }
+    }
+    if (!mounted) return;
+    showWorkNotice(
+      context,
+      accepted
+          ? context.tr(
+              '已发送给当前任务，正在执行的工具可能会先完成。',
+              'Sent to the current task. A running tool may finish first.',
+            )
+          : context.tr(
+              '未确认立即发送，消息已暂停，请核对。',
+              'Delivery was not confirmed. Check the paused message.',
+            ),
+    );
+  }
+
   Widget _queuePanel(double maxListHeight) {
     final submission = _submission;
     final commands = _access?.commands ?? const <String>{};
+    final generation = _generation;
+    final settled = submission._settlements;
+    bool sameTurn() =>
+        _current(generation) && submission._settlements == settled;
     return MessageQueuePanel(
       node: widget.node,
       sessionId: _id,
       commands: commands,
       canMutate: () => _canMutateQueue,
       prioritize: submission._prioritize,
+      running: _transcript?.running == true,
+      sendNow: _canFinishEnqueue && _canMutateQueue
+          ? (message) => unawaited(_sendNow(submission, message, sameTurn))
+          : null,
       onPriorityTransfer: (active) {
         submission._transferringPriority = active;
-        if (mounted) _updateDeliveryWindow();
+        if (mounted) {
+          setState(() {});
+          _updateDeliveryWindow();
+          if (!active) _schedulePendingWork();
+        }
       },
       removePriority: submission._removePriority,
       keepCopy: submission._keepQueueCopy,
