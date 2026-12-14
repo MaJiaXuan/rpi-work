@@ -112,7 +112,7 @@ impl Draft {
             .attachments
             .iter()
             .chain(files.iter())
-            .map(|file| file.block.clone())
+            .map(|file| file.block.as_ref().clone())
             .collect();
         PromptContent::new(blocks)?;
         for file in files.iter_mut() {

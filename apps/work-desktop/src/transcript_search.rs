@@ -73,7 +73,7 @@ fn search_rows(rows: &[Row], history: &[Value], query: &str, tools: bool) -> Vec
                 }
                 continue;
             }
-            Row::Activity { .. } | Row::Stopped { .. } => continue,
+            Row::Activity { .. } | Row::Stopped { .. } | Row::TurnBoundary { .. } => continue,
         };
         if text.to_lowercase().contains(query) {
             hits.push(Hit {

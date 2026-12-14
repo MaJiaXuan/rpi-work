@@ -166,6 +166,7 @@ impl Shell {
                     }
                 })
                 .into_any_element(),
+            Row::TurnBoundary { .. } => div().h(px(0.)).into_any_element(),
             Row::Notice {
                 key,
                 source,

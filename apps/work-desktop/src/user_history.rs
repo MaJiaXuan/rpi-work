@@ -217,9 +217,10 @@ impl ContextPage {
         let highlight = highlight.map(|key| {
             // An older host can index an extension turn as a user entry.
             if let Some(id) = key.strip_prefix("user/")
-                && let Some(row) = rows.iter().find(
-                    |row| matches!(row, Row::Notice { entry_id: Some(entry), .. } if entry == id),
-                )
+                && let Some(row) = rows.iter().find(|row| {
+                    matches!(row, Row::Notice { entry_id: Some(entry), .. }
+                        | Row::TurnBoundary { entry_id: Some(entry), .. } if entry == id)
+                })
             {
                 return row.key().to_owned();
             }

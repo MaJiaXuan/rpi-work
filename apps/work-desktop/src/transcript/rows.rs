@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use work_client::NoticePhase;
-use work_core::{MessageBlock, RunPhase, RunProjection, SettlementOutcome};
+use work_core::{ConnectionState, MessageBlock, RunPhase, RunProjection, SettlementOutcome};
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ContentRef, Part};
 use work_viewmodel::conversation::{markdown, transcript_view};
 use work_viewmodel::session_controls::PendingRequests;
@@ -28,6 +28,12 @@ pub(super) enum Row {
         source: &'static str,
         phase: NoticePhase,
         view: markdown::MarkdownView,
+    },
+    // Keep the turn anchor for timing, stop messages and file summaries even
+    // when its automatic continuation is no longer a live status.
+    TurnBoundary {
+        key: String,
+        entry_id: Option<String>,
     },
     Assistant {
         key: String,
@@ -123,6 +129,7 @@ impl Row {
         match self {
             Self::User { key, .. }
             | Self::Notice { key, .. }
+            | Self::TurnBoundary { key, .. }
             | Self::Assistant { key, .. }
             | Self::Failure { key, .. }
             | Self::Stopped { key }
@@ -133,7 +140,9 @@ impl Row {
     pub(super) fn has_durable_key(&self) -> bool {
         match self {
             Self::User { durable_key, .. } | Self::Assistant { durable_key, .. } => *durable_key,
-            Self::Notice { entry_id, .. } => entry_id.is_some(),
+            Self::Notice { entry_id, .. } | Self::TurnBoundary { entry_id, .. } => {
+                entry_id.is_some()
+            }
             Self::Failure { .. } | Self::Stopped { .. } => false,
             Self::Activity { items, .. } => items.iter().any(
                 |item| matches!(item, ActivityItem::Tool { block, .. } if !block.id.is_empty()),
@@ -143,7 +152,7 @@ impl Row {
 
     pub(super) fn starts_turn(&self) -> bool {
         match self {
-            Self::User { .. } => true,
+            Self::User { .. } | Self::TurnBoundary { .. } => true,
             Self::Notice { phase, .. } => phase.starts_turn(),
             _ => false,
         }
@@ -183,7 +192,7 @@ impl Row {
 
     pub(super) fn spacing_before(&self, previous: Option<&Self>, compact: bool) -> f32 {
         let (comfortable, compact_spacing) = match (previous, self) {
-            (None, _) => (0.0, 0.0),
+            (None, _) | (_, Self::TurnBoundary { .. }) => (0.0, 0.0),
             (Some(_), Self::Failure { .. } | Self::Stopped { .. }) => (6.0, 4.0),
             (Some(Self::User { .. }), Self::User { .. }) => (14.0, 10.0),
             (Some(_), Self::User { .. }) => (28.0, 18.0),
@@ -231,11 +240,13 @@ pub(super) fn present_rows(
         })
         .map(|block| format!("text/{}", block.id()));
 
+    let live_prompt = live_prompt_index(&conversation.parts, projection);
     let mut builder = RowBuilder::new(previous, streaming_key);
     let mut rows: Vec<_> = conversation
         .parts
         .into_iter()
-        .map(|part| builder.row(part))
+        .enumerate()
+        .map(|(index, part)| builder.row(part, live_prompt == Some(index)))
         .collect();
     if let Some(run) =
         projection.filter(|run| run.phase == RunPhase::Settled(SettlementOutcome::Failed))
@@ -258,6 +269,30 @@ pub(super) fn present_rows(
         && !pending.awaiting_reply;
     retain_stop_messages(&mut rows, previous, stopped);
     rows
+}
+
+// A persisted continuation can only describe the current turn. A later prompt,
+// explicit goal status or failure supersedes it even before agent_settled.
+fn live_prompt_index(parts: &[Part], projection: Option<&RunProjection>) -> Option<usize> {
+    let run = projection?;
+    if run.connection != ConnectionState::Online
+        || !matches!(
+            run.phase,
+            RunPhase::Accepted
+                | RunPhase::Preparing
+                | RunPhase::Text
+                | RunPhase::Tool
+                | RunPhase::AwaitingInput
+        )
+    {
+        return None;
+    }
+    parts.iter().rposition(|part| {
+        matches!(
+            part,
+            Part::Message { role: "user", .. } | Part::Notice { .. } | Part::Failure { .. }
+        )
+    })
 }
 
 struct PreviousMessage<'a> {
@@ -358,7 +393,7 @@ impl<'a> RowBuilder<'a> {
         }
     }
 
-    fn row(&mut self, part: Part) -> Row {
+    fn row(&mut self, part: Part, live_prompt: bool) -> Row {
         match part {
             Part::Message {
                 role: "user",
@@ -392,6 +427,17 @@ impl<'a> RowBuilder<'a> {
                     attachments,
                 }
             }
+            Part::Notice {
+                key,
+                reading_key,
+                entry_id,
+                source: "Goal",
+                phase: NoticePhase::Continued,
+                ..
+            } if !live_prompt => Row::TurnBoundary {
+                key: reading_key.unwrap_or(key),
+                entry_id,
+            },
             Part::Notice {
                 key,
                 reading_key,
@@ -604,6 +650,120 @@ mod activity_tests {
         assert!(started.starts_turn());
         assert_eq!(paused.key(), "goal/goal-paused");
         assert!(!paused.starts_turn());
+    }
+
+    fn continuation(iteration: u64) -> Value {
+        json!({"entryId":format!("auto-{iteration}"), "role":"custom","content":"Internal rules",
+            "data":{"customType":"goal","display":true,"details":{"iteration":iteration,"title":"Check layout"}}})
+    }
+
+    #[test]
+    fn automatic_goal_notice_collapses_on_completion_and_stays_hidden_in_history() {
+        let history = [
+            json!({"entryId":"user","role":"user","content":"Check layout"}),
+            continuation(2),
+        ];
+        let mut order = TranscriptOrder::default();
+        let mut present = |run: Option<&RunProjection>, previous: &[Row]| {
+            present_rows(
+                &mut order,
+                "session",
+                &history,
+                &[],
+                run,
+                Default::default(),
+                previous,
+            )
+        };
+        let mut run = RunProjection::new("session");
+        run.phase = RunPhase::Preparing;
+        let live = present(Some(&run), &[]);
+        assert!(matches!(
+            live.last(),
+            Some(Row::Notice {
+                phase: NoticePhase::Continued,
+                ..
+            })
+        ));
+        run.phase = RunPhase::Settled(SettlementOutcome::Completed);
+        let done = present(Some(&run), &live);
+        assert!(matches!(
+            done.as_slice(),
+            [Row::User { .. }, Row::TurnBoundary { .. }]
+        ));
+        assert_eq!(done[1].key(), live[1].key());
+        assert!(done[1].has_durable_key() && done[1].starts_turn());
+        assert_eq!(done[1].spacing_before(done.first(), false), 0.);
+        run.phase = RunPhase::Ready;
+        for rows in [present(None, &[]), present(Some(&run), &[])] {
+            assert!(matches!(rows.last(), Some(Row::TurnBoundary { .. })));
+        }
+        run.phase = RunPhase::Settled(SettlementOutcome::Interrupted);
+        let stopped = present(Some(&run), &live);
+        assert!(
+            matches!(stopped.as_slice(), [Row::User { .. }, Row::TurnBoundary { .. }, Row::Stopped { key }] if key == "stopped/goal/auto-2")
+        );
+        run.phase = RunPhase::Settled(SettlementOutcome::Failed);
+        assert!(matches!(
+            present(Some(&run), &live).as_slice(),
+            [
+                Row::User { .. },
+                Row::TurnBoundary { .. },
+                Row::Failure { .. }
+            ]
+        ));
+    }
+
+    #[test]
+    fn only_the_current_automatic_goal_turn_can_show_a_notice() {
+        let mut history = vec![
+            continuation(2),
+            json!({"entryId":"reply","role":"assistant","content":"Checked."}),
+            continuation(3),
+        ];
+        let mut run = RunProjection::new("session");
+        run.phase = RunPhase::Tool;
+        let present = |history: &[Value]| {
+            present_rows(
+                &mut TranscriptOrder::default(),
+                "session",
+                history,
+                &[],
+                Some(&run),
+                Default::default(),
+                &[],
+            )
+        };
+        assert!(matches!(
+            present(&history).as_slice(),
+            [
+                Row::TurnBoundary { .. },
+                Row::Assistant { .. },
+                Row::Notice {
+                    phase: NoticePhase::Continued,
+                    ..
+                }
+            ]
+        ));
+        history.push(json!({"entryId":"done","role":"custom","content":"Goal complete",
+            "data":{"customType":"goal","display":true,"details":{"status":"complete","iteration":3}}}));
+        assert!(matches!(
+            present(&history).as_slice(),
+            [
+                ..,
+                Row::TurnBoundary { .. },
+                Row::Notice {
+                    phase: NoticePhase::Status,
+                    ..
+                }
+            ]
+        ));
+        history.pop();
+        history.push(json!({"entryId":"user","role":"user","content":"Next request"}));
+        assert!(matches!(
+            present(&history).as_slice(),
+            [.., Row::TurnBoundary { .. }, Row::User { .. }]
+        ));
     }
 
     #[test]

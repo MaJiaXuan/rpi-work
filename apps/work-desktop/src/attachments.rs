@@ -64,7 +64,7 @@ pub(crate) struct Attachment {
     pub(super) origin: Option<FileOrigin>,
     pub(crate) id: u64,
     pub(crate) name: String,
-    pub(crate) block: PromptBlock,
+    pub(crate) block: Arc<PromptBlock>,
     pub(super) project_file: Option<Arc<[u8]>>,
 }
 
@@ -73,7 +73,7 @@ impl Attachment {
         Self {
             id: 0,
             name,
-            block,
+            block: Arc::new(block),
             project_file: None,
             origin: None,
         }
@@ -90,7 +90,7 @@ impl Attachment {
     }
 
     fn raster_project_path(&self) -> Option<&str> {
-        let PromptBlock::Text { text } = &self.block else {
+        let PromptBlock::Text { text } = self.block.as_ref() else {
             return None;
         };
         let (name, path) = project_attachment(text)?;
@@ -105,7 +105,7 @@ pub(crate) fn content_blocks(
     let text = (!message.trim().is_empty()).then_some(PromptBlock::Text { text: message });
     let blocks = text
         .into_iter()
-        .chain(items.iter().map(|file| file.block.clone()))
+        .chain(items.iter().map(|file| file.block.as_ref().clone()))
         .collect();
     PromptContent::new(blocks)
 }
@@ -347,7 +347,7 @@ fn project_file_attachment(name: String, bytes: Vec<u8>) -> Attachment {
     Attachment {
         id: 0,
         name,
-        block: PromptBlock::Text { text },
+        block: Arc::new(PromptBlock::Text { text }),
         project_file: Some(bytes.into()),
         origin: None,
     }
@@ -362,7 +362,7 @@ pub(super) fn prepare_steer(
 ) -> Result<String, String> {
     content_blocks(text.clone(), &items)?;
     for item in &mut items {
-        if let PromptBlock::Image { mime_type, data } = &item.block {
+        if let PromptBlock::Image { mime_type, data } = item.block.as_ref() {
             let bytes = STANDARD.decode(data).map_err(|_| "图片数据无效。")?;
             let bytes = prepare_image(mime_type, &bytes)?.unwrap_or(bytes);
             let mut name = attachment_name(Path::new(&item.name)).ok_or("附件名称无效。")?;
@@ -377,7 +377,7 @@ pub(super) fn prepare_steer(
             }
             *item = project_file_attachment(name, bytes);
         }
-        let PromptBlock::Text { text: block } = &item.block else {
+        let PromptBlock::Text { text: block } = item.block.as_ref() else {
             return Err("无法准备附件。".into());
         };
         if !block.starts_with("\n\n") && !text.is_empty() {
@@ -456,7 +456,7 @@ pub(crate) fn stage_project_attachments(root: &Path, items: &[Attachment]) -> Re
         .canonicalize()
         .map_err(|error| format!("无法打开附件所属项目：{error}"))?;
     for item in items.iter().filter(|item| item.project_file.is_some()) {
-        let PromptBlock::Text { text } = &item.block else {
+        let PromptBlock::Text { text } = item.block.as_ref() else {
             unreachable!("project attachment uses a text reference")
         };
         let (_, path) = project_attachment(text).ok_or("项目附件路径无效。")?;
@@ -676,7 +676,7 @@ impl Shell {
                     .is_some_and(|draft| draft.attachments.iter().any(|item| item.id == id))
         };
         let name = item.name.clone();
-        if let PromptBlock::Image { mime_type, data } = &item.block {
+        if let PromptBlock::Image { mime_type, data } = item.block.as_ref() {
             self.preview_encoded_image(name, mime_type.clone(), data.clone(), current, window, cx);
         } else if let Some(bytes) = item.raster_project_bytes().cloned() {
             self.preview_raster_image(
@@ -719,9 +719,9 @@ impl Shell {
                 let id = item.id;
                 let key = self.draft_key();
                 let format = FileFormat::detect(&item.name, "");
-                let picture = match &item.block {
-                    PromptBlock::Image { mime_type, data } => {
-                        Some(ImageSwatch::encoded(mime_type, data, palette))
+                let picture = match item.block.as_ref() {
+                    PromptBlock::Image { .. } => {
+                        Some(ImageSwatch::encoded(item.block.clone(), palette))
                     }
                     _ => item
                         .raster_project_bytes()
@@ -1023,7 +1023,7 @@ mod tests {
         let file = root.path().join("photo.jpg");
         fs::write(&file, &bytes).unwrap();
         let remote = load(vec![file.clone()], false).unwrap();
-        let PromptBlock::Image { data, mime_type } = &remote[0].block else {
+        let PromptBlock::Image { data, mime_type } = remote[0].block.as_ref() else {
             panic!("expected image")
         };
         assert_eq!(mime_type, "image/jpeg");

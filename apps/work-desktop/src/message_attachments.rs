@@ -4,7 +4,7 @@ use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -34,7 +34,7 @@ mod inspector;
 mod remote_image;
 pub(super) use inspector::Panel as AttachmentPanel;
 
-const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_PREVIEW: usize = 32 * 1024;
 const PREVIEW_IMAGE_SIDE: u32 = 1280;
@@ -183,7 +183,7 @@ pub(super) enum UserAttachment {
 
 impl From<Attachment> for UserAttachment {
     fn from(file: Attachment) -> Self {
-        let block = match file.block {
+        let block = match Arc::unwrap_or_clone(file.block) {
             PromptBlock::Text { text } => serde_json::json!({"type":"text", "text":text}),
             PromptBlock::Image { mime_type, data } => {
                 let mut block =
@@ -481,12 +481,54 @@ impl<Source: Clone + Send + 'static> ImageLoad<Source> {
     }
 }
 
+// Keep the allocation identity alive without retaining an old conversation.
+// An Arc mutation with outstanding weak handles detaches from that identity.
+#[derive(Clone)]
+enum ImageOrigin {
+    History(Weak<Vec<Value>>, ContentRef),
+    Inline(Weak<Value>),
+}
+
+impl ImageOrigin {
+    fn from_block(block: &Block) -> Self {
+        match block {
+            Block::History { history, reference } => {
+                Self::History(Arc::downgrade(history), *reference)
+            }
+            Block::Inline(value) => Self::Inline(Arc::downgrade(value)),
+        }
+    }
+
+    fn matches(&self, block: &Block) -> bool {
+        match (self, block) {
+            (Self::History(previous, reference), Block::History { history, .. }) => {
+                previous.as_ptr() == Arc::as_ptr(history)
+                    && reference
+                        .get(history)
+                        .zip(block.value())
+                        .is_some_and(|(a, b)| std::ptr::eq(a, b))
+            }
+            (Self::Inline(previous), Block::Inline(value)) => {
+                previous.as_ptr() == Arc::as_ptr(value)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ThumbnailSource {
+    origin: ImageOrigin,
+    encoded: Arc<str>,
+    format: Option<ImageFormat>,
+}
+
 fn encoded_thumbnail(
     window: &mut Window,
     cx: &mut App,
     encoded: &str,
     mime: &str,
-    side: u32,
+    block: &Block,
 ) -> Option<Option<Arc<RenderImage>>> {
     if encoded.is_empty() || encoded.len() > MAX_IMAGE_BYTES.div_ceil(3) * 4 {
         return Some(None);
@@ -494,18 +536,29 @@ fn encoded_thumbnail(
     let Some(format) = preview_format(mime) else {
         return Some(None);
     };
-    let load = |cx: &mut Context<ImageLoad<(Arc<str>, Option<ImageFormat>)>>| {
+    let load = |cx: &mut Context<ImageLoad<ThumbnailSource>>| {
         ImageLoad::new(
-            (Arc::<str>::from(encoded), format),
-            move |(encoded, format): (Arc<str>, _)| decode_image(&encoded, format, side),
+            ThumbnailSource {
+                origin: ImageOrigin::from_block(block),
+                encoded: Arc::from(encoded),
+                format,
+            },
+            |source| decode_image(&source.encoded, source.format, PREVIEW_IMAGE_SIDE),
             cx,
         )
     };
     let state = window.use_keyed_state("image-thumbnail", cx, |_, cx| load(cx));
-    // A streamed block can replace the image at the same location.
-    let (previous, previous_format) = &state.read(cx).source;
-    if *previous_format != format || previous.as_ref() != encoded {
-        state.update(cx, |state, cx| *state = load(cx));
+    let previous = &state.read(cx).source;
+    if previous.format != format || !previous.origin.matches(block) {
+        // A streamed block may replace the image at the same location. Compare
+        // once on a new snapshot, then bind the existing decode to its owner.
+        if previous.format == format && previous.encoded.as_ref() == encoded {
+            state.update(cx, |state, _| {
+                state.source.origin = ImageOrigin::from_block(block)
+            });
+        } else {
+            state.update(cx, |state, cx| *state = load(cx));
+        }
     }
     state.read(cx).result.clone()
 }
@@ -517,23 +570,15 @@ pub(super) struct ImageSwatch {
 }
 
 enum SwatchSource {
-    Encoded { mime: String, data: String },
+    Encoded(Arc<PromptBlock>),
     Bytes(Arc<[u8]>),
     Staged(Arc<Path>, String),
 }
 
 impl ImageSwatch {
-    pub(super) fn encoded(mime: &str, data: &str, palette: Palette) -> Self {
-        let data = if data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4 {
-            data
-        } else {
-            Default::default()
-        };
+    pub(super) fn encoded(block: Arc<PromptBlock>, palette: Palette) -> Self {
         Self {
-            source: SwatchSource::Encoded {
-                mime: mime.to_owned(),
-                data: data.to_owned(),
-            },
+            source: SwatchSource::Encoded(block),
             palette,
         }
     }
@@ -556,8 +601,30 @@ impl ImageSwatch {
 impl RenderOnce for ImageSwatch {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let image = match self.source {
-            SwatchSource::Encoded { mime, data } => {
-                encoded_thumbnail(window, cx, &data, &mime, SWATCH_IMAGE_SIDE)
+            SwatchSource::Encoded(block) => {
+                let load = |cx: &mut Context<ImageLoad<Arc<PromptBlock>>>| {
+                    ImageLoad::new(
+                        block.clone(),
+                        |source| {
+                            let PromptBlock::Image { mime_type, data } = source.as_ref() else {
+                                return None;
+                            };
+                            decode_image(data, preview_format(mime_type)?, SWATCH_IMAGE_SIDE)
+                        },
+                        cx,
+                    )
+                };
+                let state = window.use_keyed_state("image-swatch-encoded", cx, |_, cx| load(cx));
+                let previous = &state.read(cx).source;
+                if !Arc::ptr_eq(previous, &block) {
+                    if previous == &block {
+                        // A refreshed queue can contain the same bytes under a new owner.
+                        state.update(cx, |state, _| state.source = block.clone());
+                    } else {
+                        state.update(cx, |state, cx| *state = load(cx));
+                    }
+                }
+                state.read(cx).result.clone()
             }
             SwatchSource::Bytes(bytes) => {
                 let load = |cx: &mut Context<ImageLoad<Arc<[u8]>>>| {
@@ -1013,7 +1080,7 @@ impl RenderOnce for BlockCard {
         if kind == Kind::Image
             && let Some(encoded) = self.source.encoded()
         {
-            return match encoded_thumbnail(window, cx, encoded, mime, PREVIEW_IMAGE_SIDE) {
+            return match encoded_thumbnail(window, cx, encoded, mime, &self.source) {
                 None => self.card(kind, label, "正在读取图片").into_any_element(),
                 Some(None) => self
                     .inline_file(kind, label, mime, window, cx)
@@ -1770,7 +1837,7 @@ mod tests {
         for (filename, text) in [("notes.txt", text), ("slides.pdf", reference.as_str())] {
             let attachment = draft_attachment(&json!({"type":"text", "text":text})).unwrap();
             assert_eq!(attachment.name, filename);
-            assert_eq!(attachment.block, PromptBlock::Text { text: text.into() });
+            assert_eq!(*attachment.block, PromptBlock::Text { text: text.into() });
         }
         let image = draft_attachment(&json!({
             "type":"image", "mediaType":"image/png", "data":"original-data", "name":"screenshot.png"
@@ -1778,7 +1845,7 @@ mod tests {
         .unwrap();
         assert_eq!(image.name, "screenshot.png");
         assert_eq!(
-            image.block,
+            *image.block,
             PromptBlock::Image {
                 data: "original-data".into(),
                 mime_type: "image/png".into()
@@ -1935,6 +2002,40 @@ mod tests {
         assert!(staged_raster(directory.path(), "../sample.bmp").is_none());
         let format = image_format("image/bmp").unwrap();
         assert!(decode_image(&STANDARD.encode(bytes), Some(format), PREVIEW_IMAGE_SIDE).is_some());
+    }
+
+    #[test]
+    fn thumbnail_identity_distinguishes_siblings_and_replaced_snapshots() {
+        let mut history = Arc::new(vec![json!({"role":"user", "content":[
+            {"type":"image", "data":"AAAA"}, {"type":"image", "data":"BBBB"},
+        ]})]);
+        let rows = TranscriptOrder::default().update("session", &history, &[]);
+        let view = transcript_view::present_with_attachments(
+            &rows,
+            &history,
+            &[],
+            None,
+            None,
+            Default::default(),
+            Some(claims),
+        );
+        let [Part::Message { attachments, .. }] = view.parts.as_slice() else {
+            panic!("missing images")
+        };
+        let block = |history: &Arc<Vec<Value>>, i: usize| Block::History {
+            history: history.clone(),
+            reference: attachments[i],
+        };
+        let origin = ImageOrigin::from_block(&block(&history, 0));
+        assert!(origin.matches(&block(&history, 0)));
+        assert!(!origin.matches(&block(&history, 1)));
+        assert_eq!(Arc::strong_count(&history), 1);
+        Arc::make_mut(&mut history)[0]["content"][0]["data"] = json!("CCCC");
+        assert!(!origin.matches(&block(&history, 0)));
+        let inline = Block::Inline(Arc::new(json!({"data":"CCCC"})));
+        let owner = ImageOrigin::from_block(&inline);
+        assert!(owner.matches(&inline.clone()));
+        assert!(!owner.matches(&Block::Inline(Arc::new(json!({"data":"DDDD"})))));
     }
 
     #[test]

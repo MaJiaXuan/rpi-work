@@ -29,7 +29,12 @@ pub(super) fn save(
     fs::create_dir_all(dir)?;
     let header = serde_json::to_vec(&Header {
         text: text.to_owned(),
-        blocks: serde_json::to_value(attachments.iter().map(|a| &a.block).collect::<Vec<_>>())?,
+        blocks: serde_json::to_value(
+            attachments
+                .iter()
+                .map(|a| a.block.as_ref())
+                .collect::<Vec<_>>(),
+        )?,
         files: attachments
             .iter()
             .map(|a| (a.name.clone(), a.project_bytes()))

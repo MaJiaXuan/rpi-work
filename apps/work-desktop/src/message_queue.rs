@@ -1,9 +1,10 @@
 //! Follow-up delivery and queue controls for the bound session.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 #[path = "queue_background.rs"]
 mod background;
 #[path = "queue_storage.rs"]
@@ -229,7 +230,7 @@ struct QueuedMessage {
 impl QueuedMessage {
     fn needs_project_files(&self) -> bool {
         self.attachments.iter().any(|item| {
-            item.project_file.is_some() || matches!(item.block, PromptBlock::Image { .. })
+            item.project_file.is_some() || matches!(item.block.as_ref(), PromptBlock::Image { .. })
         })
     }
 
@@ -270,8 +271,10 @@ impl QueuedMessage {
     fn images(&self) -> impl Iterator<Item = QueuePicture<'_>> {
         self.attachments
             .iter()
-            .filter_map(|attachment| match &attachment.block {
-                PromptBlock::Image { mime_type, data } => encoded_picture(mime_type, data),
+            .filter_map(|attachment| match attachment.block.as_ref() {
+                PromptBlock::Image { mime_type, data } => {
+                    encoded_picture(mime_type, data, Some(&attachment.block))
+                }
                 PromptBlock::Text { text } => attachment
                     .raster_project_bytes()
                     .map(QueuePicture::Bytes)
@@ -426,16 +429,20 @@ fn queue_preview_line(text: &str) -> Option<&str> {
 
 #[derive(Debug, PartialEq)]
 enum QueuePicture<'a> {
-    Encoded(&'a str, &'a str),
+    Encoded(&'a str, &'a str, Option<&'a Arc<PromptBlock>>),
     Bytes(&'a Arc<[u8]>),
     Staged(&'a str),
 }
 
-fn encoded_picture<'a>(mime: &'a str, data: &'a str) -> Option<QueuePicture<'a>> {
+fn encoded_picture<'a>(
+    mime: &'a str,
+    data: &'a str,
+    shared: Option<&'a Arc<PromptBlock>>,
+) -> Option<QueuePicture<'a>> {
     (!data.is_empty()
         && (matches!(mime, "" | "application/octet-stream")
             || message_attachments::image_format(mime).is_some()))
-    .then_some(QueuePicture::Encoded(mime, data))
+    .then_some(QueuePicture::Encoded(mime, data, shared))
 }
 
 fn staged_picture(text: &str) -> Option<QueuePicture<'_>> {
@@ -459,7 +466,7 @@ fn queued_images(content: &Value) -> impl Iterator<Item = QueuePicture<'_>> {
                 .as_str()
                 .or_else(|| block["mediaType"].as_str())
                 .unwrap_or_default();
-            encoded_picture(mime, block["data"].as_str()?)
+            encoded_picture(mime, block["data"].as_str()?, None)
         })
 }
 
@@ -510,6 +517,9 @@ pub(super) struct Panel {
     notices: HashMap<usize, String>,
     skipped_resume: HashSet<usize>,
     snapshot: Option<QueueSnapshot>,
+    // Only the current node snapshot can resolve these entry/ordinal pairs.
+    // The mounted swatches own the payloads, so hiding them releases the bytes.
+    node_images: RefCell<HashMap<(String, usize), Weak<PromptBlock>>>,
     immediate: Vec<ImmediateMessage>,
     read: Option<AbortHandle>,
     read_revision: u64,
@@ -584,6 +594,24 @@ impl Panel {
             .items
             .iter()
             .find(|item| item.entry_id == id && user_queue_item(item))
+    }
+
+    fn node_image(&self, id: &str, ordinal: usize, mime: &str, data: &str) -> Arc<PromptBlock> {
+        let mut images = self.node_images.borrow_mut();
+        let slot = images.entry((id.to_owned(), ordinal)).or_default();
+        if let Some(block) = slot.upgrade() {
+            return block;
+        }
+        let block = Arc::new(PromptBlock::Image {
+            mime_type: mime.to_owned(),
+            data: if data.len() <= message_attachments::MAX_IMAGE_BYTES.div_ceil(3) * 4 {
+                data.to_owned()
+            } else {
+                String::new()
+            },
+        });
+        *slot = Arc::downgrade(&block);
+        block
     }
 
     fn entry_images<'a>(
@@ -863,6 +891,7 @@ impl Panel {
     }
 
     fn replace_snapshot(&mut self, snapshot: QueueSnapshot, history: &[Value], busy: bool) {
+        self.node_images.get_mut().clear();
         self.snapshot = Some(snapshot);
         self.remove_delivered(history);
         let Some(snapshot) = &self.snapshot else {
@@ -940,6 +969,7 @@ impl Panel {
             request.invalidate_redirect();
         }
         self.collapsed = false;
+        self.node_images.get_mut().clear();
         self.snapshot = None;
         self.immediate.clear();
         self.read_failed = false;
@@ -1873,7 +1903,7 @@ impl Shell {
                     .is_some()
         };
         match image {
-            QueuePicture::Encoded(mime, data) => self.preview_encoded_image(
+            QueuePicture::Encoded(mime, data, _) => self.preview_encoded_image(
                 label,
                 mime.to_owned(),
                 data.to_owned(),
@@ -1921,8 +1951,15 @@ impl Shell {
             .enumerate()
             .filter_map(|(ordinal, image)| {
                 let picture = match image {
-                    QueuePicture::Encoded(mime, data) => {
-                        ImageSwatch::encoded(mime, data, self.palette)
+                    QueuePicture::Encoded(mime, data, shared) => {
+                        let block = match (&entry, shared) {
+                            (_, Some(block)) => block.clone(),
+                            (QueueEntry::Node(id), None) => {
+                                self.queue.node_image(id, ordinal, mime, data)
+                            }
+                            _ => return None,
+                        };
+                        ImageSwatch::encoded(block, self.palette)
                     }
                     QueuePicture::Bytes(bytes) => {
                         ImageSwatch::bytes(Arc::clone(bytes), self.palette)
@@ -2721,6 +2758,47 @@ mod tests {
     }
 
     #[test]
+    fn queue_swatches_share_only_the_current_snapshot_and_release_hidden_images() {
+        let mut panel = Panel::default();
+        let snapshot = |data: &str| {
+            serde_json::from_value(json!({
+                "count": 1,
+                "items": [{"entryId":"item", "queue":"followUp", "text":"",
+                    "message":{"content":[
+                        {"type":"image", "mimeType":"image/png","data":data},
+                        {"type":"image", "mimeType":"image/png","data":"other"}
+                    ]}
+                }]
+            }))
+            .unwrap()
+        };
+        let swatch = |panel: &Panel, ordinal| {
+            let entry = QueueEntry::Node("item".into());
+            let QueuePicture::Encoded(mime, data, None) =
+                panel.entry_images(0, &entry).nth(ordinal).unwrap()
+            else {
+                panic!("missing image");
+            };
+            panel.node_image("item", ordinal, mime, data)
+        };
+        panel.replace_snapshot(snapshot("original"), &[], true);
+        let first = swatch(&panel, 0);
+        assert!(Arc::ptr_eq(&first, &swatch(&panel, 0)));
+        let second = swatch(&panel, 1);
+        assert_ne!(first, second);
+        let weak = Arc::downgrade(&second);
+        drop(second);
+        assert!(weak.upgrade().is_none());
+
+        panel.replace_snapshot(snapshot("changed"), &[], true);
+        let next = swatch(&panel, 0);
+        assert_ne!(first, next);
+        assert!(Arc::ptr_eq(&next, &swatch(&panel, 0)));
+        panel.select();
+        assert!(panel.node_images.borrow().is_empty());
+    }
+
+    #[test]
     fn queued_preview_lists_only_supported_images_in_message_order() {
         let staged = format!("rpi-attachments/{}/local.webp", "a".repeat(64));
         let content = json!([
@@ -2735,9 +2813,9 @@ mod tests {
         assert_eq!(
             images,
             [
-                QueuePicture::Encoded("image/png", "first"),
+                QueuePicture::Encoded("image/png", "first", None),
                 QueuePicture::Staged(&staged),
-                QueuePicture::Encoded("image/jpeg", "second")
+                QueuePicture::Encoded("image/jpeg", "second", None)
             ]
         );
     }
@@ -2775,10 +2853,13 @@ mod tests {
         panel.finish_deferred(0, false);
         let entry = &mut panel.deferred.get_mut(&0).unwrap()[0];
         assert_eq!(entry.stage, DeferredStage::Paused);
-        assert_eq!(
-            entry.message.images().next(),
-            Some(QueuePicture::Encoded("image/png", "fixture"))
-        );
+        let Some(QueuePicture::Encoded("image/png", "fixture", Some(shared))) =
+            entry.message.images().next()
+        else {
+            panic!("missing deferred image")
+        };
+        let restored = entry.message.attachments[0].clone();
+        assert!(Arc::ptr_eq(shared, &restored.block));
         entry.stage = DeferredStage::Sending;
         panel.pause_deferred(0);
         panel.finish_deferred(0, true);

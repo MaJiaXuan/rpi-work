@@ -279,6 +279,26 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
     onPressed: press,
   );
 
+  Widget _sendButton(
+    VoidCallback? press, {
+    required bool next,
+    required bool sending,
+  }) => next
+      ? _button(
+          '下一轮优先',
+          'Send next',
+          LucideIcons300.play,
+          press,
+          sending: sending,
+        )
+      : _button(
+          '立即发送',
+          'Send now',
+          LucideIcons300.arrowUp,
+          press,
+          sending: sending,
+        );
+
   String _preview(String text) {
     final preview = skillPreview(text).trimLeft();
     final end = preview.indexOf('\n');
@@ -315,13 +335,11 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         if (item.queue == 'followUp' &&
             item.canEdit &&
             (steer || widget.commands.contains('prompt')))
-          _button(
-            next ? '下一轮优先' : '立即发送',
-            next ? 'Send next' : 'Send now',
-            next ? LucideIcons300.play : LucideIcons300.arrowUp,
+          _sendButton(
             available && (!steer || widget.sendNow != null)
                 ? () => _actOnNodeItem(item, _QueueAction.send)
                 : null,
+            next: next,
             sending: _sendingEntryId == item.entryId,
           ),
         if (item.canEdit)
@@ -355,10 +373,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
       [
         if (item.stage != PriorityMessageStage.recallUnconfirmed &&
             item.local?.missingFiles != true)
-          _button(
-            next ? '下一轮优先' : '立即发送',
-            next ? 'Send next' : 'Send now',
-            next ? LucideIcons300.play : LucideIcons300.arrowUp,
+          _sendButton(
             available &&
                     (!steer ||
                         (widget.sendNow != null &&
@@ -366,6 +381,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
                             !_writing))
                 ? () => (steer ? widget.sendNow! : widget.prioritize)(item)
                 : null,
+            next: next,
             sending: sending,
           ),
         _button(
