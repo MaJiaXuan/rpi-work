@@ -139,7 +139,12 @@ impl Shell {
                     row.child(self.user_bubble(key, view, keyboard, prompt_width))
                 })
                 .when(!attachments.is_empty(), |row| {
-                    row.child(self.attachment_cards(history, attachments, prompt_width))
+                    row.child(self.user_attachment_cards(
+                        history,
+                        attachments,
+                        prompt_width,
+                        self.local_image_project(),
+                    ))
                 })
                 .map(|row| {
                     if index >= rows.len() {

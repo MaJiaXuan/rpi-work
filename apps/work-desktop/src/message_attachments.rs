@@ -22,7 +22,7 @@ use work_viewmodel::conversation::{
 
 use super::{
     Shell,
-    attachments::{Attachment, project_attachment},
+    attachments::{Attachment, project_attachment, steer_files},
     file_format::FileFormat,
     tool_preview::ToolDiff,
 };
@@ -124,7 +124,10 @@ fn legacy_text_file(value: &Value) -> Option<(&str, &str)> {
         .as_str()?
         .strip_prefix("\n\n附件 · ")?
         .split_once('\n')?;
-    (!name.trim().is_empty()).then_some((name, text))
+    // The first note of an attachment-only steer can share this block with
+    // staged images. Let the row split the complete envelope in that case.
+    (!name.trim().is_empty() && steer_files(value["text"].as_str()?).is_none())
+        .then_some((name, text))
 }
 
 fn project_file_block(value: &Value) -> Option<(&str, &str)> {
@@ -171,6 +174,63 @@ pub(super) fn draft_attachment(value: &Value) -> Option<Attachment> {
     ))
 }
 
+// A steer arrives as one string. Its attachment blocks have no independent
+// history index, so keep just those small blocks on the display row.
+pub(super) enum UserAttachment {
+    History(ContentRef),
+    Inline(Arc<Value>),
+}
+
+impl From<Attachment> for UserAttachment {
+    fn from(file: Attachment) -> Self {
+        let block = match file.block {
+            PromptBlock::Text { text } => serde_json::json!({"type":"text", "text":text}),
+            PromptBlock::Image { mime_type, data } => {
+                let mut block =
+                    serde_json::json!({"type":"image", "name":file.name, "mimeType":mime_type});
+                block["data"] = Value::String(data);
+                block
+            }
+        };
+        Self::Inline(Arc::new(block))
+    }
+}
+
+impl UserAttachment {
+    pub(super) fn get<'a>(&'a self, history: &'a [Value]) -> Option<&'a Value> {
+        match self {
+            Self::History(reference) => reference.get(history),
+            Self::Inline(value) => Some(value),
+        }
+    }
+
+    fn source(&self, history: &Arc<Vec<Value>>) -> Block {
+        match self {
+            Self::History(reference) => Block::History {
+                history: history.clone(),
+                reference: *reference,
+            },
+            Self::Inline(value) => Block::Inline(value.clone()),
+        }
+    }
+}
+
+pub(super) fn user_attachments(text: &mut String, refs: Vec<ContentRef>) -> Vec<UserAttachment> {
+    if !refs.is_empty() {
+        return refs.into_iter().map(UserAttachment::History).collect();
+    }
+    let Some((body, files)) = steer_files(text) else {
+        return Vec::new();
+    };
+    text.truncate(body.len());
+    files
+        .into_iter()
+        .map(|block| {
+            UserAttachment::Inline(Arc::new(serde_json::json!({"type":"text", "text":block})))
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 enum Block {
     History {
@@ -181,6 +241,16 @@ enum Block {
 }
 
 impl Block {
+    fn history<'a>(
+        history: &'a Arc<Vec<Value>>,
+        refs: &'a [ContentRef],
+    ) -> impl ExactSizeIterator<Item = Self> + 'a {
+        refs.iter().map(|reference| Self::History {
+            history: history.clone(),
+            reference: *reference,
+        })
+    }
+
     fn value(&self) -> Option<&Value> {
         match self {
             Self::History { history, reference } => reference.get(history),
@@ -994,6 +1064,7 @@ impl BlockCard {
             button: super::navigation::tooltip(
                 div()
                     .id("attachment-image")
+                    .debug_selector(|| "attachment-image".into())
                     .w(px(width))
                     .max_w_full()
                     .rounded(px(8.0))
@@ -1534,6 +1605,24 @@ impl Shell {
             .map(|project| Arc::<Path>::from(Path::new(&project.path)))
     }
 
+    pub(super) fn user_attachment_cards(
+        &self,
+        history: &Arc<Vec<Value>>,
+        attachments: &[UserAttachment],
+        max_width: f32,
+        project: Option<Arc<Path>>,
+    ) -> Div {
+        self.attachment_card_list(
+            attachments
+                .iter()
+                .map(|attachment| attachment.source(history)),
+            max_width,
+            None,
+            false,
+            project,
+        )
+    }
+
     pub(super) fn attachment_cards(
         &self,
         history: &Arc<Vec<Value>>,
@@ -1550,7 +1639,13 @@ impl Shell {
         max_width: f32,
         project: Option<Arc<Path>>,
     ) -> Div {
-        self.attachment_card_list(history, attachments, max_width, None, false, project)
+        self.attachment_card_list(
+            Block::history(history, attachments),
+            max_width,
+            None,
+            false,
+            project,
+        )
     }
 
     pub(super) fn tool_attachment_cards(
@@ -1567,8 +1662,7 @@ impl Shell {
             .filter(|name| !name.is_empty())
             .map(SharedString::from);
         self.attachment_card_list(
-            history,
-            attachments,
+            Block::history(history, attachments),
             max_width,
             Some((live_images, fallback, snapshot_label)),
             read_path.is_some(),
@@ -1578,8 +1672,7 @@ impl Shell {
 
     fn attachment_card_list(
         &self,
-        history: &Arc<Vec<Value>>,
-        attachments: &[ContentRef],
+        attachments: impl ExactSizeIterator<Item = Block>,
         max_width: f32,
         tool: Option<(Vec<Value>, Option<SharedString>, Option<&'static str>)>,
         inline_read: bool,
@@ -1598,11 +1691,6 @@ impl Shell {
             .max_w(px(max_width))
             .children(
                 attachments
-                    .iter()
-                    .map(|reference| Block::History {
-                        history: Arc::clone(history),
-                        reference: *reference,
-                    })
                     .chain(
                         images
                             .into_iter()

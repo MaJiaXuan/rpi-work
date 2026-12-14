@@ -459,8 +459,16 @@ struct ImmediateMessage {
 }
 
 impl ImmediateMessage {
-    fn new(id: &str, text: &str) -> Self {
-        let text = skill_prompt::preview(text);
+    fn new(id: &str, text: &str, files: Vec<Attachment>) -> Self {
+        let mut text = skill_prompt::preview(text).into_owned();
+        let attachments = if files.is_empty() {
+            message_attachments::user_attachments(&mut text, Vec::new())
+        } else {
+            files
+                .into_iter()
+                .map(message_attachments::UserAttachment::from)
+                .collect()
+        };
         Self {
             id: id.to_owned(),
             row: Row::User {
@@ -469,8 +477,8 @@ impl ImmediateMessage {
                 entry_id: None,
                 sent_time: None,
                 view: Rc::new(markdown::present(&text)),
-                text: text.into_owned(),
-                attachments: Vec::new(),
+                text,
+                attachments,
             },
         }
     }
@@ -639,7 +647,7 @@ impl Panel {
         matches!(self.requests.get(&index).map(|r| &r.action), Some(Action::SendNow(target)) if *target == id)
     }
 
-    fn finish_immediate(&mut self, index: usize, id: u64, accepted: bool) -> Option<String> {
+    fn finish_immediate(&mut self, index: usize, id: u64, accepted: bool) -> Option<QueuedMessage> {
         let items = self.deferred.get_mut(&index)?;
         let position = items.iter().position(|item| item.id == id)?;
         if !accepted {
@@ -651,15 +659,7 @@ impl Panel {
             self.deferred.remove(&index);
         }
         self.remove_record(index, item.record);
-        let mut preview = item.message.text;
-        for attachment in item.message.attachments {
-            if !preview.is_empty() {
-                preview.push('\n');
-            }
-            preview.push_str("📎 ");
-            preview.push_str(&attachment.name);
-        }
-        Some(preview)
+        Some(item.message)
     }
 
     fn prioritize(&mut self, index: usize, id: u64) -> bool {
@@ -812,18 +812,19 @@ impl Panel {
         self.immediate.iter().map(|item| &item.row)
     }
 
-    fn show_immediate(&mut self, id: &str, text: &str, history: &[Value]) {
+    fn show_immediate(&mut self, id: &str, message: QueuedMessage, history: &[Value]) {
         if history
             .iter()
             .any(|entry| canonical_entry_id(entry) == Some(id))
         {
             return;
         }
+        let sent = ImmediateMessage::new(id, &message.text, message.attachments);
         // A concurrent queue read may have supplied only a shortened preview.
         if let Some(preview) = self.immediate.iter_mut().find(|item| item.id == id) {
-            *preview = ImmediateMessage::new(id, text);
+            *preview = sent;
         } else {
-            self.immediate.push(ImmediateMessage::new(id, text));
+            self.immediate.push(sent);
         }
     }
 
@@ -866,7 +867,7 @@ impl Panel {
                 && let Some(text) = plain_text(item)
             {
                 self.immediate
-                    .push(ImmediateMessage::new(&item.entry_id, text));
+                    .push(ImmediateMessage::new(&item.entry_id, text, Vec::new()));
             }
         }
     }
@@ -1625,7 +1626,7 @@ impl Shell {
         match outcome {
             Ok(Admission::Immediate(entry_id)) => {
                 if let Action::SendNow(id) = request.action
-                    && let Some(text) = self.queue.finish_immediate(index, id, true)
+                    && let Some(message) = self.queue.finish_immediate(index, id, true)
                     && self.session == Some(index)
                 {
                     let history = self
@@ -1633,7 +1634,7 @@ impl Shell {
                         .frame
                         .as_ref()
                         .map_or(&[][..], |frame| frame.history.as_slice());
-                    self.queue.show_immediate(&entry_id, &text, history);
+                    self.queue.show_immediate(&entry_id, message, history);
                 }
             }
             Ok(Admission::Complete) => {
@@ -2762,6 +2763,13 @@ mod tests {
         ));
     }
 
+    fn plain_message(text: &str) -> QueuedMessage {
+        QueuedMessage {
+            text: text.into(),
+            attachments: vec![],
+        }
+    }
+
     #[test]
     fn steer_moves_to_the_transcript_once_even_when_delivery_and_ack_race() {
         let snapshot: QueueSnapshot = serde_json::from_value(json!({
@@ -2773,7 +2781,7 @@ mod tests {
         .unwrap();
         let history = [json!({"entryId":"now","role":"user","content":"same"})];
         let mut panel = Panel::default();
-        panel.show_immediate("now", "same", &[]);
+        panel.show_immediate("now", plain_message("same"), &[]);
         panel.replace_snapshot(snapshot.clone(), &[], true);
         assert_eq!(panel.immediate_rows().count(), 1);
         assert!(matches!(panel.immediate_rows().next(), Some(Row::User {
@@ -2784,7 +2792,7 @@ mod tests {
         assert_eq!(panel.snapshot.as_ref().unwrap().count, 2);
         panel.remove_delivered(&history);
         panel.replace_snapshot(snapshot, &history, true);
-        panel.show_immediate("now", "same", &history);
+        panel.show_immediate("now", plain_message("same"), &history);
         assert_eq!(panel.immediate_rows().count(), 0);
         assert_eq!(panel.pending_count(), Some(1));
         assert!(panel.node_item("later").is_some());
@@ -2798,13 +2806,35 @@ mod tests {
         .unwrap();
         let mut panel = Panel::default();
         panel.replace_snapshot(short.clone(), &[], true);
-        panel.show_immediate("a", "first\nsecond", &[]);
+        panel.show_immediate("a", plain_message("first\nsecond"), &[]);
         panel.replace_snapshot(short, &[], true);
         assert_eq!(panel.immediate_rows().count(), 1);
         assert!(
             matches!(panel.immediate_rows().next(), Some(Row::User { text, .. }) if text == "first\nsecond")
         );
         assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn restored_steer_shows_one_attachment_until_history_arrives() {
+        let path = format!("rpi-attachments/{}/截图.png", "b".repeat(64));
+        let text = format!("检查\n\n项目附件 · 截图.png\n路径：{path}");
+        let snapshot: QueueSnapshot = serde_json::from_value(json!({
+            "count":1, "items":[{"entryId":"now","queue":"steer","text":"检查…",
+                "message":{"content":[{"type":"text","text":text}]}}]
+        }))
+        .unwrap();
+        let history = [json!({"entryId":"now","role":"user","content":text})];
+        let mut panel = Panel::default();
+        panel.replace_snapshot(snapshot.clone(), &[], true);
+        assert!(
+            matches!(panel.immediate_rows().next(), Some(Row::User {text, attachments, ..})
+            if text == "检查" && attachments.len() == 1)
+        );
+        panel.remove_delivered(&history);
+        panel.replace_snapshot(snapshot, &history, true);
+        panel.show_immediate("now", plain_message(&text), &history);
+        assert_eq!(panel.immediate_rows().count(), 0);
     }
 
     #[test]
@@ -2889,12 +2919,24 @@ mod tests {
             .insert(0, Request::new(Action::SendNow(id), Stage::Preparing));
         panel.select();
         assert!(panel.requests[&0].settled);
-        assert_eq!(panel.finish_immediate(0, id, false), None);
+        assert!(panel.finish_immediate(0, id, false).is_none());
         assert_eq!(panel.deferred[&0][0].message.attachments.len(), 2);
+        let message = panel.finish_immediate(0, id, true).unwrap();
+        panel.show_immediate("now", message, &[]);
+        let Some(Row::User {
+            text, attachments, ..
+        }) = panel.immediate_rows().next()
+        else {
+            panic!("expected pending user message")
+        };
+        assert!(text.is_empty());
+        assert_eq!(attachments.len(), 2);
         assert_eq!(
-            panel.finish_immediate(0, id, true).as_deref(),
-            Some("📎 a.txt\n📎 b.png")
+            attachments[0].get(&[]).unwrap()["text"],
+            "\n\n附件 · a.txt\nfirst"
         );
+        assert_eq!(attachments[1].get(&[]).unwrap()["name"], "b.png");
+        assert_eq!(attachments[1].get(&[]).unwrap()["data"], "fixture");
     }
 
     #[test]
@@ -2951,13 +2993,13 @@ mod tests {
             );
         }
         let id = panel.deferred[&0][1].id;
-        assert_eq!(panel.finish_immediate(0, id, false), None);
+        assert!(panel.finish_immediate(0, id, false).is_none());
         assert_eq!(panel.deferred[&0][1].stage, DeferredStage::Paused);
-        assert_eq!(panel.finish_immediate(1, id, true), None);
+        assert!(panel.finish_immediate(1, id, true).is_none());
         assert_eq!(panel.local_count(0), 2);
         assert_eq!(
-            panel.finish_immediate(0, id, true).as_deref(),
-            Some("send now")
+            panel.finish_immediate(0, id, true).unwrap().text,
+            "send now"
         );
         assert_eq!(panel.local_count(0), 1);
         assert_eq!(panel.waiting(0).unwrap().message.text, "keep");

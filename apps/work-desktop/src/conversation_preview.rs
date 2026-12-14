@@ -362,18 +362,36 @@ impl Shell {
                     .children(preview.history.iter().flat_map(|history| {
                         history.rows.iter().filter_map(move |row| {
                             let attachment_width = (width - 24.0).max(0.0);
-                            let (label, view, attachments) = match row {
+                            let (label, view, cards) = match row {
                                 Row::User {
                                     view, attachments, ..
-                                } => (self.tr("你", "You"), view.as_ref(), attachments.as_slice()),
+                                } => (
+                                    self.tr("你", "You"),
+                                    view.as_ref(),
+                                    (!attachments.is_empty()).then(|| {
+                                        self.user_attachment_cards(
+                                            &history.messages,
+                                            attachments,
+                                            attachment_width,
+                                            preview.project.clone(),
+                                        )
+                                    }),
+                                ),
                                 Row::Assistant {
                                     view, attachments, ..
                                 } => (
                                     self.tr("助手", "Assistant"),
                                     view.as_ref(),
-                                    attachments.as_slice(),
+                                    (!attachments.is_empty()).then(|| {
+                                        self.preview_attachment_cards(
+                                            &history.messages,
+                                            attachments,
+                                            attachment_width,
+                                            preview.project.clone(),
+                                        )
+                                    }),
                                 ),
-                                Row::Notice { source, view, .. } => (*source, view, &[][..]),
+                                Row::Notice { source, view, .. } => (*source, view, None),
                                 Row::Activity { items, .. } => {
                                     return Some(
                                         div()
@@ -425,14 +443,7 @@ impl Shell {
                                         self.render_markdown(row.key(), view, false, keyboard)
                                             .into_any_element()
                                     })
-                                    .when(!attachments.is_empty(), |row| {
-                                        row.child(self.preview_attachment_cards(
-                                            &history.messages,
-                                            attachments,
-                                            attachment_width,
-                                            preview.project.clone(),
-                                        ))
-                                    }),
+                                    .children(cards),
                             )
                         })
                     })),
@@ -445,6 +456,67 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn restored_steer_thumbnail_opens_the_project_screenshot(cx: &mut gpui::TestAppContext) {
+        use crate::shell::attachments::{load_file, prepare_steer};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("截图.png");
+        image::RgbaImage::new(20, 10).save(&path).unwrap();
+        let screenshot = load_file(path.clone(), true, &mut 0).unwrap();
+        let sent = prepare_steer("检查".into(), vec![screenshot], Some(root.path())).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let page = ConversationPreviewPage {
+            messages: vec![json!({"entryId":"now","role":"user","content":sent})],
+            before: None,
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        let view = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.conversation_preview.preview = Some(Preview {
+                    source: cx.weak_entity(),
+                    session: "test".into(),
+                    title: "test".into(),
+                    project: Some(root.path().into()),
+                    history: History::from_page(page, None, "test"),
+                    scroll: ScrollHandle::new(),
+                    pending: None,
+                    failed: false,
+                });
+                shell.show_project_tab(Tab::ConversationPreview, cx);
+                shell.reveal_inspector(window);
+                cx.notify();
+            });
+            view
+        });
+        cx.run_until_parked();
+        let image = cx.debug_bounds("attachment-image").unwrap();
+        cx.simulate_click(image.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).files.tab == Tab::Attachment));
+    }
 
     #[test]
     fn prepending_a_page_keeps_message_order_and_attachment_references() {

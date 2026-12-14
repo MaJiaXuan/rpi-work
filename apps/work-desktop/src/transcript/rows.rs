@@ -20,7 +20,7 @@ pub(super) enum Row {
         sent_time: Option<SharedString>,
         text: String,
         view: Rc<markdown::MarkdownView>,
-        attachments: Vec<ContentRef>,
+        attachments: Vec<message_attachments::UserAttachment>,
     },
     Notice {
         key: String,
@@ -312,12 +312,13 @@ impl<'a> RowBuilder<'a> {
                 reading_key,
                 fork_entry_id,
                 sent_at_ms,
-                text,
+                mut text,
                 attachments,
                 ..
             } => {
                 let durable_key = reading_key.is_some();
                 let key = reading_key.unwrap_or(key);
+                let attachments = message_attachments::user_attachments(&mut text, attachments);
                 let view = self.markdown(&key, &text, None);
                 Row::User {
                     key,

@@ -414,6 +414,43 @@ pub(super) fn project_attachment(text: &str) -> Option<(&str, &str)> {
     .then_some((name, path))
 }
 
+// Recover only the picker envelope emitted by prepare_steer. A node may
+// trim the leading blank lines when the message consists solely of files.
+pub(super) fn steer_files(text: &str) -> Option<(&str, Vec<String>)> {
+    if text.len() > prompt::MAX_TEXT_BYTES || !text.contains("项目附件 · ") {
+        return None;
+    }
+    let mut end = text.len();
+    let mut files = Vec::new();
+    let mut has_project_file = false;
+    for (at, _) in text.rmatch_indices("附件 · ") {
+        let before = text[..at].strip_suffix("项目").unwrap_or(&text[..at]);
+        if !before.is_empty() && !before.ends_with("\n\n") {
+            continue;
+        }
+        if files.len() + 1 >= prompt::MAX_CONTENT_BLOCKS {
+            return None;
+        }
+        let block = format!("\n\n{}", &text[before.len()..end]);
+        if project_attachment(&block).is_some() {
+            has_project_file = true;
+        } else {
+            let (name, _) = block.strip_prefix("\n\n附件 · ")?.split_once('\n')?;
+            if attachment_name(Path::new(name)).as_deref() != Some(name) {
+                return None;
+            }
+        }
+        files.push(block);
+        end = before.len().saturating_sub(2);
+    }
+    // Inline notes alone are indistinguishable from ordinary prose.
+    if !has_project_file {
+        return None;
+    }
+    files.reverse();
+    Some((&text[..end], files))
+}
+
 pub(crate) fn stage_project_attachments(root: &Path, items: &[Attachment]) -> Result<(), String> {
     let root = root
         .canonicalize()
@@ -858,6 +895,12 @@ mod tests {
                 "检查\n\n附件 · note.txt\nfirst\nsecond\n\n项目附件 · 截图.png\n路径：{png_path}\n\n项目附件 · doc.pdf\n路径：{pdf_path}"
             )
         );
+        let (body, blocks) = steer_files(&text).unwrap();
+        assert_eq!(body, "检查");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0], "\n\n附件 · note.txt\nfirst\nsecond");
+        assert_eq!(project_attachment(&blocks[1]).unwrap().0, "截图.png");
+        assert_eq!(project_attachment(&blocks[2]).unwrap().0, "doc.pdf");
         assert_eq!(fs::read(root.path().join(&png_path)).unwrap(), png);
         assert_eq!(fs::read(root.path().join(pdf_path)).unwrap(), pdf);
         let only = prepare_steer(String::new(), vec![image], Some(root.path())).unwrap();
@@ -865,6 +908,71 @@ mod tests {
         fs::write(root.path().join(&png_path), b"changed").unwrap();
         assert!(prepare_steer("检查".into(), items, Some(root.path())).is_err());
         assert_eq!(fs::read(root.path().join(png_path)).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn steer_screenshot_round_trips_through_history_preview_and_edit() {
+        use crate::shell::{Row, present_rows};
+        use serde_json::json;
+
+        let root = tempfile::tempdir().unwrap();
+        let png = test_image(image::ImageFormat::Png, 4, 3);
+        let image = inline_image("截图.png".into(), "image/png", &png);
+        for body in ["检查截图", ""] {
+            let sent = prepare_steer(body.into(), vec![image.clone()], Some(root.path())).unwrap();
+            for content in [json!(sent), json!([{"type":"text","text":sent.trim()}])] {
+                let history = [json!({"entryId":"now","role":"user","content":content})];
+                let rows = present_rows(
+                    &mut Default::default(),
+                    "fixture",
+                    &history,
+                    &[],
+                    None,
+                    Default::default(),
+                    &[],
+                );
+                let [
+                    Row::User {
+                        text, attachments, ..
+                    },
+                ] = rows.as_slice()
+                else {
+                    panic!("expected one user message")
+                };
+                assert_eq!(text, body);
+                let [attachment] = attachments.as_slice() else {
+                    panic!("expected one screenshot card")
+                };
+                let restored =
+                    message_attachments::draft_attachment(attachment.get(&history).unwrap())
+                        .unwrap();
+                assert_eq!(restored.name, "截图.png");
+                let path = restored.raster_project_path().unwrap();
+                assert!(message_attachments::staged_raster(root.path(), path).is_some());
+                assert_eq!(
+                    prepare_steer(text.clone(), vec![restored], Some(root.path())).unwrap(),
+                    sent
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn steer_preserves_prose_examples_and_invalid_references() {
+        let path = format!("rpi-attachments/{}/file.png", "a".repeat(64));
+        let reference = format!("项目附件 · file.png\n路径：{path}");
+        for text in [
+            path,
+            format!("Example: {reference}"),
+            format!("```text\n\n{reference}\n```"),
+            format!("正文\n\n{reference}\n还有正文"),
+            reference.replace("file.png", "../file.png"),
+            reference.replace("/file.png", "/other.png"),
+            reference.replace(&"a".repeat(64), "invalid"),
+            "正文\n\n附件 · note.txt\n普通文字".to_owned(),
+        ] {
+            assert!(steer_files(&text).is_none(), "{text}");
+        }
     }
 
     #[test]
