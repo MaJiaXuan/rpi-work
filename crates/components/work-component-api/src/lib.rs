@@ -8,6 +8,17 @@ use std::{
 };
 pub const MAX_BUNDLE: usize = 2 * 1024 * 1024;
 pub const UI_PROTOCOL: u32 = 1;
+
+pub const BROWSER_OPERATIONS: &[&str] = &[
+    "desktop.browser.observe",
+    "desktop.browser.read",
+    "desktop.browser.interact",
+    "desktop.browser.navigate",
+    "desktop.browser.capture",
+    "desktop.browser.upload",
+    "desktop.browser.download",
+];
+
 /// These operations are restricted to the local project bound by the desktop.
 pub const PROJECT_OPERATIONS: &[&str] = &[
     "desktop.files.list",
@@ -152,6 +163,7 @@ impl Bundle {
         }
         if let Some(action) = self.manifest.actions.values().find(|action| {
             action.capability.starts_with("desktop.")
+                && !BROWSER_OPERATIONS.contains(&action.capability.as_str())
                 && !PROJECT_OPERATIONS.contains(&action.capability.as_str())
                 && !matches!(
                     action.capability.as_str(),
@@ -194,6 +206,14 @@ impl Bundle {
                     ))
         }) {
             return Err("Project capabilities require localOnly".into());
+        }
+        if self
+            .manifest
+            .actions
+            .values()
+            .any(|a| BROWSER_OPERATIONS.contains(&a.capability.as_str()) && !a.local_only)
+        {
+            return Err("Browser capabilities require localOnly".into());
         }
         self.validate_for_slot("inspector.tabs")
     }

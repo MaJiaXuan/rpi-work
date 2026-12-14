@@ -146,10 +146,12 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | --- | --- |
 | `home.cards` | Home and project welcome cards |
 | `sidebar.entries`, `sidebar.footer.actions` | Navigation and footer actions require `action` |
-| `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock` or `chartColumn`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
+| `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock`, `chartColumn` or `workflow`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
 | `conversation.message.actions` | Session message menu, requires an action |
 | `conversation.turn.after`, `conversation.tool.result` | Session cards after turns or results. Match exact `tool` names for results. |
 | `inspector.tabs` | Right pane tabs. Click × to close a tab. Reopen it from the ⋯ menu or with `openPanel`. |
+| `browser.toolbar` | Browser toolbar | Requires an icon and `openPanel` targeting an owned panel |
+| `browser.menu` | Browser menu | `openPanel` targeting an owned panel |
 | `inspector.menu` | Right pane menu with pinning |
 | `composer.actions`, `composer.controls`, `composer.footer.items` | Toolbar actions, panel or draft controls and footer. Metrics require session scope. |
 | `composer.completions` | Set `title` to the token and `text` to an optional description. Supports `scope`, `order` and `when`. |
@@ -157,6 +159,8 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `session.row.menu`, `session.title.view` | Selected session row or View menu with optional session |
 | `markdown.code.block`, `markdown.code.after` | Wrap or replace native code rendering or add content below a language matched by `tool` |
 | `nested.components` | Reusable child components |
+
+Use `browser.toolbar` and `browser.menu` to open a panel bound to the visible page. See the [browser capability reference in Chinese](browser-automation.zh-CN.md) and [read-only example](../../examples/work-plugin-browser-reader/plugin.json).
 
 Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supports `project`, `session` or `sessionMaybe`. The last allows empty binding and keeps its first session instance. Later binding changes remount the panel. Lower `order` sorts first (default 0). Hide or reorder items in plugin settings.
 
@@ -182,7 +186,7 @@ Add this entry to `contributions` in `plugin.json`. Clicking the column chart op
 }
 ```
 
-Only `sidebar.rail.actions` accepts `icon`. Names are case-sensitive. The desktop sets the size and theme color. Omit `text` and `metric` on this slot. Both the desktop and any CLI used to install the plugin must recognize `chartColumn`.
+`sidebar.rail.actions` and `browser.toolbar` require `icon`. Names are case-sensitive. The desktop sets the size and theme color. Omit `text` and `metric` on this slot. Both the desktop and any CLI used to install the plugin must recognize `chartColumn`.
 
 ### Nested slots
 

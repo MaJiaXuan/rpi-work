@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>网页摘读</title>
+<style>
+body {margin:12px;font:14px/1.6 system-ui}
+form {display:flex;gap:8px;flex-wrap:wrap}
+input,button {padding:5px 8px;font:inherit;border-radius:6px;border:1px solid #80808080}
+input {flex:1;min-width:8em} button {cursor:pointer}
+output {display:block;margin-top:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<form><button type="button" id="info" disabled>网页信息</button>
+<input aria-label="CSS 选择器" placeholder="可选 CSS 选择器，如 main" maxlength="1024">
+<button id="read" disabled>读取文字</button></form>
+<output role="status">请从目标网页工具栏或菜单打开此面板。</output>
+<script>
+const form = document.querySelector('form');
+const output = document.querySelector('output');
+const info = document.querySelector('#info');
+const read = document.querySelector('#read');
+let port, sequence = 0;
+function connect(event) {
+  if (event.source !== parent || event.data?.type !== 'rpi-component-init' ||
+      event.data.protocol !== 1 || event.ports.length !== 1) return;
+  window.removeEventListener('message', connect);
+  port = event.ports[0];
+  port.onmessage = ({data}) => {
+    if (data?.type !== 'result' || data.id !== String(sequence)) return;
+    info.disabled = read.disabled = false;
+    output.textContent = data.error || (data.value.text ?? [data.value.title, data.value.url].join('\n'));
+  };
+  info.disabled = read.disabled = false;
+}
+function request(action, args) {
+  if (!port || read.disabled) return;
+  info.disabled = read.disabled = true;
+  output.textContent = '读取中…';
+  port.postMessage({type:'call', id:String(++sequence), action, arguments:args});
+}
+info.onclick = () => request('info', {action:'browser.info'});
+form.onsubmit = event => {
+  event.preventDefault();
+  const selector = form.querySelector('input').value.trim();
+  request('read', {action:'browser.read_text', arguments:selector ? {selector} : {}});
+};
+window.addEventListener('message', connect);
+parent.postMessage({type:'rpi-component-ready',protocol:1}, '*');
+</script>
+</html>

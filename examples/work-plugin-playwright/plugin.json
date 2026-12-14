@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "id": "example.playwright",
+  "version": "1.0.0",
+  "name": "Playwright 离线检查",
+  "engines": { "work": "^0.1.59" },
+  "resources": [
+    {
+      "kind": "skill",
+      "name": "playwright-offline",
+      "version": "1.0.0",
+      "source": { "type": "bundled", "path": "resources/playwright-offline" }
+    }
+  ],
+  "contributions": [
+    {
+      "type": "ui",
+      "id": "inspect",
+      "slot": "composer.actions",
+      "scope": "project",
+      "title": "Playwright 离线检查",
+      "action": {
+        "type": "insertDraft",
+        "text": "请用 playwright-offline 技能运行随包的两个离线页面，读取页面和 iframe 的可见文字，列出报告与截图路径。若技能或本地依赖缺失，请只说明配置步骤。"
+      }
+    },
+    {
+      "type": "settingsPanel",
+      "id": "setup",
+      "title": "配置 Playwright 离线检查",
+      "fields": [
+        { "label": "会话", "text": "在本机项目的当前会话能力中启用 playwright-offline、read 和 bash。" },
+        { "label": "环境", "text": "在可信项目根目录按技能说明准备 Node.js、.work-playwright 下的 Playwright 1.59.1 和 Chromium。插件不会自动安装。" },
+        { "label": "运行", "text": "点击输入区的 Playwright 离线检查，核对草稿后发送。只处理本地静态 HTML，使用独立的临时浏览器。" }
+      ]
+    }
+  ]
+}

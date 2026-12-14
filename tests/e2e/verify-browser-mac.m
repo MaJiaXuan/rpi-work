@@ -132,6 +132,46 @@ static void checkImageUpload(WorkBrowser *browser) {
         "file.size===68 && uploadEvents.join(',')==='input,change'; })()") boolValue]);
 }
 
+static NSString *nativePageCall(WorkBrowser *browser, NSString *call) {
+    completed = NO;
+    work_browser_page_operation((__bridge void *)browser, call.UTF8String, NULL, finish);
+    waitFor(^BOOL { return completed; });
+    assert(succeeded);
+    return [[NSString alloc] initWithData:captured encoding:NSUTF8StringEncoding];
+}
+
+static NSString *pageOperation(WorkBrowser *browser, NSString *file, NSString *args) {
+    NSString *script = [NSString stringWithContentsOfFile:[@"apps/work-desktop/src/" stringByAppendingString:file]
+        encoding:NSUTF8StringEncoding error:NULL];
+    assert(script);
+    NSString *call = [NSString stringWithFormat:@"%@(%@)", script, args];
+    return nativePageCall(browser, call);
+}
+
+static void checkAutomation(WorkBrowser *browser) {
+    evaluate(browser.page, @"(() => { const button = document.querySelector('button'); window.keys=[];"
+        "button.onkeydown=e=>keys.push(e.shiftKey && e.key); button.onmouseenter=()=>keys.push('hover');"
+        "document.body.insertAdjacentHTML('beforeend','<input hidden multiple type=file id=batch><a id=report href=/next>report</a>'); })()");
+    NSString *dom = @"browser_dom.js";
+    assert([pageOperation(browser, dom, @"{kind:'press',selector:'button',key:'Shift+Tab'}") containsString:@"press_dispatched"]);
+    assert([pageOperation(browser, dom, @"{kind:'hover',selector:'button'}") containsString:@"hover_dispatched"]);
+    assert([evaluate(browser.page, @"keys.includes('Tab') && keys.includes('hover')") boolValue]);
+    NSString *upload = @"browser_upload.js";
+    NSString *params = @"{token:'batch',origin:location.origin,url:location.href,selector:'#batch',count:2";
+    assert([pageOperation(browser, upload, [params stringByAppendingString:@"}"]) isEqual:@"ready"]);
+    NSString *files = @",files:[{name:'a.pdf',type:'application/pdf',data:'YQ=='},{name:'b.csv',type:'text/csv',data:'YmI='}]}";
+    assert([pageOperation(browser, upload, [params stringByAppendingString:files]) isEqual:@"attached"]);
+    assert([evaluate(browser.page, @"Array.from(document.querySelector('#batch').files,f=>f.name+f.size).join(',')==='a.pdf1,b.csv2'") boolValue]);
+    NSString *request = @"{key:'fixtureTransfer',url:location.href,selector:'#report',limit:4096,chunk:4096,timeout:10000}";
+    assert([pageOperation(browser, @"browser_download/page.js", request) isEqual:@"pending"]);
+    // Poll in the same isolated WKContentWorld as the Rust host.
+    waitFor(^BOOL { return ![nativePageCall(browser, @"window.fixtureTransfer(0)") isEqual:@"pending"]; });
+    assert([nativePageCall(browser, @"atob(window.fixtureTransfer(0).slice(5))") containsString:@"Next"]);
+    assert([nativePageCall(browser, @"window.fixtureTransfer('finish')") isEqual:@"done"]);
+    evaluate(browser.page, @"document.querySelector('#batch').remove();document.querySelector('#report').remove()");
+    NSLog(@"Passed native WebKit key, hover, multi-file input and same-origin download checks");
+}
+
 static void expectLogin(WKWebView *page, NSString *key, NSString *expected) {
     NSArray *state = evaluate(page, [NSString stringWithFormat:
         @"[document.cookie.split('; ').find(c => c.startsWith('%@=')) || '', localStorage.getItem('%@') || '']", key, key]);
@@ -320,6 +360,7 @@ int main(int argc, const char **argv) {
         waitFor(^BOOL { return browser.hasLoadedPage; });
         assert(work_browser_page_size(view, &width, &height) && width == 640 && height == 440);
         checkImageUpload(browser);
+        checkAutomation(browser);
         checkAddressEditing(browser);
         work_browser_set_mobile(view, true);
         assert(work_browser_page_size(view, &width, &height) && width == 390 && height == 440);

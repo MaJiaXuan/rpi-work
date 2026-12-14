@@ -20,6 +20,10 @@ pub enum UiSlot {
     ConversationToolResult,
     #[serde(rename = "inspector.tabs")]
     InspectorTabs,
+    #[serde(rename = "browser.menu")]
+    BrowserMenu,
+    #[serde(rename = "browser.toolbar", alias = "browser.toolbar.actions")]
+    BrowserToolbar,
     #[serde(rename = "composer.actions")]
     ComposerActions,
     #[serde(rename = "composer.completions")]
@@ -61,6 +65,7 @@ pub enum UiScope {
 pub enum UiIcon {
     Clock,
     ChartColumn,
+    Workflow,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -229,11 +234,22 @@ pub(super) fn valid_contribution(contribution: &Contribution) -> bool {
             && fields.is_empty()
             && tool_progress_style.is_none();
     }
+    if *slot == UiSlot::BrowserMenu && !matches!(action, Some(UiAction::OpenPanel { .. })) {
+        return false;
+    }
+    if *slot == UiSlot::BrowserToolbar
+        && (icon.is_none() || !matches!(action, Some(UiAction::OpenPanel { .. })))
+    {
+        return false;
+    }
     if !text(title, 120, false)
         || body.as_deref().is_some_and(|body| !text(body, 2048, true))
         || ((slot.requires_session() || metric.is_some()) && *scope != UiScope::Session)
-        || (icon.is_some() != (*slot == UiSlot::SidebarRailActions))
-        || (*slot == UiSlot::SidebarRailActions && (body.is_some() || metric.is_some()))
+        || (*slot == UiSlot::SidebarRailActions && icon.is_none())
+        || (icon.is_some()
+            && (!matches!(slot, UiSlot::SidebarRailActions | UiSlot::BrowserToolbar)
+                || body.is_some()
+                || metric.is_some()))
         || (tool_progress_style.is_some()
             && (*slot != UiSlot::NestedComponents
                 || *scope != UiScope::Session

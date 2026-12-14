@@ -1,6 +1,6 @@
 """Run the embedded extension against a real WorkrPi window and a local model fixture.
 
-Usage: python3 tests/e2e/desktop-tools.py [--project-only] /absolute/work-desktop /absolute/rpi
+Usage: python3 tests/e2e/desktop-tools.py [--browser-only] /absolute/work-desktop /absolute/rpi
        python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
 Requires a graphical session on macOS, Windows or Linux and Python 3.11+.
 """
@@ -101,7 +101,7 @@ FORM = b"""<!doctype html><meta name="viewport" content="width=device-width"><ti
     <form id="form"><input id="field" required><br>
     <select id="choice"><option value="a">A<option value="b">B</select>
     <input id="check" type="checkbox"><button id="apply" type="button">Apply</button></form>
-    <div id="result">Empty</div><div style="height:1800px"></div><div id="end">End</div>
+    <a href="/next" id="download">Download</a><div id="result">Empty</div><div style="height:1800px"></div><div id="end">End</div>
     <script>
     console.error('fixture error');
     const find = id => document.getElementById(id);
@@ -178,7 +178,7 @@ class Model(BaseHTTPRequestHandler):
                 elif previous == "browser.create_profile":
                     self.server.profile = result["profile"]
             except (KeyError, TypeError, ValueError):
-                self.server.failure = (previous, content)
+                self.server.failure = (index, previous, content)
                 self.send_error(400, "Invalid tool reply")
                 return
         if previous == "browser.screenshot":
@@ -195,7 +195,16 @@ class Model(BaseHTTPRequestHandler):
             if callable(arguments):
                 arguments = arguments()
                 self.server.calls[index] = (action, arguments)
+            if action == "browser.info":
+                # Let WebKit attach after navigation or a layout change before querying geometry.
+                time.sleep(1)
             if action == "browser.reload":
+                time.sleep(1)
+            if os.environ.get("WORK_TEST_PROGRESS"):
+                print(index, action, result.get("ready") if previous == "browser.info" else "", flush=True)
+            if action == "browser.download_status":
+                until(lambda: list((self.server.project / "downloads").glob("*.bin")), 15)
+            elif action == "browser.reload":
                 until(lambda: self.server.events.count("/ready") >= 1)
             elif action == "browser.viewport" and arguments["mode"] == "mobile":
                 until(lambda: self.server.events.count("/ready") >= 2)
@@ -235,6 +244,7 @@ EXPECTED_STATUS = {
     "browser.select_option": "selected", "browser.set_checked": "checked",
     "browser.click_element": "clicked", "browser.submit": "submit_requested",
     "browser.scroll_into_view": "scrolled_into_view", "browser.upload_status": "idle",
+    "browser.press": "press_dispatched", "browser.hover": "hover_dispatched", "browser.download": "pending",
 }
 
 
@@ -257,6 +267,19 @@ def check_results(server):
             assert any(s["id"] == server.session for s in result["sessions"])
         elif action == "preferences.get":
             assert result["messageWidth"] == "narrow" and result["expandToolActivity"] is True
+        elif action == "browser.info":
+            assert result["visible"] and isinstance(result["ready"], bool), result
+            if result["ready"] and result["url"] and result["url"].endswith("/form"):
+                server.saw_ready_form = True
+        elif action == "browser.permissions":
+            assert getattr(server, "saw_ready_form", False)
+            assert not result["paused"] and result["uploadGrant"] is None
+            assert "browser.upload_file" in result["enabled"]
+        elif action == "browser.download_status":
+            assert result["status"] == "saved", result
+            saved = server.project / result["path"]
+            assert saved.parent == server.project / "downloads"
+            assert saved.stat().st_size == result["bytes"] and b'id="next"' in saved.read_bytes()
         elif action == "browser.elements":
             assert any(e["role"] == "textbox" and e["selector"] for e in result["elements"]), result
         elif action == "browser.read_text":
@@ -381,7 +404,7 @@ def run_native_browser():
         assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 
-def run(desktop, rpi, *, project_only=False):
+def run(desktop, rpi, *, browser_only=False, project_only=False):
     with tempfile.TemporaryDirectory(prefix="wrdt-") as directory, ExitStack() as stack:
         root = Path(directory).resolve()
         agent, project, config, temp = (root / name for name in ("agent", "project", "config", "tmp"))
@@ -398,6 +421,7 @@ def run(desktop, rpi, *, project_only=False):
         (project / "sample.txt").write_text("Desktop tools integration fixture updated")
 
         server = browser_fixture(stack)
+        server.project = project
         origin = f"http://127.0.0.1:{server.server_port}"
         (agent / "models.json").write_text(json.dumps({"providers": {"fixture": {
             "api": "openai-completions", "apiKey": "isolated-fixture", "baseUrl": origin + "/v1",
@@ -489,8 +513,11 @@ def run(desktop, rpi, *, project_only=False):
             ("browser.open", {"url": origin + "/browser-check"}),
             ("browser.list", {}),
             ("browser.profiles", {}),
+            ("browser.info", {}),
             ("browser.reload", {}),
             ("browser.viewport", {"mode": "mobile"}),
+            ("browser.info", {}),
+            ("browser.wait_for", {"selector": "button", "timeout_ms": 10000}),
             ("browser.screenshot", {}),
             ("browser.click", {"x": 20, "y": 20}),
             ("browser.scroll", {"dy": 900}),
@@ -499,7 +526,14 @@ def run(desktop, rpi, *, project_only=False):
               if sys.platform == "darwin" else []),
             ("browser.viewport", {"mode": "fit"}),
             ("browser.navigate", {"url": origin + "/form"}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#field"}),
+            ("browser.info", {}),
+            ("browser.permissions", {}),
+            ("browser.press", {"selector": "#field", "key": "Shift+Tab"}),
+            ("browser.hover", {"selector": "#apply"}),
+            ("browser.download", {"selector": "#download"}),
+            ("browser.download_status", {}),
             ("browser.upload_status", {}),
             ("browser.elements", {}),
             ("browser.console_errors", {}),
@@ -514,16 +548,21 @@ def run(desktop, rpi, *, project_only=False):
             ("browser.read_text", {"selector": "#end"}),
             ("browser.scroll_into_view", {"selector": "#field"}),
             ("browser.navigate", {"url": origin + "/next"}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#next"}),
             ("browser.back", {}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#field"}),
             ("browser.forward", {}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#next"}),
             ("browser.create_profile", {"name": "Test account"}),
             ("browser.open", lambda: {"url": origin + "/form", "profile": server.profile}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#field", "timeout_ms": 10000}),
             ("browser.tile", {"count": 2}),
             ("browser.select", lambda: {"id": server.first_tab}),
+            ("browser.info", {}),
             ("browser.wait_for", {"selector": "#next"}),
             ("browser.tile", {"count": 1}),
             ("browser.close", {}),
@@ -535,6 +574,12 @@ def run(desktop, rpi, *, project_only=False):
             ("mcp.update", {"name": "example", "url": origin + "/updated"}),
             ("mcp.list", {}),
         ]
+        if browser_only:
+            # The library is unpacked before the native workbench's first layout.
+            # The full suite spends this time on settings and project checks.
+            time.sleep(2)
+            server.calls = [call for call in server.calls
+                            if call[0] == "capabilities" or call[0].startswith("browser.")]
         if project_only:
             server.calls = server.calls[:server.calls.index(("git.open", {})) + 1]
         server.seen = []
@@ -559,9 +604,9 @@ def run(desktop, rpi, *, project_only=False):
 
         until(completed, 100)
         check_results(server)
-        if not project_only:
+        if not browser_only and not project_only:
             assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
-        assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
+            assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
         print(f"PASS {len(server.calls)} calls across {len({name for name, _ in server.calls})} actions")
 
 
@@ -569,6 +614,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--native-browser"] and sys.platform == "darwin":
         run_native_browser()
     else:
+        browser_only = sys.argv[1:2] == ["--browser-only"]
         project_only = sys.argv[1:2] == ["--project-only"]
-        paths = sys.argv[2:] if project_only else sys.argv[1:]
-        run(*(str(Path(path).resolve()) for path in paths), project_only=project_only)
+        paths = sys.argv[2:] if browser_only or project_only else sys.argv[1:]
+        run(*(str(Path(path).resolve()) for path in paths), browser_only=browser_only, project_only=project_only)

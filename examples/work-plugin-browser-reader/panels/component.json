@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.browser-reader",
+  "version": "1.0.0",
+  "title": "网页摘读",
+  "description": "读取从浏览器工具栏绑定的网页信息和可见文字。",
+  "panels": [{"id":"reader","title":"网页摘读","slot":"inspector.tabs","entry":"reader.html","protocol":1}],
+  "actions": {
+    "info": {"capability":"desktop.browser.observe","localOnly":true},
+    "read": {"capability":"desktop.browser.read","localOnly":true}
+  }
+}

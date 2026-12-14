@@ -88,18 +88,30 @@
 
 `browser.fill` 填写普通输入框、文本区或可编辑区域时必须传入 `text`，空字符串可清空。`browser.select_option` 按 `value` 选择原生下拉选项，`browser.set_checked` 按 `checked` 设置复选框或单选按钮。`browser.submit` 对目标表单执行网页自身的校验并请求提交，业务是否成功可通过随后显示的文字或控件核对。
 
-### 上传本地图片
+### 侧栏自动化和接管
 
-在右栏选中目标网页，点顶部的「上传本地图片」，选择一张 PNG、JPEG、GIF、WebP 或 BMP 图片（最大 16 MiB）。核对网站、容器和文件后点「上传图片」。网站可能在选图后立即上传。页面有多个文件框时，可直接点网页里的上传按钮。此功能支持 macOS、Windows 和 Linux/X11 的内嵌网页。Linux/Wayland 请在默认浏览器里操作。
+在本机工作台选中调用工具的会话，打开并显示目标网页。`browser.info` 显示标题、去掉查询参数和片段的网址、容器、可见状态和 `ready`。`ready` 表示网页视图可交互，具体控件可用 `browser.wait_for` 等待。`browser.permissions` 显示暂停状态、最近请求、授权目录及可用动作。右栏「接管」会暂停本工作台的浏览器自动化并撤销目录授权。点击「恢复」允许后续请求。已交给网站的操作无法撤回。接管期间不要重试。
 
-用户授权向当前网站和账号提供图片后，调用 `browser.upload_image`。可用 `selector` 指定主文档中唯一的文件框，省略时页面必须只有一个文件框。传 `path` 指定本机当前项目内的图片，返回 `awaiting_confirmation`。省略 `path` 会打开系统文件选择器，返回 `awaiting_user_input`。请等待用户在本机操作，不要重复请求。
+`browser.press` 接受 `selector` 和 `key`，例如 `Enter`、`Shift+Tab`、`ArrowDown`。`browser.hover` 接受 `selector`，`browser.drag` 另需目标选择器 `target`。这些动作派发合成事件，网站可能忽略它们。系统快捷键、真实指针、CSS 悬停、输入法及默认按键行为需要手动处理。遇到登录限制或验证提示时暂停操作，交由用户处理。
+
+### 上传和下载文件
+
+右栏点「上传本地文件」，按网页文件框要求选择文件，核对网站、容器和文件后点击「仅本次上传」。页面有多个文件框时，请用工具指定唯一的 `selector` 或使用网站自己的上传按钮。仅支持主文档。macOS、Windows 和 Linux/X11 支持内嵌网页，Linux/Wayland 使用系统浏览器。
+
+仅在用户授权目标网站和账号后使用 `browser.upload_file`。`path` 指定本机项目中的一个文件，`paths` 指定 1 至 8 个文件，二者互斥。每个文件最多 16 MiB，每批最多 32 MiB。多文件要求同一个 `multiple` 文件框。`browser.upload_image` 保留单张 PNG、JPEG、GIF、WebP 或 BMP 的内容校验。
+
+- 省略路径会打开本机选择器并返回 `awaiting_user_input`。未授权的项目文件返回 `awaiting_confirmation`。等待用户操作，勿重复请求。
+- 对同目录项目文件，可在本机选择「上传并授权此目录」。首次成功附加后，本次会话、网站源、容器和同一上传动作可以复用该目录的授权，不包括子目录。一次只保留一份授权。切换会话或接管会使授权失效。授权范围内的请求返回 `pending`。
+- 使用 `browser.upload_status` 核对。`attached` 只表示文件已交给网页，网站可能立即上传。工具不会提交表单。`idle` 表示无对应记录，`cancelled` 表示取消，`failed` 附带错误。
 
 ```jsonl
-{"action":"browser.upload_image","arguments":{"id":7,"selector":"input[type=file]","path":"images/photo.png"}}
+{"action":"browser.upload_file","arguments":{"id":7,"selector":"#documents","paths":["uploads/a.pdf","uploads/b.csv"]}}
 {"action":"browser.upload_status","arguments":{"id":7}}
+{"action":"browser.download","arguments":{"id":7,"selector":"a#report"}}
+{"action":"browser.download_status","arguments":{"id":7}}
 ```
 
-`browser.upload_status` 查询选中标签的最近一次请求。`pending` 表示仍在处理，`cancelled` 表示已取消，`failed` 会附上原因，`idle` 表示当前页面没有对应记录。`attached` 只说明图片已交给文件框，工具不会提交表单。请在网页上核对上传结果。
+`browser.download` 下载唯一同源 HTTP(S) 链接，按网页的登录状态请求，禁止重定向，最多 4 MiB，超时 30 秒。一次处理一个下载。`browser.download_status` 返回 `saved`、相对路径 `downloads/<UUID>.bin` 和字节数才表示保存成功。核对内容后再按需改名。不要自动执行下载文件。
 
 ### 在网页中填写密码
 

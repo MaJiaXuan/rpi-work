@@ -80,18 +80,30 @@ Replace 7 with the returned tab ID.
 
 `browser.elements` returns visible controls, CSS selectors, labels, checked state and options. Query again after changes. Use `browser.read_text` for visible text or a unique element, `browser.click_element`, `browser.focus` or `browser.scroll_into_view` for a selector. `browser.wait_for` waits for visibility for 5 seconds by default (`timeout_ms` 1–10000). `browser.fill` requires `text` for regular fields, text areas and editable regions. Empty text clears. Use `browser.select_option` with `value` or `browser.set_checked` with `checked`. `browser.submit` requests submission with page validation. Check resulting controls or text for success.
 
-### Upload a local image
+### Browser automation and manual control
 
-Select the target tab or pane and click **Upload Local Image** in the right panel toolbar. Choose a PNG, JPEG, GIF, WebP or BMP file up to 16 MiB. Check the site, container and file, then click **Upload Image**. Some sites upload immediately. For multiple file inputs, use the site’s own upload button. Embedded uploads work on macOS, Windows and Linux/X11. Use the default browser on Linux/Wayland.
+Select the calling conversation and reveal the tab. `browser.info` reports its title, URL without query or fragment, profile, visibility and viewport readiness. Use `browser.wait_for` for specific controls. `browser.permissions` lists enabled actions, the last request, pause state and folder grant. **Take over** pauses browser automation in this workbench and revokes the folder grant. **Resume** allows new requests. Stop on takeover or login restrictions. Operations already delivered to the site cannot be undone.
 
-Use `browser.upload_image` only with user authorization for the site and account. Set `selector` to one file input in the main document or omit it if there is exactly one. A `path` inside the current local project requests confirmation (`awaiting_confirmation`). Omit `path` for the native picker (`awaiting_user_input`). Wait for the user before checking the result. Do not repeat the request.
+`browser.press` takes `selector` and `key` such as `Enter`, `Shift+Tab` or `ArrowDown`. `browser.hover` uses `selector`. `browser.drag` also takes a CSS `target`. These dispatch synthetic events. Sites can ignore them. Native shortcuts, pointer movement, CSS hover and default key behavior may require manual input.
+
+### File transfers
+
+Use **Upload Local Files** in the browser toolbar for manual selection. Check the site, account and files and choose **Upload Once**. A site may upload immediately. Only main-document file inputs are supported. Specify a unique `selector` when there are several. Embedded uploads work on macOS, Windows and Linux/X11. Use the system browser on Wayland.
+
+Use `browser.upload_file` only with user authorization for the site and account. Pass either `path` or `paths` within the current local project. A batch has 1–8 files, up to 16 MiB each and 32 MiB total. Multiple files require a `multiple` input. `browser.upload_image` retains content validation for a single PNG, JPEG, GIF, WebP or BMP.
+
+- Omit paths to request a picker (`awaiting_user_input`). Unapproved project paths request confirmation (`awaiting_confirmation`). Wait for the person without repeating the request.
+- **Upload and Allow Folder** grants access after a successful attachment. The grant covers direct children of one directory for this conversation, origin, profile and upload action. A new grant replaces the previous one. Changing conversations or taking over invalidates the grant. Approved requests start as `pending`.
+- Check `browser.upload_status`. `attached` means the page received the files. Verify the site result. Other states include `pending`, `idle`, `cancelled` and `failed` with an error.
 
 ```jsonl
-{"action":"browser.upload_image","arguments":{"id":7,"selector":"input[type=file]","path":"images/photo.png"}}
+{"action":"browser.upload_file","arguments":{"id":7,"selector":"#documents","paths":["uploads/a.pdf","uploads/b.csv"]}}
 {"action":"browser.upload_status","arguments":{"id":7}}
+{"action":"browser.download","arguments":{"id":7,"selector":"a#report"}}
+{"action":"browser.download_status","arguments":{"id":7}}
 ```
 
-`browser.upload_status` reports the last request for the selected tab. Results include `pending`, `cancelled`, `failed` with a reason, or `idle` when no matching request exists. `attached` means the file input received the image. The tool does not submit a form. Check the page for the site’s result.
+`browser.download` fetches one unique same-origin HTTP(S) link using the page session. Redirects are blocked. Limits are 4 MiB and 30 seconds with one active download. Wait for `browser.download_status` to report `saved`, the byte count and `downloads/<UUID>.bin` in the project. Verify contents before renaming. Never automatically execute downloads.
 
 ### Passwords
 

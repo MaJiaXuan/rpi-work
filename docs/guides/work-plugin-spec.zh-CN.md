@@ -164,12 +164,14 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | --- | --- | --- |
 | `home.cards` | 首页和项目欢迎页卡片 | `device` 或 `project` 常用 |
 | `sidebar.entries` | 侧栏导航入口 | 需要 `action` |
-| `sidebar.rail.actions` | 窗口最左侧图标栏 | `icon` 必填，可选 `clock`（时钟）或 `chartColumn`（柱状图）。悬停显示 `title`，点击执行 `openPanel` 或 `openSettings` |
+| `sidebar.rail.actions` | 窗口最左侧图标栏 | `icon` 必填，可选 `clock`（时钟）、`chartColumn`（柱状图）或 `workflow`（分流图）。悬停显示 `title`，点击执行 `openPanel` 或 `openSettings` |
 | `sidebar.footer.actions` | 侧栏底部动作 | 需要 `action` |
 | `conversation.message.actions` | 消息插件菜单项 | `session`，需要 `action` |
 | `conversation.turn.after` | 回合尾部卡片 | `session` |
 | `conversation.tool.result` | 工具结果下方卡片 | `session`，`tool` 为精确工具名称 |
 | `inspector.tabs` | 右侧页签 | 点「×」关闭单个标签。可从右栏「⋯」菜单或通过 `openPanel` 重新打开 |
+| `browser.toolbar` | 浏览器工具栏 | 必填图标，`openPanel` 打开本插件面板 |
+| `browser.menu` | 浏览器菜单 | `openPanel` 打开本插件面板 |
 | `composer.actions` | 输入区工具栏 | 需要 `action` |
 | `composer.completions` | 输入框补全 | `title` 是插入的完整词条，`text` 可填写说明。支持 `scope`、`order` 和 `when` |
 | `composer.footer.items` | 输入区页脚 | 使用 `metric` 时为 `session` |
@@ -182,6 +184,8 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `markdown.code.block` | 聊天 Markdown 代码块 | `workrpi.host` 的 `markdown-code-block` 槽位可以替换或包裹原生渲染 |
 | `markdown.code.after` | 聊天 Markdown 代码块下方 | 可用 `tool` 精确匹配代码块语言 |
 | `nested.components` | 在子槽位中复用的组件 | 一个组件 ID 可参与多项槽位贡献 |
+
+浏览器插件可通过 `browser.toolbar` 和 `browser.menu` 将交互面板绑定到可见网页。详见[侧栏浏览器自动化](browser-automation.zh-CN.md)。
 
 - `ui` 贡献项必填 `id`、`slot` 和 `title`。`scope` 默认为 `device`，可设为 `project`、`sessionMaybe` 或 `session`。`sessionMaybe` 允许没有项目或会话。空绑定获得首个会话时保留当前实例。随后切换会话或回到空会话时会重新挂载同一项目内的面板。`order` 默认为 `0`，越小越靠前。插件页可隐藏单项并调整排序值。
 - `text` 是宿主渲染的纯文本。`metric` 可选 `inputTokens`、`outputTokens`、`contextPercent`。指标缺失时仅在有其他内容可显示时挂载。
@@ -207,7 +211,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 }
 ```
 
-仅 `sidebar.rail.actions` 支持 `icon`。图标名区分大小写，由桌面端统一设置尺寸和主题颜色。此挂载点不能声明 `text` 或 `metric`。使用 `chartColumn` 时，桌面端和安装插件的 CLI 都需要支持该图标名。
+`sidebar.rail.actions` 和 `browser.toolbar` 支持 `icon`。图标名区分大小写，由桌面端统一设置尺寸和主题颜色。此挂载点不能声明 `text` 或 `metric`。使用 `chartColumn` 时，桌面端和安装插件的 CLI 都需要支持该图标名。
 
 ### 子槽位与可复用组件
 

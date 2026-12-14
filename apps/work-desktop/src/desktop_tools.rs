@@ -95,8 +95,16 @@ actions! {
     ReadText => ("browser.read_text", "selector?, id?", "读取当前可见网页或匹配元素的文本", "Read text from the visible page or an element matching a CSS selector"),
     ClickElement => ("browser.click_element", "selector, id?", "点击当前可见网页中匹配 CSS 选择器的元素", "Click an element matching a CSS selector on the visible page"),
     Fill => ("browser.fill", "selector, text?, id?", "传 text 填写普通字段或经用户授权的密码框，空字符串清空。密码框省略 text 时仅聚焦并返回 awaiting_user_input。参数可能保留在会话记录中，不自动提交", "Supply text to fill ordinary fields or a user-authorized password field. Empty text clears. Omit text for local password entry (awaiting_user_input). Arguments may be recorded. Does not submit"),
-    UploadImage => ("browser.upload_image", "selector?, path?, id?", "在选中网页请求上传图片。path 仅限本机项目图片，省略时请用户选图。等待本机确认后用 browser.upload_status 核对，网站可能立即上传", "Request an image for a unique file input. Optional path is inside the local project, otherwise the user picks a file. Wait for local confirmation and check browser.upload_status. The site may upload immediately"),
-    UploadStatus => ("browser.upload_status", "id?", "查看当前网页最近一次选图结果。attached 仅表示已交给网页", "Check the last image request for the selected tab. attached means delivered to the page only"),
+    Info => ("browser.info", "id?", "查询网页标题、地址（不含查询参数和片段）、容器和可交互状态", "Inspect title, URL without query or fragment, profile and readiness"),
+    Permissions => ("browser.permissions", "id?", "查看自动化暂停状态、当前网站授权和可用操作", "Inspect pause state, site grants and available actions"),
+    Press => ("browser.press", "selector, key, id?", "向可见元素派发按键事件，例如 Enter、Shift+Tab。无系统快捷键或默认行为保证", "Dispatch synthetic key events, e.g. Enter or Shift+Tab. No native default action guaranteed"),
+    Hover => ("browser.hover", "selector, id?", "向可见元素派发悬停事件，不移动系统指针", "Dispatch synthetic hover events without moving the system pointer"),
+    Drag => ("browser.drag", "selector, target, id?", "在两个可见元素间派发 HTML 拖放事件", "Dispatch HTML drag and drop between visible elements"),
+    Download => ("browser.download", "selector, id?", "下载同源链接至项目 downloads 目录，最大 4 MiB，随后查询 browser.download_status", "Save a same-origin link to project downloads (4 MiB maximum), then poll browser.download_status"),
+    DownloadStatus => ("browser.download_status", "id?", "查询下载结果和相对路径", "Inspect download result and relative path"),
+    UploadFile => ("browser.upload_file", "selector?, path?, paths?, id?", "上传项目文件，path 或 paths（最多 8 个）二选一，省略则本机选择。核对授权后查询 browser.upload_status", "Attach a project file or up to eight paths. Omit both for a picker. Respect local approval and poll browser.upload_status"),
+    UploadImage => ("browser.upload_image", "selector?, path?, id?", "在选中网页请求上传图片。path 仅限本机项目图片，省略时请用户选图。按返回状态等待本机操作并用 browser.upload_status 核对，网站可能立即上传", "Request an image for a unique file input. Optional path is inside the local project, otherwise the user picks a file. Respect approval prompts and check browser.upload_status. The site may upload immediately"),
+    UploadStatus => ("browser.upload_status", "id?", "查看当前网页最近一次文件选择结果。attached 仅表示已交给网页", "Check the last file request for the selected tab. attached means delivered to the page only"),
     SelectOption => ("browser.select_option", "selector, value, id?", "按值选择匹配的下拉框选项", "Choose an option by value in a matching select element"),
     SetChecked => ("browser.set_checked", "selector, checked, id?", "设置匹配控件的选中状态", "Set the checked state of a matching control"),
     Focus => ("browser.focus", "selector, id?", "将焦点移到匹配的网页元素", "Focus an element matching a CSS selector"),
@@ -148,6 +156,9 @@ impl Action {
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        if values.contains_key("path") && values.contains_key("paths") {
+            return Err("Supply either path or paths".into());
+        }
         for key in values.keys() {
             if !parameters.clone().any(|p| p.trim_end_matches('?') == key) {
                 return Err(format!("Unknown argument: {key}"));
@@ -186,7 +197,17 @@ impl Action {
                             .enumerate()
                             .all(|(i, id)| valid_profile_id(id) && !ids[..i].contains(id))
                 }),
-                "selector" => value
+                "paths" => value.as_array().is_some_and(|paths| {
+                    (1..=8).contains(&paths.len())
+                        && paths.iter().all(|v| {
+                            v.as_str()
+                                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 4096)
+                        })
+                }),
+                "key" if self == Self::Press => value
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 64),
+                "selector" | "target" => value
                     .as_str()
                     .is_some_and(|s| s.len() <= 1024 && !s.trim().is_empty()),
                 "text" | "value" => value.as_str().is_some_and(|s| s.len() <= 8192),
@@ -213,7 +234,10 @@ impl Action {
     // The caller validates arguments against this action's catalog entry first.
     fn dom_payload(self, arguments: &Value) -> Option<Value> {
         match self {
-            Self::Elements
+            Self::Press
+            | Self::Hover
+            | Self::Drag
+            | Self::Elements
             | Self::ReadText
             | Self::ClickElement
             | Self::Fill
@@ -262,6 +286,9 @@ pub(super) fn project_file(root: &str, path: &str) -> Result<String, String> {
         .ok_or("Select an existing file inside this project")?;
     Ok(relative)
 }
+
+#[path = "browser_bridge.rs"]
+pub(super) mod bridge;
 
 impl Shell {
     pub(super) fn listen_desktop_tools(
@@ -335,28 +362,43 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dispatch_workbench_request(
+            request,
+            None,
+            move |reply| response.send(reply),
+            window,
+            cx,
+        );
+    }
+
+    fn dispatch_workbench_request(
+        &mut self,
+        request: Request,
+        panel: Option<std::sync::Arc<()>>,
+        respond: impl FnOnce(Reply) + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !Workbench::shows(cx.entity_id(), window, cx) {
-            response.send(Err("Open the calling node in the workbench first".into()));
+            respond(Err("Open the calling node in the workbench first".into()));
             return;
         }
         let (session, action) = match self.validated_request(&request) {
             Ok(target) => target,
             Err(error) => {
-                response.send(Err(error));
+                respond(Err(error));
                 return;
             }
         };
         if let Some(query) = action.project_query(&request.arguments) {
-            self.dispatch_project_query(
-                session,
-                request,
-                query,
-                move |reply| response.send(reply),
-                window,
-                cx,
-            );
+            if panel.is_some() {
+                respond(Err("Project queries are not browser panel actions".into()));
+                return;
+            }
+            self.dispatch_project_query(session, request, query, respond, window, cx);
             return;
         }
+        self.record_browser_action(action, cx);
         let args = &request.arguments;
         let interaction = match action {
             Action::Screenshot => Some(super::browser::Interaction::Screenshot),
@@ -380,6 +422,7 @@ impl Shell {
             }) {
                 Ok((id, mut pending)) => {
                     let revision = self.navigation_revision;
+                    let epoch = self.browser.automation_epoch;
                     let owner = cx.entity_id();
                     let waiting = action == Action::WaitFor;
                     let duration = if waiting {
@@ -395,12 +438,16 @@ impl Shell {
                             let shell = view.read(cx);
                             if !Workbench::shows(owner, window, cx)
                                 || shell.navigation_revision != revision
+                                || shell.browser.automation_epoch != epoch
                             {
                                 return Err(
                                     "Browser operation is no longer available in the calling session".to_owned(),
                                 );
                             }
                             shell.validated_request(&request)?;
+                            if let Some(token) = &panel && (!shell.plugin_browser_bound(id) || !shell.live_inspector(token, window)) {
+                                return Err("The browser panel target changed".into());
+                            }
                             shell.check_visible_browser(id, window)?;
                             Ok(view)
                         };
@@ -444,14 +491,14 @@ impl Shell {
                                 Ok(reply)
                             })
                             .unwrap_or_else(|_| Err("Browser window was closed".into()));
-                        cx.background_spawn(async move { response.send(result) }).await;
+                        cx.background_spawn(async move { respond(result) }).await;
                     })
                     .detach();
                 }
-                Err(error) => response.send(Err(error)),
+                Err(error) => respond(Err(error)),
             }
         } else {
-            response.send(self.desktop_action(session, action, &request.action, args, window, cx));
+            respond(self.desktop_action(session, action, &request, panel, window, cx));
         }
     }
 
@@ -476,18 +523,21 @@ impl Shell {
             .ok_or("Open the calling session in the local workbench first")?;
         let action = Action::resolve(&request.action, &self.preferences.disabled_desktop_actions)?;
         action.validate(&request.arguments)?;
+        self.check_browser_automation(action)?;
         Ok((session, action))
     }
     fn desktop_action(
         &mut self,
         session: usize,
         action: Action,
-        name: &str,
-        args: &Value,
+        request: &Request,
+        panel: Option<std::sync::Arc<()>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Reply {
         use Action::*;
+        let name = request.action.as_str();
+        let args = &request.arguments;
         let project = self
             .project
             .and_then(|i| self.snapshot.projects.get(i))
@@ -726,29 +776,70 @@ impl Shell {
                 let tabs = self.browser_ids();
                 let details: Vec<_> = tabs
                     .iter()
-                    .map(|&id| json!({"id":id,"profile":self.browser_profile(id)}))
+                    .map(|&id| {
+                        if !self
+                            .preferences
+                            .disabled_desktop_actions
+                            .contains(Info.id())
+                            && let Ok(info) = self.browser_page_info(id, window)
+                        {
+                            return info;
+                        }
+                        json!({"id":id,"profile":self.browser_profile(id)})
+                    })
                     .collect();
                 json!({"tabs":tabs,"active":self.files.tab.browser_id(),"details":details})
             }
-            UploadImage => {
+            Info => self.browser_page_info(self.target_browser(args)?, window)?,
+            Permissions => self.browser_permissions(self.target_browser(args)?)?,
+            Download => {
                 let id = self.target_browser(args)?;
-                let image = if let Some(path) = args["path"].as_str() {
-                    let root = &project.ok_or("No project selected")?.path;
-                    let relative =
-                        tool_files::project_path(path, root).ok_or("Invalid project path")?;
-                    Some(
-                        super::project_files::local_file(Path::new(root), &relative)
-                            .ok_or("Select an existing image inside this project")?,
-                    )
-                } else {
-                    None
-                };
-                let status = if image.is_some() {
-                    "awaiting_confirmation"
-                } else {
-                    "awaiting_user_input"
-                };
-                self.start_browser_upload(id, args["selector"].as_str(), image, true, window, cx)?;
+                let root = project.ok_or("No project selected")?.path.clone();
+                self.start_browser_download(
+                    id,
+                    required(args, "selector")?,
+                    Path::new(&root),
+                    panel,
+                    window,
+                    cx,
+                )?
+            }
+            DownloadStatus => {
+                let id = self.target_browser(args)?;
+                self.check_visible_browser(id, window)?;
+                self.browser_download_status(id)
+            }
+            UploadFile | UploadImage => {
+                let id = self.target_browser(args)?;
+                let paths = args
+                    .get("path")
+                    .map(std::slice::from_ref)
+                    .or_else(|| args["paths"].as_array().map(Vec::as_slice));
+                let files = paths
+                    .map(|paths| {
+                        let root = &project.ok_or("No project selected")?.path;
+                        paths
+                            .iter()
+                            .map(|v| {
+                                let relative = tool_files::project_path(
+                                    v.as_str().ok_or("Invalid path")?,
+                                    root,
+                                )
+                                .ok_or("Invalid project path")?;
+                                super::project_files::local_file(Path::new(root), &relative)
+                                    .ok_or("Select an existing file inside this project")
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?;
+                let status = self.start_file_upload(
+                    id,
+                    args["selector"].as_str(),
+                    files,
+                    Some((action, panel)),
+                    window,
+                    cx,
+                )?;
                 json!({"id":id,"status":status,"next":"browser.upload_status"})
             }
             UploadStatus => {
@@ -756,8 +847,9 @@ impl Shell {
                 self.check_visible_browser(id, window)?;
                 self.browser_upload_status(id)
             }
-            Screenshot | ConsoleErrors | Click | Scroll | Elements | ReadText | ClickElement
-            | Fill | SelectOption | SetChecked | Focus | WaitFor | ScrollIntoView | Submit => {
+            Press | Hover | Drag | Screenshot | ConsoleErrors | Click | Scroll | Elements
+            | ReadText | ClickElement | Fill | SelectOption | SetChecked | Focus | WaitFor
+            | ScrollIntoView | Submit => {
                 unreachable!("browser readback is dispatched asynchronously")
             }
             #[cfg(target_os = "macos")]
@@ -919,6 +1011,32 @@ mod tests {
         );
         disabled.clear();
         assert_eq!(Action::catalog(&disabled).len(), Action::ALL.len());
+    }
+
+    #[test]
+    fn browser_file_paths_are_exclusive_and_never_reach_dom_payloads() {
+        for valid in [
+            json!({}),
+            json!({"path":"file.pdf"}),
+            json!({"paths":["a","b"]}),
+        ] {
+            assert!(Action::UploadFile.validate(&valid).is_ok());
+            assert!(Action::UploadFile.dom_payload(&valid).is_none());
+        }
+        for invalid in [
+            json!({"path":"a","paths":["b"]}),
+            json!({"paths":[]}),
+            json!({"paths":[null]}),
+            json!({"paths":["a","b","c","d","e","f","g","h","i"]}),
+            json!({"confirm":false}),
+        ] {
+            assert!(Action::UploadFile.validate(&invalid).is_err());
+        }
+        assert!(
+            Action::UploadImage
+                .validate(&json!({"paths":["a"]}))
+                .is_err()
+        );
     }
 
     #[test]

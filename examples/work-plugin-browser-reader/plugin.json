@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "id": "example.browser-reader",
+  "name": "网页摘读",
+  "version": "1.0.0",
+  "engines": { "work": "^0.1.59" },
+  "contributions": [
+    {"type":"ui","slot":"browser.toolbar","scope":"session","id":"read","title":"摘读当前网页","icon":"workflow","action":{"type":"openPanel","target":"reader"}},
+    {"type":"ui","slot":"browser.menu","scope":"session","id":"menu","title":"摘读当前网页","action":{"type":"openPanel","target":"reader"}},
+    {"type":"ui","slot":"inspector.tabs","scope":"session","id":"reader","title":"网页摘读"}
+  ]
+}

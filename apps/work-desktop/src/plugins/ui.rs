@@ -35,10 +35,11 @@ pub(super) const HOST_OUTLETS: &[(UiSlot, &str)] = &[
     (UiSlot::MarkdownCodeAfter, "markdown-code-after"),
 ];
 
-fn rail_icon_path(icon: UiIcon) -> &'static str {
+fn action_icon_path(icon: UiIcon) -> &'static str {
     match icon {
         UiIcon::Clock => "clock",
         UiIcon::ChartColumn => "chart-column",
+        UiIcon::Workflow => "workflow",
     }
 }
 
@@ -196,6 +197,7 @@ impl NestedState {
 #[derive(Default)]
 pub(in crate::shell) struct State {
     pub inspector: Option<Surface>,
+    browser_target: Option<BrowserTarget>,
     // Closing a tab only affects this workbench. Keep its openPanel target registered.
     closed_tabs: HashSet<Key>,
     inspector_document: Option<InspectorDocument>,
@@ -209,6 +211,15 @@ pub(in crate::shell) struct State {
     usage: OnceCell<(Usage, Metrics)>,
     error: Option<String>,
     pub(in crate::shell) saving: bool,
+}
+
+struct BrowserTarget {
+    id: u64,
+    navigation: u64,
+    revision: u64,
+    epoch: u64,
+    origin: String,
+    key: Key,
 }
 
 struct InspectorDocument {
@@ -228,6 +239,7 @@ enum Document {
 impl State {
     pub(in crate::shell) fn close_inspector(&mut self) {
         self.inspector = None;
+        self.browser_target = None;
         self.inspector_document = None;
         self.inspector_menu = false;
         self.pinned = false;
@@ -461,6 +473,8 @@ impl Shell {
                     | UiSlot::ComposerFooterItems
                     | UiSlot::ConversationMessageActions
                     | UiSlot::InspectorTabs
+                    | UiSlot::BrowserToolbar
+                    | UiSlot::BrowserMenu
                     | UiSlot::SettingsMenuItems
                     | UiSlot::SessionRowMenu
                     | UiSlot::SessionTitleView
@@ -517,7 +531,7 @@ impl Shell {
                 .then(|| self.plugin_tab_close_button(key.clone(), &label, cx));
             let element = if clickable {
                 let button = if let Some(icon) = icon {
-                    let icon_path = rail_icon_path(*icon);
+                    let icon_path = action_icon_path(*icon);
                     let target = match action {
                         Some(UiAction::OpenPanel { target }) => {
                             self.plugin_ui.inspector.as_ref().zip(Some(target))
@@ -530,10 +544,16 @@ impl Shell {
                     let active = target.is_some_and(|(surface, target)| {
                         surface.key.plugin == key.plugin && surface.key.contribution == *target
                     });
+                    let (area, size) = if slot == UiSlot::BrowserToolbar {
+                        ("browser", 26.0)
+                    } else {
+                        ("rail", 34.0)
+                    };
                     let button = self
                         .button_frame(id)
-                        .debug_selector(|| format!("plugin-rail/{icon_path}/{label}"))
-                        .size(px(34.0))
+                        .debug_selector(|| format!("plugin-{area}/{icon_path}/{label}"))
+                        .size(px(size))
+                        .px_0()
                         .hover(move |button| button.bg(palette.hover))
                         .when(active, |button| button.bg(palette.hover))
                         .child(super::super::icon(icon_path, 16.0, palette.muted));
@@ -541,7 +561,7 @@ impl Shell {
                         self.navigation_control(button, self.plugin_keyboard_enabled(slot)),
                         label,
                     )
-                } else if slot == UiSlot::InspectorMenu {
+                } else if matches!(slot, UiSlot::InspectorMenu | UiSlot::BrowserMenu) {
                     self.inspector_menu_item(id, "blocks", label)
                 } else {
                     self.button_frame(id)
@@ -920,7 +940,10 @@ impl Shell {
         match slot {
             UiSlot::SettingsMenuItems => self.settings_plugin_open(),
             UiSlot::SessionRowMenu => self.navigation.session_menu.is_some(),
-            UiSlot::InspectorTabs | UiSlot::InspectorMenu => self.project_keyboard_enabled(),
+            UiSlot::InspectorTabs
+            | UiSlot::InspectorMenu
+            | UiSlot::BrowserToolbar
+            | UiSlot::BrowserMenu => self.project_keyboard_enabled(),
             UiSlot::SidebarEntries | UiSlot::SidebarRailActions | UiSlot::SidebarFooterActions => {
                 self.navigation_keyboard_enabled()
                     && self.layout.overlay != Some(Overlay::Inspector)
@@ -992,8 +1015,41 @@ impl Shell {
             })
     }
 
+    // Keep the original native page visible beside a panel opened from that page only.
+    pub(in crate::shell) fn plugin_browser_tab(&self) -> Option<u64> {
+        let target = self.plugin_ui.browser_target.as_ref()?;
+        let doc = self.plugin_ui.inspector_document.as_ref()?;
+        if !matches!(&doc.result, Some(Ok(Some(Document::Interactive(panel)))) if panel.uses_browser_tab())
+        {
+            return None;
+        }
+        (self.plugin_ui.inspector.as_ref()?.key == target.key
+            && target.revision == self.desktop_plugins.archives.revision
+            && target.navigation == self.navigation_revision
+            && self.files.tab.browser_id() == Some(target.id))
+        .then_some(target.id)
+    }
+
+    pub(in crate::shell) fn plugin_browser_bound(&self, id: u64) -> bool {
+        self.plugin_browser_tab() == Some(id)
+            && self
+                .plugin_ui
+                .browser_target
+                .as_ref()
+                .is_some_and(|target| {
+                    target.epoch == self.browser.automation_epoch
+                        && self.browser_origin(id).as_ref() == Some(&target.origin)
+                })
+    }
+
     pub(in crate::shell) fn plugin_inspector_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         (self.plugin_ui.inspector.is_some()
+            || (self.selected_browser_tab().is_some()
+                && self
+                    .desktop_plugins
+                    .entries(UiSlot::BrowserMenu)
+                    .next()
+                    .is_some())
             || (!self.plugin_ui.closed_tabs.is_empty()
                 && self.closed_plugin_tabs().next().is_some()))
         .then(|| self.plugin_header_menu(UiSlot::InspectorMenu, cx))
@@ -1135,6 +1191,9 @@ impl Shell {
                                 },
                             )),
                         )
+                    })
+                    .when(inspector && self.selected_browser_tab().is_some(), |menu| {
+                        menu.children(self.plugin_items(UiSlot::BrowserMenu, Input::default(), cx))
                     })
                     .when(!inspector || self.plugin_ui.inspector.is_some(), |menu| {
                         menu.children(self.plugin_items(slot, Input::default(), cx))
@@ -1351,7 +1410,23 @@ impl Shell {
                     if self.settings_plugin_open() {
                         self.close_settings(window, cx);
                     }
+                    let target = if matches!(slot, UiSlot::BrowserToolbar | UiSlot::BrowserMenu) {
+                        let Some(id) = self.selected_browser_tab() else {
+                            return;
+                        };
+                        self.browser_origin(id).map(|origin| BrowserTarget {
+                            id,
+                            origin,
+                            key: surface.key.clone(),
+                            navigation: self.navigation_revision,
+                            revision: self.desktop_plugins.archives.revision,
+                            epoch: self.browser.automation_epoch,
+                        })
+                    } else {
+                        None
+                    };
                     self.show_plugin_panel(surface, window, cx);
+                    self.plugin_ui.browser_target = target;
                 }
             }
             Some(UiAction::OpenSettings { target }) => {
@@ -2057,7 +2132,7 @@ fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
     let cx = plugin_tabs_fixture(cx);
     let asset = |icon| {
         crate::icons::Icons
-            .load(rail_icon_path(icon))
+            .load(action_icon_path(icon))
             .unwrap()
             .unwrap()
     };

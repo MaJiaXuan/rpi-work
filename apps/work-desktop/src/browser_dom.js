@@ -65,12 +65,14 @@
     function disabled(el) {
         return Boolean(el.closest(':disabled,[aria-disabled="true" i],[inert]'));
     }
-    function receivesPointer(el, box) {
+    function pointerPoint(el, box) {
         for (const [x, y] of [[0.5, 0.5], [0.2, 0.2], [0.8, 0.8], [0.2, 0.8], [0.8, 0.2]]) {
-            const hit = document.elementFromPoint(box.left + (box.right - box.left) * x, box.top + (box.bottom - box.top) * y);
-            if (hit && el.contains(hit)) return true;
+            const clientX = box.left + (box.right - box.left) * x;
+            const clientY = box.top + (box.bottom - box.top) * y;
+            const hit = document.elementFromPoint(clientX, clientY);
+            if (hit && el.contains(hit)) return {clientX, clientY};
         }
-        return false;
+        return null;
     }
     function bounded(text, max) {
         // JSON returned through the native backend must decode as Unicode in Rust.
@@ -220,7 +222,7 @@
             clips.delete(el);
             const box = visibleBox(el);
             if (!box) return error('visibility');
-            if (!receivesPointer(el, box)) return error('covered');
+            if (!pointerPoint(el, box)) return error('covered');
             if (!hasText) return success('awaiting_user_input');
             if (protectedCode()) return error('unsupported');
             if (/[\r\n]/.test(input.text) || (el.maxLength >= 0 && input.text.length > el.maxLength)) return error('rejected');
@@ -247,7 +249,94 @@
         notify(el);
         return (proto ? el.value : el.textContent) === input.text ? success('filled') : error('rejected');
     }
+    function actionable(el, synthetic) {
+        const box = visibleBox(el);
+        if (!box) return {issue: 'visibility'};
+        if (!(el instanceof HTMLElement) || el.closest('iframe,frame,object,embed')) return {issue: 'unsupported'};
+        if (disabled(el)) return {issue: 'disabled'};
+        if (synthetic) {
+            const security = style(el).webkitTextSecurity;
+            if (isPassword(el) || (el instanceof HTMLInputElement && el.type === 'file') ||
+                /(?:current-password|new-password|one-time-code|cc-csc)/i.test(el.getAttribute('autocomplete') || '') ||
+                (security && security !== 'none')) return {issue: 'unsupported'};
+        }
+        const point = pointerPoint(el, box);
+        return point ? {point} : {issue: 'covered'};
+    }
+    function press(el) {
+        if (typeof input.key !== 'string' || input.key.length > 40) return error('unsupported');
+        const modifiers = input.key.split('+'), code = modifiers.pop();
+        if (!['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown',
+            'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(code) ||
+            modifiers.some(m => !['Alt', 'Control', 'Meta', 'Shift'].includes(m)) ||
+            new Set(modifiers).size !== modifiers.length) return error('unsupported');
+        if (!focus(el)) return error('rejected');
+        // A focus handler can change the input type, visibility or disabled state.
+        clips.delete(el);
+        const {issue} = actionable(el, true);
+        if (issue) return error(issue);
+        const init = {
+            bubbles: true, cancelable: true, composed: true, view: window,
+            key: code === 'Space' ? ' ' : code, code,
+            altKey: modifiers.includes('Alt'), ctrlKey: modifiers.includes('Control'),
+            metaKey: modifiers.includes('Meta'), shiftKey: modifiers.includes('Shift'),
+        };
+        // Untrusted events only. Do not emulate editing, clicking or submitting.
+        el.dispatchEvent(new KeyboardEvent('keydown', init));
+        el.dispatchEvent(new KeyboardEvent('keyup', init));
+        return success('press_dispatched');
+    }
+    function hover(el, point) {
+        for (const suffix of ['over', 'enter', 'move']) {
+            const bubbles = suffix !== 'enter';
+            const init = {...point, view: window, bubbles, cancelable: bubbles, composed: bubbles};
+            if (typeof PointerEvent === 'function') {
+                el.dispatchEvent(new PointerEvent('pointer' + suffix, {
+                    ...init, pointerType: 'mouse', isPrimary: true, button: -1,
+                }));
+            }
+            el.dispatchEvent(new MouseEvent('mouse' + suffix, init));
+        }
+        return success('hover_dispatched');
+    }
+    function drag(source, start) {
+        let matches;
+        try { matches = document.querySelectorAll(input.target); }
+        catch { return error('selector'); }
+        if (matches.length !== 1) return error(matches.length ? 'ambiguous' : 'missing');
+        const target = matches[0];
+        if (target === source) return error('same_target');
+        const end = actionable(target, true);
+        if (end.issue) return error(end.issue);
+        if (typeof DataTransfer !== 'function' || typeof DragEvent !== 'function') return error('unsupported');
+        // Only page handlers populate the shared drag store. Never copy field values.
+        const dataTransfer = new DataTransfer();
+        const send = (el, type, point) => el.dispatchEvent(new DragEvent(type, {
+            ...point, view: window, dataTransfer, bubbles: true, composed: true,
+            cancelable: type !== 'dragend' && type !== 'dragleave',
+        }));
+        if (!send(source, 'dragstart', start)) return error('drag_cancelled');
+        try {
+            send(source, 'drag', start);
+            send(target, 'dragenter', end.point);
+            // HTML drop targets opt in by cancelling dragover.
+            if (send(target, 'dragover', end.point)) {
+                send(target, 'dragleave', end.point);
+                return error('drop_refused');
+            }
+            clips.delete(target);
+            const {issue, point} = actionable(target, true);
+            if (issue) return error(issue);
+            send(target, 'drop', point);
+            return success('drag_dispatched');
+        } finally {
+            send(source, 'dragend', end.point);
+        }
+    }
     try {
+        const synthetic = ['press', 'hover', 'drag'].includes(input.kind);
+        if (synthetic && (typeof input.selector !== 'string' ||
+            (input.kind === 'drag' && typeof input.target !== 'string'))) return error('selector');
         let matches;
         try { matches = document.querySelectorAll(input.selector ?? (input.kind === 'elements' ? interactive : 'body')); }
         catch { return error('selector'); }
@@ -284,12 +373,12 @@
             Element.prototype.scrollIntoView.call(el, {behavior: 'instant', block: 'nearest', inline: 'nearest'});
             return visibleBox(el) ? success('scrolled_into_view') : error('visibility');
         }
-        const box = visibleBox(el);
-        if (!box) return error('visibility');
-        if (!(el instanceof HTMLElement) || el.closest('iframe,frame,object,embed')) return error('unsupported');
-        if (disabled(el)) return error('disabled');
-        if (!receivesPointer(el, box)) return error('covered');
+        const {issue, point} = actionable(el, synthetic);
+        if (issue) return error(issue);
         switch (input.kind) {
+            case 'press': return press(el);
+            case 'hover': return hover(el, point);
+            case 'drag': return drag(el, point);
             case 'click_element':
                 HTMLElement.prototype.click.call(el);
                 return success('clicked');

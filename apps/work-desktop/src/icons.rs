@@ -43,6 +43,9 @@ impl AssetSource for Icons {
             "agent-opencode" => {
                 r#"<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M3 2h18v20H3zM8 6v12h8V6z"/><path stroke="none" fill="currentColor" fill-opacity=".4" d="M8 12h8v6H8z"/>"#
             }
+            "workflow" => {
+                r#"<path d="M6 6h3c4 0 2 6 6 6h3M6 18h3c4 0 2-6 6-6"/><circle cx="5" cy="6" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="12" r="2.5"/>"#
+            }
             "history-back" => r#"<path d="m11 5-7 7 7 7M4 12h16"/>"#,
             "history-forward" => r#"<path d="m13 5 7 7-7 7M20 12H4"/>"#,
             "panel-left" => {

@@ -57,6 +57,16 @@ pub(super) struct Panel {
     pub(super) error: Option<String>,
 }
 
+impl Panel {
+    pub(super) fn uses_browser_tab(&self) -> bool {
+        self.error.is_none()
+            && self
+                .actions
+                .values()
+                .any(|a| work_plugin_api::BROWSER_OPERATIONS.contains(&a.capability.as_str()))
+    }
+}
+
 struct Mount {
     view: View,
     _requests: Task<()>,
@@ -228,7 +238,7 @@ impl Shell {
         }
     }
 
-    fn live_inspector(&self, request: &Arc<()>, window: &Window) -> bool {
+    pub(in crate::shell) fn live_inspector(&self, request: &Arc<()>, window: &Window) -> bool {
         self.plugin_panel_visible(window)
             && self
                 .plugin_ui
@@ -578,6 +588,7 @@ async fn invoke(
 ) -> Result<Value, String> {
     enum Dispatch {
         Immediate(Value),
+        Browser(tokio::sync::oneshot::Receiver<desktop_tools_protocol::Reply>),
         Storage(Value),
         Query(tokio::task::JoinHandle<Result<Value, String>>),
     }
@@ -602,6 +613,17 @@ async fn invoke(
                     && !shell.node.as_ref().is_some_and(crate::data::Node::is_local)
                 {
                     return Err("Inspector action requires the local node".into());
+                }
+                if work_plugin_api::BROWSER_OPERATIONS.contains(&action.capability.as_str()) {
+                    return shell
+                        .panel_browser_request(
+                            &action.capability,
+                            arguments,
+                            token.clone(),
+                            window,
+                            cx,
+                        )
+                        .map(Dispatch::Browser);
                 }
                 if action.capability == "desktop.listProjectModels" {
                     if arguments != json!({}) {
@@ -782,6 +804,21 @@ async fn invoke(
                 .await
         }
         Dispatch::Immediate(value) => Ok(value),
+        Dispatch::Browser(reply) => {
+            drop(admission);
+            let mut value = reply.await.map_err(|_| "The browser request ended")??;
+            if value["status"] == "captured" {
+                value = cx
+                    .background_spawn(
+                        async move { crate::shell::desktop_tools::bridge::preview(value) },
+                    )
+                    .await?;
+            }
+            if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len() > 64 * 1024 {
+                return Err("Page response exceeds 64 KiB. Narrow the selector or limit".into());
+            }
+            Ok(value)
+        }
         Dispatch::Query(request) => {
             drop(admission);
             let _cancel = AbortOnDrop(request.abort_handle());

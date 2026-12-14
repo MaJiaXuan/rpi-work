@@ -29,6 +29,10 @@ pub(in crate::shell) use system::build_embedded_child;
 #[path = "browser_startup.rs"]
 mod startup;
 
+#[path = "browser_automation.rs"]
+mod automation;
+#[path = "browser_download.rs"]
+mod download;
 #[path = "browser_interaction.rs"]
 mod interaction;
 #[path = "browser_upload.rs"]
@@ -68,6 +72,11 @@ fn page_title(title: &str, url: Option<&str>) -> Option<String> {
 pub(super) struct Tabs {
     next_id: u64,
     upload: Option<upload::Upload>,
+    upload_grant: Option<upload::Grant>,
+    download: Option<download::Download>,
+    pub(super) paused: bool,
+    pub(super) automation_epoch: u64,
+    pub(super) last_action: Option<&'static str>,
     items: Vec<(u64, Surface)>,
     pinned: HashSet<u64>,
     closed: Vec<(Profile, Option<String>)>,
@@ -142,6 +151,7 @@ impl Shell {
             .tab
             .browser_id()
             .filter(|_| self.plugin_ui.inspector.is_none())
+            .or_else(|| self.plugin_browser_tab())
     }
 
     pub(super) fn toggle_browser_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -516,6 +526,11 @@ impl Shell {
                 }
             })),
         )
+    }
+
+    pub(super) fn browser_origin(&self, id: u64) -> Option<String> {
+        let url = reqwest::Url::parse(&self.browser_link(id)?).ok()?;
+        matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
     }
 
     fn browser_link(&self, id: u64) -> Option<String> {

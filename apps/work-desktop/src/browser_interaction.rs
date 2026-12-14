@@ -110,17 +110,61 @@ impl Pending {
     }
 }
 
+fn dom_selector(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 1024 && !s.contains('\0'))
+        .ok_or_else(|| "A CSS selector must contain 1 to 1024 bytes without NUL".into())
+}
+
+// A single named key with optional modifiers. No literal text or shortcut sequences.
+fn valid_dom_key(key: &str) -> bool {
+    let mut parts = key.rsplit('+');
+    if !matches!(
+        parts.next(),
+        Some(
+            "Enter"
+                | "Escape"
+                | "Tab"
+                | "Space"
+                | "Backspace"
+                | "Delete"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "ArrowLeft"
+                | "ArrowRight"
+                | "Home"
+                | "End"
+                | "PageUp"
+                | "PageDown"
+        )
+    ) {
+        return false;
+    }
+    let mut modifiers = [false; 4];
+    for part in parts {
+        let index = match part {
+            "Alt" => 0,
+            "Control" => 1,
+            "Meta" => 2,
+            "Shift" => 3,
+            _ => return false,
+        };
+        if modifiers[index] {
+            return false;
+        }
+        modifiers[index] = true;
+    }
+    true
+}
+
 // Copy only operation-specific fields into the fixed script invocation. Value's
 // Display uses JSON string escaping for every selector, fill and option value.
 fn dom_arguments(args: &Value) -> Result<Value, String> {
     let kind = args["kind"].as_str().ok_or("Missing browser operation")?;
     let mut input = json!({"kind": kind});
     if let Some(selector) = args.get("selector") {
-        let selector = selector
-            .as_str()
-            .filter(|s| !s.trim().is_empty() && s.len() <= 1024)
-            .ok_or("A CSS selector must contain 1 to 1024 bytes")?;
-        input["selector"] = json!(selector);
+        input["selector"] = json!(dom_selector(selector)?);
     } else if !matches!(kind, "elements" | "read_text") {
         return Err("A CSS selector is required".into());
     }
@@ -144,6 +188,15 @@ fn dom_arguments(args: &Value) -> Result<Value, String> {
                 .ok_or_else(|| format!("{field} must be a string of at most 8192 bytes"))?;
             input[field] = json!(text);
         }
+        "press" => {
+            let key = args["key"]
+                .as_str()
+                .filter(|s| s.len() <= 40 && valid_dom_key(s))
+                .ok_or("Expected one named navigation or editing key, optionally prefixed with Alt+, Control+, Meta+ or Shift+")?;
+            input["key"] = json!(key);
+        }
+        "drag" => input["target"] = json!(dom_selector(&args["target"])?),
+        "hover" => (),
         "set_checked" => {
             input["checked"] = json!(
                 args["checked"]
@@ -200,6 +253,9 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
             Some("covered") => "The element cannot receive pointer events at a visible point",
             Some("unsupported") => "This operation is unsupported for the selected element",
             Some("text_required") => "Ordinary fields require text. Only omit text for a visible, editable input[type=password].",
+            Some("same_target") => "Drag source and target must be different elements",
+            Some("drag_cancelled") => "The page cancelled dragstart",
+            Some("drop_refused") => "The target did not accept dragover. No drop was dispatched.",
             Some("option") => "Expected one enabled option matching the supplied value",
             Some("validation") => "Form submission was blocked by field validation",
             Some("rejected") => "The control did not accept the requested change",
@@ -255,6 +311,18 @@ fn dom_reply(id: u64, args: &Value, data: &[u8]) -> Reply {
         (Some("fill"), "filled") if args["text"].is_string() => {
             Ok(json!({"status":status, "id":id}))
         }
+        (Some("press"), "press_dispatched") => Ok(json!({
+            "status":status, "id":id,
+            "message":"Synthetic keydown and keyup sent. Native editing, focus traversal and submission are not guaranteed."
+        })),
+        (Some("hover"), "hover_dispatched") => Ok(json!({
+            "status":status, "id":id,
+            "message":"Synthetic hover events sent. The pointer did not move and CSS :hover may not apply."
+        })),
+        (Some("drag"), "drag_dispatched") => Ok(json!({
+            "status":status, "id":id,
+            "message":"Synthetic HTML drag and drop events sent. Verify the page result. No native pointer movement or file transfer."
+        })),
         (Some("click_element"), "clicked")
         | (Some("select_option"), "selected")
         | (Some("set_checked"), "checked")
@@ -329,6 +397,64 @@ fn viewport_jpeg(data: Vec<u8>, width: u32, height: u32) -> Result<Vec<u8>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_actions_only_forward_valid_fields() {
+        for key in ["Enter", "Shift+Tab", "Alt+Meta+Control+Shift+ArrowRight"] {
+            let args = json!({"kind":"press", "selector":"#field", "key":key});
+            assert_eq!(dom_arguments(&args).unwrap(), args);
+        }
+        for key in [
+            "",
+            "a",
+            "Control+v",
+            "Shift",
+            "Shift+Shift+Tab",
+            "+Enter",
+            "Enter\n",
+            "F12",
+        ] {
+            assert!(
+                dom_arguments(&json!({"kind":"press", "selector":"#field", "key":key})).is_err()
+            );
+        }
+        for kind in ["press", "hover", "drag"] {
+            assert!(dom_arguments(&json!({"kind":kind, "target":"#b", "key":"Enter"})).is_err());
+        }
+        for target in [
+            Value::Null,
+            json!(1),
+            json!(" "),
+            json!("a\0b"),
+            json!("界".repeat(342)),
+        ] {
+            assert!(
+                dom_arguments(&json!({"kind":"drag", "selector":"#a", "target":target})).is_err()
+            );
+        }
+        let mut args = json!({"kind":"drag", "selector":"#a", "target":"[title='b']"});
+        assert_eq!(dom_arguments(&args).unwrap(), args);
+        args["kind"] = json!("hover");
+        assert_eq!(
+            dom_arguments(&args).unwrap(),
+            json!({"kind":"hover", "selector":"#a"})
+        );
+    }
+
+    #[test]
+    fn synthetic_status_is_bound_to_action_and_omits_page_data() {
+        for kind in ["press", "hover", "drag"] {
+            let args = json!({"kind":kind});
+            let status = format!("{kind}_dispatched");
+            let data = json!({"status":status, "value":"PRIVATE", "message":"PRIVATE"});
+            let reply = dom_reply(7, &args, data.to_string().as_bytes()).unwrap();
+            assert_eq!(reply["status"], status);
+            assert_eq!(reply["id"], 7);
+            assert!(reply["message"].is_string());
+            assert!(!reply.to_string().contains("PRIVATE"));
+            assert!(dom_reply(7, &args, br#"{"status":"clicked"}"#).is_err());
+        }
+    }
 
     #[test]
     fn fill_distinguishes_local_entry_from_writing_and_clearing() {

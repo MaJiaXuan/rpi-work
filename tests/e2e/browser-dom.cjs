@@ -36,6 +36,24 @@ function exercise(run, upload) {
     equal(dom('read_text', '.action').error, 'ambiguous', 'ambiguous text request');
     equal(dom('focus', account.selector).status, 'focused', 'reusable selector');
     equal(document.activeElement, $('#field'), 'focus state');
+    const keys = [];
+    $('#field').onkeydown = e => keys.push([e.key, e.shiftKey, e.isTrusted]);
+    equal(dom('press', '#field', {key:'Shift+Tab'}).status, 'press_dispatched', 'key result');
+    equal(JSON.stringify(keys), '[["Tab",true,false]]', 'key details');
+    equal(dom('press', '#field', {key:'Control+v'}).error, 'unsupported', 'reject paste');
+    for (const selector of ['#masked', '#otp', '#file']) {
+        equal(dom('press', selector, {key:'Enter'}).error, 'unsupported', 'protected keys');
+    }
+    let hovered = false, dropped = false;
+    $('#action').onmouseenter = () => { hovered = true; };
+    equal(dom('hover', '#action').status, 'hover_dispatched', 'hover result');
+    equal(hovered, true, 'hover listener');
+    equal(dom('hover', '#covered').error, 'covered', 'covered hover');
+    equal(dom('drag', '#action', {target:'#field'}).error, 'drop_refused', 'drop opt-in');
+    $('#field').ondragover = e => e.preventDefault();
+    $('#field').ondrop = () => { dropped = true; };
+    equal(dom('drag', '#action', {target:'#field'}).status, 'drag_dispatched', 'drag result');
+    equal(dropped, true, 'drop listener');
     let events = '';
     $('#field').oninput = () => events += 'i';
     $('#field').onchange = () => events += 'c';

@@ -551,7 +551,26 @@ impl Shell {
             })
             .child(self.inspector_header(cx))
             .child(if let Some(plugin) = self.plugin_inspector(window, cx) {
-                plugin
+                if let Some(id) = self.plugin_browser_tab() {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.browser_contents(id, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .h(px((height * 0.32).min(260.)))
+                                .border_t_1()
+                                .border_color(palette.line)
+                                .child(plugin),
+                        )
+                        .into_any_element()
+                } else {
+                    plugin
+                }
             } else if self.files.tab == project_files::Tab::Attachment {
                 self.attachment_panel_body(cx)
             } else if self.files.tab == project_files::Tab::ConversationPreview {
@@ -593,6 +612,14 @@ impl Shell {
                     .items_center()
                     .gap(px(2.0))
                     .children(self.plugin_inspector_menu(cx))
+                    .when(self.selected_browser_tab().is_some(), |bar| {
+                        bar.children(self.plugin_items(
+                            UiSlot::BrowserToolbar,
+                            PluginInput::default(),
+                            cx,
+                        ))
+                    })
+                    .children(self.browser_automation_control(cx))
                     .children(self.browser_manager_control(cx))
                     .children(self.browser_upload_control(cx))
                     .children(self.browser_copy_control(cx))
