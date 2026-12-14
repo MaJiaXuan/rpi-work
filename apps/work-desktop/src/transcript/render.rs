@@ -28,13 +28,15 @@ impl Shell {
             ..
         } = *messages;
         let rows = page.rows;
-        let classic = self.preferences.classic;
         let compact = self.preferences.compact;
         let palette = self.palette;
         let active_find_row = self.transcript.search.active_row();
         let previous = index.checked_sub(1).and_then(|index| rows.get(index));
         let outer = div()
             .id(SharedString::from(row.key().to_owned()))
+            .when(matches!(row, Row::User { .. }), |row| {
+                row.debug_selector(|| "user-row".into())
+            })
             .flex_none()
             .min_w_0()
             .mt(px(row.spacing_before(previous, compact)));
@@ -58,7 +60,7 @@ impl Shell {
                 .flex()
                 .items_start()
                 .gap(px(CONVERSATION_AVATAR_GAP))
-                .when(!classic, |row| row.flex_row_reverse())
+                .flex_row_reverse()
                 .child(avatar.mt_1())
                 .child(message),
             None => message,
@@ -118,7 +120,6 @@ impl Shell {
             .filter(|_| !messages.compacting && !self.preferences.expand_tool_activity);
         let Page { rows, history, .. } = *page;
         let palette = self.palette;
-        let classic = self.preferences.classic;
         let prompt_width = prompt_width.min(message_width);
         match row {
             Row::User {
@@ -134,7 +135,7 @@ impl Shell {
                 .flex_col()
                 .gap(px(8.0))
                 .group(MESSAGE_ACTION_GROUP)
-                .when(!classic, |row| row.items_end())
+                .items_end()
                 .when(!text.trim().is_empty(), |row| {
                     row.child(self.user_bubble(key, view, keyboard, prompt_width))
                 })
@@ -215,6 +216,7 @@ impl Shell {
             .min_w_0()
             .text_size(px(font_size))
             .text_color(palette.text)
+            .debug_selector(|| "user-bubble".into())
             .child(self.user_message_text(key, view, keyboard))
             .line_height(px(self.preferences.line_height()))
             .when(!classic, |text| {

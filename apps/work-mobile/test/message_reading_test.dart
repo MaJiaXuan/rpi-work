@@ -10,6 +10,59 @@ import 'content_actions_test.dart'
     show captureCopies, chooseMessageAction, message, showContent;
 
 void main() {
+  for (final reading in [false, true]) {
+    for (final compact in [false, true]) {
+      testWidgets(
+        'user stays right after avatar toggles (reading: $reading, compact: $compact)',
+        (t) async {
+          final prompt = message({'role': 'user', 'content': 'Hi'});
+          final reply = message({'role': 'assistant', 'content': 'OK'});
+          for (final avatar in ['none', 'star', 'none']) {
+            await showContent(
+              t,
+              SizedBox(
+                width: 340,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ChatMessageTile(message: prompt, compact: compact),
+                    ChatMessageTile(message: reply, compact: compact),
+                  ],
+                ),
+              ),
+              preferences: WorkPreferences(
+                readingLayout: reading,
+                userAvatar: avatar,
+                assistantAvatar: 'terminal',
+              ),
+            );
+            final row = t.getRect(find.byType(ChatMessageTile).first);
+            expect(
+              t.getRect(find.widgetWithText(SelectableText, 'Hi')).right,
+              closeTo(row.right - (reading ? 0 : 16), 1),
+            );
+            expect(
+              t.getCenter(find.byTooltip('Copy message')).dx,
+              greaterThan(row.center.dx),
+            );
+            expect(
+              t.getRect(find.byIcon(Icons.terminal)).left,
+              closeTo(row.left, 1),
+            );
+            if (avatar == 'star') {
+              expect(
+                t.getCenter(find.byIcon(Icons.star_outline)).dx,
+                greaterThan(row.center.dx),
+              );
+            } else {
+              expect(find.byIcon(Icons.star_outline), findsNothing);
+            }
+          }
+        },
+      );
+    }
+  }
+
   testWidgets('reply actions preserve Markdown and quote every line', (
     t,
   ) async {

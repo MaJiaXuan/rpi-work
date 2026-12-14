@@ -334,6 +334,60 @@ mod tests {
     use super::*;
     use crate::shell::settings::file::SettingsFile;
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn user_messages_stay_right_when_toggling_avatars(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{CONVERSATION_AVATAR_GAP, CONVERSATION_AVATAR_SIZE};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut snapshot = crate::data::Snapshot::fixture();
+            snapshot.history = Arc::new(vec![json!({"id":"u", "role":"user", "content":"Hello"})]);
+            snapshot.blocks.clear();
+            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        let shell = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        for classic in [false, true] {
+            for visible in [false, true, false] {
+                cx.update(|_, cx| {
+                    shell.update(cx, |shell, cx| {
+                        shell.preferences.classic = classic;
+                        shell.preferences.avatars.0[0].visible = visible;
+                        shell.device_preferences_changed();
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                let row = cx.debug_bounds("user-row").unwrap();
+                let bubble = cx.debug_bounds("user-bubble").unwrap();
+                let inset = if visible {
+                    CONVERSATION_AVATAR_SIZE + CONVERSATION_AVATAR_GAP
+                } else {
+                    0.0
+                };
+                assert!(
+                    (bubble.right() - (row.right() - px(inset))).abs() <= px(1.),
+                    "classic={classic}, visible={visible}, row={row:?}, bubble={bubble:?}"
+                );
+                assert!(
+                    bubble.left() > row.center().x,
+                    "short prompts must stay on the right"
+                );
+            }
+        }
+    }
+
     #[test]
     fn custom_avatar_survives_source_removal_and_visibility_changes() {
         let dir = tempfile::tempdir().unwrap();

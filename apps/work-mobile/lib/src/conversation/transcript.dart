@@ -962,7 +962,7 @@ class ChatMessageTile extends StatelessWidget {
     );
     final showMetadata = fullWidth || avatar != null || stamp != null;
     final shortcuts = Wrap(
-      alignment: user && !fullWidth ? WrapAlignment.end : WrapAlignment.start,
+      alignment: user ? WrapAlignment.end : WrapAlignment.start,
       children: [
         for (final item in primaryActions)
           IconButton(
@@ -999,7 +999,9 @@ class ChatMessageTile extends StatelessWidget {
           ? label
           : Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: fullWidth
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
               children: [
                 if (caption.isNotEmpty) ...[label, const SizedBox(height: 8)],
                 Wrap(
@@ -1045,9 +1047,7 @@ class ChatMessageTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: user
           ? Column(
-              crossAxisAlignment: fullWidth
-                  ? CrossAxisAlignment.start
-                  : CrossAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (showMetadata) metadata,
                 if (fullWidth) ...[
