@@ -147,7 +147,7 @@ mod tests {
             assert_eq!(main_compaction_progress(&events[0].event), Some(active));
             assert_eq!(remote_events(history.clone(), through), events);
         }
-        assert!(remote_events(history.clone(), 5).is_empty());
+        assert_eq!(remote_events(history.clone(), 5), []);
         assert_eq!(live_events(history, 5), []);
     }
 
@@ -178,7 +178,7 @@ mod tests {
             assert_eq!(frames[1].event["messageId"], "a");
         }
         assert_eq!(remote_events(history.clone(), 6).len(), 1);
-        assert!(remote_events(history, 7).is_empty());
+        assert_eq!(remote_events(history, 7), []);
     }
 
     #[test]

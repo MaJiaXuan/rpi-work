@@ -79,7 +79,7 @@ async fn usage_requires_authentication_and_validates_the_range() {
                 .await
                 .unwrap();
             assert!(empty.reset && !empty.has_more && empty.entries.is_empty());
-            assert!(!empty.next_cursor.is_empty());
+            assert_ne!(empty.next_cursor, "");
             assert_eq!(
                 client.usage_query(query).await.unwrap(),
                 UsageReport::default()

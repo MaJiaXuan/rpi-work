@@ -667,7 +667,7 @@ async fn restricted_session_with_native_ipc() {
             Some(&p.id)
         );
         let conn = client.connect_session(id.clone()).await.unwrap();
-        assert!(conn.messages().is_empty());
+        assert_eq!(conn.messages().len(), 0);
         client
             .command_data::<Value>(
                 &id,

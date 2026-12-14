@@ -1422,7 +1422,13 @@ mod tests {
             text,
         }];
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                // This fixture needs a reading column narrower than six 128px cells
+                // even when the developer uses full-width messages.
+                shell.preferences = Default::default();
+                shell
+            });
             crate::prepare_node_view(&view, window, cx, false);
             crate::Workbench::root(view, window, cx)
         });
