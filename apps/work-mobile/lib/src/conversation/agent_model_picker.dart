@@ -53,17 +53,37 @@ class _AgentMark extends CustomPainter {
       ..strokeWidth = 2;
     switch (id) {
       case 'pi':
+        // assets/branding/pi.svg uses a 4×4 grid, at 16/20 of the desktop slot.
+        canvas.translate(2.4, 2.4);
+        canvas.scale(4.8);
+        pen.style = PaintingStyle.fill;
         canvas.drawPath(
           Path()
-            ..moveTo(3, 8)
-            ..quadraticBezierTo(3, 5, 7, 5)
-            ..lineTo(21, 5)
-            ..moveTo(9, 5)
-            ..quadraticBezierTo(9, 15, 6, 20)
-            ..moveTo(16, 5)
-            ..lineTo(16, 17)
-            ..quadraticBezierTo(17, 22, 21, 19),
-          pen,
+            ..moveTo(0, 0)
+            ..lineTo(3, 0)
+            ..lineTo(3, 2)
+            ..lineTo(2, 2)
+            ..lineTo(2, 1)
+            ..lineTo(0, 1)
+            ..close(),
+          pen..color = const Color(0xfff09082),
+        );
+        canvas.drawPath(
+          Path()
+            ..moveTo(0, 1)
+            ..lineTo(1, 1)
+            ..lineTo(1, 2)
+            ..lineTo(2, 2)
+            ..lineTo(2, 3)
+            ..lineTo(1, 3)
+            ..lineTo(1, 4)
+            ..lineTo(0, 4)
+            ..close(),
+          pen..color = const Color(0xff4d9abf),
+        );
+        canvas.drawRect(
+          const Rect.fromLTWH(3, 2, 1, 2),
+          pen..color = const Color(0xfff1be58),
         );
       case 'opencode':
         canvas.drawRect(
