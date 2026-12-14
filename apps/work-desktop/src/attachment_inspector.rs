@@ -167,6 +167,12 @@ impl Shell {
     }
 
     fn close_attachment_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A background tab can be closed without restoring its previous view or focus.
+        if self.files.tab != Tab::Attachment || self.plugin_ui.inspector.is_some() {
+            self.clear_attachment_preview();
+            cx.notify();
+            return;
+        }
         let origin = std::mem::take(&mut self.attachment_panel.return_to);
         let tab = match origin.tab {
             Tab::Browser(id) if !self.browser_ids().contains(&id) => Tab::Files,
@@ -209,20 +215,38 @@ impl Shell {
     pub(in crate::shell) fn attachment_panel_tab(&self, cx: &Context<Self>) -> Option<Div> {
         self.attachment_panel.current.as_ref()?;
         let selected = self.files.tab == Tab::Attachment && self.plugin_ui.inspector.is_none();
+        let keyboard = self.project_keyboard_enabled();
         Some(
-            div().flex_none().child(
-                self.navigation_control(
-                    self.button_frame("attachment-tab"),
-                    self.project_keyboard_enabled(),
-                )
-                .gap_1()
-                .child(crate::icons::icon("file-text", 14.0, self.palette.muted))
-                .child(self.text(self.tr("预览", "Preview"), 12.0, self.palette.text))
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .rounded(px(6.0))
                 .when(selected, |tab| tab.bg(self.palette.hover))
-                .on_click(cx.listener(|shell, _, window, cx| {
-                    shell.select_attachment_preview(window, cx);
-                })),
-            ),
+                .child(
+                    self.navigation_control(self.button_frame("attachment-tab"), keyboard)
+                        .debug_selector(|| "attachment-tab".into())
+                        .gap_1()
+                        .pr_1()
+                        .child(crate::icons::icon("file-text", 14.0, self.palette.muted))
+                        .child(self.text(self.tr("预览", "Preview"), 12.0, self.palette.text))
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.select_attachment_preview(window, cx);
+                        })),
+                )
+                .child(
+                    self.navigation_tooltip(
+                        self.navigation_control(
+                            self.icon_button("close-attachment", "x", 24.0),
+                            keyboard,
+                        ),
+                        self.tr("关闭文件预览", "Close File Preview"),
+                    )
+                    .debug_selector(|| "close-attachment".into())
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.close_attachment_preview(window, cx);
+                    })),
+                ),
         )
     }
 
@@ -413,19 +437,7 @@ impl Shell {
                                 },
                             )),
                         )
-                    })
-                    .child(
-                        self.navigation_tooltip(
-                            self.navigation_control(
-                                self.icon_button("close-attachment", "x", 24.0),
-                                keyboard,
-                            ),
-                            self.tr("关闭文件预览", "Close File Preview"),
-                        )
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.close_attachment_preview(window, cx);
-                        })),
-                    ),
+                    }),
             )
             .child(body)
             .into_any_element()
@@ -435,6 +447,64 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn preview_close_is_on_the_tab_and_preserves_other_tabs(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        let view = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        for background in [false, true] {
+            cx.update(|window, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.reveal_inspector(window);
+                    shell.show_project_tab(Tab::Files, cx);
+                    shell.show_attachment(
+                        "preview.png".into(),
+                        OpenAttachment::Loading,
+                        window,
+                        cx,
+                    );
+                    if background {
+                        shell.show_project_tab(Tab::Changes, cx);
+                    }
+                })
+            });
+            cx.run_until_parked();
+            let tab = cx.debug_bounds("attachment-tab").unwrap();
+            let close = cx.debug_bounds("close-attachment").unwrap();
+            assert_eq!(close.center().y, tab.center().y);
+            assert_eq!(close.left(), tab.right());
+            cx.simulate_click(close.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                assert!(shell.attachment_panel.current.is_none());
+                assert!(shell.desktop_inspector_open());
+                assert!(shell.files.tab == if background { Tab::Changes } else { Tab::Files });
+            });
+        }
+    }
 
     #[test]
     fn old_or_closed_preview_cannot_replace_new_content() {
