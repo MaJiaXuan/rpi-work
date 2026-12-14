@@ -126,6 +126,24 @@ impl WorkspaceClient {
         }
     }
 
+    pub async fn portal_download_progress(
+        &self,
+        download: &str,
+    ) -> Result<Option<work_core::api::PortalDownloadProgress>, ClientError> {
+        match self {
+            Self::Remote(client) => {
+                client
+                    .get(&format!("api/v1/portal/downloads/{download}"))
+                    .await
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => {
+                PortalApi::download_progress(client.node_owner().as_ref(), download, "local")
+                    .map_err(Into::into)
+            }
+        }
+    }
+
     pub async fn cancel_portal_download(
         &self,
         download: &str,

@@ -11,6 +11,10 @@ pub const PORTAL_ACQUISITION_FAILED: &str = "portal_acquisition_failed";
 /// Stable, public download diagnoses shared with localized clients. Never pass
 /// through subprocess output, which may contain credentials or node-local paths.
 pub mod portal_failure {
+    pub const CATALOG_INTERNAL: &str =
+        "Resource catalog service error (HTTP 500). Refresh the catalog later.";
+    pub const CATALOG_UNAVAILABLE: &str =
+        "The resource catalog service is temporarily unavailable. Refresh the catalog later.";
     pub const MANIFEST_MISSING: &str =
         "Release manifest not found (HTTP 404). Check the published version.";
     pub const ARCHIVE_MISSING: &str =
@@ -54,6 +58,12 @@ pub trait PortalApi {
         download: &str,
         principal: &str,
     ) -> impl Future<Output = Result<Option<PortalInstallReceipt>, Self::Error>>;
+
+    fn download_progress(
+        &self,
+        download: &str,
+        principal: &str,
+    ) -> Result<Option<PortalDownloadProgress>, Self::Error>;
 
     fn cancel_download(
         &self,
@@ -143,6 +153,20 @@ pub struct PortalInstall {
     pub update: Option<PortalUpdate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<NativeCopySource>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PortalDownloadProgress {
+    Queued,
+    Resolving,
+    Downloading,
+    Transferring { received: u64, total: u64 },
+    Verifying,
+    WaitingForInstall,
+    WaitingForScope,
+    Installing,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

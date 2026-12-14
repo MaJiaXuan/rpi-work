@@ -20,13 +20,13 @@ use std::{
     time::Duration,
 };
 use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url};
-use work_node_api::api::portal_failure as failure;
 use work_node_api::api::{
     NativeKind, NativeManagement, NativeReceipt, NativeResource, NativeScope, PortalApi,
     PortalCatalog, PortalDownloadCancel, PortalInstall, PortalInstallReceipt, PortalOrigin,
     PortalPackage, PortalQuery, ProviderExtensionInstall, ProviderExtensionStatus,
     newer_resource_version,
 };
+use work_node_api::api::{PortalDownloadProgress as Progress, portal_failure as failure};
 
 const PROVIDER: &str = "rpi-provider";
 const LEGACY_PROVIDERS: &str = "rpi-providers";
@@ -285,6 +285,15 @@ async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<
         .send()
         .await
         .map_err(|_| unavailable("portal unavailable"))?;
+    if response.status().is_server_error() {
+        return Err(unavailable(
+            if response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR {
+                failure::CATALOG_INTERNAL
+            } else {
+                failure::CATALOG_UNAVAILABLE
+            },
+        ));
+    }
     if !response.status().is_success() {
         return Err(unavailable(
             "portal returned an unsuccessful status; refresh the catalog",
@@ -804,6 +813,14 @@ impl PortalApi for LocalWorkspace {
             .await
     }
 
+    fn download_progress(
+        &self,
+        download: &str,
+        principal: &str,
+    ) -> Result<Option<Progress>, Self::Error> {
+        self.inner.portal_downloads.progress(download, principal)
+    }
+
     fn cancel_download(
         &self,
         download: &str,
@@ -904,7 +921,7 @@ impl LocalWorkspace {
         let (slot, registered_extension) = tokio::select! {
             biased;
             () = cancelled(download) => return Ok(None),
-            result = self.prepare_portal_download(project, &request, kind, network.as_ref()) => result?,
+            result = self.prepare_portal_download(project, &request, kind, network.as_ref(), download) => result?,
         };
         if registered_extension {
             return self
@@ -918,16 +935,9 @@ impl LocalWorkspace {
         let Some((stage, source, provenance)) = stage else {
             return Ok(None);
         };
-        let _serial = tokio::select! {
-            biased;
-            () = cancelled(download) => return Ok(None),
-            lock = self.inner.portal_install.lock() => lock,
-        };
-        if download.is_some_and(|download| !download.begin_install()) {
-            return Ok(None);
+        if let Some(job) = download {
+            job.report(Progress::WaitingForInstall);
         }
-        // Keep the staged source across uncertain native commits.
-        let stage = stage.keep();
         // Each skill catalog entry is a versioned Package containing a set of skills.
         let installed_kind = match kind {
             NativeKind::Skill | NativeKind::Package => NativeKind::Package,
@@ -950,15 +960,21 @@ impl LocalWorkspace {
                 trusted: true,
             },
         };
-        // The native scope lease is shared by packages, skills and extensions.
-        let native = self
-            .manage_resource_at(
-                project,
-                operation,
-                true,
-                request.update.is_some().then_some(request),
-            )
-            .await?;
+        // Keep the staged source across uncertain native commits. Until the first
+        // native attempt a cancellation still removes the entire temporary tree.
+        let mut stage = stage;
+        let Some(native) =
+            download::install_when_ready(&self.inner.portal_install, download, || {
+                stage.disable_cleanup(true);
+                self.manage_resource_at(project, operation.clone(), true, Some(request.clone()))
+            })
+            .await?
+        else {
+            // Cancellation after a confirmed inUse also precedes a write.
+            stage.disable_cleanup(false);
+            return Ok(None);
+        };
+        let stage = stage.keep();
         let receipt = PortalInstallReceipt { native, provenance };
         std::fs::write(
             stage.join("receipt.json"),
@@ -995,6 +1011,7 @@ impl LocalWorkspace {
         request: &PortalInstall,
         kind: NativeKind,
         network: Option<&NetworkSettings>,
+        download: Option<&Lease<'_>>,
     ) -> Result<(tokio::sync::SemaphorePermit<'_>, bool), WorkspaceError> {
         let catalog = match kind {
             NativeKind::Package => "package",
@@ -1008,6 +1025,9 @@ impl LocalWorkspace {
             .acquire()
             .await
             .map_err(|_| LocalError::Shutdown)?;
+        if let Some(job) = download {
+            job.report(Progress::Resolving);
+        }
         let package: PortalPackage =
             fetch_portal(catalog, Some(&request.name), &[], network).await?;
         if package.name != request.name
@@ -1164,7 +1184,7 @@ impl LocalWorkspace {
                     let relay = tokio::select! {
                         biased;
                         () = cancelled(download) => return Ok(None),
-                        relay = accelerator::Relay::buffered(&candidate, network, request) => relay,
+                        relay = accelerator::Relay::buffered(&candidate, network, request, download) => relay,
                     };
                     if let Some(relay) = relay
                         && let Ok(result) = self
@@ -1204,9 +1224,7 @@ impl LocalWorkspace {
         download: Option<&Lease<'_>>,
     ) -> Result<Option<(tempfile::TempDir, PathBuf, Value)>, WorkspaceError> {
         if matches!(request.kind, Some(NativeKind::Package | NativeKind::Skill)) {
-            return self
-                .acquire_portal_package(request, network, download)
-                .await;
+            return Box::pin(self.acquire_portal_package(request, network, download)).await;
         }
         let cdn = extension_cdn(request, network)?;
         let domestic =
@@ -1298,6 +1316,9 @@ impl LocalWorkspace {
             log.try_clone().map_err(LocalError::from)?
         };
         command.stdout(output).stderr(log).kill_on_drop(true);
+        if let Some(job) = download {
+            job.report(Progress::Downloading);
+        }
         let mut child = command.spawn().map_err(LocalError::from)?;
         let status = tokio::select! {
             biased;
@@ -1318,6 +1339,9 @@ impl LocalWorkspace {
         };
         if !status.success() {
             return Err(installer_failure(&stage.keep()));
+        }
+        if let Some(job) = download {
+            job.report(Progress::Verifying);
         }
         let verify_request = request.clone();
         tokio::task::spawn_blocking(move || {

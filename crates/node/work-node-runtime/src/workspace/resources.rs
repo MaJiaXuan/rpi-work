@@ -72,9 +72,10 @@ fn resource_reference(
 fn resource_scope_busy(result: &LocalResourceResult) -> bool {
     !result.success
         && (result.observation["data"]["outcome"] == "inUse"
-            || result.observation["error"]
-                .as_str()
-                .is_some_and(|error| error.contains("resource scope is in use")))
+            || (result.observation["data"]["outcome"].is_null()
+                && result.observation["error"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with("resource scope is in use"))))
 }
 
 fn selection_references(selection: &ResourceSelection, resource: &NativeResource) -> bool {
@@ -798,6 +799,11 @@ impl LocalWorkspace {
                         && resource.kind == k
                         && resource.name.eq_ignore_ascii_case(&name)
                 }) {
+                    if portal_request.is_some() {
+                        return Err(conflict(
+                            "resource already installed; refresh and review an update instead",
+                        ));
+                    }
                     self.check_resource_references(project, existing)?;
                 }
                 (

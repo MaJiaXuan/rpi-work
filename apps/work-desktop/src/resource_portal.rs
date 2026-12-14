@@ -11,8 +11,8 @@ use gpui::{
 };
 use work_core::api::{
     NativeCatalog, NativeCopySource, NativeKind, NativeResource, NativeScope, PortalCatalog,
-    PortalDownloadCancel, PortalInstall, PortalOrigin, PortalPackage, PortalQuery, PortalUpdate,
-    newer_resource_version,
+    PortalDownloadCancel, PortalDownloadProgress as Progress, PortalInstall, PortalOrigin,
+    PortalPackage, PortalQuery, PortalUpdate, newer_resource_version,
 };
 
 fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String {
@@ -28,6 +28,12 @@ fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String
         return reason.to_owned();
     }
     match reason {
+        failure::CATALOG_INTERNAL => "资源目录服务异常（HTTP 500），请稍后刷新目录。",
+        failure::CATALOG_UNAVAILABLE => "资源目录服务暂时不可用，请稍后刷新目录。",
+        "portal unavailable" => "无法连接资源目录，请检查节点网络后重试。",
+        "portal returned an unsuccessful status; refresh the catalog" => {
+            "资源目录请求失败，请稍后刷新目录。"
+        }
         failure::MANIFEST_MISSING => "找不到此版本的发行清单（HTTP 404）。请刷新目录后核对版本。",
         failure::ARCHIVE_MISSING => "找不到此平台的安装包（HTTP 404）。请核对该版本的发布文件。",
         failure::MIRROR_MISS_TIMEOUT => {
@@ -89,11 +95,30 @@ struct Download {
     id: String,
     target: InstallTarget,
     client: work_client::WorkspaceClient,
-    checking: bool,
-    installing: bool,
+    // None means the node replied and the desktop is reading the catalog back.
+    phase: Option<Progress>,
     cancelling: bool,
     cancel_message: Option<String>,
     _task: Task<()>,
+}
+
+impl Download {
+    fn cancellable(&self) -> bool {
+        !self.target.copying
+            && !matches!(
+                self.phase,
+                None | Some(Progress::Installing | Progress::Cancelled)
+            )
+    }
+}
+
+fn transfer_percent(phase: Option<Progress>) -> Option<u64> {
+    match phase? {
+        Progress::Transferring { received, total } if total > 0 && received <= total => {
+            Some(((u128::from(received) * 100) / u128::from(total)) as u64)
+        }
+        _ => None,
+    }
 }
 
 impl Install {
@@ -453,8 +478,13 @@ impl Shell {
         panel.read = Some(cx.spawn(async move |this, cx| {
             let _cancel = cancel;
             let catalog = match read.await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err("读取官网目录失败".into()),
+                Ok(result) => result.map_err(|error| acquisition_detail(&error, lang == "zh")),
+                Err(_) => Err(if lang == "zh" {
+                    "读取资源目录失败"
+                } else {
+                    "Could not read the resource catalog"
+                }
+                .into()),
             };
             let _ = this.update(cx, |shell, cx| {
                 let panel = &mut shell.resource_settings.portal;
@@ -1069,7 +1099,7 @@ impl Shell {
             self.catalog_progress_button(
                 "portal-progress",
                 feedback,
-                active.is_some_and(|job| job.checking),
+                active.is_some_and(|job| job.phase.is_none()),
             )
             .on_click(cx.listener(move |shell, _, window, cx| {
                 shell.review_portal(entry.clone(), true, window, cx);
@@ -1106,6 +1136,9 @@ impl Shell {
             installed.map(|resource| resource.facts["version"].as_str().unwrap_or_default()),
             actions,
         )
+        .when_some(active, |card, job| {
+            card.child(self.portal_progress(job, "card"))
+        })
         .when_some(description, |card, description| {
             card.child(
                 self.navigation_tooltip(
@@ -1649,7 +1682,12 @@ impl Shell {
         let scope = target.scope;
         let name = target.entry.name.clone();
         let version = target.entry.version.clone();
-        let (checking, phase) = tokio::sync::oneshot::channel();
+        let initial = Some(if target.copying {
+            Progress::Installing
+        } else {
+            Progress::Downloading
+        });
+        let (progress, mut phase) = tokio::sync::watch::channel(initial);
         let (complete, result) = tokio::sync::oneshot::channel();
         let write = node.install_portal_resource(
             client.clone(),
@@ -1665,14 +1703,15 @@ impl Shell {
                 copy,
             },
             id.clone(),
-            checking,
+            progress,
         );
         let pending_target = target.clone();
         let mut target = target;
         let finish_id = id.clone();
         let chinese = self.tr("zh", "en") == "zh";
         let task = cx.spawn(async move |this, cx| {
-            if phase.await.is_ok() {
+            while phase.changed().await.is_ok() {
+                let next = *phase.borrow_and_update();
                 let _ = this.update(cx, |shell, cx| {
                     if let Some(job) = shell
                         .resource_settings
@@ -1681,7 +1720,7 @@ impl Shell {
                         .iter_mut()
                         .find(|job| job.id == finish_id)
                     {
-                        job.checking = true;
+                        job.phase = next;
                         cx.notify();
                     }
                 });
@@ -1714,9 +1753,9 @@ impl Shell {
                 _ if in_use => (
                     InstallFeedback::Failed,
                     if chinese {
-                        format!("{verb}失败 · {release}。资源目录正在使用中，请等相关任务完成后重试。")
+                        format!("{verb}未完成 · {release}\n资源目录仍被占用。请等任务结束，退出使用该目录的终端或编辑器中的 RPI 会话后重试。")
                     } else {
-                        format!("{release} could not be installed. The resource directory is in use. Retry after the related tasks finish.")
+                        format!("{release} · Installation incomplete\nThe resource directory is still in use. Wait for tasks to finish and close any RPI sessions using it in terminals or editors before retrying.")
                     },
                 ),
                 Some(Ok(Some(receipt)))
@@ -1836,10 +1875,9 @@ impl Shell {
             .pending
             .push(Download {
                 id,
-                installing: pending_target.copying,
+                phase: initial,
                 target: pending_target,
                 client,
-                checking: false,
                 cancelling: false,
                 cancel_message: None,
                 _task: task,
@@ -1915,6 +1953,7 @@ impl Shell {
                             )
                             .children(self.portal_cancel_button(job, cx)),
                     )
+                    .child(self.portal_progress(job, "task"))
                     .child(self.text(job.target.destination.clone(), 12., self.palette.muted))
                     .when_some(job.cancel_message.as_ref(), |row, message| {
                         row.child(self.text(message.clone(), 12., self.palette.danger))
@@ -2041,17 +2080,74 @@ impl Shell {
     }
 
     fn download_stage(&self, job: &Download) -> &'static str {
-        if job.checking {
-            self.tr("正在核对节点目录", "Checking node catalog")
-        } else if job.target.copying {
-            self.tr("节点正在复制", "Copying on node")
-        } else if job.installing {
-            self.tr("节点正在安装", "Installing on node")
-        } else if job.cancelling {
-            self.tr("正在取消下载", "Cancelling download")
-        } else {
-            self.tr("节点正在下载", "Downloading on node")
+        let Some(phase) = job.phase else {
+            return self.tr("正在核对安装结果", "Checking installation");
+        };
+        if job.cancelling {
+            return self.tr("正在取消", "Cancelling");
         }
+        if job.target.copying {
+            return self.tr("正在复制", "Copying");
+        }
+        match phase {
+            Progress::Queued => self.tr("排队中", "Queued"),
+            Progress::Resolving => self.tr("正在核对版本", "Checking release"),
+            Progress::Downloading | Progress::Transferring { .. } => {
+                self.tr("正在下载", "Downloading")
+            }
+            Progress::Verifying => self.tr("正在校验", "Verifying"),
+            Progress::WaitingForInstall => self.tr("等待安装", "Waiting to install"),
+            Progress::WaitingForScope => {
+                self.tr("已下载，等待安装", "Downloaded, waiting to install")
+            }
+            Progress::Installing => self.tr("正在安装", "Installing"),
+            Progress::Cancelled => self.tr("正在取消", "Cancelling"),
+        }
+    }
+
+    fn portal_progress(&self, job: &Download, surface: &'static str) -> Div {
+        let id = gpui::SharedString::from(format!("portal-{surface}-{}", job.id));
+        let waiting = job.phase == Some(Progress::WaitingForScope) && !job.cancelling;
+        let bar = if let Some(percent) = transfer_percent(job.phase) {
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(self.install_progress_bar(percent).flex_1())
+                .child(self.text(format!("{percent}%"), 12., self.palette.muted))
+        } else if waiting {
+            self.install_progress_bar(100)
+        } else {
+            self.pending_download_bar(id)
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .child(bar.debug_selector(|| format!("portal-{surface}-bar-{}", job.id)));
+        if !waiting {
+            return body;
+        }
+        let hint = if job.target.scope == NativeScope::Project {
+            self.tr(
+                "项目资源目录被占用。请等任务结束，并退出终端或编辑器中使用该项目的 RPI 会话。",
+                "Project resources are busy. Finish active tasks and close RPI sessions using this project in terminals or editors.",
+            )
+        } else {
+            self.tr(
+                "全局资源目录被占用。请等任务结束，并退出此节点上其他终端或编辑器中的 RPI 会话。",
+                "Global resources are busy. Finish active tasks and close other RPI sessions in terminals or editors on this node.",
+            )
+        };
+        let retry = self.tr(
+            "两分钟内自动重试安装，无需重新下载。",
+            "Installation retries for up to two minutes without downloading again.",
+        );
+        body.child(
+            self.text(format!("{hint} {retry}"), 12., self.palette.warning)
+                .debug_selector(|| format!("portal-{surface}-wait-{}", job.id)),
+        )
     }
 
     pub(super) fn portal_install_notice(&self, cx: &Context<Self>) -> Option<Div> {
@@ -2086,7 +2182,7 @@ impl Shell {
         job: &Download,
         cx: &Context<Self>,
     ) -> Option<gpui::Stateful<Div>> {
-        if job.checking || job.installing {
+        if !job.cancellable() {
             return None;
         }
         let id = job.id.clone();
@@ -2095,12 +2191,15 @@ impl Shell {
                 gpui::SharedString::from(format!("cancel-download-{id}")),
                 if job.cancelling {
                     self.tr("正在取消…", "Cancelling…")
+                } else if job.phase == Some(Progress::WaitingForScope) {
+                    self.tr("取消等待", "Cancel waiting")
                 } else {
                     self.tr("取消下载", "Cancel Download")
                 },
                 "x",
                 !job.cancelling,
             )
+            .debug_selector(|| format!("cancel-download-{id}"))
             .when(!job.cancelling, |button| {
                 button.on_click(
                     cx.listener(move |shell, _, _, cx| shell.stop_portal_download(&id, cx)),
@@ -2116,7 +2215,7 @@ impl Shell {
             .portal_install
             .pending
             .iter_mut()
-            .find(|job| job.id == id && !job.checking && !job.installing && !job.cancelling)
+            .find(|job| job.id == id && job.cancellable() && !job.cancelling)
         else {
             return;
         };
@@ -2139,7 +2238,9 @@ impl Shell {
                 match result {
                     Ok(Ok(PortalDownloadCancel::Cancelled)) => {}
                     Ok(Ok(PortalDownloadCancel::Installing)) => {
-                        job.installing = true;
+                        if job.phase.is_some() {
+                            job.phase = Some(Progress::Installing);
+                        }
                         job.cancelling = false;
                     }
                     _ => {
@@ -2177,12 +2278,11 @@ impl Shell {
                 InstallFeedback::Working,
             );
             return Some(
-                body.children(self.portal_cancel_button(job, cx)).when_some(
-                    job.cancel_message.as_ref(),
-                    |body, message| {
+                body.child(self.portal_progress(job, "notice").mt_2())
+                    .children(self.portal_cancel_button(job, cx))
+                    .when_some(job.cancel_message.as_ref(), |body, message| {
                         body.child(self.text(message.clone(), 12.0, self.palette.muted))
-                    },
-                ),
+                    }),
             );
         }
         let (target, feedback, message) = install
@@ -2201,9 +2301,10 @@ impl Shell {
 fn portal_install_in_use(receipt: &work_core::api::NativeReceipt) -> bool {
     !receipt.success
         && (receipt.observation["data"]["outcome"] == "inUse"
-            || receipt.observation["error"]
-                .as_str()
-                .is_some_and(|error| error.contains("resource scope is in use")))
+            || (receipt.observation["data"]["outcome"].is_null()
+                && receipt.observation["error"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with("resource scope is in use"))))
 }
 
 fn portal_origin(resource: &NativeResource) -> Option<PortalOrigin> {
@@ -2355,6 +2456,112 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn transfer_percent_requires_real_byte_counts() {
+        assert_eq!(transfer_percent(Some(Progress::Downloading)), None);
+        for (received, total, expected) in [
+            (0, 0, None),
+            (4, 3, None),
+            (1, 4, Some(25)),
+            (u64::MAX, u64::MAX, Some(100)),
+        ] {
+            assert_eq!(
+                transfer_percent(Some(Progress::Transferring { received, total })),
+                expected
+            );
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn downloads_show_progress_and_stop_cancellation_during_native_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::shell::workbench::Workbench;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    Some(crate::data::Node::column_test_node()),
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        let viewport = gpui::size(px(940.), px(700.));
+        cx.simulate_resize(viewport);
+        cx.run_until_parked();
+        let view = cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx).unwrap().read(cx).active();
+            view.update(cx, |shell, cx| {
+                let job = Download {
+                    id: "test".into(),
+                    target: InstallTarget {
+                        origin: None, installed_choice: None, node: shell.navigation_node_key(),
+                        project: Some("claims".into()), scope: NativeScope::Project,
+                        kind: NativeKind::Extension, update: None, copying: false,
+                        entry: serde_json::from_value(json!({
+                            "name":"rpi-mcp-adapter","type":"extension","version":"0.2.17",
+                            "repository":"https://github.com/pi-rust/rpi-extension","buildMode":"prebuilt"
+                        })).unwrap(),
+                        destination: "Local / claims".into(),
+                    },
+                    client: shell.node.as_ref().unwrap().resource_client(),
+                    phase: Some(Progress::Downloading), cancelling: false, cancel_message: None,
+                    _task: Task::ready(()),
+                };
+                shell.resource_settings.portal_install.pending.push(job);
+                shell.open_resource_downloads(window, cx);
+            });
+            view
+        });
+        for (phase, cancel) in [
+            (Some(Progress::Downloading), true),
+            (
+                Some(Progress::Transferring {
+                    received: 1,
+                    total: 3,
+                }),
+                true,
+            ),
+            (Some(Progress::WaitingForScope), true),
+            (Some(Progress::Installing), false),
+            (None, false),
+        ] {
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.resource_settings.portal_install.pending[0].phase = phase;
+                    let job = &shell.resource_settings.portal_install.pending[0];
+                    assert_eq!(shell.portal_cancel_button(job, cx).is_some(), cancel);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("portal-task-bar-test").unwrap();
+            assert!(
+                bar.size.width > px(180.) && bar.size.height >= px(5.),
+                "{bar:?}"
+            );
+            assert!(bar.bottom() < viewport.height && bar.right() <= viewport.width);
+            // GPUI retains previous frame selectors. Inspect the actual control
+            // above for absence and the rendered geometry here for visibility.
+            if cancel {
+                let button = cx.debug_bounds("cancel-download-test").unwrap();
+                assert!(button.size.width >= px(24.) && button.right() <= viewport.width);
+            }
+            if phase == Some(Progress::WaitingForScope) {
+                let hint = cx.debug_bounds("portal-task-wait-test").unwrap();
+                assert!(hint.bottom() < viewport.height && hint.top() >= bar.bottom());
+            }
+        }
+    }
+
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn guided_review_round_trip(cx: &mut gpui::TestAppContext) {
@@ -2489,6 +2696,9 @@ mod tests {
     fn local_and_remote_acquisition_failures_explain_both_download_attempts() {
         use work_client::{ClientError, LocalError};
         use work_core::api::portal_failure;
+        let service = ClientError::PortalAcquisitionFailed(portal_failure::CATALOG_INTERNAL.into());
+        let detail = acquisition_detail(&service, true);
+        assert!(detail.contains("目录服务") && detail.contains("500"));
         let reason = portal_failure::MIRROR_MISS_TIMEOUT;
         for error in [
             ClientError::PortalAcquisitionFailed(reason.into()),
@@ -2533,7 +2743,8 @@ mod tests {
         assert!(portal_install_in_use(&receipt));
         receipt.observation = json!({"error": "resource scope is in use (host or mutation lease)"});
         assert!(portal_install_in_use(&receipt));
-        receipt.observation = json!({"data": {"outcome": "unconfirmed"}});
+        receipt.observation =
+            json!({"data": {"outcome": "unconfirmed"}, "error": "resource scope is in use"});
         assert!(!portal_install_in_use(&receipt));
         receipt.success = true;
         receipt.observation = json!({"data": {"outcome": "inUse"}});

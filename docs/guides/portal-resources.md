@@ -8,7 +8,15 @@ Open **Settings → Integrations → Resource Catalog → Discover**. The execut
 
 1. Choose an exact version, HTTPS GitHub source, node and project or global scope. **Trust and Install** authorizes native code. Prebuilt extensions must have one dynamic library. Installers reject runtime sidecars. Versioned releases supply packages and official skill bundles registered as packages. Individual local skills support directory installation.
 2. The node rechecks portal identity and fetches in isolated agent and HOME directories. The installer checks platform, ABI, manifest, archive and library hashes. The node validates provenance and staged files before `native_manage` installs under its transaction and use leases.
-3. Check **Downloads** and **Installed → Extensions**. Open **Settings → Integrations → Resource Configuration** for project defaults or an existing session. Save the selection and check loaded items, `actual.loadedExtensions`, `modelEffectiveTools` and a real call. If busy, wait and refresh before retrying.
+3. Check **Downloads** and **Installed → Extensions**. Open **Settings → Integrations → Resource Configuration** for project defaults or an existing session. Save the selection and check loaded items, `actual.loadedExtensions`, `modelEffectiveTools` and a real call.
+
+## Download progress and busy resources
+
+**Downloads** shows transfer, verification, installation and catalog readback. The bar shows a percentage when the node reports both byte counts. Otherwise it animates while the task is running. If the catalog service returns HTTP 500, refresh the catalog later.
+
+**Downloaded, waiting to install** means the release passed verification. Let active tasks finish and exit RPI sessions using the project in terminals or editors. For global installations, other projects on the same node can also hold the resource lock.
+
+When native management explicitly reports a lock conflict before writing, the node retries with the same download for up to two minutes. You can cancel while waiting. Once writing begins, wait for catalog readback. If the scope stays busy, release it and use **Review installation** to confirm scope and version again.
 
 ## Trust and troubleshooting
 
@@ -21,6 +29,9 @@ macOS ad hoc signing can change the verified release digest. Receipts retain ups
 ```text
 GET  /api/v1/portal/packages?type=&category=&q=&sort=&lang=&page=1&perPage=24
 POST /api/v1/projects/{project}/portal/install
+POST /api/v1/portal/downloads/{id}
+GET  /api/v1/portal/downloads/{id}
+POST /api/v1/portal/downloads/{id}/cancel
 ```
 
 Submit a structured identity.
