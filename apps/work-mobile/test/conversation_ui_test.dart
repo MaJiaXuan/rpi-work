@@ -3385,6 +3385,8 @@ class _QueueItem extends Fake implements QueuedMessage {
   @override
   bool get isPending => true;
   @override
+  bool get isUserMessage => true;
+  @override
   bool get canEdit => true;
   @override
   String get editableText => text;

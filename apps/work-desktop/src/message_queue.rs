@@ -288,11 +288,25 @@ impl QueuedMessage {
     }
 }
 
-fn node_item_content(item: &QueueItem) -> Option<&Value> {
+fn node_message(item: &QueueItem) -> Option<&Value> {
     let message = item.message.as_ref()?;
-    message
-        .get("content")
-        .or_else(|| message.get("message")?.get("content"))
+    Some(message.get("message").unwrap_or(message))
+}
+
+// Extensions also enqueue steers. Leave them in the dispatch snapshot and
+// let the transcript render their notice only once delivery is confirmed.
+fn user_queue_item(item: &QueueItem) -> bool {
+    let Some(message) = node_message(item) else {
+        return true; // Older nodes only supplied the text preview.
+    };
+    match message.get("role").or_else(|| message.get("kind")) {
+        None => true,
+        Some(role) => role == "user" && work_client::extension_notice(message).is_none(),
+    }
+}
+
+fn node_item_content(item: &QueueItem) -> Option<&Value> {
+    node_message(item)?.get("content")
 }
 
 // Steer accepts one text string only. Never promote a preview in place of the
@@ -339,6 +353,9 @@ fn node_item_preview(item: &QueueItem) -> Option<&str> {
 }
 
 fn can_take_node_item(item: &QueueItem) -> bool {
+    if !user_queue_item(item) {
+        return false;
+    }
     let Some(content) = node_item_content(item) else {
         return item.message.as_ref().is_none_or(Value::is_null) && !item.text.trim().is_empty();
     };
@@ -566,7 +583,7 @@ impl Panel {
             .as_ref()?
             .items
             .iter()
-            .find(|item| item.entry_id == id)
+            .find(|item| item.entry_id == id && user_queue_item(item))
     }
 
     fn entry_images<'a>(
@@ -853,10 +870,13 @@ impl Panel {
         };
         // A steer can disappear from the node queue just before message_start.
         // Keep it visible across that gap, until delivery or a settled refresh.
-        if !busy {
-            self.immediate
-                .retain(|entry| snapshot.items.iter().any(|item| item.entry_id == entry.id));
-        }
+        self.immediate.retain(|entry| {
+            snapshot
+                .items
+                .iter()
+                .find(|item| item.entry_id == entry.id)
+                .map_or(busy, user_queue_item)
+        });
         for item in &snapshot.items {
             if item.queue == "steer"
                 && !item.entry_id.trim().is_empty()
@@ -873,6 +893,7 @@ impl Panel {
         self.snapshot
             .iter()
             .flat_map(|snapshot| &snapshot.items)
+            .filter(|item| user_queue_item(item))
             .filter(|item| !self.immediate.iter().any(|entry| entry.id == item.entry_id))
     }
 
@@ -2761,6 +2782,90 @@ mod tests {
             text: text.into(),
             attachments: vec![],
         }
+    }
+
+    #[test]
+    fn queued_goal_waits_for_its_notice_instead_of_creating_a_user_bubble() {
+        let prompt = concat!(
+            "Work on the active goal until it is complete.\n\nSource notice\n\n",
+            "<goal_objective>\n检查布局\n</goal_objective>\n\n",
+            "<goal_id>\nid\n</goal_id>\n\nGoal-mode rules:\nInternal instructions"
+        );
+        let goal = json!({
+            "role":"custom", "kind":"custom", "content":[{"type":"text","text":prompt}],
+            "data":{"customType":"goal","display":true,"details":{"goalId":"id","iteration":1}}
+        });
+        let queued: QueueSnapshot = serde_json::from_value(json!({
+            "count":1,"items":[{"entryId":"goal","queue":"steer","status":"queued",
+                                 "text":prompt,"message":goal}]
+        }))
+        .unwrap();
+        let mut panel = Panel::default();
+        panel.replace_snapshot(queued.clone(), &[], false);
+        assert_eq!(panel.immediate_rows().count(), 0);
+        assert!(!panel.shows_panel(0));
+        assert_eq!(panel.pending_count(), Some(0));
+        assert_eq!(panel.snapshot.as_ref().unwrap().count, 1);
+        assert!(panel.should_poll(&SessionControls {
+            queue_read: true,
+            ..Default::default()
+        }));
+
+        let mut delivered = goal;
+        delivered["entryId"] = json!("goal");
+        let history = [delivered];
+        panel.replace_snapshot(queued, &history, true);
+        assert_eq!(panel.immediate_rows().count(), 0);
+        assert!(panel.snapshot.as_ref().unwrap().items.is_empty());
+        let rows = crate::shell::present_rows(
+            &mut Default::default(),
+            "fixture",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let [Row::Notice { phase, view, .. }] = rows.as_slice() else {
+            panic!("expected a single Goal notice after delivery");
+        };
+        assert_eq!(*phase, work_client::NoticePhase::Started);
+        assert_eq!(view.copy_text.trim(), "检查布局");
+
+        // Older goal releases used a user entry. Only the complete template
+        // should match, even if the preview had already been restored.
+        let mut legacy: QueueSnapshot = serde_json::from_value(json!({
+            "count":1, "items":[{"entryId":"old","queue":"steer","text":"preview"}]
+        }))
+        .unwrap();
+        panel.replace_snapshot(legacy.clone(), &[], true);
+        assert_eq!(panel.immediate_rows().count(), 1);
+        legacy.items[0].message = Some(json!({"role":"user","content":prompt}));
+        panel.replace_snapshot(legacy, &[], true);
+        assert_eq!(panel.immediate_rows().count(), 0);
+        assert!(!panel.shows_panel(0));
+    }
+
+    #[test]
+    fn wrapped_extension_queue_entries_are_not_editable_follow_ups() {
+        let queued: QueueSnapshot = serde_json::from_value(json!({
+            "count":3,"items":[
+                {"entryId":"hidden","queue":"followUp","text":"internal",
+                 "message":{"type":"message","message":{"kind":"custom","content":"internal",
+                           "data":{"customType":"other","display":false}}}},
+                {"entryId":"later","queue":"followUp","text":"later"},
+                {"entryId":"now","queue":"steer","text":"internal",
+                 "message":{"role":"user","content":"internal"}}
+            ]
+        }))
+        .unwrap();
+        let mut panel = Panel::default();
+        panel.replace_snapshot(queued, &[], true);
+        assert_eq!(panel.pending_count(), Some(1));
+        assert_eq!(panel.follow_ups().next().unwrap().entry_id, "later");
+        assert!(panel.node_item("hidden").is_none());
+        assert_eq!(panel.immediate_rows().count(), 1);
+        assert_eq!(panel.immediate[0].id, "now");
     }
 
     #[test]
