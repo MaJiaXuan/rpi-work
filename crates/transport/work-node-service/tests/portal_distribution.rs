@@ -68,6 +68,7 @@ async fn check_http_admission(base: &str, project: &str) {
     let url = format!("{base}/api/v1/projects/{project}/portal/install");
     let download_url = format!("{base}/api/v1/portal/downloads/{}", "a".repeat(64));
     let cancel_url = format!("{download_url}/cancel");
+    assert_eq!(raw.get(&download_url).send().await.unwrap().status(), 401);
     assert_eq!(
         raw.post(&cancel_url)
             .header("x-rpi-web", "1")
@@ -223,6 +224,13 @@ async fn portal_ports_share_owner_and_fail_closed_before_network_or_native_execu
             let mut project_scope = request();
             project_scope.trusted = true;
             for client in [&local_port, &remote] {
+                assert!(
+                    client
+                        .portal_download_progress(&"a".repeat(64))
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
                 let error = client
                     .portal_install_global(project_scope.clone())
                     .await

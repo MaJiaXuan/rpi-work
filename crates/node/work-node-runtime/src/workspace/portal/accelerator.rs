@@ -152,6 +152,7 @@ impl Relay {
         origin: &Url,
         network: Option<&NetworkSettings>,
         request: &super::PortalInstall,
+        download: Option<&super::Lease<'_>>,
     ) -> Option<Self> {
         let http = client(network).ok()?;
         let manifest = read_manifest(&http, origin.clone()).await?;
@@ -179,6 +180,12 @@ impl Relay {
                 return None;
             }
             bytes.extend_from_slice(&chunk);
+            if let Some(job) = download {
+                job.report(super::Progress::Transferring {
+                    received: bytes.len() as u64,
+                    total: size,
+                });
+            }
         }
         if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != hash {
             return None;
@@ -364,13 +371,23 @@ mod tests {
             )
             .await
             .unwrap();
+            let downloads = super::super::Downloads::default();
+            let id = "a".repeat(64);
+            let job = downloads.register(&id, "local").unwrap();
             let copy = tokio::select! {
                 () = source.serve() => panic!("test server stopped"),
-                result = Relay::buffered(&source.url,None,&request) => result,
+                result = Relay::buffered(&source.url,None,&request,Some(&job)) => result,
             };
             assert_eq!(copy.is_some(), success);
             if let Some(copy) = copy {
                 assert_eq!(copy.cached.unwrap().1, bytes);
+                assert_eq!(
+                    downloads.progress(&id, "local").unwrap(),
+                    Some(super::super::Progress::Transferring {
+                        received: 8,
+                        total: 8
+                    })
+                );
             }
         }
         metadata["bytes"] = (64 * 1024 * 1024 + 1).into();

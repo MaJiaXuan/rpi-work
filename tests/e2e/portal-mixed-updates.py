@@ -2,6 +2,7 @@
 
 Usage: python3 tests/e2e/portal-mixed-updates.py /absolute/portal_workflow /absolute/rpi
 """
+import concurrent.futures
 import hashlib
 import http.cookiejar
 import http.server
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,10 +57,16 @@ def main(host, native):
     offers = {name: OLD for name in NAMES}
     assets = fixture_assets()
     missing_asset = threading.Event()
+    downloads = []
 
     class Catalog(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
+
+        def do_CONNECT(self):
+            # The missing archive exercises fallback. Keep all external HTTPS
+            # attempts inside the fixture instead of waiting on public mirrors.
+            self.send_error(502)
 
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
@@ -75,6 +83,8 @@ def main(host, native):
                     missing_asset.set()
                 self.send_error(404)
                 return
+            if path.endswith('.zip'):
+                downloads.append(name)
             self.send_response(200)
             self.send_header('Content-Length', str(len(data)))
             self.end_headers()
@@ -89,13 +99,13 @@ def main(host, native):
             'WORK_PORTAL_TEST_ROOT': str(root), 'WORK_PORTAL_NATIVE_BIN': str(native),
             'WORK_PORTAL_NATIVE_SHA256': hashlib.sha256(native.read_bytes()).hexdigest(),
             'RPI_WORK_PACKAGES_PORTAL_URL': mirror, 'RPI_WORK_PACKAGE_RELEASES_URL': mirror,
-            'NO_PROXY': '127.0.0.1,localhost',
+            'HTTPS_PROXY': mirror, 'NO_PROXY': '127.0.0.1,localhost',
         }
         with (root / 'host.log').open('w') as log, subprocess.Popen(
             [host], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True,
         ) as child:
             try:
-                verify(child, offers, missing_asset)
+                verify(child, offers, missing_asset, root, downloads)
                 print(f'PASS mixed portal updates, with scope, version and installed-content readback. Evidence {root}')
             finally:
                 if child.poll() is None:
@@ -109,7 +119,7 @@ def main(host, native):
                 catalog.shutdown()
 
 
-def verify(child, offers, missing_asset):
+def verify(child, offers, missing_asset, root, downloads):
     ready = json.loads(child.stdout.readline())
     project = f"projects/{ready['projectId']}"
     opener = urllib.request.build_opener(
@@ -138,8 +148,11 @@ def verify(child, offers, missing_asset):
     installs = {name: {'name': name, 'version': OLD, 'repository': REPOSITORY, 'kind': 'package',
                        'scope': scopes[name], 'trusted': True} for name in NAMES}
     for request in installs.values():
-        receipt = api(f'{project}/portal/install', request)
-        assert receipt['native']['success'], receipt
+        if os.name == 'posix' and request['name'] == 'batch-success':
+            install_after_scope_release(api, ready['projectId'], request, root, downloads)
+        else:
+            receipt = api(f'{project}/portal/install', request)
+            assert receipt['native']['success'], receipt
 
     before = resources()
     assert set(before) == set(NAMES), before
@@ -168,6 +181,36 @@ def verify(child, offers, missing_asset):
         assert resource['scope'] == scopes[name] and resource['facts']['version'] == version, resource
         assert (resource['reference'] != before[name]['reference']) == (version == NEW), resource
         assert (pathlib.Path(resource['facts']['path']) / 'instructions.md').read_text() == f'# Fixture {name} {version}\n'
+
+
+def install_after_scope_release(api, project_id, request, root, downloads):
+    import fcntl
+
+    # Simulate an independent editor holding the same project lease as RPI.
+    lock = root / 'project' / '.rpi' / '.resource-lease'
+    lock.parent.mkdir(exist_ok=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool, lock.open('a+b') as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        for cancel, key in [(True, 'a'), (False, 'b')]:
+            url = 'portal/downloads/' + key * 64
+            start = len(downloads)
+            write = pool.submit(api, url, {'project': project_id, 'request': request})
+            deadline = time.monotonic() + 15
+            while api(url) != 'waitingForScope':
+                assert not write.done(), write.result()
+                assert time.monotonic() < deadline, 'native scope wait never reported'
+                time.sleep(0.05)
+            assert not (lock.parent / 'packages' / request['name']).exists()
+            if cancel:
+                assert api(url + '/cancel', {}) == 'cancelled'
+                assert write.result(timeout=5) is None
+            else:
+                fcntl.flock(lease, fcntl.LOCK_UN)
+                receipt = write.result(timeout=15)
+                assert receipt['native']['success'], receipt
+            assert api(url) is None
+            assert len(downloads) == start + 1, downloads
+    print('PASS project lease cancellation and automatic retry without a second download')
 
 
 if __name__ == '__main__':

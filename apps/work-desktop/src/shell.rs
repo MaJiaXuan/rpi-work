@@ -487,6 +487,28 @@ impl Shell {
         )
     }
 
+    fn pending_download_bar(&self, id: impl Into<gpui::ElementId>) -> Div {
+        let color = self.palette.info;
+        div()
+            .h(px(5.0))
+            .w_full()
+            .flex_none()
+            .rounded_full()
+            .bg(self.palette.subtle)
+            .child(
+                self.status_animation(id, Duration::from_millis(1600), move |phase| {
+                    let offset = 0.35 * (1.0 - (phase * std::f32::consts::TAU).cos());
+                    div()
+                        .relative()
+                        .left(relative(offset))
+                        .w(relative(0.30))
+                        .h_full()
+                        .rounded_full()
+                        .bg(color)
+                }),
+            )
+    }
+
     fn install_progress_bar(&self, percent: u64) -> Div {
         div()
             .h(px(5.0))

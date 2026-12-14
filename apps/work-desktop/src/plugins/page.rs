@@ -1784,14 +1784,18 @@ impl Shell {
         }
         let mut body = div().flex().flex_col().gap_2();
         if let Some(job) = &page.download {
-            body = body.child(self.plugin_download_controls(job, cx));
+            body = body
+                .child(self.plugin_download_controls(job, cx))
+                .child(self.pending_download_bar("plugin-download-progress"));
         }
         if page.batch_progress.is_some() {
-            body = body.child(self.text(
-                self.tr("正在更新插件…", "Updating plugins…"),
-                13.,
-                self.palette.muted,
-            ));
+            body = body
+                .child(self.text(
+                    self.tr("正在更新插件…", "Updating plugins…"),
+                    13.,
+                    self.palette.muted,
+                ))
+                .child(self.pending_download_bar("plugin-batch-progress"));
         }
         if let Some(preview) = preview {
             let label = self.tr("检查插件权限", "Review permissions");

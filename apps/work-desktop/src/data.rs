@@ -1134,16 +1134,42 @@ impl Node {
         project: Option<String>,
         request: work_core::api::PortalInstall,
         download: String,
-        checking: oneshot::Sender<()>,
+        progress: watch::Sender<Option<work_core::api::PortalDownloadProgress>>,
     ) -> JoinHandle<PortalInstallResult> {
         self.runtime.spawn(async move {
-            let receipt = client
-                .portal_install_cancellable(project.as_deref(), request, &download)
-                .await;
+            // The write is authoritative. Polling is best effort, including when
+            // connected to an older node without the progress route.
+            let observe = async {
+                let delay = if client.is_local() { 150 } else { 750 };
+                loop {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    match client.portal_download_progress(&download).await {
+                        Ok(Some(phase)) => {
+                            progress.send_if_modified(|previous| {
+                                if *previous == Some(phase) {
+                                    return false;
+                                }
+                                *previous = Some(phase);
+                                true
+                            });
+                        }
+                        Err(ClientError::Api { status, .. }) if status.as_u16() == 404 => break,
+                        _ => {}
+                    }
+                }
+            };
+            let write = client.portal_install_cancellable(project.as_deref(), request, &download);
+            tokio::pin!(write);
+            let receipt = tokio::select! {
+                biased;
+                result = &mut write => result,
+                () = observe => write.await,
+            };
             if matches!(receipt, Ok(None)) {
                 return (receipt, None);
             }
-            let _ = checking.send(());
+            let _ = progress.send(None);
+            drop(progress);
             let observed = work_viewmodel::config_requests::bounded("回读资源目录", async {
                 match project.as_deref() {
                     Some(project) => client.native_catalog(project).await,

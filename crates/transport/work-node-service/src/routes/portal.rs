@@ -33,6 +33,9 @@ where
         ("POST", ["projects", project, "portal", "install"]) => {
             json!(portal.install(Some(project), typed_body(body)?).await?)
         }
+        ("GET", ["portal", "downloads", download]) => {
+            json!(portal.download_progress(download, require_principal(principal)?)?)
+        }
         ("POST", ["portal", "downloads", download]) => {
             let request: DownloadRequest = typed_body(body)?;
             let principal = require_principal(principal)?;
