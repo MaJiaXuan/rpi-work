@@ -15,6 +15,7 @@ pub(super) enum StateField {
     Chat,
     Input,
     Theme,
+    AgentFlow,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +37,7 @@ impl StateField {
             Self::Chat,
             Self::Input,
             Self::Theme,
+            Self::AgentFlow,
         ]
         .into_iter()
         .find(|field| field.capability() == name)
@@ -48,6 +50,7 @@ impl StateField {
             Self::Chat => "desktop.observeChat",
             Self::Input => "desktop.observeInput",
             Self::Theme => "desktop.observeTheme",
+            Self::AgentFlow => "desktop.observeAgentFlow",
         }
     }
 
@@ -58,6 +61,7 @@ impl StateField {
             Self::Chat => "chat",
             Self::Input => "input",
             Self::Theme => "theme",
+            Self::AgentFlow => "agentFlow",
         }
     }
 
@@ -101,6 +105,7 @@ impl StateField {
                 },
             ),
             Self::Theme => PanelTheme::current(shell).message(),
+            Self::AgentFlow => super::agent_flow::snapshot(shell),
         }
     }
 }
@@ -144,7 +149,7 @@ pub(super) fn watch(
                 let admission = background.spawn(async move {
                     work_host::plugins::Store::admit_inspector_call(revision, &owner, &digest, field.capability())
                 }).await;
-                let _ = cx.update(|window, cx| shell.update(cx, |shell, _| {
+                let _ = cx.update(|window, cx| shell.update(cx, |shell, cx| {
                     if !shell.live_inspector(&token, window) { return; }
                     let local = shell.node.as_ref().is_some_and(crate::data::Node::is_local);
                     let current = field.value(shell);
@@ -153,8 +158,10 @@ pub(super) fn watch(
                     let Some(subscription) = mount.subscriptions.get_mut(&field) else { return };
                     if current != value || current == subscription.last || (subscription.local_only && !local) { return; }
                     if let Ok(_guard) = admission {
+                        let refresh = field == StateField::AgentFlow && super::agent_flow::sessions_changed(&subscription.last, &current);
                         subscription.last = current;
                         mount.view.event(&json!({"type": "hostState", "field": field.name(), "value": subscription.last}));
+                        if refresh { shell.refresh_node_catalog(cx); }
                     }
                 }));
             }

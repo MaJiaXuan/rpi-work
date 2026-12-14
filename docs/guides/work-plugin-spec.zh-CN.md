@@ -169,7 +169,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `conversation.message.actions` | 消息插件菜单项 | `session`，需要 `action` |
 | `conversation.turn.after` | 回合尾部卡片 | `session` |
 | `conversation.tool.result` | 工具结果下方卡片 | `session`，`tool` 为精确工具名称 |
-| `inspector.tabs` | 右侧页签 | 选中后展示内容 |
+| `inspector.tabs` | 右侧页签 | 点「×」关闭单个标签。可从右栏「⋯」菜单或通过 `openPanel` 重新打开 |
 | `composer.actions` | 输入区工具栏 | 需要 `action` |
 | `composer.footer.items` | 输入区页脚 | 使用 `metric` 时为 `session` |
 | `settings.menu.items` | 设置导航动作 | 打开插件设置页或右侧页签 |
@@ -187,6 +187,8 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 - `action` 支持 `openPanel`、`openSettings`、`insertDraft`、`copyText`、`copyMessage`。前两项的 `target` 是同一插件内对应贡献项的 ID，并须在来源作用域内可用。`insertDraft` 和 `copyText` 使用 `text`。`copyMessage` 只可在消息菜单使用，复制用户选中的那条消息。
 - `fields` 的 `toggle` 必填 `id`、`label` 和布尔 `default`。`choice` 还须给出非空 `options`，且字符串 `default` 必须在选项中。可用 `when: { "section": "设置贡献 ID", "field": "开关 ID", "equals": true }` 把某个贡献的可见性绑定到本插件的设置开关。
 - 首次安装 v2 后，当前 CLI 与桌面使用 `gpui-plugin-archives-v2.json`。原注册文件保留为旧版客户端的回退快照，旧版对该文件的后续修改只影响旧版视图。
+
+关闭 `inspector.tabs` 标签只影响当前工作台。关闭当前标签会释放插件面板并返回之前的工作台页签，关闭其他标签不会切换当前面板。插件仍然启用，原有配置和授权保持不变。关闭按钮由桌面端提供，插件无需修改清单。
 
 ### 左侧图标栏
 

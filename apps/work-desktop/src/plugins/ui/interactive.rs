@@ -1,6 +1,7 @@
 //! A bridge belongs to a single visible inspector, archive revision and navigation.
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+mod agent_flow;
 mod state;
 use state::{StateField, Subscription};
 
@@ -388,6 +389,10 @@ impl Shell {
                         Ok(_) if trace_read && !valid_trace_cursor(&request.arguments, trace_cursor.as_ref()) => {
                             Err("The session trace cursor expired. Refresh the trace.".into())
                         }
+                        Ok(admission) if matches!(action.capability.as_str(), "desktop.startAgentFlow" | "desktop.controlAgentFlow") => {
+                            drop(admission);
+                            agent_flow::confirm(&this, cx, &token_for_calls, &action.capability, request.arguments, navigation).await
+                        }
                         Ok(admission) => {
                             invoke(
                                 &this,
@@ -582,7 +587,17 @@ async fn invoke(
                 {
                     return Err("Inspector action requires the local node".into());
                 }
+                if action.capability == "desktop.openAgentFlowWorker" {
+                    return agent_flow::open_worker(shell, arguments, cx).map(Dispatch::Immediate);
+                }
                 if let Some(field) = StateField::from_capability(&action.capability) {
+                    if field == StateField::AgentFlow {
+                        let owner = agent_flow::binding(shell)?;
+                        if arguments == json!({"history":true}) {
+                            let node = shell.node.as_ref().ok_or("节点不可用。")?;
+                            return Ok(Dispatch::Query(node.flow_history(owner)));
+                        }
+                    }
                     let subscribe = serde_json::from_value::<state::Observe>(arguments)
                         .map_err(|_| "Expected a subscribe boolean")?
                         .subscribe;

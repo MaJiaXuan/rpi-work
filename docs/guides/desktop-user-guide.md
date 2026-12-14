@@ -41,6 +41,9 @@ The panel lists the selected agent’s models on the right and marks the current
 The title shows the project and session, prefixed by the node for remote or multi-node work. Hover for the full path. Verify the target before editing, installing, committing, pushing or removing anything.
 
 - Use **+** beside Projects to add a folder or node. Use the project row's **+** for a conversation. The header's **…** controls grouping and sorting. Running conversations stay in **Recent** even when their project is expanded. Other conversations shown in the project tree are omitted from **Recent**. **Pinned** and **Needs Attention** keep their own groups.
+- Turn on **Settings → General → Open conversations in new tabs** to keep the current tab when switching conversations. This is off by default. An open conversation reuses its tab. You can also ⌘-click a sidebar conversation (Ctrl-click on Windows/Linux) or right-click it and press `T`.
+- Right-click a conversation tab to create a tab, rename a conversation, or close the selected tab, other tabs, tabs to the right or all tabs. Closing a tab keeps the conversation. Use `⌘T` to create a tab and `⌘W` to close it (`Ctrl+T` and `Ctrl+W` on Windows/Linux). Use `Ctrl+Tab` and `Ctrl+Shift+Tab` to switch tabs.
+- Right-click a sidebar conversation to open **Conversation Capabilities**. Expand **Manage Conversation** to copy the conversation ID or link, view usage, stop a running task or view a pending approval. Click **⋯** beside the current conversation title to check its status.
 - Expand the attention list for requests, approvals and unread failures. Opening a failure clears its alert. Outstanding requests remain until resolved.
 - Press **⌘K** (Ctrl+K on Windows/Linux) to search projects and sessions across connected nodes. Type `>` for actions. Use **⌘F** or **Ctrl+F** for loaded messages, then **Search all history** for older messages or **Include tool output** for tool results. Enter and Shift+Enter move between matches.
 - Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
@@ -99,6 +102,8 @@ Select the target tab or pane and click **Upload Local Image** in the right pane
 4. Open current session capabilities from the session menu or Context. **Show loaded items** lists skills, tools and extensions. Closed hosts may show saved selections only. The local MCP count indicates configuration, not connectivity. **Manage capabilities** changes this session after save and verification. **Restore project defaults** previews counts and resets resources, tool policy and guidance on confirmation. Model, reasoning, defaults and other sessions stay unchanged. Later default changes do not propagate.
 
 For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
+
+In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ## Connect a computer or phone
 

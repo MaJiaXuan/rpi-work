@@ -29,7 +29,7 @@ pub(super) struct History {
     active_tick: Option<String>,
     list_scroll: ScrollHandle,
     row_focus: Vec<FocusHandle>,
-    hovered: Option<usize>,
+    hovered: Option<Hover>,
     motion: Option<RailMotion>,
     list: Option<ListPage>,
     list_error: Option<(HistoryQuery, String)>,
@@ -127,6 +127,13 @@ enum ListPage {
 const TICK_HEIGHT: f32 = 15.0;
 const RAIL_ANIMATION: Duration = Duration::from_millis(140);
 pub(super) const HISTORY_RAIL_WIDTH: f32 = 32.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hover {
+    Tick(usize),
+    // Keep the preview at the same rail position while its contents scroll.
+    Preview(Pixels),
+}
 
 struct RailMotion {
     from: (f32, f32),
@@ -758,8 +765,12 @@ impl Shell {
         let selected = if !interactive {
             history.hovered = None;
             None
-        } else if history.hovered.is_some() {
-            history.tick_at(window.mouse_position())
+        } else if let Some(hovered) = history.hovered {
+            let position = match hovered {
+                Hover::Tick(_) => window.mouse_position(),
+                Hover::Preview(y) => point(history.list_scroll.bounds().center().x, y),
+            };
+            history.tick_at(position)
         } else if self.transcript.reading_keyboard_focus {
             let focused = history
                 .row_focus
@@ -776,7 +787,7 @@ impl Shell {
         };
         let (center, strength) = history.animate_ticks(selected, window);
         let preview =
-            selected.and_then(|index| self.history_tick_preview(index, &ticks[index], window));
+            selected.and_then(|index| self.history_tick_preview(index, &ticks[index], window, cx));
         let palette = self.palette;
         let actions = div()
             .flex()
@@ -824,29 +835,17 @@ impl Shell {
                     ),
                 )
             });
-        let rail = div()
+        let mut rail = div()
             .id("user-history-ticks")
             .overflow_y_scroll()
             .track_scroll(&self.transcript.user_history.list_scroll)
             .max_h(px(TICK_HEIGHT * 10.0))
             .min_h(px(if has_earlier { TICK_HEIGHT } else { 0.0 }))
-            .w(px(30.0))
-            .when(interactive && has_earlier, |rail| {
-                rail.on_scroll_wheel(cx.listener(
-                    |shell, event: &gpui::ScrollWheelEvent, window, cx| {
-                        let delta = event.delta.pixel_delta(window.line_height());
-                        if delta.y > px(0.0)
-                            && delta.y >= delta.x.abs()
-                            && shell.transcript.user_history.list_scroll.offset().y + delta.y
-                                >= px(0.0)
-                        {
-                            shell.load_older_user_ticks(cx);
-                        }
-                    },
-                ))
-            })
+            .w(px(HISTORY_RAIL_WIDTH))
             .on_hover(cx.listener(|shell, hovered, _, cx| {
-                if !hovered && shell.transcript.user_history.hovered.take().is_some() {
+                let history = &mut shell.transcript.user_history;
+                if !hovered && matches!(history.hovered, Some(Hover::Tick(_))) {
+                    history.hovered = None;
                     cx.notify();
                 }
             }))
@@ -855,7 +854,7 @@ impl Shell {
                 let hovered = if event.dragging() {
                     None
                 } else {
-                    history.tick_at(event.position)
+                    history.tick_at(event.position).map(Hover::Tick)
                 };
                 if history.hovered != hovered {
                     history.hovered = hovered;
@@ -879,11 +878,15 @@ impl Shell {
                     .bg(color);
                 self.history_tick(index, tick, mark, target == Some(index), cx)
             }));
+        rail.style().restrict_scroll_to_axis = Some(true);
         Some((
             div()
                 .flex()
                 .flex_none()
                 .w(px(HISTORY_RAIL_WIDTH))
+                .when(interactive, |column| {
+                    column.on_scroll_wheel(cx.listener(Self::scroll_history_ticks))
+                })
                 .min_h_0()
                 .items_center()
                 .justify_center()
@@ -903,16 +906,52 @@ impl Shell {
         ))
     }
 
+    fn scroll_history_ticks(
+        &mut self,
+        event: &gpui::ScrollWheelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Consume the gesture even at either end or when all ticks fit.
+        cx.stop_propagation();
+        let delta = event.delta.pixel_delta(window.line_height());
+        let scroll = &self.transcript.user_history.list_scroll;
+        let current = scroll.offset().y;
+        // The native scroll view already applied the delta inside the tick list.
+        // Forward wheel events from its padding and the floating preview only.
+        let next = if scroll.bounds().contains(&event.position) {
+            current
+        } else {
+            current + delta.y
+        };
+        let next = next.clamp(-scroll.max_offset().height, px(0.0));
+        if next != current {
+            scroll.set_offset(point(px(0.0), next));
+            cx.notify();
+        }
+        if delta.y > px(0.0) && delta.y >= delta.x.abs() && next == px(0.0) {
+            self.load_older_user_ticks(cx);
+        }
+    }
+
     fn history_tick_preview(
         &self,
         index: usize,
         tick: &Tick,
         window: &Window,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let history = &self.transcript.user_history;
         let rail = history.list_scroll.bounds();
-        let y =
-            history.list_scroll.bounds_for_item(index)?.center().y + history.list_scroll.offset().y;
+        // A partially visible tick's center can leave the viewport during fine scrolling.
+        let y = match history.hovered {
+            Some(Hover::Tick(_)) => window.mouse_position().y,
+            Some(Hover::Preview(y)) => y,
+            None => {
+                history.list_scroll.bounds_for_item(index)?.center().y
+                    + history.list_scroll.offset().y
+            }
+        };
         if y < rail.top() || y > rail.bottom() {
             return None;
         }
@@ -956,10 +995,27 @@ impl Shell {
                 Animation::new(RAIL_ANIMATION),
                 |card, progress| card.opacity(1.0 - (1.0 - progress).powi(3)),
             );
+        // Include the gap so moving from a tick onto the preview never hits the
+        // transcript underneath. The deferred card receives hover before the rail.
+        let card = div()
+            .id("history-preview-area")
+            .pl(px(6.0))
+            .occlude()
+            .on_hover(cx.listener(move |shell, hovered, _, cx| {
+                let history = &mut shell.transcript.user_history;
+                if *hovered {
+                    history.hovered = Some(Hover::Preview(y));
+                } else if matches!(history.hovered, Some(Hover::Preview(_))) {
+                    history.hovered = None;
+                }
+                cx.notify();
+            }))
+            .on_scroll_wheel(cx.listener(Self::scroll_history_ticks))
+            .child(card);
         Some(
             deferred(
                 anchored()
-                    .position(point(rail.right() + px(6.0), y - px(16.0)))
+                    .position(point(rail.right(), y - px(16.0)))
                     .snap_to_window_with_margin(px(8.0))
                     .child(card),
             )
@@ -1150,4 +1206,94 @@ mod tests {
         );
         assert!(preview(&"中".repeat(111), false, Locale::ZhCn).ends_with('…'));
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn history_wheel_stays_on_the_timeline_and_preview(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent};
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let mut snapshot = crate::data::Snapshot::fixture();
+    snapshot.history = Arc::new(
+        (0..30)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("question-{i}"), "role":"user", "content":format!("历史消息 {i}")
+                })
+            })
+            .collect(),
+    );
+    snapshot.blocks.clear();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+            shell.transcript.user_history.open = true;
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        crate::Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    let (ticks, messages) = cx.update(|window, cx| {
+        let workbench = crate::Workbench::from_window(window, cx).unwrap();
+        let view = workbench.read(cx).active();
+        let transcript = &view.read(cx).transcript;
+        (
+            transcript.user_history.list_scroll.clone(),
+            transcript.scroll.clone(),
+        )
+    });
+    assert!(ticks.max_offset().height > px(100.));
+    assert!(messages.max_offset().height > px(100.));
+    let center = ticks.bounds().center();
+    let wheel = |position, amount| ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(amount))),
+        ..Default::default()
+    };
+    // Leave room for the transcript to move in either direction if an event leaks.
+    let body = messages.bounds().center();
+    cx.simulate_mouse_move(body, None, Default::default());
+    cx.simulate_event(wheel(body, 90.));
+    cx.run_until_parked();
+    let initial = messages.offset();
+    assert!(initial.y < px(0.) && initial.y > -messages.max_offset().height);
+    cx.simulate_mouse_move(center, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_event(wheel(center, 1000.));
+    cx.run_until_parked();
+    assert_eq!(ticks.offset().y, px(0.));
+    assert_eq!(messages.offset(), initial);
+    let bridge = point(ticks.bounds().right() + px(3.), center.y);
+    let preview = point(bridge.x + px(40.), center.y);
+    for position in [bridge, preview] {
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_event(wheel(position, 30.));
+        cx.run_until_parked();
+        assert_eq!(messages.offset(), initial, "wheel leaked at {position:?}");
+    }
+    cx.simulate_event(wheel(preview, -30.));
+    cx.run_until_parked();
+    assert_eq!(ticks.offset().y, px(-30.));
+    assert_eq!(messages.offset(), initial);
+    cx.simulate_event(wheel(preview, -1000.));
+    cx.run_until_parked();
+    assert_eq!(ticks.offset().y, -ticks.max_offset().height);
+    cx.simulate_event(ScrollWheelEvent {
+        position: preview,
+        delta: ScrollDelta::Lines(point(0., -1.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(messages.offset(), initial);
+    cx.simulate_mouse_move(body, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_event(wheel(body, 30.));
+    cx.run_until_parked();
+    assert_ne!(messages.offset(), initial);
 }

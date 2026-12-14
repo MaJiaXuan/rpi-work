@@ -295,7 +295,7 @@ impl Shell {
             .when_some(self.project_menu_overlay(cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
-            .when_some(self.session_menu_overlay(cx), |body, menu| {
+            .when_some(self.session_menu_overlay(window, cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
             })
             .when_some(self.navigation_icon_menu(cx), |body, menu| {
@@ -607,8 +607,12 @@ impl Shell {
                     .flex_none()
                     .h(px(36.))
                     .border_b_1()
-                    .border_color(if active { palette.text } else { palette.line })
-                    .when(active, |bar| bar.bg(palette.subtle))
+                    .border_color(if active {
+                        palette.strong_line
+                    } else {
+                        palette.line
+                    })
+                    .when(active && tabs.is_none(), |bar| bar.bg(palette.subtle))
                     .child(
                         div()
                             .flex()
@@ -661,14 +665,16 @@ impl Shell {
             navigation,
             ..
         } = *geometry;
-        div()
-            .id("conversation-body")
+        // Keep tabs outside the welcome page's scrolling and vertical padding.
+        let tabs = (!in_column).then(|| self.session_tab_strip(cx)).flatten();
+        let centered = welcome && !in_column && tabs.is_none();
+        let content = div()
+            .id("conversation-content")
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(!in_column, |body| body.children(self.session_tab_strip(cx)))
             .when(welcome, |area| {
                 area.overflow_y_scroll()
                     .py_4()
@@ -706,10 +712,22 @@ impl Shell {
                     )
                 },
             )
-            .when(!self.empty_workbench(), |area| {
+            .when(centered, |area| {
                 area.child(self.composer(inset, composer_width, cx))
             })
-            .when(welcome, |area| area.child(div().flex_1().min_h_0()))
+            .when(welcome, |area| area.child(div().flex_1().min_h_0()));
+        div()
+            .id("conversation-body")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .children(tabs)
+            .child(content)
+            .when(!centered && !self.empty_workbench(), |body| {
+                body.child(self.composer(inset, composer_width, cx))
+            })
     }
 
     fn workbench_dialogs(

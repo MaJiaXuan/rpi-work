@@ -20,6 +20,7 @@ use work_core::api::{
 use work_core::{ApplyResult, MessageBlock, RunProjection, ToolStatus};
 use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
 
+pub(crate) mod agent_flow;
 #[path = "resource_skill_files.rs"]
 mod resource_skill_files;
 #[cfg(unix)]
@@ -481,6 +482,7 @@ impl From<String> for NodeOpenError {
 
 #[derive(Clone)]
 pub struct Node {
+    flows: agent_flow::Registry,
     client: WorkspaceClient,
     _connection: Option<Arc<work_host::node_client::Connection>>,
     pub(super) certificate_pin: Option<String>,
@@ -492,6 +494,7 @@ impl Node {
     pub(super) fn column_test_node() -> Self {
         Self {
             client: WorkspaceClient::new("http://127.0.0.1:0").unwrap(),
+            flows: Default::default(),
             _connection: None,
             certificate_pin: None,
             runtime: Arc::new(Self::runtime().unwrap()),
@@ -550,6 +553,7 @@ impl Node {
             Self {
                 client,
                 runtime: Arc::new(runtime),
+                flows: Default::default(),
                 _connection: Some(Arc::new(connection)),
                 certificate_pin: None,
             },
@@ -582,6 +586,7 @@ impl Node {
             Self {
                 client,
                 runtime: Arc::new(runtime),
+                flows: Default::default(),
                 _connection: None,
                 certificate_pin: None,
             },
@@ -678,6 +683,7 @@ impl Node {
                     Self {
                         client,
                         runtime: Arc::new(runtime),
+                        flows: Default::default(),
                         _connection: Some(Arc::new(connection)),
                         certificate_pin: pin,
                     },

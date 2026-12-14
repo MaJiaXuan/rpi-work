@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -113,6 +113,80 @@ pub(super) struct Panel {
     project_preview: Option<ProjectPreview>,
     project_preview_target: Option<String>,
     project_preview_timer: Option<Task<()>>,
+}
+
+// The enclosing navigation row scopes the state to one project on one node.
+#[derive(IntoElement)]
+struct ProjectControls {
+    row: Stateful<Div>,
+    actions: Div,
+    menu_open: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ActionFade {
+    visible: bool,
+    from: f32,
+    started: Instant,
+}
+
+impl ActionFade {
+    fn hidden(now: Instant) -> Self {
+        Self {
+            visible: false,
+            from: 0.0,
+            started: now,
+        }
+    }
+
+    fn opacity(&mut self, visible: bool, now: Instant) -> f32 {
+        let duration = if self.visible { 0.15 } else { 0.10 };
+        let progress = (now.duration_since(self.started).as_secs_f32() / duration).min(1.0);
+        let target = f32::from(self.visible);
+        let opacity = target + (self.from - target) * (1.0 - progress).powi(3);
+        // A quick change of direction continues from the current opacity.
+        if visible != self.visible {
+            *self = Self {
+                visible,
+                from: opacity,
+                started: now,
+            };
+        }
+        opacity
+    }
+}
+
+impl gpui::RenderOnce for ProjectControls {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_state(cx, |_, cx| {
+            (
+                false,
+                cx.focus_handle(),
+                Cell::new(ActionFade::hidden(Instant::now())),
+            )
+        });
+        let (hovered, focus, motion) = state.read(cx);
+        let visible = *hovered || self.menu_open || focus.contains_focused(window, cx);
+        let mut fade = motion.get();
+        let opacity = fade.opacity(visible, Instant::now());
+        motion.set(fade);
+        if opacity != f32::from(visible) {
+            window.request_animation_frame();
+        }
+        let actions = self
+            .actions
+            .track_focus(focus)
+            .tab_stop(false)
+            .opacity(opacity);
+        self.row
+            .on_hover(move |hovered, _, cx| {
+                state.update(cx, |state, cx| {
+                    state.0 = *hovered;
+                    cx.notify();
+                });
+            })
+            .child(actions)
+    }
 }
 
 struct ProjectPreview {
@@ -1553,22 +1627,6 @@ impl Shell {
                     shell.navigation.project_menu = None;
                     cx.notify();
                 })),
-            )
-            .child(
-                self.navigation_tooltip(
-                    self.navigation_control(self.button(("project-compose", index), ""), true)
-                        .size(Self::COMPACT_ICON_SIZE)
-                        .px_0()
-                        .child(icon("compose", 15.0, palette.muted)),
-                    format!(
-                        "{} · {}",
-                        self.tr("新建对话", "New Conversation"),
-                        self.project_target_label(&project.id)
-                    ),
-                )
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    shell.create_project_session(index, super::SessionCreation::New, window, cx)
-                })),
             );
         self.project_menu_controls(controls, &cx.entity(), index, &project.name, cx)
     }
@@ -1588,8 +1646,9 @@ impl Shell {
         let target = view.downgrade();
         let click_target = target.clone();
         let palette = self.palette;
-        controls
+        let row = controls
             .id(("project-controls", index))
+            .debug_selector(|| format!("project-controls-{index}"))
             .flex()
             .items_center()
             .on_mouse_down(
@@ -1598,13 +1657,38 @@ impl Shell {
                     shell.open_project_menu(target.clone(), index, event.position, window, cx);
                     cx.stop_propagation();
                 }),
-            )
+            );
+        let actions = div()
+            .debug_selector(|| format!("project-actions-{index}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .when(view.entity_id() == cx.entity_id(), |actions| {
+                actions.child(
+                    self.navigation_tooltip(
+                        self.navigation_control(self.button(("project-compose", index), ""), true)
+                            .size(Self::COMPACT_ICON_SIZE)
+                            .px_0()
+                            .child(icon("compose", 15.0, palette.muted)),
+                        format!(
+                            "{} · {}",
+                            self.tr("新建对话", "New Conversation"),
+                            self.project_target_label(&self.snapshot.projects[index].id)
+                        ),
+                    )
+                    .on_click(cx.listener(move |shell, _, window, cx| {
+                        shell.create_project_session(index, super::SessionCreation::New, window, cx)
+                    })),
+                )
+            })
             .child(
                 self.navigation_tooltip(
                     self.navigation_control(self.button(("project-menu", index), ""), true)
                         .w(px(24.0))
                         .h(px(30.0))
                         .px_0()
+                        // A mouse-opened menu should not leave the button focused on dismissal.
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .when(menu_open, |button| button.bg(palette.hover))
                         .child(icon("ellipsis", 14.0, palette.muted)),
                     format!("{name} · {}", self.tr("项目操作", "Project Actions")),
@@ -1625,7 +1709,12 @@ impl Shell {
                         }
                     },
                 )),
-            )
+            );
+        ProjectControls {
+            row,
+            actions,
+            menu_open,
+        }
     }
 
     fn schedule_project_preview(
@@ -2504,6 +2593,75 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_actions_fade_continuously_on_quick_hover_changes() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut fade = ActionFade::hidden(start);
+        assert_eq!(fade.opacity(false, start), 0.0);
+        assert_eq!(fade.opacity(true, start), 0.0);
+        let halfway = fade.opacity(true, at(60));
+        assert!(halfway > 0.0 && halfway < 1.0);
+        assert_eq!(fade.opacity(false, at(60)), halfway);
+        let fading = fade.opacity(false, at(90));
+        assert!(fading > 0.0 && fading < halfway);
+        assert_eq!(fade.opacity(true, at(90)), fading);
+        assert_eq!(fade.opacity(true, at(240)), 1.0);
+        assert_eq!(fade.opacity(false, at(300)), 1.0);
+        assert_eq!(fade.opacity(false, at(400)), 0.0);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn project_actions_keep_their_position_and_open_the_menu(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                shell.preferences.navigation = Preferences::default();
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds("project-controls-0").unwrap();
+        let actions = cx.debug_bounds("project-actions-0").unwrap();
+        assert_eq!(actions.size.width, Shell::COMPACT_ICON_SIZE + px(24.0));
+        let menu = point(actions.right() - px(12.0), actions.center().y);
+        for position in [row.center(), actions.center(), menu] {
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("project-actions-0"), Some(actions));
+        }
+        cx.simulate_click(menu, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            assert_eq!(
+                view.read(cx)
+                    .navigation
+                    .project_menu
+                    .as_ref()
+                    .unwrap()
+                    .index,
+                0
+            );
+        });
+    }
 
     #[test]
     fn hover_summary_shows_selected_resources_without_local_paths() {

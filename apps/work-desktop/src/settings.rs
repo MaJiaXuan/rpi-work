@@ -212,6 +212,7 @@ pub(super) struct Preferences {
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
     pub(super) show_context: bool,
+    pub(super) open_sessions_in_new_tabs: bool,
     pub(super) close_to_tray: bool,
     pub(super) follow_source_in_tree: bool,
     pub(super) git_panel: GitPanelPreferences,
@@ -246,6 +247,7 @@ impl Default for Preferences {
             expand_tool_activity: false,
             code_numbers: true,
             show_context: true,
+            open_sessions_in_new_tabs: false,
             close_to_tray: !cfg!(target_os = "linux"),
             follow_source_in_tree: true,
             git_panel: GitPanelPreferences {
@@ -332,6 +334,7 @@ impl Preferences {
                 commit_model: file::read_commit_model(value["gitPanel"].get("commitModel"))
                     .unwrap_or_default(),
             },
+            open_sessions_in_new_tabs: value["openSessionsInNewTabs"].as_bool().unwrap_or_default(),
             close_to_tray: value["closeToTray"]
                 .as_bool()
                 .unwrap_or(default.close_to_tray),
@@ -377,6 +380,7 @@ impl Preferences {
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
             "showContext": self.show_context,
+            "openSessionsInNewTabs": self.open_sessions_in_new_tabs,
             "closeToTray": self.close_to_tray,
             "followSourceInTree": self.follow_source_in_tree,
             "gitPanel": {
@@ -457,6 +461,7 @@ enum Section {
     Archives,
     Skills,
     ResourceCatalog,
+    PluginManagement,
     ResourceConfiguration,
     DesktopTools,
     ChatIntegrations,
@@ -563,6 +568,13 @@ impl Section {
                     glyph: "blocks",
                     labels: ("资源目录", "Resource Catalog"),
                     terms: "技能 扩展 插件 软件包 skill extension package packages plugin",
+                },
+                SectionLink {
+                    section: Self::PluginManagement,
+                    id: "settings-plugin-management",
+                    glyph: "plug",
+                    labels: ("插件管理", "Plugin Management"),
+                    terms: "桌面插件 插件设置 显示插件 隐藏插件 卸载插件 desktop plugins settings show hide uninstall",
                 },
                 SectionLink {
                     section: Self::ResourceConfiguration,
@@ -698,6 +710,16 @@ settings_fields! {
         ),
         terms: "上下文 context",
         control: "settings-context",
+    },
+    SessionTabs {
+        section: General,
+        labels: ("在新标签中打开会话", "Open conversations in new tabs"),
+        description: (
+            "切换会话时保留当前标签。已打开的会话会直接切换到对应标签。",
+            "Keep the current tab when opening another conversation. If it’s already open, switch to its tab.",
+        ),
+        terms: "会话标签 新标签页 切换会话 conversation session tabs",
+        control: "settings-session-tabs",
     },
     ProjectGrouping {
         section: General,
@@ -1893,6 +1915,7 @@ impl Shell {
             "expandToolActivity",
             "codeNumbers",
             "showContext",
+            "openSessionsInNewTabs",
             "closeToTray",
             "automaticUpdates",
             "showUpdateNotices",
@@ -2717,6 +2740,10 @@ impl Shell {
                         })
                         .into_any_element(),
                 )],
+                Section::PluginManagement => vec![SettingsRow(
+                    None,
+                    self.plugin_management(cx).into_any_element(),
+                )],
                 Section::ResourceConfiguration => vec![SettingsRow(
                     None,
                     self.project_resources_settings(catalog_width, window, cx)
@@ -3365,6 +3392,19 @@ impl Shell {
                         shell.save_device_preferences();
                         cx.notify();
                     })),
+            ),
+            self.settings_row(
+                Field::SessionTabs,
+                self.setting_switch(
+                    "settings-session-tabs",
+                    self.preferences.open_sessions_in_new_tabs,
+                )
+                .on_click(cx.listener(|shell, _, _, cx| {
+                    shell.preferences.open_sessions_in_new_tabs =
+                        !shell.preferences.open_sessions_in_new_tabs;
+                    shell.save_device_preferences();
+                    cx.notify();
+                })),
             ),
             self.settings_heading(self.tr("工作区", "Workspace"), true),
             self.settings_row(
@@ -4329,7 +4369,15 @@ impl Shell {
 
     fn shortcut_settings(&self) -> Vec<SettingsRow> {
         let palette = self.palette;
-        let shortcuts: [(&str, &[&str]); 7] = [
+        let shortcuts: [(&str, &[&str]); 9] = [
+            (
+                self.tr("下一个会话标签", "Next conversation tab"),
+                &["Ctrl", "Tab"],
+            ),
+            (
+                self.tr("上一个会话标签", "Previous conversation tab"),
+                &["Ctrl", "Shift", "Tab"],
+            ),
             (
                 self.tr("关闭对话框或抽屉", "Close the dialog or drawer"),
                 &["Esc"],
@@ -4584,7 +4632,11 @@ impl Shell {
         )
     }
 
-    pub(super) fn setting_switch(&self, id: &'static str, enabled: bool) -> gpui::Stateful<Div> {
+    pub(super) fn setting_switch(
+        &self,
+        id: impl Into<ElementId>,
+        enabled: bool,
+    ) -> gpui::Stateful<Div> {
         let palette = self.palette;
         self.setting_choice(id, "", false)
             .border_color(gpui::transparent_black())
@@ -4856,6 +4908,9 @@ mod tests {
             ("Provider Management", Section::Configuration, None),
             ("资源目录", Section::ResourceCatalog, None),
             ("Resource Catalog", Section::ResourceCatalog, None),
+            ("插件管理", Section::PluginManagement, None),
+            ("Plugin Management", Section::PluginManagement, None),
+            ("卸载插件", Section::PluginManagement, None),
             ("资源配置", Section::ResourceConfiguration, None),
             (
                 "Resource Configuration",

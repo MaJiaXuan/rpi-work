@@ -7,6 +7,8 @@ use serde::Serialize;
 
 use super::code_tokens;
 
+mod details;
+
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_EVENTS: usize = 32_768;
 const MAX_DEPTH: usize = 48;
@@ -43,6 +45,13 @@ pub enum Node {
         /// Only an explicit document renderer may resolve an image inside a project.
         #[serde(skip)]
         project_path: Option<String>,
+    },
+    Details {
+        summary: String,
+        open: bool,
+        #[serde(skip)]
+        offset: usize,
+        children: Vec<Self>,
     },
     CodeBlock {
         code: String,
@@ -101,7 +110,9 @@ impl Node {
 
     fn children_mut(&mut self) -> Option<&mut Vec<Self>> {
         match self {
-            Self::Element { children, .. } | Self::Link { children, .. } => Some(children),
+            Self::Element { children, .. }
+            | Self::Details { children, .. }
+            | Self::Link { children, .. } => Some(children),
             _ => None,
         }
     }
@@ -353,9 +364,10 @@ fn parse(
     } else {
         source
     };
+    let visible = details::separate(visible, options);
     // Entity decoding and escapes can split one visible URL into several text events.
     for (count, (event, range)) in pulldown_cmark::TextMergeWithOffset::new(
-        Parser::new_ext(visible, options).into_offset_iter(),
+        Parser::new_ext(&visible, options).into_offset_iter(),
     )
     .enumerate()
     {
@@ -380,12 +392,18 @@ fn parse(
                 if end == TagEnd::CodeBlock {
                     fence = None;
                 }
+                if end == TagEnd::HtmlBlock
+                    && (stack.len() == 1 || matches!(stack.last(), Some(Node::Details { .. })))
+                    && details::marker(&mut stack, visible[range.clone()].trim(), range.start)
+                {
+                    continue;
+                }
                 push(&mut stack, finish_node(node, end, &resolve_image));
             }
             Event::Text(text) => {
                 if let Some(Node::CodeBlock { code, .. }) = stack.last_mut() {
                     if let Some(marker) = fence
-                        && range.end == source.len()
+                        && range.end == visible.len()
                         && let Some((_, line)) = tail
                         && line.trim().chars().all(|ch| ch == marker)
                     {
@@ -438,6 +456,13 @@ fn parse(
             ),
         }
     }
+    // Keep the disclosure stable as tokens arrive. A missing closing tag in a
+    // finished reply must never hide the remainder of the message by default.
+    while let Some(Node::Details { open, .. }) = stack.last_mut() {
+        *open |= !streaming;
+        let details = stack.pop().expect("matched details");
+        push(&mut stack, details);
+    }
     let Some(Node::Element {
         children: nodes, ..
     }) = stack.pop()
@@ -456,6 +481,7 @@ fn block(node: &Node) -> bool {
     matches!(
         node,
         Node::CodeBlock { .. }
+            | Node::Details { .. }
             | Node::Element {
                 tag: Element::P
                     | Element::H1
@@ -491,6 +517,15 @@ fn copy_children(nodes: &[Node]) -> String {
 fn copy_node(node: &Node) -> String {
     match node {
         Node::Text { text } => text.clone(),
+        Node::Details {
+            summary, children, ..
+        } => {
+            if children.is_empty() {
+                summary.clone()
+            } else {
+                format!("{summary}\n\n{}", copy_children(children))
+            }
+        }
         Node::CodeBlock { code, .. } => code.trim_end_matches('\n').to_owned(),
         Node::Image { alt, .. } => format!("图片（未加载）：{alt}"),
         Node::Task { checked } => if *checked { "[x] " } else { "[ ] " }.into(),

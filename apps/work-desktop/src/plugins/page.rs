@@ -1,4 +1,7 @@
 //! Review a portable plugin before registering its UI and global resources.
+#[path = "management.rs"]
+mod management;
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
@@ -36,6 +39,7 @@ fn matches_plugin_query(query: &str, fields: &[&str]) -> bool {
 #[derive(Default)]
 pub(super) struct Page {
     pub(super) installed: bool,
+    expanded_plugin: Option<String>,
     portal_query: String,
     portal_page: u32,
     portal: Option<Result<catalog::PortalPage, String>>,
@@ -850,13 +854,17 @@ impl Shell {
             .records()
             .iter()
             .filter(|record| Self::matches_installed_plugin(record, &query))
-            .peekable();
+            .collect::<Vec<_>>();
+        // A jump from Plugin Management must land on the requested ID before partial matches.
+        if !query.is_empty() {
+            records.sort_by_key(|record| !record.manifest.id.eq_ignore_ascii_case(&query));
+        }
         let mut legacy = catalog
             .legacy()
             .iter()
             .filter(|plugin| matches_plugin_query(&query, &[&plugin.name, &plugin.id]))
             .peekable();
-        let empty = records.peek().is_none() && legacy.peek().is_none();
+        let empty = records.is_empty() && legacy.peek().is_none();
         div()
             .flex()
             .flex_col()
@@ -889,7 +897,7 @@ impl Shell {
                 };
                 body.child(self.text(message, 13.0, palette.muted))
             })
-            .children(records.map(|record| {
+            .children(records.into_iter().map(|record| {
                 let manifest = &record.manifest;
                 let compatible = manifest.validate(HOST_VERSION).is_ok();
                 let id = manifest.id.clone();
@@ -1038,54 +1046,7 @@ impl Shell {
                         self.text(format!("{label} · {grant}"), 12.0, palette.muted)
                     }))
                     .when(enabled && compatible, |card| {
-                        card.children(manifest.contributions.iter().filter_map(|item| {
-                            let Contribution::SettingsPanel { title, fields, .. } = item else {
-                                return None;
-                            };
-                            Some(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .p_3()
-                                    .bg(palette.subtle)
-                                    .rounded(px(6.0))
-                                    .child(self.text(title.clone(), 14.0, palette.text))
-                                    .children(fields.iter().map(|field| {
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            .child(self.text(
-                                                field.label.clone(),
-                                                12.0,
-                                                palette.muted,
-                                            ))
-                                            .child(self.text(
-                                                field.text.clone(),
-                                                13.0,
-                                                palette.text,
-                                            ))
-                                    })),
-                            )
-                        }))
-                    })
-                    .when(enabled && compatible, |card| {
-                        card.children(manifest.contributions.iter().filter_map(|item| {
-                            let Contribution::Ui {
-                                id, title, order, ..
-                            } = item
-                            else {
-                                return None;
-                            };
-                            Some(self.plugin_contribution_controls(
-                                &manifest.id,
-                                id,
-                                title,
-                                *order,
-                                cx,
-                            ))
-                        }))
+                        card.children(self.plugin_entry_settings(manifest, cx))
                     })
                     .child(
                         div()
@@ -1553,6 +1514,38 @@ impl Shell {
             });
         }));
         cx.notify();
+    }
+
+    fn plugin_entry_settings(&self, manifest: &Manifest, cx: &Context<Self>) -> Vec<Div> {
+        let palette = self.palette;
+        manifest
+            .contributions
+            .iter()
+            .filter_map(|item| match item {
+                Contribution::Ui {
+                    id, title, order, ..
+                } => Some(self.plugin_contribution_controls(&manifest.id, id, title, *order, cx)),
+                Contribution::SettingsPanel { title, fields, .. } => Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .bg(palette.subtle)
+                        .rounded(px(6.0))
+                        .child(self.text(title.clone(), 14., palette.text))
+                        .children(fields.iter().map(|field| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(self.text(field.label.clone(), 12., palette.muted))
+                                .child(self.text(field.text.clone(), 13., palette.text))
+                        })),
+                ),
+                Contribution::PromptTemplate { .. } => None,
+            })
+            .collect()
     }
 
     fn plugin_contribution_controls(

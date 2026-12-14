@@ -84,7 +84,12 @@ impl Shell {
             MarkdownStyle::Answer,
             self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
             LinkTarget::Inspector,
-            Some(&code_outlet),
+            Some(Answer {
+                key,
+                shell: self,
+                cx,
+                code_outlet: &code_outlet,
+            }),
         )
     }
 
@@ -140,7 +145,7 @@ impl Shell {
         style: MarkdownStyle,
         keyboard: bool,
         link_target: LinkTarget,
-        code_outlet: Option<&CodeOutlet<'_>>,
+        answer: Option<Answer<'_>>,
     ) -> gpui::Stateful<Div> {
         let index = std::cell::Cell::new(0);
         let (font_size, line_height, spacing) = if matches!(style, MarkdownStyle::Reasoning) {
@@ -167,7 +172,7 @@ impl Shell {
                 spacing,
                 fragments: fragments.with_link_target(link_target),
                 preview_images: style.images(),
-                code_outlet,
+                answer,
                 code_index: &index,
             };
             render
@@ -410,6 +415,13 @@ fn code_highlights<'a>(
 
 type CodeOutlet<'a> = dyn Fn(&str, usize, AnyElement) -> Vec<AnyElement> + 'a;
 
+struct Answer<'a> {
+    key: &'a str,
+    shell: &'a Shell,
+    cx: &'a Context<'a, Shell>,
+    code_outlet: &'a CodeOutlet<'a>,
+}
+
 struct Markdown<'a> {
     palette: Palette,
     font_size: f32,
@@ -420,7 +432,7 @@ struct Markdown<'a> {
     preview_images: ImagePolicy,
     spacing: f32,
     fragments: SelectionFragments,
-    code_outlet: Option<&'a CodeOutlet<'a>>,
+    answer: Option<Answer<'a>>,
     code_index: &'a std::cell::Cell<usize>,
 }
 
@@ -477,6 +489,39 @@ impl Markdown<'_> {
                 )
                 .map(IntoElement::into_any_element);
             }
+            Node::Details {
+                summary,
+                open,
+                offset,
+                children,
+            } => {
+                let saved = self.answer.as_ref().and_then(|answer| {
+                    let session = answer.shell.session?;
+                    let key = format!("details/{}/{offset}", answer.key);
+                    let reading = &answer.shell.transcript.reading;
+                    let expanded = reading.is_open(Some(session), &key, *open);
+                    Some((answer.cx.weak_entity(), key, expanded))
+                });
+                let body = if matches!(saved, Some((_, _, false))) {
+                    // Keep later plugin IDs stable without building hidden code widgets.
+                    self.code_index
+                        .set(self.code_index.get() + code_blocks(children));
+                    div()
+                } else {
+                    self.blocks(children, self.spacing)
+                };
+                return Some(
+                    Disclosure {
+                        summary: summary.clone(),
+                        default_open: *open,
+                        saved,
+                        body,
+                        keyboard: self.keyboard,
+                        palette: self.palette,
+                    }
+                    .into_any_element(),
+                );
+            }
             Node::CodeBlock {
                 code,
                 language,
@@ -485,8 +530,8 @@ impl Markdown<'_> {
                 let index = self.code_index.get();
                 self.code_index.set(index + 1);
                 let code = self.code(code, language, tokens).into_any_element();
-                let content = match self.code_outlet {
-                    Some(outlet) => outlet(language, index, code),
+                let content = match &self.answer {
+                    Some(answer) => (answer.code_outlet)(language, index, code),
                     None => vec![code],
                 };
                 return Some(div().min_w_0().children(content).into_any_element());
@@ -814,6 +859,109 @@ impl Markdown<'_> {
     }
 }
 
+fn code_blocks(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::CodeBlock { .. } => 1,
+            Node::Details { children, .. } | Node::Element { children, .. } => {
+                code_blocks(children)
+            }
+            _ => 0,
+        })
+        .sum()
+}
+
+#[derive(IntoElement)]
+struct Disclosure {
+    summary: String,
+    default_open: bool,
+    saved: Option<(gpui::WeakEntity<Shell>, String, bool)>,
+    body: Div,
+    keyboard: bool,
+    palette: Palette,
+}
+
+impl RenderOnce for Disclosure {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Previews have no transcript reading state. Keep their toggles local.
+        let (open, local) = match &self.saved {
+            Some((_, _, expanded)) => (*expanded, None),
+            None => {
+                let state = window.use_state(cx, |_, _| self.default_open);
+                (*state.read(cx), Some(state))
+            }
+        };
+        let palette = self.palette;
+        let button = div()
+            .id("markdown-summary")
+            .debug_selector(|| "markdown-summary".into())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(6.0))
+            .py(px(3.0))
+            .px(px(4.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .tab_index(0)
+            .tab_stop(self.keyboard)
+            .hover(|style| style.bg(palette.hover))
+            .focus(|style| style.bg(palette.hover))
+            .child(
+                icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.0,
+                    palette.muted,
+                )
+                .flex_none(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.summary),
+            )
+            .on_click(move |_, _, cx| {
+                if let Some((shell, key, _)) = &self.saved {
+                    let _ = shell.update(cx, |shell, cx| {
+                        let reading = &mut shell.transcript.reading;
+                        reading.preserve_offset(&shell.transcript.scroll);
+                        reading.set_open(shell.session, key.clone(), !open);
+                        shell.schedule_reading_save(cx);
+                        cx.notify();
+                    });
+                } else if let Some(state) = &local {
+                    state.update(cx, |expanded, cx| {
+                        *expanded = !open;
+                        cx.notify();
+                    });
+                }
+            });
+        div()
+            .debug_selector(|| "markdown-details".into())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(button)
+            .when(open, |section| {
+                section.child(
+                    self.body
+                        .mt(px(6.0))
+                        .ml(px(10.0))
+                        .pl(px(12.0))
+                        .border_l_1()
+                        .border_color(palette.line),
+                )
+            })
+    }
+}
+
 fn block_gap(nodes: &[Node], index: usize, gap: f32) -> f32 {
     let is_heading = |node: &Node| {
         matches!(
@@ -996,6 +1144,7 @@ impl RenderOnce for CopyCode {
         };
         let button = div()
             .id("copy-code")
+            .debug_selector(|| "copy-code".into())
             .flex()
             .flex_none()
             .items_center()
@@ -1114,6 +1263,7 @@ impl Inline {
                     self.push(child, style, palette, bare_links);
                 }
             }
+            Node::Details { summary, .. } => self.write(summary, style),
             Node::CodeBlock { code, .. } => self.write(code, style),
         }
     }
@@ -1279,6 +1429,49 @@ mod tests {
             );
             assert!(note.top() > second.bottom());
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn message_details_toggle_and_copy(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let lines = "codex/rpi-startup-logo\n".repeat(26);
+        let mut snapshot = crate::data::Snapshot::fixture();
+        snapshot.blocks = vec![work_core::MessageBlock::Text {
+            id: "answer".into(),
+            text: format!(
+                "前文\n\n<details>\n<summary>展开查看全部 26 个工作树</summary>\n\n```text\n{lines}```\n\n</details>\n\n后文"
+            ),
+        }];
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1160.), px(720.)));
+        cx.run_until_parked();
+        let title = cx.debug_bounds("markdown-summary").unwrap().center();
+        let collapsed = cx.debug_bounds("markdown-details").unwrap().size.height;
+        assert!(cx.debug_bounds("copy-code").is_none());
+        cx.simulate_click(title, Default::default());
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("markdown-summary").unwrap().center(), title);
+        assert!(cx.debug_bounds("markdown-details").unwrap().size.height > collapsed);
+        let copy = cx.debug_bounds("copy-code").unwrap().center();
+        cx.simulate_click(copy, Default::default());
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(lines)
+        );
+        cx.simulate_click(title, Default::default());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("markdown-details").unwrap().size.height,
+            collapsed
+        );
     }
 
     #[test]

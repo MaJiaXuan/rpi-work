@@ -1,8 +1,8 @@
 //! Context actions for sidebar conversations.
 
 use gpui::{
-    ClipboardItem, Context, Entity, FocusHandle, Pixels, Point, Window, anchored, div, point,
-    prelude::*, px,
+    ClipboardItem, Context, Entity, FocusHandle, Pixels, Point, ScrollHandle, Window, anchored,
+    div, point, prelude::*, px,
 };
 
 use gpui_component::menu::{ContextMenu, PopupMenuItem};
@@ -23,7 +23,7 @@ pub(super) enum Action {
     Fork,
     CopyId,
     CopyLink,
-    Status,
+    Manage,
     Usage,
     Stop,
     Approval,
@@ -43,7 +43,7 @@ impl Locale {
 }
 
 impl Action {
-    const ITEMS: [Self; 17] = [
+    const ITEMS: [Self; 12] = [
         Self::OpenInTab,
         Self::OpenInColumn,
         Self::PreviewBeside,
@@ -52,15 +52,18 @@ impl Action {
         Self::Pin,
         Self::Unread,
         Self::Fork,
+        Self::Resources,
+        Self::Manage,
+        Self::Archive,
+        Self::Delete,
+    ];
+
+    const MANAGEMENT: [Self; 5] = [
         Self::CopyId,
         Self::CopyLink,
-        Self::Status,
         Self::Usage,
         Self::Stop,
         Self::Approval,
-        Self::Resources,
-        Self::Archive,
-        Self::Delete,
     ];
 
     fn appearance(
@@ -70,7 +73,11 @@ impl Action {
         locale: Locale,
     ) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::OpenInTab => ("blocks", locale.text("在新标签打开", "Open in New Tab"), ""),
+            Self::OpenInTab => (
+                "blocks",
+                locale.text("在新标签打开", "Open in New Tab"),
+                "T",
+            ),
             Self::OpenInColumn => (
                 "columns",
                 locale.text("在新分栏打开", "Open in New Column"),
@@ -119,9 +126,9 @@ impl Action {
             Self::Usage => ("gauge", locale.text("查看用量", "View Usage"), ""),
             Self::Stop => ("square", locale.text("停止运行", "Stop Run"), ""),
             Self::Approval => ("list-checks", locale.text("查看审批", "View Approval"), ""),
-            Self::Status => (
-                "info",
-                locale.text("查看会话状态", "View Conversation Status"),
+            Self::Manage => (
+                "ellipsis",
+                locale.text("会话管理", "Manage Conversation"),
                 "",
             ),
             Self::Resources => (
@@ -143,6 +150,10 @@ pub(super) struct Menu {
     trigger: FocusHandle,
     scope: FocusHandle,
     items: Vec<(Action, FocusHandle)>,
+    management: Vec<(Action, FocusHandle)>,
+    expanded: bool,
+    scroll: ScrollHandle,
+    sub_scroll: ScrollHandle,
 }
 
 impl Menu {
@@ -174,11 +185,16 @@ impl Shell {
         let trigger = window
             .focused(cx)
             .unwrap_or_else(|| self.navigation.first.clone());
-        let items: Vec<_> = Action::ITEMS
-            .into_iter()
-            .filter(|action| self.session_action_visible(index, *action))
-            .map(|action| (action, cx.focus_handle().tab_stop(true)))
-            .collect();
+        let controls = |actions: &[Action]| {
+            actions
+                .iter()
+                .copied()
+                .filter(|action| self.session_action_visible(index, *action))
+                .map(|action| (action, cx.focus_handle().tab_stop(true)))
+                .collect::<Vec<_>>()
+        };
+        let items = controls(&Action::ITEMS);
+        let management = controls(&Action::MANAGEMENT);
         if let Some((_, focus)) = items
             .iter()
             .find(|(action, _)| self.session_menu_enabled(index, *action))
@@ -186,6 +202,10 @@ impl Shell {
             focus.focus(window);
         }
         self.navigation.session_menu = Some(Menu {
+            management,
+            expanded: false,
+            scroll: ScrollHandle::new(),
+            sub_scroll: ScrollHandle::new(),
             index,
             session_id: self.snapshot.sessions[index].id.clone(),
             nested,
@@ -244,7 +264,7 @@ impl Shell {
                     && (self.session != Some(index) || self.can_abort(&self.session_controls()))
             }
             Action::Resources => self.node.is_some(),
-            Action::OpenInTab | Action::Icon | Action::Unread | Action::CopyId | Action::Status => {
+            Action::OpenInTab | Action::Icon | Action::Unread | Action::CopyId | Action::Manage => {
                 true
             }
         }
@@ -271,6 +291,10 @@ impl Shell {
             return;
         };
         if !self.session_menu_enabled(index, action) {
+            return;
+        }
+        if action == Action::Manage {
+            self.set_session_management_open(true, window, cx);
             return;
         }
         let session_id = session.id.clone();
@@ -357,7 +381,7 @@ impl Shell {
             Action::CopyId => {
                 cx.write_to_clipboard(ClipboardItem::new_string(session_id.to_owned()))
             }
-            Action::Status => self.open_session_status(index, window, cx),
+            Action::Manage => return,
             Action::Resources => self.open_session_capabilities(session_id, window, cx),
             Action::Archive => self.quick_session_edit(index, true, cx),
             Action::Delete => self.confirm_session_deletion(index, window, cx),
@@ -499,7 +523,7 @@ impl Shell {
             row,
             ("inactive-session-actions", index),
             tooltip,
-            move |mut menu, _, cx| {
+            move |mut menu, window, cx| {
                 let target = view.read(cx);
                 let Some(session) = target
                     .snapshot
@@ -509,70 +533,199 @@ impl Shell {
                 else {
                     return menu;
                 };
-                for action in Action::ITEMS
+                let unread = target.session_is_unread(session);
+                let describe = |action: Action| {
+                    let label = action.appearance(session.pinned, unread, locale).1;
+                    (action, label, target.session_menu_enabled(index, action))
+                };
+                let primary = Action::ITEMS.map(describe);
+                let management: Vec<_> = Action::MANAGEMENT
                     .into_iter()
                     .filter(|action| target.session_action_visible(index, *action))
-                {
-                    let label = action
-                        .appearance(session.pinned, target.session_is_unread(session), locale)
-                        .1;
-                    let target_view = view.clone();
+                    .map(describe)
+                    .collect();
+                let item = {
+                    let view = view.clone();
                     let source = source.clone();
                     let id = id.clone();
-                    let item = if action == Action::Delete {
-                        PopupMenuItem::element(move |_, _| div().text_color(danger).child(label))
-                    } else {
-                        PopupMenuItem::new(label)
-                    };
-                    menu = menu.item(
-                        item.disabled(!target.session_menu_enabled(index, action))
-                            .on_click(move |_, window, cx| {
-                                let anchor = window.mouse_position();
-                                if action == Action::OpenInColumn {
-                                    Workbench::split(target_view.clone(), id.clone(), window, cx);
-                                } else if action == Action::PreviewBeside {
-                                    let _ = source.update(cx, |shell, cx| {
-                                        shell.open_conversation_preview(
-                                            target_view.clone(),
-                                            &id,
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                } else if matches!(
-                                    action,
-                                    Action::Pin | Action::Unread | Action::CopyId
-                                ) {
-                                    target_view.update(cx, |shell, cx| {
-                                        shell.run_sidebar_session_action(
-                                            index, &id, action, anchor, window, cx,
-                                        )
-                                    });
-                                } else {
-                                    if let Some(source) = source.upgrade() {
-                                        source.update(cx, |shell, _| shell.dismiss_drawer(window));
-                                    }
-                                    let id = id.clone();
-                                    Workbench::switch_to(
+                    move |action: Action, label: &'static str, enabled: bool| {
+                        let target_view = view.clone();
+                        let source = source.clone();
+                        let id = id.clone();
+                        let item = if action == Action::Delete {
+                            PopupMenuItem::element(move |_, _| {
+                                div().text_color(danger).child(label)
+                            })
+                        } else {
+                            PopupMenuItem::new(label)
+                        };
+                        item.disabled(!enabled).on_click(move |_, window, cx| {
+                            let anchor = window.mouse_position();
+                            if action == Action::OpenInColumn {
+                                Workbench::split(target_view.clone(), id.clone(), window, cx);
+                            } else if action == Action::PreviewBeside {
+                                let _ = source.update(cx, |shell, cx| {
+                                    shell.open_conversation_preview(
                                         target_view.clone(),
+                                        &id,
                                         window,
                                         cx,
-                                        move |shell, window, cx| {
-                                            shell.run_sidebar_session_action(
-                                                index, &id, action, anchor, window, cx,
-                                            );
-                                        },
                                     );
+                                });
+                            } else if matches!(
+                                action,
+                                Action::Pin | Action::Unread | Action::CopyId
+                            ) {
+                                target_view.update(cx, |shell, cx| {
+                                    shell.run_sidebar_session_action(
+                                        index, &id, action, anchor, window, cx,
+                                    )
+                                });
+                            } else {
+                                if let Some(source) = source.upgrade() {
+                                    source.update(cx, |shell, _| shell.dismiss_drawer(window));
                                 }
-                            }),
-                    );
+                                let id = id.clone();
+                                Workbench::switch_to(
+                                    target_view.clone(),
+                                    window,
+                                    cx,
+                                    move |shell, window, cx| {
+                                        shell.run_sidebar_session_action(
+                                            index, &id, action, anchor, window, cx,
+                                        );
+                                    },
+                                );
+                            }
+                        })
+                    }
+                };
+                for (action, label, enabled) in primary {
+                    if action == Action::Manage {
+                        let entries = management.clone();
+                        let item = item.clone();
+                        menu = menu.submenu(label, window, cx, move |submenu, _, _| {
+                            entries
+                                .iter()
+                                .fold(submenu, |submenu, &(action, label, enabled)| {
+                                    submenu.item(item(action, label, enabled))
+                                })
+                        });
+                    } else {
+                        menu = menu.item(item(action, label, enabled));
+                    }
                 }
                 menu
             },
         )
     }
 
-    pub(super) fn session_menu_overlay(&self, cx: &Context<Self>) -> Option<gpui::Anchored> {
+    fn set_session_management_open(
+        &mut self,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = &mut self.navigation.session_menu else {
+            return;
+        };
+        if menu.expanded == open {
+            return;
+        }
+        menu.expanded = open;
+        let target = if open {
+            // Copy ID is available even when the node is offline.
+            menu.management.first()
+        } else {
+            menu.items
+                .iter()
+                .find(|(action, _)| *action == Action::Manage)
+        };
+        if let Some((_, focus)) = target {
+            focus.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn session_menu_key_down(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = &self.navigation.session_menu else {
+            return;
+        };
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.alt {
+            return;
+        }
+        let (items, scroll) = if menu.expanded {
+            (&menu.management, &menu.sub_scroll)
+        } else {
+            (&menu.items, &menu.scroll)
+        };
+        let current = items
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(action, _)| *action);
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" | "left" if menu.expanded => {
+                self.set_session_management_open(false, window, cx)
+            }
+            "escape" => {
+                self.dismiss_session_menu(window);
+                cx.notify();
+            }
+            "right" if current == Some(Action::Manage) => {
+                self.set_session_management_open(true, window, cx)
+            }
+            "enter" => {
+                let Some(action) = current else { return };
+                self.run_session_menu_action(action, window, cx)
+            }
+            "up" | "down" => {
+                let enabled: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (action, _))| self.session_menu_enabled(menu.index, *action))
+                    .collect();
+                let len = enabled.len();
+                if len == 0 {
+                    return;
+                }
+                let next = match (
+                    enabled
+                        .iter()
+                        .position(|(_, (action, _))| Some(*action) == current),
+                    key,
+                ) {
+                    (Some(i), "up") => (i + len - 1) % len,
+                    (Some(i), _) => (i + 1) % len,
+                    (None, "up") => len - 1,
+                    _ => 0,
+                };
+                let (index, (_, focus)) = enabled[next];
+                scroll.scroll_to_item(index);
+                focus.focus(window);
+            }
+            "t" => self.run_session_menu_action(Action::OpenInTab, window, cx),
+            "r" => self.run_session_menu_action(Action::Rename, window, cx),
+            "p" => self.run_session_menu_action(Action::Pin, window, cx),
+            "u" => self.run_session_menu_action(Action::Unread, window, cx),
+            "a" => self.run_session_menu_action(Action::Archive, window, cx),
+            _ => return,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(super) fn session_menu_overlay(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Anchored> {
         let menu = self.navigation.session_menu.as_ref()?;
         let session = self
             .snapshot
@@ -581,133 +734,291 @@ impl Shell {
             .filter(|session| session.id == menu.session_id && session.visible())?;
         let palette = self.palette;
         let unread = self.session_is_unread(session);
+        let viewport = window.viewport_size();
+        let width = px(if self.preferences.locale == Locale::EnUs {
+            240.
+        } else {
+            216.
+        });
+        let margin = px(8.);
+        // When neither side fits, show one level at a time at the original anchor.
+        let x = (menu.anchor.x + px(2.))
+            .min(viewport.width - width - margin)
+            .max(margin);
+        let right = x + width * 2. <= viewport.width - margin;
+        let inline = !right && x < width + margin;
+        let panel = |id, scroll: &ScrollHandle| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .w(width)
+                .max_h(viewport.height - margin * 2.)
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .p_1()
+                .bg(palette.bg)
+                .border_1()
+                .border_color(palette.line)
+                .rounded(px(10.))
+                .shadow_lg()
+                .occlude()
+        };
+        let row = |(action, focus): &(Action, FocusHandle)| {
+            let action = *action;
+            let parent = action == Action::Manage;
+            let enabled = self.session_menu_enabled(menu.index, action);
+            let (shape, label, key) =
+                action.appearance(session.pinned, unread, self.preferences.locale);
+            let danger = action == Action::Delete;
+            div()
+                .flex_none()
+                .when(
+                    matches!(action, Action::Fork | Action::Resources | Action::Archive),
+                    |row| row.child(div().h(px(1.)).mx_2().my_1().bg(palette.line)),
+                )
+                .child(
+                    self.button(("session-menu-action", action as usize), "")
+                        .debug_selector(|| format!("session-menu-{label}"))
+                        .w_full()
+                        .h(px(28.))
+                        .justify_start()
+                        .gap_2()
+                        .child(icon(
+                            shape,
+                            14.,
+                            if danger {
+                                palette.danger
+                            } else {
+                                palette.muted
+                            },
+                        ))
+                        .child(
+                            self.text(
+                                label,
+                                13.,
+                                if danger { palette.danger } else { palette.text },
+                            )
+                            .flex_1(),
+                        )
+                        .when(!key.is_empty(), |item| {
+                            item.child(self.text(key, 12., palette.muted))
+                        })
+                        .when(parent, |item| {
+                            item.child(icon(
+                                if right || inline {
+                                    "chevron-right"
+                                } else {
+                                    "chevron-left"
+                                },
+                                14.,
+                                palette.muted,
+                            ))
+                        })
+                        .when(parent && menu.expanded, |item| item.bg(palette.hover))
+                        .when(!inline && !Action::MANAGEMENT.contains(&action), |item| {
+                            item.on_mouse_move(cx.listener(move |shell, _, window, cx| {
+                                shell.set_session_management_open(parent, window, cx);
+                            }))
+                        })
+                        .when(!enabled, |item| item.opacity(0.45).cursor_default())
+                        .when(enabled, |item| {
+                            item.track_focus(focus)
+                                .focus(|item| item.bg(palette.hover))
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.run_session_menu_action(action, window, cx);
+                                }))
+                        }),
+                )
+        };
+        let submenu = || {
+            panel("session-management-menu", &menu.sub_scroll)
+                .when(inline, |panel| {
+                    panel.child(
+                        self.button("session-menu-back", "")
+                            .debug_selector(|| "session-menu-back".into())
+                            .w_full()
+                            .justify_start()
+                            .gap_2()
+                            .child(icon("chevron-left", 14., palette.muted))
+                            .child(self.text(self.tr("返回", "Back"), 13., palette.text))
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.set_session_management_open(false, window, cx)
+                            })),
+                    )
+                })
+                .children(menu.management.iter().map(row))
+        };
+        let sub_scroll = menu.sub_scroll.clone();
+        let expanded = menu.expanded;
         let popup = div()
             .id("session-context-menu")
             .track_focus(&menu.scope)
             .map(|popup| super::project_management::trap_dialog_focus(popup, &menu.scope))
-            .flex()
-            .flex_col()
-            .w(px(if self.preferences.locale == Locale::EnUs {
-                240.
-            } else {
-                216.
-            }))
-            .p_1()
-            .bg(palette.bg)
-            .border_1()
-            .border_color(palette.line)
-            .rounded(px(10.0))
-            .shadow_lg()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|shell, _, window, cx| {
-                if shell.dismiss_session_menu(window) {
-                    cx.notify();
-                }
-            }))
-            .on_key_down(
-                cx.listener(|shell, event: &gpui::KeyDownEvent, window, cx| {
-                    let key = event.keystroke.key.as_str();
-                    let modifiers = event.keystroke.modifiers;
-                    if modifiers.platform || modifiers.control || modifiers.alt {
+            .on_mouse_down_out(cx.listener(
+                move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                    if expanded && sub_scroll.bounds().contains(&event.position) {
                         return;
                     }
-                    match key {
-                        "escape" => {
-                            shell.dismiss_session_menu(window);
-                            cx.notify();
-                        }
-                        "up" | "down" => {
-                            if let Some(menu) = &shell.navigation.session_menu {
-                                let enabled: Vec<_> = menu
-                                    .items
-                                    .iter()
-                                    .filter(|(action, _)| {
-                                        shell.session_menu_enabled(menu.index, *action)
-                                    })
-                                    .collect();
-                                let backwards = key == "up";
-                                let current = enabled
-                                    .iter()
-                                    .position(|(_, focus)| focus.is_focused(window));
-                                let len = enabled.len();
-                                let next = match (current, backwards) {
-                                    (Some(i), true) => (i + len - 1) % len,
-                                    (Some(i), false) => (i + 1) % len,
-                                    (None, true) => len.saturating_sub(1),
-                                    (None, false) => 0,
-                                };
-                                if let Some((_, focus)) = enabled.get(next) {
-                                    focus.focus(window);
-                                }
-                            }
-                        }
-                        "r" => shell.run_session_menu_action(Action::Rename, window, cx),
-                        "p" => shell.run_session_menu_action(Action::Pin, window, cx),
-                        "u" => shell.run_session_menu_action(Action::Unread, window, cx),
-                        "a" => shell.run_session_menu_action(Action::Archive, window, cx),
-                        _ => return,
+                    if shell.dismiss_session_menu(window) {
+                        cx.notify();
                     }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }),
-            )
-            .children(
-                menu.items
-                    .iter()
-                    .enumerate()
-                    .map(|(position, (action, focus))| {
-                        let action = *action;
-                        let enabled = self.session_menu_enabled(menu.index, action);
-                        let (shape, label, key) =
-                            action.appearance(session.pinned, unread, self.preferences.locale);
-                        let (glyph_color, text_color) = if action == Action::Delete {
-                            (palette.danger, palette.danger)
-                        } else {
-                            (palette.muted, palette.text)
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .when(
-                                matches!(action, Action::Fork | Action::CopyId | Action::Archive),
-                                |row| row.child(div().h(px(1.0)).mx_2().my_1().bg(palette.line)),
-                            )
-                            .child(
-                                self.button(("session-menu-action", position), "")
-                                    .w_full()
-                                    .h(px(28.0))
-                                    .justify_start()
-                                    .gap_2()
-                                    .child(icon(shape, 14.0, glyph_color))
-                                    .child(self.text(label, 13.0, text_color).flex_1())
-                                    .when(!key.is_empty(), |item| {
-                                        item.child(self.text(key, 12.0, palette.muted))
-                                    })
-                                    .when(!enabled, |item| item.opacity(0.45).cursor_default())
-                                    .when(enabled, |item| {
-                                        item.track_focus(focus)
-                                            .focus(|item| item.bg(palette.hover))
-                                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                                shell.run_session_menu_action(action, window, cx);
-                                            }))
-                                    }),
-                            )
-                    }),
-            )
-            .children(self.plugin_items(
-                work_plugin_api::UiSlot::SessionRowMenu,
-                super::desktop_plugins::Input {
-                    instance: Some(&session.id),
-                    ..Default::default()
                 },
-                cx,
-            ));
+            ))
+            .on_key_down(cx.listener(Self::session_menu_key_down));
+        let popup = if inline && expanded {
+            popup.child(submenu())
+        } else {
+            let main = panel("session-menu-main", &menu.scroll)
+                .children(menu.items.iter().map(row))
+                .children(self.plugin_items(
+                    work_plugin_api::UiSlot::SessionRowMenu,
+                    super::desktop_plugins::Input {
+                        instance: Some(&session.id),
+                        ..Default::default()
+                    },
+                    cx,
+                ));
+            popup.child(main).when(expanded, |popup| {
+                let y = menu
+                    .items
+                    .iter()
+                    .position(|(a, _)| *a == Action::Manage)
+                    .and_then(|index| menu.scroll.bounds_for_item(index))
+                    .map_or(menu.anchor.y, |bounds| {
+                        bounds.top() + menu.scroll.offset().y
+                    });
+                let position = point(if right { x + width } else { x - width }, y);
+                popup.child(
+                    anchored()
+                        .position(position)
+                        .snap_to_window_with_margin(margin)
+                        .child(submenu()),
+                )
+            })
+        };
         Some(
             anchored()
                 .position(menu.anchor)
-                .offset(point(px(2.0), px(2.0)))
-                .snap_to_window_with_margin(px(8.0))
+                .offset(point(px(2.), px(2.)))
+                .snap_to_window_with_margin(margin)
                 .child(popup),
         )
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn session_management_submenu_targets_the_clicked_conversation(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            );
+            shell.preferences.locale = Locale::ZhCn;
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let open = |cx: &mut gpui::VisualTestContext, width, x| {
+        cx.simulate_resize(gpui::size(px(width), px(600.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.open_session_menu(1, false, point(px(x), px(520.)), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("session-menu-当前会话能力").is_some());
+        cx.debug_bounds("session-menu-会话管理").unwrap()
+    };
+    let expanded = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            view.read(cx)
+                .navigation
+                .session_menu
+                .as_ref()
+                .map(|m| m.expanded)
+        })
+    };
+    for (activity, stop, approval) in [
+        (SessionActivity::Inactive, false, false),
+        (SessionActivity::Running, true, false),
+        (SessionActivity::AwaitingApproval, true, true),
+    ] {
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell.snapshot.sessions[1].activity = Some(activity);
+                shell.open_session_menu(1, false, point(px(110.), px(100.)), window, cx);
+                let menu = shell.navigation.session_menu.as_ref().unwrap();
+                let contains = |target| menu.management.iter().any(|(a, _)| *a == target);
+                assert_eq!(contains(Action::Stop), stop);
+                assert_eq!(contains(Action::Approval), approval);
+                assert!(
+                    contains(Action::CopyId)
+                        && contains(Action::CopyLink)
+                        && contains(Action::Usage)
+                );
+                assert!(!contains(Action::Resources));
+                shell.dismiss_session_menu(window);
+            })
+        });
+    }
+    let parent = open(cx, 1100., 110.);
+    assert_eq!(expanded(cx), Some(false));
+    cx.simulate_mouse_move(parent.center(), None, Default::default());
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), Some(true));
+    let child = cx.debug_bounds("session-menu-复制会话 ID").unwrap();
+    assert!(
+        child.left() >= parent.right() && child.bottom() <= px(600.),
+        "{parent:?} {child:?}"
+    );
+    cx.simulate_click(child.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), None);
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("architecture")
+    );
+    let parent = open(cx, 1100., 1030.);
+    cx.simulate_click(parent.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), Some(true));
+    assert!(cx.debug_bounds("session-menu-复制会话 ID").unwrap().right() <= parent.left());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), Some(false));
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), Some(true));
+    cx.simulate_keystrokes("left escape");
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), None);
+    let parent = open(cx, 380., 70.);
+    cx.simulate_click(parent.center(), Default::default());
+    cx.run_until_parked();
+    let back = cx.debug_bounds("session-menu-back").unwrap();
+    cx.simulate_click(back.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), Some(false));
+    cx.simulate_keystrokes("right enter");
+    cx.run_until_parked();
+    assert_eq!(expanded(cx), None);
 }

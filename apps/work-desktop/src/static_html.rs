@@ -19,6 +19,7 @@ fn visible(node: &Node) -> bool {
         Node::Element { tag, children, .. } => *tag == Element::Hr || children.iter().any(visible),
         Node::Image { alt, .. } => !alt.trim().is_empty(),
         Node::CodeBlock { code, .. } => !code.trim().is_empty(),
+        Node::Details { summary, .. } => !summary.trim().is_empty(),
         Node::Link { children, .. } => children.iter().any(visible),
         Node::Task { .. } => true,
     }

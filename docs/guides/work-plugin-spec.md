@@ -149,7 +149,8 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock` or `chartColumn`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
 | `conversation.message.actions` | Session message menu, requires an action |
 | `conversation.turn.after`, `conversation.tool.result` | Session cards after turns or results. Match exact `tool` names for results. |
-| `inspector.tabs`, `inspector.menu` | Right pane tabs and menu with pinning |
+| `inspector.tabs` | Right pane tabs. Click × to close a tab. Reopen it from the ⋯ menu or with `openPanel`. |
+| `inspector.menu` | Right pane menu with pinning |
 | `composer.actions`, `composer.controls`, `composer.footer.items` | Toolbar actions, panel or draft controls and footer. Metrics require session scope. |
 | `settings.menu.items`, `settings.sections` | Navigation and searchable toggle/choice settings |
 | `session.row.menu`, `session.title.view` | Selected session row or View menu with optional session |
@@ -161,6 +162,8 @@ Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supp
 Render plain `text` and optional `metric` (`inputTokens`, `outputTokens`, `contextPercent`). Missing metrics require other visible content. Actions `openPanel` and `openSettings` target in-scope contributions in the same plugin. `insertDraft` and `copyText` use text. `copyMessage` is limited to the selected message menu.
 
 A toggle needs ID, label and Boolean default. A choice needs nonempty options containing the string default. Use `when: {"section":"prefs","field":"enabled","equals":true}` for visibility. Values are device-local by plugin, section and field. `onboarding.text` explains setup and `onboarding.settings` links to a device section. Dismissal persists. After first v2 install, `gpui-plugin-archives-v2.json` becomes authoritative. Older clients retain their separate snapshot.
+
+Closing an `inspector.tabs` tab affects only the current workbench. Closing the active tab releases its panel and returns to the previous workbench tab. Closing another tab keeps the current panel active. The plugin stays enabled and retains its settings and permissions. The desktop provides the close button automatically.
 
 ### Left rail icons
 

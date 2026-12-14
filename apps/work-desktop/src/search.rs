@@ -81,6 +81,24 @@ pub(super) static COMMANDS: &[Command] = &[
         execute: Shell::open_new_conversation,
     },
     Command {
+        id: "workbench.conversation.new-tab",
+        label: ("新建会话标签", "New conversation tab"),
+        shortcut: Some(("T", false)),
+        search: Some(("plus", ("新标签", "New tab"))),
+        available: Some(|shell, _| {
+            shell.can_create_session() && shell.creation.readback_project().is_none()
+        }),
+        execute: Shell::new_conversation_tab,
+    },
+    Command {
+        id: "workbench.conversation.close-tab",
+        label: ("关闭当前会话标签", "Close current conversation tab"),
+        shortcut: Some(("W", false)),
+        search: Some(("x", ("关闭标签", "Close tab"))),
+        available: Some(|shell, _| shell.active_session_tab().is_some()),
+        execute: Shell::close_active_session_tab,
+    },
+    Command {
         id: "workbench.navigation.toggle",
         label: ("切换侧栏", "Toggle sidebar"),
         shortcut: Some(("B", false)),

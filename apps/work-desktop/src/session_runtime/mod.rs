@@ -84,6 +84,9 @@ impl History {
 impl Shell {
     pub(super) fn select_project(&mut self, index: usize, cx: &mut Context<Self>) {
         self.composer.welcome_project_picker = false;
+        if self.preferences.open_sessions_in_new_tabs {
+            self.keep_current_session_tab();
+        }
         self.set_project(Some(index), cx);
         self.navigate_session(None, cx);
     }
@@ -180,6 +183,7 @@ impl Shell {
                 session
                     .and_then(|index| sessions.get(index))
                     .map(|session| session.id.as_str()),
+                self.preferences.open_sessions_in_new_tabs,
             );
             if self.files.tab == project_files::Tab::Attachment {
                 self.show_project_tab(project_files::Tab::Files, cx);

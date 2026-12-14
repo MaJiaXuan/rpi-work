@@ -441,6 +441,7 @@ impl Shell {
         .on_click(cx.listener({
             let inactive = inactive.map(|view| (view.clone(), session.id.clone()));
             move |shell, event: &gpui::ClickEvent, window, cx| {
+                let new_tab = super::primary_modifier(event.modifiers());
                 if let Some((view, id)) = &inactive {
                     let id = id.clone();
                     workbench::Workbench::switch_to(
@@ -454,19 +455,27 @@ impl Shell {
                                 .get(index)
                                 .is_some_and(|session| session.id == id && session.visible())
                             {
-                                shell.select_session(index, cx);
+                                if new_tab {
+                                    shell.open_session_in_tab(index, window, cx);
+                                } else {
+                                    shell.select_session(index, cx);
+                                    shell.focus_composer(window);
+                                }
                                 shell.navigation.selected_in_project = nested;
-                                shell.focus_composer(window);
                             }
                         },
                     );
                 } else {
                     let drawer = shell.layout.overlay == Some(Overlay::Navigation);
-                    shell.select_session(index, cx);
-                    shell.navigation.selected_in_project = nested;
-                    if drawer || event.mouse_position().is_some() {
-                        shell.focus_composer(window);
+                    if new_tab {
+                        shell.open_session_in_tab(index, window, cx);
+                    } else {
+                        shell.select_session(index, cx);
+                        if drawer || event.mouse_position().is_some() {
+                            shell.focus_composer(window);
+                        }
                     }
+                    shell.navigation.selected_in_project = nested;
                 }
             }
         }))

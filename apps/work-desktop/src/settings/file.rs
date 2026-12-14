@@ -192,6 +192,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "expandToolActivity",
         "codeNumbers",
         "showContext",
+        "openSessionsInNewTabs",
         "closeToTray",
         "automaticUpdates",
         "showUpdateNotices",
@@ -949,6 +950,12 @@ mod tests {
     fn settings_accept_partial_documents_and_report_mistyped_fields() {
         let defaults = parse(Some(b"\xef\xbb\xbf{}\n")).unwrap();
         assert!(!Preferences::from_value(&defaults).expand_tool_activity);
+        assert!(!Preferences::from_value(&defaults).open_sessions_in_new_tabs);
+        let tabs = parse(Some(br#"{"openSessionsInNewTabs":true}"#)).unwrap();
+        assert_eq!(
+            Preferences::from_value(&tabs).value()["openSessionsInNewTabs"],
+            true
+        );
         let expanded = parse(Some(br#"{"expandToolActivity":true}"#)).unwrap();
         assert_eq!(
             Preferences::from_value(&expanded).value()["expandToolActivity"],
@@ -957,6 +964,7 @@ mod tests {
         for (input, key) in [
             (r#"{"theme":"missing"}"#, "theme"),
             (r#"{"compact":"true"}"#, "compact"),
+            (r#"{"openSessionsInNewTabs":1}"#, "openSessionsInNewTabs"),
             (r#"{"closeToTray":"false"}"#, "closeToTray"),
             (r#"{"expandToolActivity":"true"}"#, "expandToolActivity"),
             (r#"{"gitPanel":false}"#, "gitPanel"),

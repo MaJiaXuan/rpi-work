@@ -18,6 +18,8 @@ use work_host::plugins::{
 use work_plugin_api::{Contribution, UiField, UiSlot, slots::SlotComponentId};
 
 pub(super) const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
+// Reserved preference key, separate from the visibility of individual contributions.
+pub(super) const PLUGIN_UI: &str = "@ui";
 
 #[derive(Clone, Default)]
 pub(super) struct Store(pub(super) Registry);
@@ -127,6 +129,10 @@ impl Catalog {
         self.reindex();
     }
 
+    pub(super) fn ui_hidden(&self, plugin: &str) -> bool {
+        self.preferences.is_hidden(plugin, PLUGIN_UI)
+    }
+
     fn reindex(&mut self) {
         self.outlets.clear();
         self.navigation_plugins.clear();
@@ -135,11 +141,14 @@ impl Catalog {
             if !record.enabled || record.manifest.validate(HOST_VERSION).is_err() {
                 continue;
             }
-            if record.manifest.navigation_icons.is_some() {
+            let hidden = self.ui_hidden(&record.manifest.id);
+            if !hidden && record.manifest.navigation_icons.is_some() {
                 self.navigation_plugins.push(record_index);
             }
             for (item_index, item) in record.manifest.contributions.iter().enumerate() {
                 if let Contribution::Ui { id, slot, when, .. } = item
+                    // Keep settings addressable from Plugin Management while hidden.
+                    && (!hidden || *slot == UiSlot::SettingsSections)
                     && !self.preferences.is_hidden(&record.manifest.id, id)
                     && when.as_ref().is_none_or(|condition| {
                         let default =
@@ -197,6 +206,7 @@ impl Catalog {
         let mut registrations = HashMap::new();
         self.has_host_slots = records.iter().any(|record| {
             record.enabled
+                && !self.ui_hidden(&record.manifest.id)
                 && record.manifest.slots.contributions.iter().any(|item| {
                     work_plugin_api::canonical_plugin_id(&item.target.owner) == HOST_SLOT_OWNER
                 })
@@ -226,6 +236,7 @@ impl Catalog {
         for (index, record) in records.iter().enumerate() {
             if record.enabled
                 && !record.manifest.slots.is_empty()
+                && !self.ui_hidden(&record.manifest.id)
                 && record.manifest.validate(HOST_VERSION).is_ok()
             {
                 let mut slots = record.manifest.slots.clone();
@@ -374,6 +385,26 @@ mod tests {
         );
         assert_eq!(catalog.entries(UiSlot::SidebarEntries).count(), 0);
         assert_eq!(catalog.entries(UiSlot::ConversationTurnAfter).count(), 0);
+
+        // Hiding a plugin suppresses even nested outlets. Its settings remain
+        // addressable, and restoring it respects per-item visibility and fields.
+        let mut preferences = serde_json::to_value(&catalog.preferences).unwrap();
+        let plugin = &mut preferences["plugins"]["review-workbench-ui"];
+        plugin[PLUGIN_UI] = json!({"hidden": true});
+        catalog.set_preferences(serde_json::from_value(preferences.clone()).unwrap());
+        assert_eq!(catalog.entries(UiSlot::HomeCards).count(), 1);
+        assert_eq!(catalog.entries(UiSlot::InspectorTabs).count(), 0);
+        assert_eq!(catalog.entries(UiSlot::SettingsMenuItems).count(), 0);
+        assert_eq!(catalog.entries(UiSlot::SettingsSections).count(), 1);
+        assert!(!catalog.has_transcript_outlets());
+
+        preferences["plugins"]["review-workbench-ui"][PLUGIN_UI]["hidden"] = json!(false);
+        catalog.set_preferences(serde_json::from_value(preferences).unwrap());
+        assert_eq!(catalog.entries(UiSlot::HomeCards).count(), 2);
+        assert_eq!(catalog.entries(UiSlot::InspectorTabs).count(), 1);
+        assert_eq!(catalog.entries(UiSlot::SidebarEntries).count(), 0);
+        assert_eq!(catalog.entries(UiSlot::ConversationTurnAfter).count(), 0);
+        assert!(catalog.has_transcript_outlets());
 
         catalog.set_archives(registry(false));
         assert_eq!(catalog.entries(UiSlot::HomeCards).count(), 1);

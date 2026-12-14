@@ -40,6 +40,7 @@ impl WelcomeSend {
 
 pub(super) enum SessionCreation {
     New,
+    NewTab,
     Help,
     Send(WelcomeSend),
     Review,
@@ -507,12 +508,16 @@ impl Shell {
             self.drafts
                 .bind_welcome(project, index, &self.snapshot, &self.queue);
         }
+        if matches!(source, SessionCreation::NewTab) && self.snapshot.sessions[index].visible() {
+            self.keep_current_session_tab();
+            self.session_tabs.open(&self.snapshot.sessions[index].id);
+        }
         self.select_session(index, cx);
         if move_draft && matches!(source, SessionCreation::Send(_)) && backend == "rpi" {
             self.composer.config.bind_welcome_choices(project, index);
         }
         match source {
-            SessionCreation::New | SessionCreation::Help => {}
+            SessionCreation::New | SessionCreation::NewTab | SessionCreation::Help => {}
             SessionCreation::Send(send) => {
                 self.creation.pending = Some((index, Pending::Send(send)))
             }

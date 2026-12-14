@@ -196,6 +196,8 @@ impl NestedState {
 #[derive(Default)]
 pub(in crate::shell) struct State {
     pub inspector: Option<Surface>,
+    // Closing a tab only affects this workbench. Keep its openPanel target registered.
+    closed_tabs: HashSet<Key>,
     inspector_document: Option<InspectorDocument>,
     pub settings: Option<Surface>,
     menu: Option<(Binding, String)>,
@@ -206,7 +208,7 @@ pub(in crate::shell) struct State {
     pub(in crate::shell) pinned: bool,
     usage: OnceCell<(Usage, Metrics)>,
     error: Option<String>,
-    saving: bool,
+    pub(in crate::shell) saving: bool,
 }
 
 struct InspectorDocument {
@@ -429,6 +431,9 @@ impl Shell {
                 return None;
             }
             let key = entry.key();
+            if slot == UiSlot::InspectorTabs && self.plugin_ui.closed_tabs.contains(&key) {
+                return None;
+            }
             let id = SharedString::from(format!(
                 "plugin/{}/{}/{}",
                 key.plugin,
@@ -508,6 +513,8 @@ impl Shell {
                     cx,
                 )
             };
+            let close = (slot == UiSlot::InspectorTabs)
+                .then(|| self.plugin_tab_close_button(key.clone(), &label, cx));
             let element = if clickable {
                 let button = if let Some(icon) = icon {
                     let icon_path = rail_icon_path(*icon);
@@ -541,8 +548,18 @@ impl Shell {
                         .tab_index(0)
                         .tab_stop(self.plugin_keyboard_enabled(slot))
                         .focus(move |button| button.border_color(palette_line))
-                        .when(selected, |button| button.bg(palette.hover))
-                        .child(self.text(label, if compact { 12.0 } else { 14.0 }, palette.text))
+                        .when(slot == UiSlot::InspectorTabs, |button| {
+                            self.navigation_tooltip(
+                                button.hover(move |button| button.bg(palette.subtle)),
+                                label.clone(),
+                            )
+                        })
+                        .child(
+                            self.text(label, if compact { 12.0 } else { 14.0 }, palette.text)
+                                .when(slot == UiSlot::InspectorTabs, |text| {
+                                    text.max_w(px(150.)).truncate()
+                                }),
+                        )
                 };
                 button
                     .on_click(cx.listener(move |shell, _, window, cx| {
@@ -563,7 +580,14 @@ impl Shell {
                     .flex_col()
                     .min_w_0()
                     .gap_1()
-                    .when(slot == UiSlot::InspectorTabs, |tab| tab.flex_none())
+                    .when(slot == UiSlot::InspectorTabs, |tab| {
+                        tab.flex_row()
+                            .flex_none()
+                            .items_center()
+                            .gap_0()
+                            .rounded(px(6.))
+                            .when(selected, |tab| tab.bg(palette.hover))
+                    })
                     .when(!compact, |card| {
                         card.w_full()
                             .px_3()
@@ -573,6 +597,7 @@ impl Shell {
                             .border_color(palette.line)
                     })
                     .child(element)
+                    .children(close)
                     .when(!compact, |card| card.children(caption))
                     .children(nested)
                     .into_any_element(),
@@ -923,9 +948,53 @@ impl Shell {
             .then(|| self.plugin_header_menu(UiSlot::SessionTitleView, cx))
     }
 
+    fn plugin_tab_close_button(&self, key: Key, title: &str, cx: &Context<Self>) -> AnyElement {
+        let id = SharedString::from(format!(
+            "close-plugin-tab/{}/{}",
+            key.plugin, key.contribution
+        ));
+        let button = self
+            .button(id.clone(), "")
+            .debug_selector(|| id.to_string())
+            .w(px(24.))
+            .px_0()
+            .child(crate::icons::icon("x", 14., self.palette.muted));
+        self.navigation_tooltip(
+            self.navigation_control(button, self.project_keyboard_enabled()),
+            format!("{} · {title}", self.tr("关闭插件标签", "Close Plugin Tab")),
+        )
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            shell.close_plugin_tab(&key, window, cx);
+        }))
+        .into_any_element()
+    }
+
+    fn closed_plugin_tabs(&self) -> impl Iterator<Item = (&str, Surface)> {
+        self.desktop_plugins
+            .entries(UiSlot::InspectorTabs)
+            .filter_map(|entry| {
+                let Contribution::Ui { title, scope, .. } = entry.view else {
+                    return None;
+                };
+                let key = entry.key();
+                if !self.plugin_ui.closed_tabs.contains(&key) {
+                    return None;
+                }
+                Some((
+                    title.as_str(),
+                    Surface {
+                        key,
+                        binding: self.plugin_binding(*scope)?,
+                    },
+                ))
+            })
+    }
+
     pub(in crate::shell) fn plugin_inspector_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        self.plugin_ui.inspector.as_ref()?;
-        Some(self.plugin_header_menu(UiSlot::InspectorMenu, cx))
+        (self.plugin_ui.inspector.is_some()
+            || (!self.plugin_ui.closed_tabs.is_empty()
+                && self.closed_plugin_tabs().next().is_some()))
+        .then(|| self.plugin_header_menu(UiSlot::InspectorMenu, cx))
     }
 
     fn plugin_header_menu(&self, slot: UiSlot, cx: &Context<Self>) -> AnyElement {
@@ -963,6 +1032,7 @@ impl Shell {
             .occlude()
             .child(
                 self.navigation_control(self.button(id, label), enabled)
+                    .debug_selector(|| id.to_string())
                     .track_focus(&trigger)
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         shell.plugin_ui.inspector_menu = inspector && !open;
@@ -978,7 +1048,8 @@ impl Shell {
                     .absolute()
                     .top_full()
                     .right_0()
-                    .w(px(180.0))
+                    .w(px(if inspector { 220. } else { 180. }))
+                    .when(inspector, |menu| menu.max_h(px(300.)).overflow_y_scroll())
                     .p_2()
                     .rounded_md()
                     .bg(self.palette.bg)
@@ -986,7 +1057,7 @@ impl Shell {
                     .border_1()
                     .border_color(self.palette.line)
                     .occlude()
-                    .when(inspector, |menu| {
+                    .when(inspector && self.plugin_ui.inspector.is_some(), |menu| {
                         menu.child(
                             self.button(
                                 "plugin-panel-pin",
@@ -1006,8 +1077,59 @@ impl Shell {
                                 },
                             )),
                         )
+                        .child(
+                            self.button(
+                                "plugin-panel-close-tab",
+                                self.tr("关闭当前标签", "Close Current Tab"),
+                            )
+                            .debug_selector(|| "plugin-panel-close-tab".into())
+                            .tab_index(0)
+                            .tab_stop(enabled)
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| {
+                                    if let Some(key) =
+                                        shell.plugin_ui.inspector.as_ref().map(|s| s.key.clone())
+                                    {
+                                        shell.close_plugin_tab(&key, window, cx);
+                                    }
+                                },
+                            )),
+                        )
                     })
-                    .children(self.plugin_items(slot, Input::default(), cx))
+                    .when(!inspector || self.plugin_ui.inspector.is_some(), |menu| {
+                        menu.children(self.plugin_items(slot, Input::default(), cx))
+                    })
+                    .when(inspector, |menu| {
+                        menu.children(self.closed_plugin_tabs().map(|(title, surface)| {
+                            let key = &surface.key;
+                            let id = SharedString::from(format!(
+                                "reopen-plugin-tab/{}/{}",
+                                key.plugin, key.contribution
+                            ));
+                            self.button(id.clone(), "")
+                                .debug_selector(|| id.to_string())
+                                .w_full()
+                                .justify_start()
+                                .tab_index(0)
+                                .tab_stop(enabled)
+                                .child(
+                                    self.text(
+                                        format!("{} · {title}", self.tr("重新打开", "Reopen")),
+                                        12.,
+                                        self.palette.text,
+                                    )
+                                    .truncate(),
+                                )
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    if shell
+                                        .plugin_surface(&surface, UiSlot::InspectorTabs)
+                                        .is_some()
+                                    {
+                                        shell.show_plugin_panel(surface.clone(), window, cx);
+                                    }
+                                }))
+                        }))
+                    })
                     .on_mouse_down_out(cx.listener(
                         move |shell, event: &gpui::MouseDownEvent, _, cx| {
                             if !bounds
@@ -1265,7 +1387,22 @@ impl Shell {
         Some(Surface { key, binding })
     }
 
+    fn close_plugin_tab(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_ui.closed_tabs.insert(key.clone());
+        if self
+            .plugin_ui
+            .inspector
+            .as_ref()
+            .is_some_and(|active| active.key == *key)
+        {
+            self.plugin_ui.close_inspector();
+            self.layout.inspector_focus.focus(window);
+        }
+        cx.notify();
+    }
+
     fn show_plugin_panel(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_ui.closed_tabs.remove(&surface.key);
         let pinned = self.plugin_ui.pinned && self.plugin_ui.inspector.as_ref() == Some(&surface);
         self.plugin_ui.close_inspector();
         self.plugin_ui.inspector = Some(surface);
@@ -1278,6 +1415,26 @@ impl Shell {
         self.plugin_ui.usage.take();
         if self.plugin_ui.view_menu && !self.plugin_views_available() {
             self.plugin_ui.view_menu = false;
+        }
+        self.plugin_ui.closed_tabs.retain(|key| {
+            self.desktop_plugins
+                .entry(key, UiSlot::InspectorTabs)
+                .is_some()
+        });
+        if self.plugin_ui.inspector_menu
+            && self.plugin_ui.inspector.is_none()
+            && self.closed_plugin_tabs().next().is_none()
+        {
+            self.plugin_ui.inspector_menu = false;
+        }
+        // An attachment preview can restore a panel after its tab was closed.
+        if self
+            .plugin_ui
+            .inspector
+            .as_ref()
+            .is_some_and(|active| self.plugin_ui.closed_tabs.contains(&active.key))
+        {
+            self.plugin_ui.close_inspector();
         }
         if let Some(surface) = self.plugin_ui.inspector.as_ref() {
             let target = self.resolve_plugin_target(
@@ -1480,6 +1637,7 @@ impl Shell {
         let query = query.to_lowercase();
         self.desktop_plugins
             .entries(UiSlot::SettingsSections)
+            .filter(|entry| !self.desktop_plugins.ui_hidden(entry.plugin))
             .filter_map(move |entry| {
                 let Contribution::Ui {
                     title,
@@ -1780,10 +1938,8 @@ impl Shell {
 }
 
 #[cfg(all(test, feature = "ui-tests"))]
-#[gpui::test]
-fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
-    use crate::shell::{WORKBENCH_RAIL_WIDTH, desktop_plugins::Store, workbench::Workbench};
-    use gpui::AssetSource;
+fn plugin_tabs_fixture(cx: &mut gpui::TestAppContext) -> &mut gpui::VisualTestContext {
+    use crate::shell::{desktop_plugins::Store, workbench::Workbench};
     use serde_json::json;
 
     let plugin = |id: &str, title: &str, scope: &str, icon: &str, target: &str| {
@@ -1839,6 +1995,15 @@ fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
     });
     cx.simulate_resize(gpui::size(px(1440.), px(900.)));
     cx.run_until_parked();
+    cx
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{WORKBENCH_RAIL_WIDTH, workbench::Workbench};
+    use gpui::AssetSource;
+    let cx = plugin_tabs_fixture(cx);
     let asset = |icon| {
         crate::icons::Icons
             .load(rail_icon_path(icon))
@@ -1872,4 +2037,89 @@ fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
             assert_eq!(key.contribution, target);
         });
     }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn inspector_tabs_close_independently_and_reopen(cx: &mut gpui::TestAppContext) {
+    use crate::shell::workbench::Workbench;
+    let cx = plugin_tabs_fixture(cx);
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    let tab_count = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .plugin_items(UiSlot::InspectorTabs, Input::default(), cx)
+                    .len()
+            })
+        })
+    };
+    let usage = "close-plugin-tab/token-usage/usage";
+    let jobs = "close-plugin-tab/job-scheduler/jobs-panel";
+    let rail = "plugin-rail/chart-column/Token 用量";
+    let previous = cx.update(|_, cx| view.read(cx).files.tab);
+    click(cx, rail);
+    cx.update(|_, cx| view.update(cx, |shell, _| shell.plugin_ui.pinned = true));
+    assert_eq!(tab_count(cx), 2);
+    click(cx, jobs);
+    assert_eq!(tab_count(cx), 1);
+    cx.update(|_, cx| {
+        let state = &view.read(cx).plugin_ui;
+        assert_eq!(state.inspector.as_ref().unwrap().key.contribution, "usage");
+        assert!(state.pinned);
+    });
+    click(cx, usage);
+    assert_eq!(tab_count(cx), 0);
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.desktop_inspector_open());
+        assert!(shell.files.tab == previous);
+        assert!(shell.plugin_ui.inspector.is_none());
+        assert!(shell.plugin_ui.inspector_document.is_none());
+        assert!(!shell.plugin_ui.pinned);
+    });
+    click(cx, "plugin-panel-menu");
+    click(cx, "reopen-plugin-tab/job-scheduler/jobs-panel");
+    assert_eq!(tab_count(cx), 1);
+    cx.update(|_, cx| {
+        let state = &view.read(cx).plugin_ui;
+        assert_eq!(
+            state.inspector.as_ref().unwrap().key.contribution,
+            "jobs-panel"
+        );
+    });
+    click(cx, rail);
+    assert_eq!(tab_count(cx), 2);
+    cx.update(|_, cx| {
+        let state = &view.read(cx).plugin_ui;
+        assert_eq!(state.inspector.as_ref().unwrap().key.contribution, "usage");
+        assert!(state.closed_tabs.is_empty());
+    });
+    // The active tab's close button may be outside the horizontal viewport.
+    cx.update(|_, cx| {
+        view.update(cx, |shell, cx| {
+            shell.layout.inspector_width = Some(320.);
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    click(cx, "plugin-panel-menu");
+    click(cx, "plugin-panel-close-tab");
+    assert_eq!(tab_count(cx), 1);
+    cx.update(|_, cx| {
+        let shell = view.read(cx);
+        assert!(shell.desktop_inspector_open());
+        assert!(shell.plugin_ui.inspector.is_none());
+        assert!(!shell.plugin_ui.inspector_menu);
+    });
 }

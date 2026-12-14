@@ -667,6 +667,11 @@ impl Reading {
         state.restore = Some(position);
     }
 
+    /// Expanding a long section at the bottom should keep its title in view.
+    pub(super) fn preserve_offset(&self, scroll: &ScrollHandle) {
+        self.restore_on_layout(scroll, Position::Offset(scroll.offset().y));
+    }
+
     pub(super) fn preserve_top_on_prepend(&self, scroll: &ScrollHandle) {
         // When every row fits, top and bottom share the same scroll offset.
         // Loading earlier messages should keep this view anchored to its rows.

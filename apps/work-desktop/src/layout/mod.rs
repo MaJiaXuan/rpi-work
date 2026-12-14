@@ -221,6 +221,28 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let stroke = &event.keystroke;
+        let modifiers = stroke.modifiers;
+        let cycle = stroke.key == "tab" && modifiers.control && !modifiers.platform;
+        if cycle || (primary_modifier(modifiers) && matches!(stroke.key.as_str(), "t" | "w")) {
+            if self.layout.inspector_fullscreen
+                || self.layout.overlay.is_some()
+                || self.layout.inspector_focus.contains_focused(window, cx)
+                || self.navigation.session_menu.is_some()
+                || self.navigation.project_menu.is_some()
+            {
+                return false;
+            }
+            if cycle {
+                if modifiers.alt
+                    || modifiers.function
+                    || !self.navigation_keyboard_enabled()
+                    || self.focused_input_is_marked(window)
+                {
+                    return false;
+                }
+                return self.cycle_session_tab(modifiers.shift, window, cx);
+            }
+        }
         if !primary_modifier(stroke.modifiers) || stroke.modifiers.alt || stroke.modifiers.function
         {
             return false;
