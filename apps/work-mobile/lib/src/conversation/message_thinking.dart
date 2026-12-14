@@ -120,8 +120,21 @@ class _ThinkingSection extends StatelessWidget {
         collapsedShape: const RoundedRectangleBorder(
           borderRadius: workControlRadius,
         ),
-        iconColor: muted,
-        collapsedIconColor: muted,
+        trailing: Builder(
+          builder: (context) {
+            final controller = ExpansibleController.of(context);
+            return ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => Icon(
+                controller.isExpanded
+                    ? LucideIcons300.chevronDown
+                    : LucideIcons300.chevronRight,
+                size: 15,
+                color: muted,
+              ),
+            );
+          },
+        ),
         leading: Icon(LucideIcons300.listChecks, size: 16, color: muted),
         title: Text(
           context.tr('思考过程', 'Reasoning'),

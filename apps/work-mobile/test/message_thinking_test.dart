@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
@@ -39,6 +40,49 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 
 void main() {
   final header = find.text('Reasoning');
+  testWidgets(
+    'thinking chevron matches tool groups and follows expansion during streaming',
+    (t) async {
+      final tr = _history([])
+        ..apply(
+          _update(1, {'eventType': 'thinking_delta', 'delta': 'Checking'}),
+        );
+      await _show(t, tr);
+      final right = find.byIcon(LucideIcons300.chevronRight);
+      final down = find.byIcon(LucideIcons300.chevronDown);
+      final leading = find.byIcon(LucideIcons300.listChecks);
+      final center = t.getCenter(right);
+      expect(t.getSize(right), const Size.square(15));
+      expect(center.dy, closeTo(t.getCenter(leading).dy, 0.5));
+      expect(
+        center.dx,
+        closeTo(t.getRect(find.byType(ExpansionTile)).right - 8 - 7.5, 0.5),
+      );
+      expect(down, findsNothing);
+      await t.tap(right);
+      await t.pumpAndSettle();
+      expect(right, findsNothing);
+      expect(t.getCenter(down), center);
+      expect(t.getSize(down), const Size.square(15));
+      expect(t.widget<Icon>(down).color, t.widget<Icon>(leading).color);
+      tr.apply(
+        _update(2, {
+          'eventType': 'text_delta',
+          'contentIndex': 1,
+          'delta': 'Done',
+        }),
+      );
+      await _show(t, tr);
+      expect(down, findsOneWidget);
+      expect(find.text('Checking'), findsOneWidget);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      expect(right, findsOneWidget);
+      expect(down, findsNothing);
+      expect(find.text('Checking'), findsNothing);
+    },
+  );
+
   testWidgets(
     'expanded thinking renders streamed Markdown and keeps images inert',
     (t) async {
