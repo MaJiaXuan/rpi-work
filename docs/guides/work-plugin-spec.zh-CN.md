@@ -255,9 +255,37 @@ rpi-work install ./review-workbench-panel.tar
 | `desktop.insertDraft` | `{ "text": "…" }`，向当前编辑中的草稿追加最多 4096 字节的文本，返回 `{ "inserted": true }`。用户可编辑草稿并自行发送。 |
 | `desktop.usageNodes` | `{}`，返回本机和当前已连接远程节点中可查询的 `{ id, name }` 列表。 |
 | `desktop.queryUsage` | `{ "nodeId": "…", "startMs": 0, "endMs": 1 }`。时间为 Unix 毫秒，包含起点，排除终点。返回按会话、供应商和模型汇总的 `sessions`，以及 `incompleteSessions`、`skippedRecords`、`truncated`。会话行使用 `sessionId`、`projectId` 和 `requests`，以及有记录的 `provider`、`model`、`input`、`output`、`cacheRead`、`cacheWrite`、`totalTokens`、`cost`。 |
+| `desktop.queryUsageEntries` | `{ "nodeId": "…", "startMs": 0, "endMs": 1, "cursor": null, "limit": 128 }`。按节点增量读取助手用量。`cursor`、`limit` 可省略。 |
+| `desktop.storage.get` | `{ "key": "summary" }` 返回 `{ "found": true, "value": … }`。键不存在时 `found` 为 `false`，`value` 为 `null`。 |
+| `desktop.storage.set` | `{ "key": "summary", "value": … }` 原子替换一个 JSON 值，成功返回 `{ "stored": true }`。 |
+| `desktop.storage.delete` | `{ "key": "summary" }` 删除一个键。返回的 `deleted` 表示原来是否存在。 |
 | `desktop.readSessionTrace` | `session` 作用域专用。传 `{}` 读取绑定会话的最新一页，传 `{ "cursor": nextCursor }` 从同一面板返回的游标向前读取。响应含按原生顺序排列的 `messages`、`nextCursor`（无更多页时为 `null`）及 `olderUnavailable`（节点缺少所需分页元数据时为 `true`）。消息包含用户输入、模型请求、工具调用与结果或上下文摘要。文本预览使用 `{ text, truncated }`。 |
 | `desktop.readLangfuseTrace` | `session` 作用域专用。`{ "type": "traces", "cursor"? }` 分页读取绑定会话的逻辑根。`{ "type": "observations", "traceId": "…", "cursor"? }` 分页读取同一 Trace 下的节点。`{ "type": "detail", "traceId": "…", "observationId": "…" }` 读取单节点详情。返回 `{ rows, nextCursor }`，游标用于继续相同查询。节点读取数据目录中的 `langfuse-read.json`，验证 Trace 归属后向 Langfuse v2 发出只读请求。 |
 | 节点能力，例如 `node.sharing.read` | 使用能力定义的 JSON 参数。宿主通过当前节点已有的组件目录选择启用且获准提供该能力的组件，沿用节点认证与本机限制，并核对调用时的组件摘要。节点须支持带摘要的组件调用。 |
+
+#### 用量分时统计和增量同步
+
+`desktop.queryUsage` 可附加 `ranges`，最多 168 个 `{ startMs, endMs }`，均须在外层区间内。区间可以重叠。一次扫描返回原有汇总和按请求顺序排列的 `buckets`。每项包含 `startMs`、`endMs`、`requests` 和可确定的用量及费用合计。空区间内没有请求时 `requests` 为零。省略 `ranges` 保留旧响应。汇总仍有单会话 1,024 条、单次 16,384 条消息、256 个会话和 15 秒的上限。面板响应超出预算时优先保留分时数据，`truncated` 为 `true`。
+
+增量查询和汇总查询分别授权。面板通过 `desktop.usageNodes` 选择节点。首次调用 `desktop.queryUsageEntries` 时省略 `cursor`。以下是一次增量响应。
+
+```json
+{
+  "nodeId": "rpi-work://local",
+  "entries": [{"sessionId":"s1","entryId":"e1","timestamp":100,"provider":"example","model":"m","input":8,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":12,"cost":0.01}],
+  "removed": [{"sessionId":"s1","entryId":"e0"}],
+  "nextCursor": "opaque", "hasMore": false, "reset": false,
+  "incompleteSessions": 0, "skippedRecords": 0, "truncated": false
+}
+```
+
+- 时间为 Unix 毫秒，包含起点、排除终点。按 `(nodeId, sessionId, entryId)` 先删除 `removed`，再用 `entries` 覆盖或新增。原生 UUIDv7 分支副本按最早注册的会话归属，较早副本在后续批次出现时，旧归属会被移除。旧格式 ID 仅在单个会话内去重。缺失的数值字段省略。接口不返回聊天正文、工具结果或文件路径。
+- 每页最多返回 `limit` 项变更（1–128，默认 128）。即使本页为空，只要 `hasMore` 为 `true` 就保持时间范围不变，传入 `nextCursor` 继续。应用变更后再保存游标。`hasMore` 为 `false` 时保留该游标供下次轮询，此时可以移动或扩大区间。建议先同步最近一小时，再扩大到七天。后台会检查原生来源指纹，能发现时间较早的补录和分支变化。
+- 每个节点保留最近 4 个内存同步状态。首次读取、游标过期或节点重启后 `reset` 为 `true`。另建快照并保留旧缓存供显示，等所有页读完且没有截断、跳过或不完整记录后再整体替换。读取失败不会单独产生删除事件。同步最多跟踪 4,096 个会话，每会话检查 16,384 条消息，每个游标最多保留 16,384 条用量记录或 8 MiB。达到记录或字节限制时检查 `truncated`，缩小区间重试。单节点同时只能执行一次用量读取。
+
+#### 插件本地存储
+
+三种存储操作需各自声明并授权。宿主按已授权插件 ID 隔离，同一设备上同一插件的不同面板、节点和版本共用数据，重启后可读。请把 `nodeId` 纳入缓存键。键为 1–128 字节、不含控制字符的 UTF-8 文本，每个插件最多 2,048 个键。单值序列化后最多 15 KiB，整次调用仍受 16 KiB 参数限制。可分块保存记录，最后写入索引和游标。宿主不自动清理过期值，插件负责保留期限、聚合和图表。不要存储密钥或聊天正文。
 
 #### 实时宿主投影
 

@@ -952,7 +952,8 @@ async fn perform(
             )
             .await?
         }
-        ("POST", ["usage", "query"]) => json!(w.usage_query(typed_body(&body)?).await?),
+        ("POST", ["usage", "query"]) => json!(w.usage_batch(typed_body(&body)?).await?),
+        ("POST", ["usage", "entries"]) => json!(w.usage_entries(typed_body(&body)?).await?),
         ("GET", ["sessions"]) => json!({"sessions":w.sessions().await?}),
         ("POST", ["sessions"]) => {
             let backend = optional(&body, "backend").unwrap_or("rpi");
@@ -1067,7 +1068,7 @@ async fn perform(
         ) | (_, ["sessions", _, "configuration" | "access" | "dialogs"])
             | (
                 "POST",
-                ["providers", "subscription", _] | ["usage", "query"]
+                ["providers", "subscription", _] | ["usage", "query" | "entries"]
             )
     ) {
         response

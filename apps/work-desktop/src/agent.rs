@@ -6,6 +6,8 @@ use std::{
 };
 use work_host::{DESKTOP_AGENT_LIBRARY_ENV, LaunchOverrides};
 
+mod probes;
+
 pub(crate) const EXTENSION: &[u8] = include_bytes!(env!("RPI_WORK_DESKTOP_AGENT"));
 
 pub(crate) fn node_options() -> std::io::Result<LaunchOverrides> {
@@ -50,6 +52,14 @@ pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
         .args(&args)
         .env_remove(DESKTOP_AGENT_LIBRARY_ENV)
         .env_remove(desktop_tools_protocol::ENV);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    if let Some(result) = probes::forward(&mut command, &args, std::path::Path::new(extension)) {
+        return result;
+    }
     if legacy_rpc(&args) {
         command.arg("--extension").arg(extension);
         if let Some(parent) = std::path::Path::new(extension).parent() {
@@ -66,10 +76,6 @@ pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
-        // The extcore job owns both this launcher and its native child.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
         command
             .status()
             .map(|status| status.code().unwrap_or(1))

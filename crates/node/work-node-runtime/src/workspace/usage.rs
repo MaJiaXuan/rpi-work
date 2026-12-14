@@ -12,32 +12,78 @@ use std::{
     time::Duration,
 };
 use tokio::time::{Instant, timeout_at};
-use work_node_api::api::usage::{SessionUsage, UsageQuery, UsageReport};
+use work_node_api::api::usage::{
+    SessionUsage, UsageBatchQuery, UsageBucket, UsageMetrics, UsageQuery, UsageReport,
+};
 
-const PAGE_SIZE: usize = 32;
-const MAX_SESSION_PAGES: usize = 32;
+mod changes;
+pub(super) use changes::Feeds;
+
+const LIVE_PAGE: usize = 32;
+const SAVED_PAGE: usize = 128;
+const MAX_SESSION_MESSAGES: usize = 1024;
+const MAX_QUERY_MESSAGES: usize = 16_384;
 const MAX_QUERY_PAGES: usize = 512;
 const MAX_SESSIONS: usize = 256;
 const QUERY_TIME: Duration = Duration::from_secs(15);
 const LIVE_PAGE_TIME: Duration = Duration::from_secs(3);
 
+fn busy() -> WorkspaceError {
+    LocalError::Service {
+        kind: rpi_extcore::reply::ReplyKind::Conflict,
+        message: "a usage query is already running".into(),
+    }
+    .into()
+}
+
 impl LocalWorkspace {
     /// Read registered workspace history without starting a session.
     pub async fn usage_query(&self, request: UsageQuery) -> Result<UsageReport, WorkspaceError> {
+        self.usage_batch(UsageBatchQuery {
+            start_ms: request.start_ms,
+            end_ms: request.end_ms,
+            ranges: Vec::new(),
+        })
+        .await
+    }
+
+    /// Read each native page once even for overlapping time windows.
+    pub async fn usage_batch(&self, batch: UsageBatchQuery) -> Result<UsageReport, WorkspaceError> {
+        let request = UsageQuery {
+            start_ms: batch.start_ms,
+            end_ms: batch.end_ms,
+        };
+        if batch.ranges.len() > 168
+            || batch.ranges.iter().any(|range| {
+                range.start_ms < request.start_ms
+                    || range.end_ms > request.end_ms
+                    || range.start_ms >= range.end_ms
+            })
+        {
+            return Err(LocalError::InvalidInput(
+                "Expected at most 168 nonempty ranges inside the query window".into(),
+            )
+            .into());
+        }
         if request.start_ms >= request.end_ms {
             return Err(LocalError::InvalidInput("startMs must be less than endMs".into()).into());
         }
-        let _query = self
-            .inner
-            .usage_query
-            .try_lock()
-            .map_err(|_| LocalError::Service {
-                kind: rpi_extcore::reply::ReplyKind::Conflict,
-                message: "a usage query is already running".into(),
-            })?;
+        let _query = self.inner.usage_query.try_lock().map_err(|_| busy())?;
         let deadline = Instant::now() + QUERY_TIME;
         let scan = timeout_at(deadline, self.inner.lifecycle.read()).await;
-        let mut report = UsageReport::default();
+        let mut report = UsageReport {
+            buckets: batch
+                .ranges
+                .iter()
+                .map(|range| UsageBucket {
+                    start_ms: range.start_ms,
+                    end_ms: range.end_ms,
+                    requests: 0,
+                    metrics: UsageMetrics::default(),
+                })
+                .collect(),
+            ..UsageReport::default()
+        };
         let Ok(_lifecycle) = scan else {
             report.truncated = true;
             return Ok(report);
@@ -51,7 +97,8 @@ impl LocalWorkspace {
         sessions.sort_unstable_by(|a, b| {
             (a.created_at, &a.session_id).cmp(&(b.created_at, &b.session_id))
         });
-        let mut budget = Budget { deadline, pages: 0 };
+        let mut budget = Budget::new(deadline);
+        let mut buckets: Vec<_> = batch.ranges.iter().map(|_| Totals::default()).collect();
         let mut native_origins = HashSet::new();
         for (index, summary) in sessions.iter().enumerate() {
             if index == MAX_SESSIONS || budget.exhausted() {
@@ -67,20 +114,20 @@ impl LocalWorkspace {
                 continue;
             };
             let mut usage = SessionScan::new(request, &mut native_origins);
-            let live = timeout_at(deadline, async {
-                let host = service.live_session(&summary.session_id).await?;
-                (host.snapshot().await.status != "closed").then_some(host)
-            })
-            .await;
-            let outcome = match live {
-                Ok(Some(host)) => {
-                    let reads = self.native_retirement_gate(&summary.session_id)?;
-                    scan_live(&host, &reads, &mut budget, &mut usage).await
+            let mut reader = Reader::default();
+            let outcome = loop {
+                match reader
+                    .page(self, &service, &summary.session_id, &mut budget)
+                    .await
+                {
+                    Ok(page) => {
+                        usage.ingest_ranges(page.messages, &batch.ranges, &mut buckets);
+                        if page.done {
+                            break ScanOutcome::Complete;
+                        }
+                    }
+                    Err(outcome) => break outcome,
                 }
-                Ok(None) => {
-                    scan_saved(&service, &summary.session_id, &mut budget, &mut usage).await
-                }
-                Err(_) => ScanOutcome::Limited,
             };
             report.incomplete_sessions +=
                 u64::from(usage.incomplete || outcome != ScanOutcome::Complete);
@@ -90,6 +137,10 @@ impl LocalWorkspace {
                 .sessions
                 .extend(usage.rows(&summary.session_id, project_id));
         }
+        for (bucket, totals) in report.buckets.iter_mut().zip(buckets) {
+            bucket.requests = totals.requests;
+            bucket.metrics = totals.metrics();
+        }
         Ok(report)
     }
 }
@@ -97,11 +148,22 @@ impl LocalWorkspace {
 struct Budget {
     deadline: Instant,
     pages: usize,
+    messages: usize,
 }
 
 impl Budget {
+    fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            pages: 0,
+            messages: 0,
+        }
+    }
+
     fn exhausted(&self) -> bool {
-        self.pages >= MAX_QUERY_PAGES || Instant::now() >= self.deadline
+        self.pages >= MAX_QUERY_PAGES
+            || self.messages >= MAX_QUERY_MESSAGES
+            || Instant::now() >= self.deadline
     }
 
     fn next(&mut self) -> bool {
@@ -120,98 +182,154 @@ enum ScanOutcome {
     Limited,
 }
 
-async fn scan_saved(
-    service: &Service,
-    id: &str,
-    budget: &mut Budget,
-    usage: &mut SessionScan<'_>,
-) -> ScanOutcome {
-    let mut cursor = None;
-    for _ in 0..MAX_SESSION_PAGES {
-        if !budget.next() {
-            break;
-        }
-        let request = ResourceHistoryRequest {
-            limit: PAGE_SIZE,
-            cursor,
-        };
-        let page = match timeout_at(
-            budget.deadline,
-            service.resource_saved_history(id.to_owned(), request),
-        )
-        .await
-        {
-            Ok(Ok(page)) => page,
-            Ok(Err(error)) if error.kind != ResourceErrorKind::LimitExceeded => {
-                return ScanOutcome::Unavailable;
-            }
-            _ => return ScanOutcome::Limited,
-        };
-        usage.ingest(page.messages);
-        cursor = page.cursor;
-        if cursor.is_none() {
-            return ScanOutcome::Complete;
-        }
-    }
-    ScanOutcome::Limited
+#[derive(Default)]
+struct Reader {
+    count: usize,
+    saved: Option<rpi_extcore::resources::ResourceHistoryCursor>,
+    saved_limit: Option<usize>,
+    before: Option<String>,
+    anchor: Option<BranchAnchor>,
+    ids: HashSet<String>,
 }
 
-async fn scan_live(
-    host: &HostSession,
-    reads: &tokio::sync::RwLock<()>,
-    budget: &mut Budget,
-    usage: &mut SessionScan<'_>,
-) -> ScanOutcome {
-    if !host.supports_command("get_messages") {
-        return ScanOutcome::Unavailable;
-    }
-    let mut before = None;
-    let mut anchor: Option<BranchAnchor> = None;
-    let mut entries = HashSet::new();
-    for _ in 0..MAX_SESSION_PAGES {
-        if !budget.next() {
-            break;
+struct Page {
+    messages: Vec<Value>,
+    source: Option<String>,
+    done: bool,
+}
+
+impl Reader {
+    async fn page(
+        &mut self,
+        workspace: &LocalWorkspace,
+        service: &Service,
+        id: &str,
+        budget: &mut Budget,
+    ) -> Result<Page, ScanOutcome> {
+        let remaining =
+            (MAX_SESSION_MESSAGES - self.count).min(MAX_QUERY_MESSAGES - budget.messages);
+        if remaining == 0 || !budget.next() {
+            return Err(ScanOutcome::Limited);
         }
-        // This is an RPC to the existing host, never a workspace session command.
+        let live = timeout_at(budget.deadline, async {
+            let host = service.live_session(id).await?;
+            (host.snapshot().await.status != "closed").then_some(host)
+        })
+        .await
+        .map_err(|_| ScanOutcome::Limited)?;
+        let page = match live {
+            Some(host) if self.saved.is_none() => {
+                let reads = workspace
+                    .native_retirement_gate(id)
+                    .map_err(|_| ScanOutcome::Unavailable)?;
+                self.live(&host, &reads, budget, remaining.min(LIVE_PAGE))
+                    .await?
+            }
+            None if self.anchor.is_none() => self.saved(service, id, budget, remaining).await?,
+            _ => return Err(ScanOutcome::Unavailable),
+        };
+        self.count += page.messages.len();
+        budget.messages += page.messages.len();
+        Ok(page)
+    }
+
+    async fn saved(
+        &mut self,
+        service: &Service,
+        id: &str,
+        budget: &mut Budget,
+        remaining: usize,
+    ) -> Result<Page, ScanOutcome> {
+        let mut limit = self.saved_limit.unwrap_or(SAVED_PAGE).min(remaining);
+        loop {
+            let request = ResourceHistoryRequest {
+                limit,
+                cursor: self.saved.clone(),
+            };
+            let page = match timeout_at(
+                budget.deadline,
+                service.resource_saved_history(id.to_owned(), request),
+            )
+            .await
+            {
+                Ok(Ok(page)) => page,
+                Ok(Err(error)) if error.kind == ResourceErrorKind::LimitExceeded => {
+                    if limit == 1 || !budget.next() {
+                        return Err(ScanOutcome::Limited);
+                    }
+                    limit /= 2;
+                    self.saved_limit = Some(limit);
+                    continue;
+                }
+                Ok(Err(_)) => return Err(ScanOutcome::Unavailable),
+                Err(_) => return Err(ScanOutcome::Limited),
+            };
+            if self.saved.as_ref().is_some_and(|old| {
+                old.source != page.source
+                    || old.leaf_id != page.leaf_id
+                    || page
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|next| next.after_seq <= old.after_seq)
+            }) {
+                return Err(ScanOutcome::Unavailable);
+            }
+            self.saved = page.cursor;
+            return Ok(Page {
+                messages: page.messages,
+                source: Some(page.source),
+                done: self.saved.is_none(),
+            });
+        }
+    }
+
+    async fn live(
+        &mut self,
+        host: &HostSession,
+        reads: &tokio::sync::RwLock<()>,
+        budget: &Budget,
+        limit: usize,
+    ) -> Result<Page, ScanOutcome> {
+        if !host.supports_command("get_messages") {
+            return Err(ScanOutcome::Unavailable);
+        }
         let command = async {
             let _read = reads.read().await;
             host.command(
                 "get_messages",
-                json!({"limit": PAGE_SIZE, "beforeId": before}),
+                json!({"limit":limit, "beforeId":self.before}),
                 LIVE_PAGE_TIME,
             )
             .await
         };
-        let data = match timeout_at(budget.deadline, command).await {
-            Ok(Ok(data)) => data,
-            Ok(Err(_)) => return ScanOutcome::Unavailable,
-            Err(_) => return ScanOutcome::Limited,
-        };
-        let Ok(page) = validate_page(data, before.as_deref(), PAGE_SIZE, anchor.as_ref()) else {
-            return ScanOutcome::Unavailable;
-        };
-        // Validation already checked that each message has an entry ID.
-        if page
-            .messages
-            .iter()
-            .any(|message| !entries.insert(message["entryId"].as_str().unwrap().to_owned()))
-        {
-            return ScanOutcome::Unavailable;
+        let data = timeout_at(budget.deadline, command)
+            .await
+            .map_err(|_| ScanOutcome::Limited)?
+            .map_err(|_| ScanOutcome::Unavailable)?;
+        let page = validate_page(data, self.before.as_deref(), limit, self.anchor.as_ref())
+            .map_err(|_| ScanOutcome::Unavailable)?;
+        for message in &page.messages {
+            let id = message["entryId"]
+                .as_str()
+                .ok_or(ScanOutcome::Unavailable)?;
+            if !self.ids.insert(id.to_owned()) {
+                return Err(ScanOutcome::Unavailable);
+            }
         }
-        let records = entries.len() as u64;
+        let records = self.ids.len() as u64;
         if (page.has_more && records >= page.anchor.total)
             || (!page.has_more && records != page.anchor.total)
         {
-            return ScanOutcome::Unavailable;
+            return Err(ScanOutcome::Unavailable);
         }
-        usage.ingest(page.messages);
-        if !page.has_more {
-            return ScanOutcome::Complete;
-        }
-        before = page.first_id;
-        anchor = Some(page.anchor);
+        self.before = page.first_id;
+        self.anchor = Some(page.anchor);
+        Ok(Page {
+            messages: page.messages,
+            source: None,
+            done: !page.has_more,
+        })
     }
-    ScanOutcome::Limited
 }
 
 #[derive(Default)]
@@ -226,6 +344,17 @@ struct Totals {
 }
 
 impl Totals {
+    fn metrics(&self) -> UsageMetrics {
+        UsageMetrics {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read,
+            cache_write: self.cache_write,
+            total_tokens: self.total_tokens,
+            cost: self.cost,
+        }
+    }
+
     fn record(&mut self, usage: &Value) -> bool {
         fn tokens(total: &mut Option<u64>, value: &Value, first: bool) -> bool {
             let value = value.as_u64();
@@ -280,17 +409,27 @@ impl<'a> SessionScan<'a> {
         }
     }
 
+    #[cfg(test)]
     fn ingest(&mut self, messages: Vec<Value>) {
+        self.ingest_ranges(messages, &[], &mut []);
+    }
+
+    fn ingest_ranges(
+        &mut self,
+        messages: Vec<Value>,
+        ranges: &[UsageQuery],
+        buckets: &mut [Totals],
+    ) {
         for message in messages {
             match message["role"].as_str() {
-                Some("assistant") => self.assistant(&message),
+                Some("assistant") => self.assistant(&message, ranges, buckets),
                 Some(_) => (),
                 None => self.skip(),
             }
         }
     }
 
-    fn assistant(&mut self, message: &Value) {
+    fn assistant(&mut self, message: &Value, ranges: &[UsageQuery], buckets: &mut [Totals]) {
         let Some(timestamp) = message["timestamp"].as_u64() else {
             self.skip();
             return;
@@ -313,6 +452,11 @@ impl<'a> SessionScan<'a> {
         } else {
             // Older entry IDs are only usable within the transcript that owns them.
             self.incomplete = true;
+        }
+        for (range, bucket) in ranges.iter().zip(buckets) {
+            if (range.start_ms..range.end_ms).contains(&timestamp) {
+                bucket.record(&message["usage"]);
+            }
         }
         let provider = recorded_text(&message["provider"]);
         let model = recorded_text(&message["model"]);

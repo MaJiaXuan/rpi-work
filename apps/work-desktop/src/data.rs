@@ -724,17 +724,23 @@ impl Node {
     pub(super) fn plugin_usage_query(
         &self,
         client: WorkspaceClient,
-        query: work_core::api::usage::UsageQuery,
+        query: work_core::api::usage::UsageBatchQuery,
     ) -> JoinHandle<Result<Value, String>> {
         self.runtime.spawn(async move {
+            let expected = query.ranges.len();
             let mut report = tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                client.usage_query(query),
+                client.usage_batch(query),
             )
             .await
             .map_err(|_| "The usage query timed out".to_owned())?
             .map_err(|_| "Usage reporting is unavailable on this node".to_owned())?;
-            let mut bytes = 0;
+            if report.buckets.len() != expected {
+                return Err("This node does not support usage ranges".into());
+            }
+            let mut bytes = serde_json::to_vec(&report.buckets)
+                .map_err(|error| error.to_string())?
+                .len();
             for (index, row) in report.sessions.iter().enumerate() {
                 bytes += serde_json::to_vec(row)
                     .map_err(|error| error.to_string())?
@@ -747,6 +753,28 @@ impl Node {
                 }
             }
             serde_json::to_value(report).map_err(|error| error.to_string())
+        })
+    }
+
+    pub(super) fn plugin_usage_entries(
+        &self,
+        client: WorkspaceClient,
+        node_id: String,
+        query: work_core::api::usage::UsageEntriesQuery,
+    ) -> JoinHandle<Result<Value, String>> {
+        self.runtime.spawn(async move {
+            let changes = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                client.usage_entries(query),
+            )
+            .await
+            .map_err(|_| "The usage sync timed out".to_owned())?
+            .map_err(|_| {
+                "Usage sync unavailable. Check the cursor range and node version.".to_owned()
+            })?;
+            let mut value = serde_json::to_value(changes).map_err(|error| error.to_string())?;
+            value["nodeId"] = Value::String(node_id);
+            Ok(value)
         })
     }
 

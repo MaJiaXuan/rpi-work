@@ -8,7 +8,7 @@ use state::{StateField, Subscription};
 use gpui::{AnyElement, Bounds, Context, Pixels, Task, Window, canvas, div, prelude::*};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use work_core::api::usage::UsageQuery;
+use work_core::api::usage::{UsageBatchQuery, UsageEntriesQuery};
 use work_host::plugins::InspectorAdmission;
 use work_plugin_api::InspectorAction;
 use work_viewmodel::conversation::markdown::MarkdownView;
@@ -111,14 +111,6 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Draft {
     text: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct UsageRequest {
-    node_id: String,
-    start_ms: u64,
-    end_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -545,7 +537,12 @@ impl Shell {
         let navigation = (StateField::from_capability(&action.capability).is_none()
             && !matches!(
                 action.capability.as_str(),
-                "desktop.usageNodes" | "desktop.queryUsage"
+                "desktop.usageNodes"
+                    | "desktop.queryUsage"
+                    | "desktop.queryUsageEntries"
+                    | "desktop.storage.get"
+                    | "desktop.storage.set"
+                    | "desktop.storage.delete"
             ))
         .then_some(self.navigation_revision);
         Some((action, navigation))
@@ -563,6 +560,7 @@ async fn invoke(
 ) -> Result<Value, String> {
     enum Dispatch {
         Immediate(Value),
+        Storage(Value),
         Query(tokio::task::JoinHandle<Result<Value, String>>),
     }
     let request = cx
@@ -645,25 +643,40 @@ async fn invoke(
                             .collect::<Vec<_>>();
                         Ok(Dispatch::Immediate(json!(nodes)))
                     }
-                    "desktop.queryUsage" => {
-                        let request: UsageRequest = serde_json::from_value(arguments)
-                            .map_err(|_| "Expected nodeId, startMs and endMs")?;
-                        if request.start_ms >= request.end_ms {
-                            return Err("The end of the date range must follow its start".into());
-                        }
+                    "desktop.queryUsage" | "desktop.queryUsageEntries" => {
+                        let mut arguments = arguments;
+                        let node_id = arguments
+                            .as_object_mut()
+                            .and_then(|map| map.remove("nodeId"))
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                            .ok_or("Expected nodeId")?;
                         let node = shell.node.as_ref().ok_or("No node is connected")?;
                         let (_, _, client) = shell
                             .plugin_nodes(window, cx)
                             .into_iter()
-                            .find(|(id, _, _)| *id == request.node_id)
+                            .find(|(id, _, _)| *id == node_id)
                             .ok_or("The requested usage node is unavailable")?;
-                        Ok(Dispatch::Query(node.plugin_usage_query(
-                            client,
-                            UsageQuery {
-                                start_ms: request.start_ms,
-                                end_ms: request.end_ms,
-                            },
-                        )))
+                        if action.capability == "desktop.queryUsageEntries" {
+                            let query: UsageEntriesQuery = serde_json::from_value(arguments)
+                                .map_err(
+                                    |_| "Expected startMs, endMs and optional cursor and limit",
+                                )?;
+                            Ok(Dispatch::Query(
+                                node.plugin_usage_entries(client, node_id, query),
+                            ))
+                        } else {
+                            let query: UsageBatchQuery = serde_json::from_value(arguments)
+                                .map_err(|_| "Expected startMs, endMs and optional ranges")?;
+                            if query.start_ms >= query.end_ms {
+                                return Err(
+                                    "The end of the date range must follow its start".into()
+                                );
+                            }
+                            Ok(Dispatch::Query(node.plugin_usage_query(client, query)))
+                        }
+                    }
+                    "desktop.storage.get" | "desktop.storage.set" | "desktop.storage.delete" => {
+                        Ok(Dispatch::Storage(arguments))
                     }
                     READ_SESSION_TRACE | READ_LANGFUSE_TRACE => {
                         let session = surface
@@ -696,10 +709,14 @@ async fn invoke(
         })
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())??;
-    drop(admission);
     match request {
+        Dispatch::Storage(arguments) => {
+            cx.background_spawn(async move { admission.storage(arguments) })
+                .await
+        }
         Dispatch::Immediate(value) => Ok(value),
         Dispatch::Query(request) => {
+            drop(admission);
             let _cancel = AbortOnDrop(request.abort_handle());
             let value = request.await.map_err(|error| error.to_string())??;
             if serde_json::to_vec(&value)

@@ -271,7 +271,12 @@ impl Store {
         {
             return Err("Inspector capability grant changed".into());
         }
-        Ok(InspectorAdmission { _lock: file })
+        Ok(InspectorAdmission {
+            _lock: file,
+            directory: directory.to_owned(),
+            plugin: plugin.to_owned(),
+            capability: capability.to_owned(),
+        })
     }
 
     pub fn install(
@@ -662,9 +667,15 @@ impl Store {
     }
 }
 
+#[path = "storage.rs"]
+mod storage;
+
 #[must_use = "hold the admission through dispatch"]
 pub struct InspectorAdmission {
     _lock: File,
+    directory: PathBuf,
+    plugin: String,
+    capability: String,
 }
 
 #[must_use = "commit the registration after installing its native resources"]

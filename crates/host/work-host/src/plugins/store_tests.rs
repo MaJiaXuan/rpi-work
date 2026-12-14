@@ -507,3 +507,65 @@ fn development_reload_can_replace_its_digest_without_retaining_grants() {
     assert!(unloaded.records().is_empty());
     assert_eq!(reload(&source).unwrap().revision, unloaded.revision);
 }
+
+#[test]
+fn storage_is_bound_to_the_admitted_archive_and_survives_an_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let directory = tmp.path();
+    let actions = json!({
+        "read": {"capability":"desktop.storage.get"},
+        "write": {"capability":"desktop.storage.set"},
+        "delete": {"capability":"desktop.storage.delete"},
+        "entries": {"capability":"desktop.queryUsageEntries"}
+    });
+    let grants: BTreeSet<String> = actions
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|a| a["capability"].as_str().unwrap().to_owned())
+        .collect();
+    let first = inspector_archive("1.0.0", "<p>one</p>", actions.clone());
+    let next = inspector_archive("1.1.0", "<p>two</p>", actions);
+    let install = |archive, previous| {
+        Store::install_archive_at(directory, archive, None, previous, grants.clone())
+            .unwrap()
+            .commit()
+            .unwrap()
+    };
+    let store = install(&first, None);
+    let admit = |revision, digest, capability| {
+        Store::admit_inspector_call_at(
+            directory,
+            revision,
+            &first.manifest().id,
+            digest,
+            capability,
+        )
+    };
+    let key = json!({"key":"cursor"});
+    admit(store.revision, first.sha256(), "desktop.storage.set")
+        .unwrap()
+        .storage(json!({"key":"cursor","value":"one"}))
+        .unwrap();
+    let _updated = install(&next, Some(&store.records()[0]));
+    assert!(admit(store.revision, first.sha256(), "desktop.storage.get").is_err());
+    let reopened = Store::load_at(directory).unwrap();
+    let read = || admit(reopened.revision, next.sha256(), "desktop.storage.get").unwrap();
+    assert!(
+        read()
+            .storage(json!({"key":"cursor","value":"two"}))
+            .is_err()
+    );
+    assert_eq!(
+        read().storage(key.clone()).unwrap(),
+        json!({"found":true,"value":"one"})
+    );
+    assert_eq!(
+        admit(reopened.revision, next.sha256(), "desktop.storage.delete")
+            .unwrap()
+            .storage(key.clone())
+            .unwrap(),
+        json!({"deleted":true})
+    );
+    assert_eq!(read().storage(key).unwrap()["found"], false);
+}

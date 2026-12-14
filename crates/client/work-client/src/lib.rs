@@ -996,6 +996,22 @@ impl WorkClient {
             .await
     }
 
+    pub async fn usage_batch(
+        &self,
+        request: work_core::api::usage::UsageBatchQuery,
+    ) -> Result<work_core::api::usage::UsageReport, ClientError> {
+        self.post("api/v1/usage/query", serde_json::json!(request))
+            .await
+    }
+
+    pub async fn usage_entries(
+        &self,
+        request: work_core::api::usage::UsageEntriesQuery,
+    ) -> Result<work_core::api::usage::UsageChanges, ClientError> {
+        self.post("api/v1/usage/entries", serde_json::json!(request))
+            .await
+    }
+
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>, ClientError> {
         #[derive(Deserialize)]
         struct Response {

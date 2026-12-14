@@ -215,9 +215,35 @@ Map action IDs to capabilities under `actions` for all tabs in the bundle. Devic
 
 - `desktop.insertDraft` appends up to 4096 bytes from `{"text":"…"}` and returns `{"inserted":true}` for the user to edit and send.
 - `desktop.usageNodes` takes `{}` and lists available IDs and names. `desktop.queryUsage` takes `nodeId`, inclusive `startMs` and exclusive `endMs` in Unix milliseconds. Check `sessions`, `incompleteSessions`, `skippedRecords` and `truncated`. Rows include session, project, requests and available provider, model, input/output, cache, tokens and recorded cost fields. Missing measures are omitted. [Dashboard](../../examples/work-plugin-token-usage/README.md)
+- `desktop.queryUsageEntries` takes `nodeId`, `startMs`, `endMs`, optional `cursor` and optional `limit` (1–128, default 128).
+- `desktop.storage.get` takes `{key}` and returns `{found, value}`. A missing key has `found: false` and `value: null`. `desktop.storage.set` atomically replaces a JSON value with `{key, value}` and returns `{stored: true}`. `desktop.storage.delete` takes `{key}` and returns `{deleted}` indicating whether the key existed.
 - Session-only `desktop.readSessionTrace` takes `{}` for the latest page or a same-panel cursor for older messages. Check native-order `messages`, nullable `nextCursor`, `olderUnavailable` and truncated previews.
 - Session-only `desktop.readLangfuseTrace` takes `type` of `traces`, `observations` with `traceId`, or `detail` with trace and observation IDs. Continue the same query with its cursor. The node reads `langfuse-read.json`, verifies ownership and queries Langfuse v2 read-only.
 - Node actions like `node.sharing.read` require an enabled, authorized component with digest-aware invocation. Existing node auth and local restrictions apply.
+
+#### Time ranges and incremental usage
+
+`desktop.queryUsage` optionally accepts `ranges`, up to 168 nonempty `{startMs, endMs}` intervals inside the outer window. Ranges can overlap. One scan returns the original summary plus `buckets` in request order. Each contains the two bounds, `requests` and available token and cost totals. An empty bucket has zero requests. Omitting `ranges` preserves the old response. Summary limits remain 1,024 messages per session, 16,384 messages total, 256 sessions and 15 seconds. Buckets take priority over session rows when the panel response budget forces truncation.
+
+Grant `desktop.queryUsageEntries` separately and select a node from `desktop.usageNodes`. Omit `cursor` on the first call. A subsequent response can look like this.
+
+```json
+{
+  "nodeId": "rpi-work://local",
+  "entries": [{"sessionId":"s1","entryId":"e1","timestamp":100,"provider":"example","model":"m","input":8,"output":4,"cacheRead":0,"cacheWrite":0,"totalTokens":12,"cost":0.01}],
+  "removed": [{"sessionId":"s1","entryId":"e0"}],
+  "nextCursor": "opaque", "hasMore": false, "reset": false,
+  "incompleteSessions": 0, "skippedRecords": 0, "truncated": false
+}
+```
+
+- Use inclusive start and exclusive end in Unix milliseconds. Delete `removed` first, then upsert `entries` by `(nodeId, sessionId, entryId)`. The earliest registered copy owns a native UUIDv7. If a later batch discovers an earlier copy, it removes the old assignment. Legacy IDs deduplicate within their session. Missing metrics are omitted. Responses exclude message bodies, tool output and paths.
+- Apply at most `limit` changes per page and persist `nextCursor` after applying them. While `hasMore` is true keep both bounds fixed and continue even after an empty page. Once false, use the last cursor for the next poll and optionally move or widen the window. A plugin can load the latest hour before widening to seven days. Native source fingerprints detect backdated changes and branch replacements.
+- A node retains four in-memory feeds. On first use, eviction or node restart, `reset` is true. Build a replacement snapshot while displaying the cached data. Replace it only after a complete scan without truncation, skipped records or incomplete sessions. Read failures alone do not issue removals. Each feed supports 4,096 sessions, 16,384 messages per session and up to 16,384 usage entries or 8 MiB. Check `truncated` and narrow the window for record or byte limits. Only one usage read at a time runs on a node.
+
+#### Plugin storage
+
+Declare and grant each storage operation separately. The host derives the namespace from the admitted plugin ID. Panels, nodes and versions of that plugin on the same device share values across restarts. Include `nodeId` in cache keys. Use 1–128 UTF-8 bytes without control characters per key, up to 2,048 keys and 15 KiB of serialized JSON per value. The overall argument limit remains 16 KiB. Write chunks first and publish the index and cursor last. The plugin owns expiry, aggregation and charts. Keep credentials and chat content out of this store.
 
 #### Live host state
 

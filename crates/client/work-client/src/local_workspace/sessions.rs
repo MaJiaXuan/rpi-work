@@ -13,6 +13,20 @@ impl LocalWorkspace {
         self.owner.usage_query(request).await.map_err(Into::into)
     }
 
+    pub async fn usage_batch(
+        &self,
+        request: work_core::api::usage::UsageBatchQuery,
+    ) -> Result<work_core::api::usage::UsageReport, ClientError> {
+        self.owner.usage_batch(request).await.map_err(Into::into)
+    }
+
+    pub async fn usage_entries(
+        &self,
+        request: work_core::api::usage::UsageEntriesQuery,
+    ) -> Result<work_core::api::usage::UsageChanges, ClientError> {
+        self.owner.usage_entries(request).await.map_err(Into::into)
+    }
+
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>, ClientError> {
         self.owner.sessions().await.map_err(Into::into)
     }
