@@ -269,6 +269,110 @@ class WorkOfflineNotice extends StatelessWidget {
   }
 }
 
+// Keep the input anchored when the first reply introduces the usage row.
+double workComposerFooterHeight(BuildContext context) {
+  final label = Theme.of(context).textTheme.labelSmall!;
+  final fontSize = MediaQuery.textScalerOf(context).scale(label.fontSize!);
+  final lineHeight = (fontSize * (label.height ?? 1)).ceilToDouble();
+  return (lineHeight + 8).clamp(32.0, double.infinity);
+}
+
+InputDecoration workComposerDecoration(BuildContext context, String hint) {
+  final theme = Theme.of(context);
+  return InputDecoration(
+    isCollapsed: true,
+    constraints: const BoxConstraints(minHeight: 48),
+    contentPadding: const EdgeInsetsDirectional.only(end: 6),
+    border: InputBorder.none,
+    enabledBorder: InputBorder.none,
+    focusedBorder: InputBorder.none,
+    hintText: hint,
+    hintStyle: theme.textTheme.bodyLarge?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    ),
+    filled: false,
+  );
+}
+
+/// The welcome draft and an open conversation share the same editor geometry.
+class WorkComposerLayout extends StatelessWidget {
+  const WorkComposerLayout({
+    super.key,
+    required this.focused,
+    required this.availableHeight,
+    required this.inline,
+    required this.attach,
+    required this.editor,
+    required this.actions,
+    this.attachments = const [],
+    this.runtime,
+  });
+
+  final bool focused;
+  final double availableHeight;
+  final bool inline;
+  final Widget attach;
+  final Widget editor;
+  final List<Widget> actions;
+  final List<Widget> attachments;
+  final Widget? runtime;
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = availableHeight < 300;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+      child: WorkComposerFrame(
+        focused: focused,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(12, compact ? 3 : 6, 6, 3),
+          child: Flex(
+            direction: inline ? Axis.horizontal : Axis.vertical,
+            crossAxisAlignment: inline
+                ? CrossAxisAlignment.center
+                : CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (inline) attach,
+              if (!inline && attachments.isNotEmpty)
+                SizedBox(
+                  height: 48,
+                  child: ListView(
+                    primary: false,
+                    scrollDirection: Axis.horizontal,
+                    children: attachments,
+                  ),
+                ),
+              Flexible(
+                flex: inline ? 1 : 0,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: compact
+                        ? (availableHeight * 0.65 - 22).clamp(48.0, 112.0)
+                        : double.infinity,
+                  ),
+                  child: editor,
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!inline) ...[
+                    attach,
+                    Expanded(child: runtime ?? const SizedBox.shrink()),
+                  ],
+                  ...actions,
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class WorkComposerFrame extends StatelessWidget {
   const WorkComposerFrame({
     super.key,

@@ -3705,7 +3705,13 @@ class _ConversationScreenState extends State<ConversationScreen>
                         constraints.maxHeight,
                         statusActions: tight ? statusActions : const [],
                       ),
-                    if (!tight && !_reading) _footer(statusActions),
+                    if (!tight && !_reading)
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: workComposerFooterHeight(context),
+                        ),
+                        child: _footer(statusActions),
+                      ),
                   ],
                 );
               },
@@ -4265,169 +4271,106 @@ class _ConversationScreenState extends State<ConversationScreen>
             )
           : paperclip,
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-      child: WorkComposerFrame(
-        focused: _composerFocused,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(12, compact ? 3 : 6, 6, 3),
-          child: Flex(
-            direction: inline ? Axis.horizontal : Axis.vertical,
-            crossAxisAlignment: inline
-                ? CrossAxisAlignment.center
-                : CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (inline) attach,
-              if (!inline && !compact && files.isNotEmpty)
-                SizedBox(
-                  height: 48,
-                  child: ListView(
-                    primary: false,
-                    scrollDirection: Axis.horizontal,
-                    children: [for (final file in files) _attachmentTile(file)],
-                  ),
-                ),
-              Flexible(
-                flex: inline ? 1 : 0,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxHeight: compact
-                        ? (availableHeight * 0.65 - 22).clamp(48.0, 112.0)
-                        : double.infinity,
-                  ),
-                  child: WorkComposerKeyboard(
-                    controller: _draft,
-                    onSend: !showAbort && !showContinue ? action : null,
-                    onFocusChange: (focused) =>
-                        setState(() => _composerFocused = focused),
-                    child: Actions(
-                      actions: {
-                        PasteTextIntent: _AttachmentPasteAction(_paste),
-                      },
-                      child: TextField(
-                        controller: _draft,
-                        readOnly: _submission._restoring,
-                        focusNode: _draftFocus,
-                        contextMenuBuilder: _pasteMenu,
-                        minLines: 1,
-                        maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
-                        textInputAction: TextInputAction.newline,
-                        style: theme.textTheme.bodyLarge,
-                        keyboardType: TextInputType.multiline,
-                        decoration: InputDecoration(
-                          isCollapsed: true,
-                          constraints: const BoxConstraints(minHeight: 48),
-                          contentPadding: const EdgeInsetsDirectional.only(
-                            end: 6,
-                          ),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          hintText:
-                              _access != null &&
-                                  !_access!.commands.contains('prompt')
-                              ? context.tr(
-                                  '当前会话仅供查看',
-                                  'This session is read-only',
-                                )
-                              : context.tr('输入消息', 'Enter a message'),
-                          hintStyle: theme.textTheme.bodyLarge?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                          filled: false,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (inline && !combineRuntime && hasRuntimeControls)
-                    IconButton(
-                      tooltip: RuntimePicker.model.titleFor(context),
-                      onPressed: _canBrowseRuntime
-                          ? () => _showRuntime(RuntimePicker.model)
-                          : null,
-                      icon: _submission._runtimeChoices.isNotEmpty
-                          ? const Icon(LucideIcons300.clock, size: 17)
-                          : AgentIcon(_backend),
-                    ),
-                  if (!inline) ...[
-                    attach,
-                    Expanded(
-                      child: Row(
-                        children: [
-                          if (showModel)
-                            Flexible(
-                              child: _composerRuntimeButton(
-                                RuntimePicker.model,
-                                showArrow: !showThinking,
-                              ),
-                            ),
-                          if (showThinking)
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 88),
-                              child: _composerRuntimeButton(
-                                RuntimePicker.thinking,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  if (menuActions.length == 1)
-                    _statusButton(menuActions.single)
-                  else if (menuActions.isNotEmpty)
-                    PopupMenuButton<VoidCallback>(
-                      tooltip: context.tr(
-                        '会话提示和操作',
-                        'Conversation notices and actions',
-                      ),
-                      icon: const Icon(LucideIcons300.circleAlert, size: 18),
-                      onSelected: (run) => run(),
-                      itemBuilder: (context) => [
-                        for (final action in menuActions)
-                          PopupMenuItem(
-                            value: action.run,
-                            enabled:
-                                statusActions.contains(action) ||
-                                _canChooseRuntime,
-                            child: Text(action.label),
-                          ),
-                      ],
-                    ),
-                  WorkComposerAction(
-                    tooltip: showQueue
-                        ? _draftAction == DraftAction.defer
-                              ? context.tr(
-                                  '保存在本机，空闲后发送',
-                                  'Save on this device and send when idle',
-                                )
-                              : context.tr('加入消息队列', 'Add to message queue')
-                        : showAbort
-                        ? context.tr('停止生成', 'Stop generation')
-                        : showContinue
-                        ? context.tr('继续', 'Continue')
-                        : context.tr('发送消息', 'Send message'),
-                    onPressed: action,
-                    primary: primary,
-                    loading: !showAbort && _submission.sending,
-                    icon: showAbort
-                        ? LucideIcons300.square
-                        : showContinue
-                        ? LucideIcons300.play
-                        : LucideIcons300.arrowUp,
-                  ),
-                ],
-              ),
-            ],
+    return WorkComposerLayout(
+      focused: _composerFocused,
+      availableHeight: availableHeight,
+      inline: inline,
+      attach: attach,
+      attachments: [
+        if (!compact)
+          for (final file in files) _attachmentTile(file),
+      ],
+      editor: WorkComposerKeyboard(
+        controller: _draft,
+        onSend: !showAbort && !showContinue ? action : null,
+        onFocusChange: (focused) => setState(() => _composerFocused = focused),
+        child: Actions(
+          actions: {PasteTextIntent: _AttachmentPasteAction(_paste)},
+          child: TextField(
+            controller: _draft,
+            readOnly: _submission._restoring,
+            focusNode: _draftFocus,
+            contextMenuBuilder: _pasteMenu,
+            minLines: 1,
+            maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
+            textInputAction: TextInputAction.newline,
+            style: theme.textTheme.bodyLarge,
+            keyboardType: TextInputType.multiline,
+            decoration: workComposerDecoration(
+              context,
+              _access != null && !_access!.commands.contains('prompt')
+                  ? context.tr('当前会话仅供查看', 'This session is read-only')
+                  : context.tr('输入消息', 'Enter a message'),
+            ),
           ),
         ),
       ),
+      runtime: Row(
+        children: [
+          if (showModel)
+            Flexible(
+              child: _composerRuntimeButton(
+                RuntimePicker.model,
+                showArrow: !showThinking,
+              ),
+            ),
+          if (showThinking)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 88),
+              child: _composerRuntimeButton(RuntimePicker.thinking),
+            ),
+        ],
+      ),
+      actions: [
+        if (inline && !combineRuntime && hasRuntimeControls)
+          IconButton(
+            tooltip: RuntimePicker.model.titleFor(context),
+            onPressed: _canBrowseRuntime
+                ? () => _showRuntime(RuntimePicker.model)
+                : null,
+            icon: _submission._runtimeChoices.isNotEmpty
+                ? const Icon(LucideIcons300.clock, size: 17)
+                : AgentIcon(_backend),
+          ),
+        if (menuActions.length == 1)
+          _statusButton(menuActions.single)
+        else if (menuActions.isNotEmpty)
+          PopupMenuButton<VoidCallback>(
+            tooltip: context.tr('会话提示和操作', 'Conversation notices and actions'),
+            icon: const Icon(LucideIcons300.circleAlert, size: 18),
+            onSelected: (run) => run(),
+            itemBuilder: (context) => [
+              for (final action in menuActions)
+                PopupMenuItem(
+                  value: action.run,
+                  enabled: statusActions.contains(action) || _canChooseRuntime,
+                  child: Text(action.label),
+                ),
+            ],
+          ),
+        WorkComposerAction(
+          tooltip: showQueue
+              ? _draftAction == DraftAction.defer
+                    ? context.tr(
+                        '保存在本机，空闲后发送',
+                        'Save on this device and send when idle',
+                      )
+                    : context.tr('加入消息队列', 'Add to message queue')
+              : showAbort
+              ? context.tr('停止生成', 'Stop generation')
+              : showContinue
+              ? context.tr('继续', 'Continue')
+              : context.tr('发送消息', 'Send message'),
+          onPressed: action,
+          primary: primary,
+          loading: !showAbort && _submission.sending,
+          icon: showAbort
+              ? LucideIcons300.square
+              : showContinue
+              ? LucideIcons300.play
+              : LucideIcons300.arrowUp,
+        ),
+      ],
     );
   }
 

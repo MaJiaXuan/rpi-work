@@ -545,7 +545,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _invalidateCatalog();
         final selected = _selected;
         if (selected == null ||
-            _submissions[(selected.projectId, selected.id)]?.needsDelivery != true) {
+            _submissions[(selected.projectId, selected.id)]?.needsDelivery !=
+                true) {
           link?.suspend();
         }
       }
@@ -1699,150 +1700,108 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final busy =
         _busy || _checkingInput || _restoringWelcome || _pickingWelcome;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: theme.appBarTheme.systemOverlayStyle!,
-      child: Scaffold(
-        backgroundColor: colors.surfaceContainerLow,
-        key: _workspaceKey,
-        drawer: wide ? null : _sessionDrawer(),
-        body: SafeArea(
-          child: Column(
-            children: [
-              Material(
-                color: colors.surfaceContainerLow,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 6,
+    final scaled = MediaQuery.textScalerOf(context).scale(14) > 19;
+    return Scaffold(
+      key: _workspaceKey,
+      drawer: wide ? null : _sessionDrawer(),
+      appBar: AppBar(
+        leadingWidth: 48,
+        titleSpacing: 0,
+        leading: Builder(
+          builder: (context) => IconButton(
+            tooltip: wide
+                ? context.tr('切换会话侧栏', 'Toggle session sidebar')
+                : context.tr('打开会话侧栏', 'Open session sidebar'),
+            onPressed: wide ? _toggleSidebar : Scaffold.of(context).openDrawer,
+            icon: const Icon(LucideIcons300.panelLeft, size: 20),
+          ),
+        ),
+        title: Tooltip(
+          message: context.tr('切换会话', 'Switch sessions'),
+          child: InkWell(
+            onTap: busy ? null : _showSessionSwitcher,
+            borderRadius: workControlRadius,
+            child: Flex(
+              direction: scaled ? Axis.horizontal : Axis.vertical,
+              crossAxisAlignment: scaled
+                  ? CrossAxisAlignment.center
+                  : CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  flex: scaled ? 1 : 0,
+                  child: ListenableBuilder(
+                    listenable: _welcomeFocus,
+                    builder: (context, _) {
+                      final node = widget.node;
+                      final device = node != null && _welcomeFocus.hasFocus
+                          ? node.deviceName ?? node.origin.host
+                          : null;
+                      return Text(
+                        device == null ? 'WorkrPi' : 'WorkrPi · $device',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      );
+                    },
                   ),
+                ),
+                if (scaled) const SizedBox(width: 8),
+                Flexible(
+                  flex: scaled ? 1 : 0,
                   child: Row(
                     children: [
-                      if (wide)
-                        IconButton(
-                          tooltip: context.tr(
-                            '切换会话侧栏',
-                            'Toggle session sidebar',
-                          ),
-                          onPressed: _toggleSidebar,
-                          icon: const Icon(LucideIcons300.panelLeft, size: 21),
-                        )
-                      else
-                        Builder(
-                          builder: (context) => IconButton(
-                            tooltip: context.tr(
-                              '打开会话侧栏',
-                              'Open session sidebar',
-                            ),
-                            onPressed: Scaffold.of(context).openDrawer,
-                            style: IconButton.styleFrom(
-                              backgroundColor: colors.surface,
-                              shape: const CircleBorder(),
-                              minimumSize: const Size.square(48),
-                            ),
-                            icon: const Icon(
-                              LucideIcons300.panelLeft,
-                              size: 21,
-                            ),
-                          ),
-                        ),
-                      Expanded(
-                        child: Tooltip(
-                          message: context.tr('切换会话', 'Switch sessions'),
-                          child: InkWell(
-                            onTap: busy ? null : _showSessionSwitcher,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 5,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  ListenableBuilder(
-                                    listenable: _welcomeFocus,
-                                    builder: (context, _) {
-                                      final node = widget.node;
-                                      final device =
-                                          node != null && _welcomeFocus.hasFocus
-                                          ? node.deviceName ?? node.origin.host
-                                          : null;
-                                      return Text(
-                                        device == null
-                                            ? 'WorkrPi'
-                                            : 'WorkrPi · $device',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                      );
-                                    },
-                                  ),
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          project?.name ??
-                                              context.tr('新建会话', 'New session'),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.labelMedium
-                                              ?.copyWith(
-                                                color: colors.onSurfaceVariant,
-                                              ),
-                                        ),
-                                      ),
-                                      Icon(
-                                        LucideIcons300.chevronRight,
-                                        size: 15,
-                                        color: colors.onSurfaceVariant,
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
+                      Flexible(
+                        child: Text(
+                          project?.name ?? context.tr('新建会话', 'New session'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
                         ),
                       ),
-                      IconButton(
-                        tooltip: context.tr('节点连接', 'Node connections'),
-                        onPressed: _showConnections,
-                        icon: widget.node == null
-                            ? const Icon(workNodeIcon, size: 20)
-                            : WorkNodeConnectionIndicator(
-                                _connectionStatus.value,
-                              ),
+                      Icon(
+                        LucideIcons300.chevronsUpDown,
+                        size: 15,
+                        color: colors.onSurfaceVariant,
                       ),
                     ],
                   ),
                 ),
-              ),
-              Expanded(
-                child: WorkSplitView(
-                  sidebar: _showSidebar ? _sessionSidebar() : null,
-                  child: WorkspaceWelcome(
-                    draft: draft,
-                    focus: _welcomeFocus,
-                    keyboardOpen: keyboardOpen,
-                    online: _online && !_restoringWelcome,
-                    busy: busy,
-                    onInput: _focusWelcome,
-                    files: _welcomeFiles,
-                    onAttach: _pickWelcomeFiles,
-                    onRemove: (file) =>
-                        _setWelcomeFiles([..._welcomeFiles]..remove(file)),
-                    options: _welcomeOptions,
-                    selection:
-                        _welcomeSelections[project?.id] ??
-                        const RuntimeDefaults(),
-                    onConfigure: _configureWelcome,
-                    onSend: _startWelcomeConversation,
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: context.tr('节点连接', 'Node connections'),
+            onPressed: _showConnections,
+            icon: widget.node == null
+                ? const Icon(workNodeIcon, size: 19)
+                : WorkNodeConnectionIndicator(_connectionStatus.value),
+          ),
+          const SizedBox(width: 4),
+        ],
+      ),
+      body: SafeArea(
+        child: WorkSplitView(
+          sidebar: _showSidebar ? _sessionSidebar() : null,
+          child: WorkspaceWelcome(
+            draft: draft,
+            focus: _welcomeFocus,
+            keyboardOpen: keyboardOpen,
+            online: _online && !_restoringWelcome,
+            busy: busy,
+            onInput: _focusWelcome,
+            files: _welcomeFiles,
+            onAttach: _pickWelcomeFiles,
+            onRemove: (file) =>
+                _setWelcomeFiles([..._welcomeFiles]..remove(file)),
+            options: _welcomeOptions,
+            selection:
+                _welcomeSelections[project?.id] ?? const RuntimeDefaults(),
+            onConfigure: _configureWelcome,
+            onSend: _startWelcomeConversation,
           ),
         ),
       ),

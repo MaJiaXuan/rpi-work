@@ -256,7 +256,17 @@ void main() {
       find.byKey(const ValueKey('welcome-composer')),
     );
     expect(input.top, greaterThan(shortcuts.last.bottom));
-    expect(input.bottom, greaterThan(820 - 48));
+    final frame = tester.getRect(find.byType(WorkComposerFrame));
+    expect(frame.left, 12);
+    expect(frame.right, 390 - 12);
+    expect(
+      input.bottom,
+      lessThanOrEqualTo(tester.getTopLeft(find.byTooltip('添加附件')).dy),
+    );
+    expect(
+      tester.getCenter(find.byTooltip('添加附件')).dy,
+      tester.getCenter(find.byTooltip('发送消息')).dy,
+    );
     expect(find.text('最近会话'), findsNothing);
     await _openDrawer(tester);
     expect(_drawerText('最近会话'), findsOneWidget);
@@ -289,6 +299,61 @@ void main() {
       '梳理项目结构，列出主要入口和模块边界。',
     );
   });
+
+  for (final (width, scale, mode, keyboard) in [
+    (390.0, 1.0, Brightness.light, 0.0),
+    (320.0, 2.0, Brightness.dark, 0.0),
+    (360.0, 1.3, Brightness.light, 300.0),
+    (568.0, 1.0, Brightness.dark, 610.0),
+  ]) {
+    testWidgets(
+      'welcome and session share composer geometry at $width and ${scale}x',
+      (t) async {
+        _setViewport(t, Size(width, 820));
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        t.platformDispatcher.platformBrightnessTestValue = mode;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
+        final node = _RuntimeNode(_catalog(sessions: []));
+        final draft = TextEditingController();
+        addTearDown(draft.dispose);
+        await t.pumpWidget(
+          WorkMobileApp(
+            home: WorkspaceScreen(
+              node: node,
+              welcomeDraft: draft,
+              disconnect: (_) {},
+              authorizationLost: () {},
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        final frame = find.byType(WorkComposerFrame);
+        final send = find.byTooltip('发送消息');
+        final attach = find.byTooltip('添加附件');
+        final editor = find.descendant(
+          of: frame,
+          matching: find.byType(TextField),
+        );
+        final bar = find.byType(AppBar);
+        t.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        addTearDown(t.view.resetViewInsets);
+        await t.pumpAndSettle();
+        final unfocused = t.getRect(frame);
+        await t.enterText(editor, 'Hi');
+        await t.pumpAndSettle();
+        expect(t.getRect(frame), unfocused);
+        final layout = [bar, frame, editor, attach, send];
+        final welcome = layout.map(t.getRect).toList();
+        expect(t.getCenter(attach).dy, t.getCenter(send).dy);
+        await t.tap(send);
+        await t.pumpAndSettle();
+        expect(find.byType(ConversationScreen), findsOneWidget);
+        expect(layout.map(t.getRect).toList(), welcome);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('welcome input stays above the keyboard with a multiline draft', (
     tester,

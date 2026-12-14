@@ -12,7 +12,6 @@ import 'runtime_defaults.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
 import 'work_preferences.dart';
-import 'work_theme.dart' show workComposerRadius;
 
 /// Handles physical keys on the focused editor. Software keyboards continue to
 /// update the multiline TextField through the text input connection.
@@ -152,7 +151,8 @@ class WorkspaceWelcome extends StatelessWidget {
     );
   }
 
-  Widget _composer(BuildContext context, {required bool compact}) {
+  Widget _composer(BuildContext context, double availableHeight) {
+    final compact = availableHeight < 300;
     final theme = Theme.of(context);
     return ListenableBuilder(
       listenable: Listenable.merge([draft, focus]),
@@ -168,139 +168,105 @@ class WorkspaceWelcome extends StatelessWidget {
           primary: ready,
           icon: LucideIcons300.arrowUp,
         );
-        return Material(
-          color: theme.colorScheme.surface,
-          elevation: 2,
-          shadowColor: Colors.black26,
-          shape: focused || files.isNotEmpty
-              ? RoundedRectangleBorder(
-                  borderRadius: workComposerRadius,
-                  side: BorderSide(color: theme.colorScheme.onSurfaceVariant),
-                )
-              : StadiumBorder(
-                  side: BorderSide(color: theme.colorScheme.outlineVariant),
-                ),
-          child: Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(4, 3, 6, 3),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (files.isNotEmpty)
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final file in files)
-                          AttachmentTile(
-                            file: file,
-                            onRemove: busy ? null : () => onRemove(file),
-                          ),
-                      ],
-                    ),
-                  ),
-                Row(
-                  children: [
-                    TextFieldTapRegion(
-                      child: IconButton(
-                        tooltip: context.tr('添加附件', 'Add attachment'),
-                        icon: const Icon(LucideIcons300.paperclip, size: 19),
-                        onPressed: busy ? null : onAttach,
-                      ),
-                    ),
-                    Expanded(
-                      child: WorkComposerKeyboard(
-                        controller: draft,
-                        onSend: ready ? onSend : null,
-                        child: TextField(
-                          key: const ValueKey('welcome-composer'),
-                          controller: draft,
-                          focusNode: focus,
-                          canRequestFocus: online,
-                          readOnly: !online,
-                          minLines: 1,
-                          maxLines: compact ? 2 : 4,
-                          textInputAction: TextInputAction.newline,
-                          keyboardType: TextInputType.multiline,
-                          style: theme.textTheme.bodyLarge,
-                          contextMenuBuilder: workEditableMenu,
-                          onTap: online || busy ? null : onInput,
-                          onTapOutside: (_) => focus.unfocus(),
-                          decoration: InputDecoration(
-                            isCollapsed: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 8,
-                            ),
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            hintText: context.tr('输入消息', 'Enter a message'),
-                            filled: false,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (!focused) send,
-                  ],
-                ),
-                if (focused)
-                  TextFieldTapRegion(
-                    child: FutureBuilder(
-                      future: options,
-                      builder: (context, snapshot) {
-                        final info = snapshot.data;
-                        final current =
-                            info?.defaults.overlay(selection) ?? selection;
-                        final level = current.thinking;
-                        return Row(
-                          children: [
-                            Expanded(
-                              child: Row(
-                                children: [
-                                  Flexible(
-                                    child: RuntimeComposerButton(
-                                      picker: RuntimePicker.model,
-                                      showArrow: false,
-                                      label:
-                                          info?.modelLabel(current.model) ??
-                                          current.model?.$2,
-                                      onPressed: busy
-                                          ? null
-                                          : () => onConfigure(
-                                              RuntimePicker.model,
-                                            ),
-                                    ),
-                                  ),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 92,
-                                    ),
-                                    child: RuntimeComposerButton(
-                                      picker: RuntimePicker.thinking,
-                                      label: level == null
-                                          ? null
-                                          : runtimeThinkingLabel(
-                                              level,
-                                              context: context,
-                                            ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => onConfigure(
-                                              RuntimePicker.thinking,
-                                            ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            send,
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-              ],
+        final inline = availableHeight < 205 && files.isEmpty;
+        return WorkComposerLayout(
+          focused: focused,
+          availableHeight: availableHeight,
+          inline: inline,
+          attach: TextFieldTapRegion(
+            child: IconButton(
+              tooltip: context.tr('添加附件', 'Add attachment'),
+              icon: const Icon(LucideIcons300.paperclip, size: 19),
+              onPressed: busy ? null : onAttach,
             ),
           ),
+          attachments: [
+            for (final file in files)
+              AttachmentTile(
+                file: file,
+                onRemove: busy ? null : () => onRemove(file),
+              ),
+          ],
+          editor: WorkComposerKeyboard(
+            controller: draft,
+            onSend: ready ? onSend : null,
+            child: TextField(
+              key: const ValueKey('welcome-composer'),
+              controller: draft,
+              focusNode: focus,
+              canRequestFocus: online,
+              readOnly: !online,
+              minLines: 1,
+              maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
+              textInputAction: TextInputAction.newline,
+              keyboardType: TextInputType.multiline,
+              style: theme.textTheme.bodyLarge,
+              contextMenuBuilder: workEditableMenu,
+              onTap: online || busy ? null : onInput,
+              onTapOutside: (_) => focus.unfocus(),
+              decoration: workComposerDecoration(
+                context,
+                context.tr('输入消息', 'Enter a message'),
+              ),
+            ),
+          ),
+          runtime: !focused
+              ? null
+              : TextFieldTapRegion(
+                  child: FutureBuilder(
+                    future: options,
+                    builder: (context, snapshot) {
+                      final info = snapshot.data;
+                      final current =
+                          info?.defaults.overlay(selection) ?? selection;
+                      final level = current.thinking;
+                      return Row(
+                        children: [
+                          Flexible(
+                            child: RuntimeComposerButton(
+                              picker: RuntimePicker.model,
+                              showArrow: false,
+                              label:
+                                  info?.modelLabel(current.model) ??
+                                  current.model?.$2,
+                              onPressed: busy
+                                  ? null
+                                  : () => onConfigure(RuntimePicker.model),
+                            ),
+                          ),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 88),
+                            child: RuntimeComposerButton(
+                              picker: RuntimePicker.thinking,
+                              label: level == null
+                                  ? null
+                                  : runtimeThinkingLabel(
+                                      level,
+                                      context: context,
+                                    ),
+                              onPressed: busy
+                                  ? null
+                                  : () => onConfigure(RuntimePicker.thinking),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+          actions: [
+            if (inline && focused)
+              TextFieldTapRegion(
+                child: IconButton(
+                  tooltip: RuntimePicker.model.titleFor(context),
+                  onPressed: busy
+                      ? null
+                      : () => onConfigure(RuntimePicker.model),
+                  icon: const AgentIcon('rpi'),
+                ),
+              ),
+            send,
+          ],
         );
       },
     );
@@ -312,24 +278,26 @@ class WorkspaceWelcome extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = keyboardOpen || constraints.maxHeight < 300;
-        final bottom = compact ? 6.0 : 14.0;
+        final bottom = constraints.maxHeight < 180
+            ? 0.0
+            : workComposerFooterHeight(context);
         return Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: WorkPreferences.of(context).messageWidth,
             ),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, bottom),
+              padding: EdgeInsets.only(bottom: bottom),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!compact)
                     Expanded(
                       child: Align(
-                        alignment: const Alignment(0, -0.25),
+                        alignment: const Alignment(0, -0.12),
                         child: SingleChildScrollView(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
+                            horizontal: 24,
                             vertical: 12,
                           ),
                           child: Column(
@@ -368,7 +336,7 @@ class WorkspaceWelcome extends StatelessWidget {
                       ),
                     ),
                     child: SingleChildScrollView(
-                      child: _composer(context, compact: compact),
+                      child: _composer(context, constraints.maxHeight),
                     ),
                   ),
                 ],

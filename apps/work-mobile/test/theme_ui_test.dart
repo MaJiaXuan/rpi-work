@@ -146,8 +146,8 @@ void main() {
     SystemUiOverlayStyle overlay() => tester
         .widget<AnnotatedRegion<SystemUiOverlayStyle>>(
           find
-              .ancestor(
-                of: find.byKey(const ValueKey('welcome-composer')),
+              .descendant(
+                of: find.byType(AppBar),
                 matching: find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
               )
               .first,
