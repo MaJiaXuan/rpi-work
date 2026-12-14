@@ -122,6 +122,8 @@ mod sidebar;
 pub(crate) mod startup;
 #[path = "static_html.rs"]
 mod static_html;
+#[path = "status_animation.rs"]
+mod status_animation;
 #[path = "target_context.rs"]
 mod target_context;
 #[path = "text_selection.rs"]
@@ -231,6 +233,7 @@ pub struct Shell {
     transcript: transcript::State,
     runtime: session_runtime::State,
     composer: composer_view::State,
+    status_clock: gpui::Entity<status_animation::Clock>,
     snapshot: Snapshot,
     node: Option<Node>,
     help_pending: bool,
@@ -326,6 +329,7 @@ impl Shell {
             layout: layout::State::new(cx),
             runtime: session_runtime::State::default(),
             composer: composer_view::State::new(cx),
+            status_clock: cx.new(|_| status_animation::Clock::default()),
             session: session.filter(|_| fixture),
             project,
             snapshot,

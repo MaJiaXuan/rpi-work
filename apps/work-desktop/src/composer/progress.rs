@@ -2,7 +2,7 @@
 
 use super::{Shell, tool_activity::tool_glyph};
 use crate::icons::icon;
-use gpui::{Animation, AnimationExt, Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, div, prelude::*, px};
 use std::time::Duration;
 use work_core::{ConnectionState, MessageBlock, RunPhase, ToolStatus};
 
@@ -46,10 +46,10 @@ impl Shell {
                 .children((0..3_u32).map(|index| {
                     let dot = div().size(px(4.0)).rounded_full().bg(color);
                     if animate {
-                        dot.with_animation(
+                        self.status_animation(
                             ("reply-wait-dot", index),
-                            Animation::new(Duration::from_millis(1150)).repeat(),
-                            move |dot, progress| {
+                            Duration::from_millis(1150),
+                            move |progress| {
                                 let angle = (progress - index as f32 / 3.0) * std::f32::consts::TAU;
                                 dot.opacity(0.55 + 0.45 * angle.cos())
                             },
@@ -126,14 +126,10 @@ impl Shell {
                 self.navigation_tooltip(
                     badge
                         .child(icon(tool_glyph(name), 14.0, palette.muted))
-                        .child(icon("spinner", 12.0, palette.info).with_animation(
+                        .child(self.status_spinner(
                             "composer-tool-spinner",
-                            Animation::new(Duration::from_millis(800)).repeat(),
-                            |ring, progress| {
-                                ring.with_transformation(gpui::Transformation::rotate(
-                                    gpui::radians(std::f32::consts::TAU * progress),
-                                ))
-                            },
+                            Duration::from_millis(800),
+                            icon("spinner", 12.0, palette.info),
                         )),
                     format!("{name} · {state}"),
                 ),

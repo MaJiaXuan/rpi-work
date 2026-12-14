@@ -5,10 +5,7 @@ use super::{
     session_menu, workbench,
 };
 use crate::icons::icon;
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, FontWeight, Window, div, img, prelude::*,
-    px, relative,
-};
+use gpui::{AnyElement, Context, Div, FontWeight, Window, div, img, prelude::*, px, relative};
 use std::time::Duration;
 use work_plugin_api::UiSlot;
 
@@ -665,14 +662,10 @@ impl Shell {
                             .w(px(24.0))
                             .flex_none()
                             .when(running, |slot| {
-                                slot.child(icon("spinner", 13.0, palette.muted).with_animation(
+                                slot.child(self.status_spinner(
                                     "session-spinner",
-                                    Animation::new(Duration::from_millis(900)).repeat(),
-                                    |ring, progress| {
-                                        ring.with_transformation(gpui::Transformation::rotate(
-                                            gpui::radians(progress * std::f32::consts::TAU),
-                                        ))
-                                    },
+                                    Duration::from_millis(900),
+                                    icon("spinner", 13.0, palette.muted),
                                 ))
                             })
                             .when(!running && session.pinned && inactive.is_none(), |slot| {

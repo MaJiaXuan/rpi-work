@@ -5,7 +5,7 @@ use super::{
     tool_timing,
 };
 use crate::icons::icon;
-use gpui::{Animation, AnimationExt, AnyElement, Context, Div, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, div, prelude::*, px};
 use std::time::{Duration, Instant};
 use work_viewmodel::conversation::tool_display;
 use work_viewmodel::conversation::transcript_view::{ActivityItem, ToolView};
@@ -27,14 +27,10 @@ impl Shell {
         let mark = icon(shape, 14.0, color);
         let slot = div().id("tool-status").size(px(14.0)).flex_none();
         let slot = if status == "running" && animate {
-            slot.child(mark.with_animation(
+            slot.child(self.status_spinner(
                 "tool-running-spinner",
-                Animation::new(Duration::from_millis(800)).repeat(),
-                |ring, progress| {
-                    ring.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                        progress * std::f32::consts::TAU,
-                    )))
-                },
+                Duration::from_millis(800),
+                mark,
             ))
         } else {
             slot.child(mark)
@@ -43,18 +39,19 @@ impl Shell {
     }
 
     fn activity_progress_dot(&self, label: &'static str) -> gpui::Stateful<Div> {
-        let dot = div()
-            .size(px(6.0))
-            .rounded_full()
-            .bg(self.palette.success)
-            .with_animation(
-                "activity-progress-fade",
-                Animation::new(Duration::from_millis(1500)).repeat(),
-                |dot, phase| {
-                    let pulse = (1.0 - (phase * std::f32::consts::TAU).cos()) * 0.5;
-                    dot.opacity(0.35 + 0.65 * pulse)
-                },
-            );
+        let color = self.palette.success;
+        let dot = self.status_animation(
+            "activity-progress-fade",
+            Duration::from_millis(1500),
+            move |phase| {
+                let pulse = (1.0 - (phase * std::f32::consts::TAU).cos()) * 0.5;
+                div()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(color)
+                    .opacity(0.35 + 0.65 * pulse)
+            },
+        );
         self.navigation_tooltip(
             div()
                 .id("activity-progress")
