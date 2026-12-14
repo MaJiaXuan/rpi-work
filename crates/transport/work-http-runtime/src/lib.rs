@@ -1,8 +1,8 @@
 //! Shared HTTP authentication/authorization. No workspace owner or Agent is created.
 use axum::{
-    Router,
     extract::DefaultBodyLimit,
     routing::{get, post},
+    Router,
 };
 use std::sync::Arc;
 use tokio::sync::watch;

@@ -41,7 +41,7 @@ impl ksni::Tray for Tray {
                     .thumbnail(32, 32);
             let mut data = image.to_rgba8().into_raw();
             // StatusNotifierItem specifies ARGB32 in network byte order.
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 pixel.rotate_right(1);
             }
             ksni::Icon {

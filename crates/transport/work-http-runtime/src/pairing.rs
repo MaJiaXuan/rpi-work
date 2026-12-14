@@ -1,5 +1,5 @@
 //! Short-lived explicit bearer delegations. Raw tickets are never retained.
-use crate::{SharingControl, sharing::Access};
+use crate::{sharing::Access, SharingControl};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -275,8 +275,8 @@ mod tests {
     use super::*;
     use axum::http::StatusCode;
     use std::sync::{
-        Arc, Barrier,
         atomic::{AtomicUsize, Ordering},
+        Arc, Barrier,
     };
 
     #[test]

@@ -95,8 +95,16 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   controls(rust('message_queue'), [...desktopGuides, desktop], '本机待发送');
   controls(rust('transcript/render'), [...desktopGuides, desktop, sessions], '已发送 · 等待处理');
   controls(rust('session_action'), [...desktopGuides, desktop], '停止运行（Esc）');
-  assert(/Self::SendNow\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(source(rust('message_queue'))),
+  const queue = source(rust('message_queue'));
+  assert(/Self::SendNow\s*\{\s*via_files:\s*false\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(queue),
     'message_queue.rs: verify the immediate send action and its tooltip');
+  assert(/Self::SendNow\s*\{\s*via_files:\s*true\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送[^"]*rpi-attachments[^"]*",\s*"Send now[^"]*rpi-attachments/.test(queue),
+    'message_queue.rs: verify the attachment path warning on immediate send');
+  for (const target of [...desktopGuides, desktop]) {
+    const { body, english } = docs.get(target);
+    assert(body.includes('rpi-attachments/') && english.includes('rpi-attachments/'),
+      target + ': document the local attachment directory in both languages');
+  }
   controls(rust('composer_error'), [...desktopGuides, sessions], '核对发送结果');
   controls(dart('conversation/conversation'), [mobile, sessions], '加入消息队列', '保存在本机，空闲后发送', '返回核对', '仍然发送');
   controls(dart('conversation/message_queue'), [mobile, sessions], '立即发送', '下一轮优先', '本机已暂停，请核对');

@@ -77,8 +77,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash ../../scripts/ci/install-ubuntu-deps.sh \
             build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwebkit2gtk-4.1-dev
       - name: Locate the Windows SDK shader compiler
@@ -261,8 +260,7 @@ jobs:
           flutter test --no-pub
       - name: Build the Android EasyTier runtime
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y protobuf-compiler libprotobuf-dev libclang-dev
+          bash ./scripts/ci/install-ubuntu-deps.sh protobuf-compiler libprotobuf-dev libclang-dev
           test -f /usr/include/google/protobuf/duration.proto
           test -f /usr/include/google/protobuf/timestamp.proto
           bash ./scripts/ci/build-easytier-android.sh
@@ -318,8 +316,7 @@ jobs:
           node tools/review/check-node-boundaries.cjs
       - name: Install Rust build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash ./scripts/ci/install-ubuntu-deps.sh \
             build-essential pkg-config libssl-dev lld
       - uses: dtolnay/rust-toolchain@stable
         with:

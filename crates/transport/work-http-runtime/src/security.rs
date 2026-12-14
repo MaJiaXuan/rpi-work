@@ -1,14 +1,14 @@
 use crate::{
-    AccessState as ServerState,
     device::{Grant, Proof, Renewal},
     sharing::{Access, SharingControl},
+    AccessState as ServerState,
 };
 use axum::{
-    Json,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
+    Json,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{watch, Mutex};
 
 const SESSION_SECONDS: u64 = 12 * 60 * 60;
 
@@ -730,22 +730,18 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-rpi-node-control", secret.parse().unwrap());
         let lease = private.authenticate(&headers, 0).await.unwrap();
-        assert!(
-            private
-                .while_authorized(&lease, &policy, || true)
-                .await
-                .unwrap()
-        );
+        assert!(private
+            .while_authorized(&lease, &policy, || true)
+            .await
+            .unwrap());
         assert!(lease.entry.expires_at.is_none());
         assert!(public.authenticate(&headers, 0).await.is_none());
         headers.insert("x-rpi-node-control", "wrong-capability".parse().unwrap());
         assert!(private.authenticate(&headers, 0).await.is_none());
-        assert!(
-            private
-                .authenticate(&super::tests::headers(&private, "local-control"), 0)
-                .await
-                .is_none()
-        );
+        assert!(private
+            .authenticate(&super::tests::headers(&private, "local-control"), 0)
+            .await
+            .is_none());
         let (shutdown, stopped) = watch::channel(false);
         shutdown.send_replace(true);
         tokio::time::timeout(
@@ -801,12 +797,10 @@ mod tests {
             .lock()
             .await
             .insert(token.into(), session.clone());
-        assert!(
-            security
-                .authenticate(&headers(&security, token), 0)
-                .await
-                .is_none()
-        );
+        assert!(security
+            .authenticate(&headers(&security, token), 0)
+            .await
+            .is_none());
         assert!(*session.revoked.borrow());
         assert!(security.sessions.lock().await.is_empty());
     }

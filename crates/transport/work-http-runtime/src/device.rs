@@ -1,10 +1,10 @@
 //! Durable public keys and relay associations. Challenges and sessions are memory-only.
-use crate::{AccessState, pairing::Pairing, security::SessionEntry, sharing::Access};
+use crate::{pairing::Pairing, security::SessionEntry, sharing::Access, AccessState};
 use axum::http::StatusCode;
 use data_encoding::HEXLOWER;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -419,17 +419,13 @@ mod tests {
         drop(registry);
         let registry = DeviceRegistry::open(dir.path()).unwrap();
         let access = state.sharing.snapshot();
-        assert!(
-            registry
-                .authorize(&state, access, Proof::Renew(&pending), &session(access))
-                .is_err()
-        );
+        assert!(registry
+            .authorize(&state, access, Proof::Renew(&pending), &session(access))
+            .is_err());
         let fresh = request(&registry, &state, &id, &key);
-        assert!(
-            registry
-                .authorize(&state, access, Proof::Renew(&fresh), &session(access))
-                .is_ok()
-        );
+        assert!(registry
+            .authorize(&state, access, Proof::Renew(&fresh), &session(access))
+            .is_ok());
         assert_eq!(registry.relay_ids(&id), ["relay"]);
         assert_eq!(registry.devices(Some(&id)).unwrap(), json!([]));
         drop(registry);
@@ -489,11 +485,9 @@ mod tests {
             Err(StatusCode::TOO_MANY_REQUESTS)
         );
         node.sharing.revoke_access();
-        assert!(
-            registry
-                .challenge(&node.pairing, node.sharing.snapshot(), id)
-                .is_ok()
-        );
+        assert!(registry
+            .challenge(&node.pairing, node.sharing.snapshot(), id)
+            .is_ok());
     }
 
     #[test]
