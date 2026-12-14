@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/conversation/skill_prompt.dart';
+import 'package:work_mobile/src/conversation/tool_icons.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -73,7 +74,11 @@ Future<void> _render(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (find.byIcon(LucideIcons300.loaderCircle).evaluate().isNotEmpty) {
+    await tester.pump();
+  } else {
+    await tester.pumpAndSettle();
+  }
 }
 
 List<MethodCall> _captureLaunches(WidgetTester tester) {
@@ -248,6 +253,56 @@ void main() {
     expect(find.byIcon(LucideIcons300.check), findsNWidgets(cases.length + 1));
     expect(find.byIcon(LucideIcons300.circleAlert), findsOneWidget);
     expect(find.byIcon(LucideIcons300.loaderCircle), findsOneWidget);
+  });
+
+  testWidgets('bash spinner rotates through updates and stops on completion', (
+    tester,
+  ) async {
+    final transcript = _snapshot()
+      ..apply(_tool('start', 1, {'toolName': 'bash'}));
+    await _render(tester, transcript);
+    final loader = find.byIcon(LucideIcons300.loaderCircle);
+    final center = tester.getCenter(loader);
+    double cosine() => tester
+        .widget<Transform>(
+          find.ancestor(of: loader, matching: find.byType(Transform)).first,
+        )
+        .transform
+        .entry(0, 0);
+    expect(cosine(), closeTo(1, 0.01));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(cosine(), closeTo(0, 0.01));
+    transcript.apply(_tool('update', 2, {'partialResult': 'working'}));
+    await _render(tester, transcript);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(cosine(), closeTo(-1, 0.01));
+    expect(tester.getCenter(loader), center);
+    transcript.apply(_tool('end', 3, {'result': 'done'}));
+    await _render(tester, transcript);
+    expect(loader, findsNothing);
+    expect(find.byIcon(LucideIcons300.check), findsOneWidget);
+    expect(tester.binding.hasScheduledFrame, isFalse);
+  });
+
+  testWidgets('reduced motion keeps pending and running tool icons still', (
+    tester,
+  ) async {
+    for (final status in ['Pending', 'Running']) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: ToolStatusIcon(
+              kind: LucideIcons300.terminal,
+              status: status,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byIcon(LucideIcons300.loaderCircle), findsOneWidget);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    }
   });
 
   for (final brightness in Brightness.values) {
@@ -847,7 +902,8 @@ void main() {
       );
     await _render(tester, transcript, brightness: Brightness.dark, scale: 2);
     await tester.tap(_text('edit'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(_text('编辑预览').hitTestable(), findsOneWidget);
     expect(_text('+1'), findsOneWidget);
     expect(_text('−1'), findsOneWidget);
@@ -932,7 +988,8 @@ void main() {
         ..apply(_tool('start', 1, {'toolName': '读取'}));
       await _render(tester, transcript);
       await tester.tap(_text('读取'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(_text('暂无输出'), findsOneWidget);
       transcript.apply(_tool('update', 2, {'partialResult': '部分输出'}));
       await _render(tester, transcript);

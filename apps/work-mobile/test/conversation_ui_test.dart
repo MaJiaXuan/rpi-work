@@ -613,7 +613,8 @@ void main() {
       'toolName': 'functions.view_file',
       'args': jsonEncode({'file': r'C:\skills\router\SKILL.md'}),
     });
-    await t.pumpAndSettle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
     expect(find.text('正在读取技能'), findsOneWidget);
     expect(find.text('router'), findsOneWidget);
     node.emit('tool_execution_end', 10, {'toolCallId': 'b', 'isError': true});
@@ -683,7 +684,8 @@ void main() {
       'toolCallId': 'b',
       'toolName': 'bash',
     });
-    await t.pumpAndSettle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
     expect(find.text('运行命令 1 次 · 搜索 1 次').hitTestable(), findsOneWidget);
     expect(find.text('grep'), findsNothing);
     expect(find.text('bash'), findsNothing);
@@ -735,7 +737,8 @@ void main() {
       'toolCallId': 'a',
       'toolName': 'read',
     });
-    await t.pumpAndSettle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
     expect(find.text('read'), findsNothing);
     node.emit('tool_execution_end', 10, {
       'toolCallId': 'a',
@@ -833,7 +836,8 @@ void main() {
         'details': {'progressPercent': 45},
       },
     });
-    await t.pumpAndSettle();
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
     expect(find.text('45%'), findsOneWidget);
     expect(find.byTooltip('本组耗时'), findsOneWidget);
     node.emit('tool_execution_end', 11, {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show pi;
 
 // Use the Material theme shared by transcript cards and the trace panel.
 // ignore: deprecated_member_use
@@ -185,7 +186,7 @@ class ToolStatusIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Icon(
+    final icon = Icon(
       switch (status) {
         'Pending' || 'Running' => LucideIcons300.loaderCircle,
         'Failed' => LucideIcons300.circleAlert,
@@ -206,6 +207,15 @@ class ToolStatusIcon extends StatelessWidget {
         ),
         _ => colors.onSurfaceVariant,
       },
+    );
+    if (status != 'Running' && status != 'Pending') return icon;
+    return RepeatingAnimationBuilder<double>(
+      animatable: Tween(begin: 0.0, end: 2 * pi),
+      duration: const Duration(seconds: 1),
+      paused: MediaQuery.disableAnimationsOf(context),
+      builder: (_, angle, child) =>
+          Transform.rotate(angle: angle, child: child),
+      child: icon,
     );
   }
 }

@@ -2791,23 +2791,30 @@ void main() {
     await _show(tester, node);
     await tester.tap(find.text('Tool session'));
     await tester.pumpAndSettle();
+    // The running tool keeps spinning while the menu and panel animate.
+    Future<void> pumpTransition() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+    }
+
     node.emit('tool_execution_start', 1, {
       'toolCallId': 'tool-1',
       'toolName': 'read',
       'args': {'path': 'README.md'},
     });
-    await tester.pumpAndSettle();
+    await pumpTransition();
     await tester.tap(find.byTooltip('会话操作'));
-    await tester.pumpAndSettle();
+    await pumpTransition();
     await tester.tap(find.text('工具记录'));
-    await tester.pumpAndSettle();
+    await pumpTransition();
     final panel = find.byType(WorkPanel);
     Finder inside(String label) =>
         find.descendant(of: panel, matching: find.text(label));
     Finder status(String label) =>
         find.descendant(of: panel, matching: find.byTooltip(label));
     await tester.tap(inside('read'));
-    await tester.pumpAndSettle();
+    await pumpTransition();
     expect(inside('工具参数'), findsOneWidget);
     expect(status('运行中'), findsOneWidget);
     expect(inside('运行中'), findsNothing);
