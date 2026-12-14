@@ -309,8 +309,7 @@ impl Shell {
         let palette = self.palette;
         let title = self.session_title(session);
         let unread = target.session_shows_unread_dot(session);
-        let activity = target.live_session_activity(index).or(session.activity);
-        let running = activity == Some(work_core::api::SessionActivity::Running);
+        let running = target.sidebar_session_running(index, session);
         use session_filter::Attention;
         let attention = target.session_attention(index);
         let show_location = !nested && attention.is_some();

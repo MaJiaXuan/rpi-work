@@ -43,12 +43,12 @@ const PROJECT_SESSION_PREVIEW: usize = 5;
 const PROJECT_PREVIEW_GAP: Pixels = px(8.0);
 const PROJECT_PREVIEW_ROW_HEIGHT: Pixels = px(30.0);
 
-// Session indices are local to one shell. Only rows actually rendered in an
-// expanded project may suppress their corresponding Recent shortcut.
+// Session indices are local to one shell. Only visible, non-running project
+// rows suppress their corresponding Recent shortcut.
 #[derive(Default)]
 struct ProjectRows {
     rows: Vec<(ElementId, AnyElement)>,
-    visible: HashSet<(Option<gpui::EntityId>, usize)>,
+    suppress_recent: HashSet<(Option<gpui::EntityId>, usize)>,
 }
 
 impl ProjectRows {
@@ -63,7 +63,7 @@ impl ProjectRows {
             Section::Attention
         } else if pinned {
             Section::Pinned
-        } else if self.visible.contains(&(node, index)) {
+        } else if self.suppress_recent.contains(&(node, index)) {
             Section::Projects
         } else {
             Section::Recent
@@ -820,6 +820,10 @@ impl Shell {
             .children(children)
     }
 
+    pub(super) fn sidebar_session_running(&self, index: usize, session: &SessionItem) -> bool {
+        self.live_session_activity(index).or(session.activity) == Some(SessionActivity::Running)
+    }
+
     fn sidebar_sessions<'a>(
         &'a self,
         target: &'a Self,
@@ -920,6 +924,7 @@ impl Shell {
             self.navigation.selected_in_project
                 || collapsed(section)
                 || (section == Section::Recent
+                    && !self.sidebar_session_running(index, session)
                     && sessions
                         .iter()
                         .position(|(i, _)| *i == index)
@@ -1405,8 +1410,10 @@ impl Shell {
             let visible = preview_includes(position, false) || selected == Some(index);
             hidden += usize::from(!visible);
             if visible || show_all {
-                tree.visible
-                    .insert((view.map(|view| view.entity_id()), index));
+                if !target.sidebar_session_running(index, session) {
+                    tree.suppress_recent
+                        .insert((view.map(|view| view.entity_id()), index));
+                }
                 let row = self.session_row(
                     SessionRow {
                         index,
@@ -2519,6 +2526,57 @@ mod tests {
         assert_eq!(short_resource_name(r"C:\work\lint\SKILL.md"), "lint");
     }
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn running_sessions_stay_in_recent_when_projects_expand(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut snapshot = crate::data::Snapshot::fixture();
+                snapshot.sessions[3].activity = Some(SessionActivity::Running);
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                shell.preferences.navigation = Preferences::load(&Value::Null);
+                shell.navigation.open_projects =
+                    BTreeSet::from(["rpi-work".into(), "pi-rust".into()]);
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                let ids = |shell: &Shell| {
+                    shell
+                        .navigation_rows(window, cx)
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>()
+                };
+                let rows = ids(shell);
+                for index in [0_usize, 3] {
+                    assert!(rows.contains(&ElementId::from(("project-session-row", index))));
+                    assert!(rows.contains(&ElementId::from(("session-row", index))));
+                }
+                assert!(!rows.contains(&ElementId::from(("session-row", 1_usize))));
+                shell.snapshot.sessions[0].activity = Some(SessionActivity::Inactive);
+                assert!(!ids(shell).contains(&ElementId::from(("session-row", 0_usize))));
+                shell.navigation.open_projects.clear();
+                let rows = ids(shell);
+                for index in [0_usize, 3] {
+                    let id = ElementId::from(("session-row", index));
+                    assert_eq!(rows.iter().filter(|row| **row == id).count(), 1);
+                }
+            });
+        });
+    }
+
     #[test]
     fn recent_keeps_hidden_rows_and_same_index_on_other_nodes() {
         let mut tree = ProjectRows::default();
@@ -2526,7 +2584,7 @@ mod tests {
         let other = Some(gpui::EntityId::from(2));
         for index in 0..8 {
             if preview_includes(index, false) {
-                tree.visible.insert((node, index));
+                tree.suppress_recent.insert((node, index));
             }
         }
         assert_eq!(tree.section(node, 4, false, false), Section::Projects);
@@ -2536,7 +2594,7 @@ mod tests {
         assert_eq!(tree.section(None, 4, false, false), Section::Recent);
         assert_eq!(tree.section(node, 4, false, true), Section::Pinned);
         assert_eq!(tree.section(node, 4, true, true), Section::Attention);
-        tree.visible.clear();
+        tree.suppress_recent.clear();
         assert_eq!(tree.section(node, 4, false, false), Section::Recent);
     }
 
