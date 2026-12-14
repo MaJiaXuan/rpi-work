@@ -39,7 +39,7 @@ During a run the composer shows Send when it contains text or attachments and St
 - After restart, **Paused locally · Check delivery** means check history, queue and model. Choose **Next turn**, **Restore to composer** or remove. Restore missing attachments manually.
 - If delivery is uncertain, choose **Go back**. Use **Send anyway** only after confirming it was missed. [Desktop and mobile differences](../../docs/guides/codex-interactions.md) · [Interaction rules](../../docs/architecture/session-interactions.md)
 
-The computer continues accepted work while locked. For outstanding sends, local or priority items in the active session, the app requests background time. Android uses a foreground service for up to 30 minutes without message text in notifications. iOS controls duration. Returning or completing ends background work. After suspension, resync the original session to resume pending items.
+The computer processes accepted messages independently. The phone refreshes the queue on unlock. Android requests a foreground service when queuing a follow-up in the active session, for up to 30 minutes. Notifications omit message content. iOS controls background time. While locked, pending local and priority messages trigger a status check. If the app missed the end of a turn, it resyncs before sending. Delivery ends when the queue finishes or you leave the session. After suspension, reopen the session to resync. Drafts, paused items and unconfirmed writes are never sent automatically.
 
 Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. External Markdown images show alternative text. HTTP(S) links open in the system browser.
 

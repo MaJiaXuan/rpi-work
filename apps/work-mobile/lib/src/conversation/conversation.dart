@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
 // Keep the framework Material theme shared with the Markdown renderer.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -535,7 +535,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _submissionChanged() {
     if (!mounted) return;
-    _finishBackgroundDelivery();
+    _updateDeliveryWindow();
     if (_stopReceipt != _submission._stopReceipt) {
       _stopReceipt = _submission._stopReceipt;
       _queueUpdates.value++;
@@ -564,6 +564,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       readingEntry.remove();
       unawaited(_setReadingSystemUi(false));
     }
+    _deliveryCheck?.cancel();
     _delivery.end();
     WidgetsBinding.instance.removeObserver(this);
     _link.remove(_linkChanged);
@@ -584,22 +585,110 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   bool _hidden = false;
+  Timer? _deliveryCheck;
   late final _delivery = DeliveryWindow(() {
     if (mounted && _hidden) _pauseConversation();
   });
 
-  void _finishBackgroundDelivery() {
-    if (!_delivery.held || _submission.needsDelivery) return;
-    _delivery.end();
-    if (_hidden) _pauseConversation();
+  bool get _waitingForDelivery =>
+      _submission.needsDelivery &&
+      _submission._priorityQueue.firstOrNull?.stage ==
+          PriorityMessageStage.waiting;
+
+  void _updateDeliveryWindow() {
+    if (!_submission.needsDelivery) {
+      _deliveryCheck?.cancel();
+      _deliveryCheck = null;
+      _delivery.end();
+      if (_hidden) _pauseConversation();
+    } else if (!_hidden &&
+        _active &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        (_waitingForDelivery ||
+            _submission._savingFollowUp ||
+            _submission._transferringPriority)) {
+      // Android can already disallow a foreground service by the time Flutter
+      // reports inactive. Start while the user is still queuing the follow-up.
+      _delivery.start();
+    }
+  }
+
+  void _scheduleDeliveryCheck() {
+    if (!_hidden ||
+        !_active ||
+        !_delivery.held ||
+        !_waitingForDelivery ||
+        _deliveryCheck != null) {
+      return;
+    }
+    _deliveryCheck = Timer(const Duration(seconds: 5), _checkLockedSession);
+  }
+
+  // No frames are produced while locked. A live socket may also silently miss
+  // settlement. A summary can request a resync but never authorizes a send.
+  Future<void> _checkLockedSession() async {
+    final generation = _generation;
+    final timer = _deliveryCheck;
+    bool current() =>
+        _current(generation) &&
+        _hidden &&
+        _delivery.held &&
+        _waitingForDelivery &&
+        _caughtUp &&
+        !_submission.sending &&
+        !_submission._writingRuntimeChoice &&
+        !_checkingPriorQueue;
+    try {
+      if (!current()) return;
+      final transcript = _transcript!;
+      if (!transcript.running || transcript.dialogs.isNotEmpty) return;
+      final summary = await widget.node.getSession(_id);
+      if (!current() || !transcript.running || transcript.dialogs.isNotEmpty) {
+        return;
+      }
+      if (summary.lastSeq >= transcript.cursor &&
+          const {'idle', 'ready'}.contains(catalogSessionStatus(summary)) &&
+          !summary.pendingResume) {
+        await _sync();
+      }
+    } on NodeException catch (error) {
+      if (current() &&
+          (error is TransportFailure ||
+              error is NodeCertificateException ||
+              error.authorizationLost)) {
+        _liveFailed(generation, error);
+      }
+    } finally {
+      if (identical(timer, _deliveryCheck)) {
+        _deliveryCheck = null;
+        if (mounted) _scheduleDeliveryCheck();
+      }
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final wasHidden = _hidden;
       _hidden = false;
-      _delivery.end();
-      if (_active) return;
+      _deliveryCheck?.cancel();
+      _deliveryCheck = null;
+      if (defaultTargetPlatform != TargetPlatform.android ||
+          !_waitingForDelivery) {
+        _delivery.end();
+      }
+      if (_active) {
+        if (wasHidden && _caughtUp) {
+          _queueUpdates.value++;
+          if (_waitingForDelivery &&
+              !_submission.sending &&
+              !_checkingPriorQueue &&
+              !_submission._writingRuntimeChoice) {
+            unawaited(_sync(resume: true));
+          }
+        }
+        return;
+      }
       _active = true;
       _link.resume();
       unawaited(_sync(resume: true));
@@ -619,13 +708,19 @@ class _ConversationScreenState extends State<ConversationScreen>
       _hidden = true;
       _firstPromptRevision = null;
       stopAutoRead(sessionId: _id);
-      if (!_delivery.held) _pauseConversation();
+      if (_delivery.held) {
+        _scheduleDeliveryCheck();
+      } else {
+        _pauseConversation();
+      }
     }
   }
 
   void _pauseConversation() {
     if (!_active) return;
     _active = false;
+    _deliveryCheck?.cancel();
+    _deliveryCheck = null;
     _link.suspend();
     _trace.interrupt();
     _generation++;
@@ -1114,7 +1209,11 @@ class _ConversationScreenState extends State<ConversationScreen>
         _connectionError = null;
       });
       unawaited(_readTurnTiming(generation));
-      if (restored) _reportSessionStatus();
+      // A node can consume a queued text while our stream is suspended.
+      if (restored) {
+        _queueUpdates.value++;
+        _reportSessionStatus();
+      }
       if (_incremental) unawaited(_refreshRuntimeSummary());
       if (!_caughtUp) {
         _catchUpDeadline = Timer(const Duration(seconds: 8), () {
@@ -1481,6 +1580,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _actionError = null;
       submission.sending = true;
     });
+    if (defaultTargetPlatform == TargetPlatform.android) _delivery.start();
     Set<String>? queueIds;
     _PendingPrompt? pending;
     try {
@@ -1766,6 +1866,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           PriorityMessageStage.waiting;
 
   void _schedulePendingWork() {
+    _scheduleDeliveryCheck();
     if (_canApplyRuntime && _submission._runtimeChoices.isNotEmpty) {
       scheduleMicrotask(_applyRuntimeChoice);
     } else if (_canSendPriority) {
@@ -1786,16 +1887,27 @@ class _ConversationScreenState extends State<ConversationScreen>
         _checkingPriorQueue = true;
         bool pending;
         try {
-          pending = (await widget.node.getQueue(_id)).isNotEmpty;
+          pending = (await widget.node.getQueue(_id))
+              .any((item) => item.isPending);
         } on NodeException catch (error) {
           if (_current(generation)) {
-            message.stage = PriorityMessageStage.paused;
-            _actionFailed(error);
-            submission.refresh();
+            if (error is TransportFailure &&
+                error.reason != LinkFailure.protocol) {
+              // Only the read failed. Reconnect and recheck the queue before
+              // sending anything. A failed or uncertain write stays paused.
+              _liveFailed(generation, error);
+            } else {
+              message.stage = PriorityMessageStage.paused;
+              _actionFailed(error);
+              submission.refresh();
+            }
           }
           return;
         } finally {
           _checkingPriorQueue = false;
+          if (mounted && generation != _generation && _caughtUp) {
+            _schedulePendingWork();
+          }
         }
         if (!_current(generation) ||
             !_canSendPriority ||
@@ -2675,7 +2787,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       prioritize: submission._prioritize,
       onPriorityTransfer: (active) {
         submission._transferringPriority = active;
-        if (mounted) _finishBackgroundDelivery();
+        if (mounted) _updateDeliveryWindow();
       },
       removePriority: submission._removePriority,
       keepCopy: submission._keepQueueCopy,

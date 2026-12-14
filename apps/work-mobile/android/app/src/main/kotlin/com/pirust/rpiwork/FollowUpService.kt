@@ -25,6 +25,7 @@ class FollowUpService : Service() {
         private const val MAX_WAIT_MS = 30L * 60 * 1000
         private var token: Number? = null
         private var completion: MethodChannel.Result? = null
+        val pending: Boolean get() = token != null
 
         fun register(context: Context, channel: MethodChannel) {
             channel.setMethodCallHandler { call, result ->

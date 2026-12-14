@@ -26,7 +26,7 @@ internal class NetworkMonitor(context: Context, messenger: BinaryMessenger) : Ev
 
     fun setForeground(active: Boolean) {
         foreground = active
-        if (active) refresh() else main.removeCallbacks(offlineCheck)
+        if (active || FollowUpService.pending) refresh() else main.removeCallbacks(offlineCheck)
     }
 
     private fun refresh() {
@@ -42,8 +42,10 @@ internal class NetworkMonitor(context: Context, messenger: BinaryMessenger) : Ev
         }
         validated = ready
         // Recheck only the local route table if Android misses the return
-        // callback. No network requests or wakeups while backgrounded.
-        if (foreground && state == "offline") main.postDelayed(offlineCheck, 4000)
+        // callback. While locked, limit this to an active delivery window.
+        if ((foreground || FollowUpService.pending) && state == "offline") {
+            main.postDelayed(offlineCheck, 4000)
+        }
     }
 
     init { channel.setStreamHandler(this) }

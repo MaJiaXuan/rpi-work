@@ -2272,6 +2272,106 @@ void main() {
   }
 
   testWidgets(
+    'Android arms delivery while visible and catches a missed settlement without unlocking',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final node = _Node()
+        ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+        ..frame = _snapshot(status: 'running')
+        ..queueItems = [_QueueItem('q1', '优先发送')];
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('立即发送'));
+      await t.pumpAndSettle();
+      final callsBeforeLock = List.of(window.calls);
+      window.lock();
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      expect(node.prompts, isEmpty);
+      expect(node.snapshotLimits, [80]);
+      // The stream stays open but the lock-screen network missed agent_settled.
+      node.frame = _snapshot(seq: 8);
+      await t.pump(const Duration(seconds: 6));
+      await t.pump();
+      expect(node.prompts, ['优先发送']);
+      expect(callsBeforeLock, ['start']);
+      expect(window.calls, ['start', 'end']);
+      await t.pump(const Duration(seconds: 20));
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(node.prompts, ['优先发送']);
+    },
+  );
+
+  testWidgets(
+    'a late idle read cannot dispatch after the background window expires',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final node = _Node()
+        ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+        ..frame = _snapshot(status: 'running')
+        ..queueItems = [_QueueItem('q1', '保留')];
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('立即发送'));
+      await t.pumpAndSettle();
+      final summary = node.pendingSummary = Completer<SessionSummary>();
+      window.lock();
+      await t.pump(const Duration(seconds: 6));
+      window.expire();
+      await t.pump();
+      node.frame = _snapshot(seq: 8);
+      node.pendingSummary = null;
+      summary.complete(node.summary);
+      await t.pump(const Duration(seconds: 20));
+      expect(node.prompts, isEmpty);
+      expect(node.snapshotLimits, [80]);
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(node.prompts, ['保留']);
+    },
+  );
+
+  testWidgets(
+    'screen lock retries a lost queue read after reconnection without replaying a write',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final writer = _TestWriter();
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'get_queue'}
+        ..frame = _snapshot(status: 'running');
+      await _open(t, node, writer: writer, draft: '检查');
+      _picker('notes.md', '内容');
+      await t.tap(_icon('添加附件'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('选择文件'));
+      await t.pumpAndSettle();
+      await t.tap(_icon('保存在本机，空闲后发送'));
+      await t.pumpAndSettle();
+      window.lock();
+      await t.pump();
+      final read = node.pendingQueueRead = Completer<List<QueuedMessage>>();
+      node.frame = _snapshot(seq: 8);
+      node.emit('agent_settled', 8);
+      await t.pump();
+      node.pendingQueueRead = null;
+      read.completeError(
+        const TransportFailure('network', LinkFailure.network),
+      );
+      await t.pump();
+      expect(node.prompts, isEmpty);
+      expect(window.calls, ['start']);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(node.prompts, ['检查\n[附件：notes.md]\n内容']);
+      expect(window.calls, ['start', 'end']);
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(node.prompts, hasLength(1));
+    },
+  );
+
+  testWidgets(
     'screen lock delivers local follow-ups in order and releases after the last one',
     (t) async {
       final window = _DeliveryHost(t);
@@ -2366,6 +2466,31 @@ void main() {
     );
   }
 
+  testWidgets(
+    'unlock refreshes a consumed node queue without replaying the accepted text',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final node = _Node()
+        ..commands = {'prompt', 'queue_message', 'get_queue'}
+        ..frame = _snapshot(status: 'running')
+        ..exposeAcceptedQueue = true;
+      await _open(t, node, draft: '交给节点');
+      await t.pumpAndSettle();
+      await t.tap(_icon('加入消息队列'));
+      await t.pumpAndSettle();
+      expect(find.text('后续消息'), findsOneWidget);
+      window.lock();
+      await t.pump();
+      node.queueItems.clear();
+      node.frame = _snapshot(seq: 9);
+      window.unlock();
+      await t.pumpAndSettle();
+      expect(find.text('后续消息'), findsNothing);
+      expect(node.queuedTexts, ['交给节点']);
+      expect(node.prompts, isEmpty);
+    },
+  );
+
   testWidgets('locking during queue preflight hands text to the node once', (
     t,
   ) async {
@@ -2379,6 +2504,7 @@ void main() {
     await t.tap(_icon('加入消息队列'));
     await t.pump();
     expect(node.queuedTexts, isEmpty);
+    expect(window.calls, ['start']);
     window.lock();
     await t.pump();
     node.pendingQueueRead = null;
@@ -3119,6 +3245,7 @@ class _Node extends Fake implements WorkNode {
   final imageRequests = <(String, List<Json>)>[];
   final replies = <(String, Object?, bool)>[];
   int aborts = 0;
+  Completer<SessionSummary>? pendingSummary;
   int? summarySeq;
   Set<String> commands = {'prompt', 'abort'};
   bool canReply = true;
@@ -3134,6 +3261,7 @@ class _Node extends Fake implements WorkNode {
   NodeException? promptFailure;
   NodeException? queueFailure;
   List<QueuedMessage> queueItems = [];
+  bool exposeAcceptedQueue = false;
   final queuedTexts = <String>[];
   final cancelledEntries = <String>[];
   final availableModels = [
@@ -3208,6 +3336,9 @@ class _Node extends Fake implements WorkNode {
   }) async {
     queuedTexts.add(text);
     if (queueFailure case final error?) throw error;
+    if (exposeAcceptedQueue) {
+      queueItems.add(_QueueItem('queued-${queuedTexts.length}', text));
+    }
     return true;
   }
 
@@ -3225,7 +3356,8 @@ class _Node extends Fake implements WorkNode {
   Future<SessionSummary> openSession(String id) async => summary;
 
   @override
-  Future<SessionSummary> getSession(String id) async => summary;
+  Future<SessionSummary> getSession(String id) async =>
+      pendingSummary?.future ?? summary;
 
   @override
   Future<SessionAccess> access(String id) async => SessionAccess(
