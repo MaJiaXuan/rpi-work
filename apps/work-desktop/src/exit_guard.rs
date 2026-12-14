@@ -52,12 +52,64 @@ pub(super) fn close_column(view: Entity<Shell>, window: &Window, cx: &mut App) {
 }
 
 pub(crate) fn close(window: &mut Window, cx: &mut App) -> bool {
+    close_with(
+        window,
+        cx,
+        crate::background::hide_on_close,
+        announce_background,
+    )
+}
+
+fn announce_background(locale: Locale, cx: &App) {
+    let message = if cfg!(target_os = "macos") {
+        locale.text(
+            "WorkrPi 正在后台运行，可从菜单栏恢复窗口或退出。",
+            "WorkrPi is running in the background. Restore the window or quit from the menu bar.",
+        )
+    } else if cfg!(target_os = "linux") {
+        locale.text(
+            "WorkrPi 正在后台运行，可从任务栏或窗口切换器恢复。",
+            "WorkrPi is running in the background. Restore it from the taskbar or window switcher.",
+        )
+    } else {
+        locale.text(
+            "WorkrPi 正在后台运行，可从托盘恢复窗口或退出。",
+            "WorkrPi is running in the background. Restore the window or quit from the system tray.",
+        )
+    };
+    crate::notifications::show(message, cx.background_executor()).detach();
+}
+
+pub(super) fn close_with(
+    window: &mut Window,
+    cx: &mut App,
+    hide: impl FnOnce(&Window, bool) -> bool,
+    announce: impl FnOnce(Locale, &App),
+) -> bool {
     if cx.default_global::<Guard>().pending {
         return false;
     }
     let Some(workbench) = Workbench::from_window(window, cx) else {
         return true;
     };
+    let active = workbench.read(cx).active();
+    let preferences = &active.read(cx).preferences;
+    let last_window = cx.windows().len() == 1;
+    if preferences.close_to_tray {
+        if hide(window, last_window) {
+            announce(preferences.locale, cx);
+        } else {
+            // A missing tray must not terminate tasks or leave the window unreachable.
+            window.minimize_window();
+        }
+        return false;
+    }
+    // macOS otherwise keeps a windowless app alive. Explicit Quit and closing
+    // the last window both need the same editor guard and node shutdown.
+    if last_window {
+        quit(cx);
+        return false;
+    }
     if !workbench
         .read(cx)
         .all_views()

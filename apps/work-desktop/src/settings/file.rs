@@ -192,6 +192,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "expandToolActivity",
         "codeNumbers",
         "showContext",
+        "closeToTray",
         "automaticUpdates",
         "showUpdateNotices",
         "detachedReview",
@@ -928,6 +929,23 @@ mod tests {
     }
 
     #[test]
+    fn close_to_tray_preserves_platform_defaults_and_round_trips() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        fs::write(&path, br#"{"showContext":false}"#).unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(path.clone()));
+        let default = !cfg!(target_os = "linux");
+        assert_eq!(preferences.close_to_tray, default);
+        for enabled in [!default, default] {
+            preferences.close_to_tray = enabled;
+            file.save(&mut preferences).unwrap();
+            let (_, saved) = SettingsFile::load(Some(path.clone()));
+            assert_eq!(saved.close_to_tray, enabled);
+            assert!(!saved.show_context);
+        }
+    }
+
+    #[test]
     fn settings_accept_partial_documents_and_report_mistyped_fields() {
         let defaults = parse(Some(b"\xef\xbb\xbf{}\n")).unwrap();
         assert!(!Preferences::from_value(&defaults).expand_tool_activity);
@@ -939,6 +957,7 @@ mod tests {
         for (input, key) in [
             (r#"{"theme":"missing"}"#, "theme"),
             (r#"{"compact":"true"}"#, "compact"),
+            (r#"{"closeToTray":"false"}"#, "closeToTray"),
             (r#"{"expandToolActivity":"true"}"#, "expandToolActivity"),
             (r#"{"gitPanel":false}"#, "gitPanel"),
             (r#"{"gitPanel":{"treeView":1}}"#, "gitPanel.treeView"),

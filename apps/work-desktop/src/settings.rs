@@ -209,6 +209,7 @@ pub(super) struct Preferences {
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
     pub(super) show_context: bool,
+    pub(super) close_to_tray: bool,
     pub(super) follow_source_in_tree: bool,
     pub(super) git_panel: GitPanelPreferences,
     automatic_updates: bool,
@@ -242,6 +243,7 @@ impl Default for Preferences {
             expand_tool_activity: false,
             code_numbers: true,
             show_context: true,
+            close_to_tray: !cfg!(target_os = "linux"),
             follow_source_in_tree: true,
             git_panel: GitPanelPreferences {
                 tree_view: false,
@@ -327,6 +329,9 @@ impl Preferences {
                 commit_model: file::read_commit_model(value["gitPanel"].get("commitModel"))
                     .unwrap_or_default(),
             },
+            close_to_tray: value["closeToTray"]
+                .as_bool()
+                .unwrap_or(default.close_to_tray),
             show_context: value["showContext"]
                 .as_bool()
                 .unwrap_or(default.show_context),
@@ -369,6 +374,7 @@ impl Preferences {
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
             "showContext": self.show_context,
+            "closeToTray": self.close_to_tray,
             "followSourceInTree": self.follow_source_in_tree,
             "gitPanel": {
                 "treeView": self.git_panel.tree_view,
@@ -703,6 +709,23 @@ settings_fields! {
         ),
         terms: "项目 分组 平铺 project",
         control: "settings-projects-grouped",
+    },
+    CloseToTray {
+        section: General,
+        labels: if cfg!(target_os = "linux") {
+            ("关闭窗口时最小化", "Minimize on close")
+        } else {
+            ("关闭窗口时最小化到托盘", "Minimize to tray on close")
+        },
+        description: if cfg!(target_os = "macos") {
+            ("关闭窗口后继续在后台运行，可从菜单栏恢复窗口或退出。", "Keep running in the background. Restore the window or quit from the menu bar.")
+        } else if cfg!(target_os = "linux") {
+            ("关闭窗口后继续在后台运行，可从任务栏或窗口切换器恢复。", "Keep running in the background. Restore the window from the taskbar or window switcher.")
+        } else {
+            ("关闭窗口后继续在后台运行，可从托盘恢复窗口或退出。", "Keep running in the background. Restore the window or quit from the system tray.")
+        },
+        terms: "关闭窗口 最小化 系统托盘 关闭到托盘 close to tray minimize on close system tray",
+        control: "settings-close-to-tray",
     },
     BackgroundMode {
         section: General,
@@ -1863,6 +1886,7 @@ impl Shell {
             "expandToolActivity",
             "codeNumbers",
             "showContext",
+            "closeToTray",
             "automaticUpdates",
             "showUpdateNotices",
             "detachedReview",
@@ -3339,6 +3363,16 @@ impl Shell {
                     })),
             ),
             self.settings_row(
+                Field::CloseToTray,
+                self.setting_switch("settings-close-to-tray", self.preferences.close_to_tray)
+                    .debug_selector(|| "settings-close-to-tray".into())
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.preferences.close_to_tray = !shell.preferences.close_to_tray;
+                        shell.save_device_preferences();
+                        cx.notify();
+                    })),
+            ),
+            self.settings_row(
                 Field::BackgroundMode,
                 self.setting_choice(
                     "settings-background-mode",
@@ -4771,6 +4805,69 @@ impl Shell {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn close_to_tray_switch_controls_the_next_close(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, br#"{"closeToTray":true}"#).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let hides = Rc::new(Cell::new(0));
+        let notifications = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            let hides = hides.clone();
+            let notifications = notifications.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                crate::shell::exit_guard::close_with(
+                    window,
+                    cx,
+                    |_, last| {
+                        assert!(last);
+                        hides.set(hides.get() + 1);
+                        true
+                    },
+                    |_, _| notifications.set(notifications.get() + 1),
+                )
+            });
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(1000.)));
+        cx.run_until_parked();
+        assert!(!cx.simulate_close());
+        assert_eq!((hides.get(), notifications.get()), (1, 1));
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| shell.open_settings(window, cx));
+        });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("settings-close-to-tray").unwrap();
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        assert!(!SettingsFile::load(Some(path)).1.close_to_tray);
+        // Last-window quit goes through the asynchronous editor guard.
+        assert!(!cx.simulate_close());
+        assert_eq!((hides.get(), notifications.get()), (1, 1));
+        cx.run_until_parked();
+    }
+
     #[test]
     fn every_settings_field_is_searchable_by_both_localized_labels() {
         for &field in Field::ALL {
@@ -4803,8 +4900,8 @@ mod tests {
             ("locale", Section::General, Some(Field::Language)),
             ("后台模式", Section::General, Some(Field::BackgroundMode)),
             ("headless", Section::General, Some(Field::BackgroundMode)),
-            ("系统托盘", Section::General, Some(Field::BackgroundMode)),
-            ("system tray", Section::General, Some(Field::BackgroundMode)),
+            ("系统托盘", Section::General, Some(Field::CloseToTray)),
+            ("system tray", Section::General, Some(Field::CloseToTray)),
             ("简体中文", Section::General, Some(Field::Language)),
             ("English", Section::General, Some(Field::Language)),
             ("通知", Section::Notifications, None),

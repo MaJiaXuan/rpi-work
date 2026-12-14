@@ -17,11 +17,11 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, DestroyMenu, GCLP_HICON, GetClassLongPtrW,
-                GetForegroundWindow, HICON, IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW,
-                MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED,
-                SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, TPM_NONOTIFY,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
-                WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_SHOWWINDOW, WM_SIZE,
+                GetForegroundWindow, HICON, IDI_APPLICATION, IsIconic, LoadIconW, MF_SEPARATOR,
+                MF_STRING, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
+                SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+                TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
+                WM_SHOWWINDOW,
             },
         },
     },
@@ -31,7 +31,6 @@ use windows::{
 // The Windows headers define NIN_KEYSELECT as NIN_SELECT | NINF_KEY (1).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const TRAY_MESSAGE: u32 = WM_APP + 0x200;
-const HIDE_MINIMIZED: u32 = WM_APP + 0x201;
 const OPEN: u32 = 1;
 const QUIT: u32 = 2;
 const BACKGROUND: u32 = 3;
@@ -85,8 +84,12 @@ fn window_handle(window: &Window) -> Option<HWND> {
 }
 
 pub(crate) fn enter_background(window: &Window) -> bool {
+    hide_window(window, true)
+}
+
+pub(crate) fn hide_window(window: &Window, announce: bool) -> bool {
     window_handle(window).is_some_and(|hwnd| {
-        TRAY.with_borrow(|tray| tray.windows.contains(&hwnd)) && hide_to_tray(hwnd, true)
+        TRAY.with_borrow(|tray| tray.windows.contains(&hwnd)) && hide_to_tray(hwnd, announce)
     })
 }
 
@@ -344,19 +347,9 @@ unsafe extern "system" fn window_proc(
     // parameters. Keep the subclass chain intact, including during destruction.
     unsafe {
         match message {
-            // Explicit Quit uses exit_guard::quit and never comes through WM_CLOSE.
-            WM_CLOSE if hide_to_tray(hwnd, true) => return LRESULT(0),
+            // GPUI's close callback handles the tray preference. Ordinary minimize
+            // must keep the taskbar entry and never send a background notification.
             WM_SHOWWINDOW if wparam.0 != 0 => forget_hidden(hwnd),
-            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
-                // Let GPUI process WM_SIZE before hiding the minimized window.
-                let _ = PostMessageW(Some(hwnd), HIDE_MINIMIZED, WPARAM(0), LPARAM(0));
-            }
-            HIDE_MINIMIZED => {
-                if IsWindowVisible(hwnd).as_bool() && IsIconic(hwnd).as_bool() {
-                    hide_to_tray(hwnd, false);
-                }
-                return LRESULT(0);
-            }
             TRAY_MESSAGE => {
                 match lparam.0 as u16 as u32 {
                     WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => {

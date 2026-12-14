@@ -15,6 +15,22 @@ pub(crate) fn enter(window: &gpui::Window) -> bool {
     true
 }
 
+/// Called only by the workbench close handler. The platform minimize button
+/// always retains its native behavior. The caller sends the notification.
+pub(crate) fn hide_on_close(window: &gpui::Window, last_window: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    if !last_window {
+        // Entering accessory mode would hide every other window as well.
+        return crate::macos::hide_window(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = last_window;
+    #[cfg(target_os = "windows")]
+    return crate::windows_tray::hide_window(window, false);
+    #[cfg(not(target_os = "windows"))]
+    enter(window)
+}
+
 pub(crate) fn open_panel(cx: &mut App) {
     let target = cx.windows().into_iter().find_map(|window| {
         let root = window.downcast::<gpui_component::Root>()?;

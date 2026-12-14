@@ -118,8 +118,7 @@ pub(crate) fn double_click_interval() -> Duration {
     Duration::from_secs_f64(unsafe { work_mac_double_click_interval() })
 }
 
-pub(crate) fn install(window: &Window, cx: &App) {
-    window.on_window_should_close(cx, crate::shell::exit_guard::close);
+pub(crate) fn install(window: &Window) {
     let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
@@ -128,7 +127,7 @@ pub(crate) fn install(window: &Window, cx: &App) {
     };
     // SAFETY: GPUI calls this on the AppKit thread. The handle borrows a live NSView
     // and AppKit copies the static PNG bytes before returning.
-    let installed = unsafe {
+    unsafe {
         work_mac_install_icons(
             host.ns_view.as_ptr(),
             DOCK_ICON.as_ptr(),
@@ -138,18 +137,17 @@ pub(crate) fn install(window: &Window, cx: &App) {
             open_background_mode,
         )
     };
-    if installed {
-        window.on_window_should_close(cx, |window, cx| {
-            if let Ok(handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::AppKit(host) = handle.as_raw()
-                // SAFETY: This callback runs on the AppKit thread with a live NSView.
-                && unsafe { work_mac_hide_window(host.ns_view.as_ptr()) }
-            {
-                return false;
-            }
-            crate::shell::exit_guard::close(window, cx)
-        });
-    }
+}
+
+pub(crate) fn hide_window(window: &Window) -> bool {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::AppKit(host) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: The close callback runs on the AppKit thread with a live NSView.
+    unsafe { work_mac_hide_window(host.ns_view.as_ptr()) }
 }
 
 extern "C" fn open_background_mode() {
