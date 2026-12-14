@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
@@ -40,6 +41,84 @@ Future<void> _show(WidgetTester t, Transcript transcript) => showContent(
 
 void main() {
   final header = find.text('Reasoning');
+  testWidgets(
+    'unread thinking snapshots retain indexed fragments and whitespace',
+    (t) async {
+      final tr = _history([]);
+      var seq = 0;
+      void append(int slot, String value) {
+        tr.apply(
+          _update(++seq, {
+            'eventType': 'thinking_delta',
+            'contentIndex': slot,
+            'delta': value,
+          }),
+        );
+      }
+
+      append(2, '  ');
+      expect(tr.streamingReply, isNull);
+      expect(tr.displayRows, isEmpty);
+      append(2, 'last');
+      final early = tr.streamingReply!;
+      append(0, 'first');
+      append(0, ' ');
+      append(0, 'part');
+      append(2, ' 🌿');
+      final middle = tr.streamingReply!;
+      tr.apply(
+        _update(++seq, {
+          'assistantMessageEvent': {
+            'type': 'thinking_end',
+            'contentIndex': 0,
+            'content': 'replacement',
+          },
+        }),
+      );
+      await _show(t, tr);
+      expect(
+        t.widget<MarkdownBody>(find.byType(MarkdownBody)).data,
+        'replacement\n\nlast 🌿',
+      );
+      for (final (message, expected) in [
+        (early, 'last'),
+        (middle, 'first part\n\nlast 🌿'),
+      ]) {
+        await showContent(t, ChatMessageTile(message: message));
+        expect(
+          t.widget<MarkdownBody>(find.byType(MarkdownBody)).data,
+          expected,
+        );
+        expect(message.text, isEmpty);
+      }
+    },
+  );
+
+  testWidgets('answer deltas reuse expanded reasoning until its text changes', (
+    t,
+  ) async {
+    final tr = _history([]);
+    var seq = 0;
+    Future<void> append(String type, String value) async {
+      tr.apply(_update(++seq, {'eventType': type, 'delta': value}));
+      await _show(t, tr);
+    }
+
+    MarkdownBody summary() =>
+        t.widgetList<MarkdownBody>(find.byType(MarkdownBody)).first;
+    await append('thinking_delta', 'Checking');
+    await append('text_delta', 'A');
+    final first = summary();
+    expect(first.data, 'Checking');
+    await append('text_delta', 'B');
+    expect(summary(), same(first));
+    expect(tr.messages.single.text, 'AB');
+    await append('thinking_delta', ' again');
+    expect(summary().data, 'Checking again');
+    expect(summary().styleSheet, same(first.styleSheet));
+    expect(tr.messages.single.text, 'AB');
+  });
+
   testWidgets(
     'thinking chevron matches tool groups and follows expansion during streaming',
     (t) async {

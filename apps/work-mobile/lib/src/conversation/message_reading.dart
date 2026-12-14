@@ -246,3 +246,143 @@ class _FoldableReplyState extends State<_FoldableReply> {
     );
   }
 }
+
+// Flutter can recreate equal localized themes while building a long list.
+// Reuse only the last matching style without keeping a theme alive.
+// No message content, callbacks or build contexts are shared across tiles.
+class _MessageTheme {
+  _MessageTheme(this.base, this.size, this.height, this.data);
+
+  static WeakReference<_MessageTheme>? _last;
+  ThemeData base;
+  final double size;
+  final double height;
+  final ThemeData data;
+  late final MarkdownStyleSheet markdown = _replyStyle(data);
+
+  static _MessageTheme of(ThemeData base, WorkPreferences preferences) {
+    final size = preferences.messageFontSize;
+    final height = preferences.messageLineHeight;
+    final cached = _last?.target;
+    if (cached != null && cached.size == size && cached.height == height) {
+      if (identical(cached.base, base)) return cached;
+      if (cached.base == base) {
+        // Pay for deep equality only once per new localized theme.
+        cached.base = base;
+        return cached;
+      }
+    }
+    final textTheme = base.textTheme.apply(fontSizeFactor: size / 16);
+    final data = base.copyWith(
+      textTheme: textTheme.copyWith(
+        bodyLarge: textTheme.bodyLarge?.copyWith(
+          fontSize: size,
+          height: height,
+        ),
+        bodyMedium: textTheme.bodyMedium?.copyWith(height: height),
+        bodySmall: textTheme.bodySmall?.copyWith(height: height),
+      ),
+    );
+    final styles = _MessageTheme(base, size, height, data);
+    _last = WeakReference(styles);
+    return styles;
+  }
+}
+
+class _ReplyMarkdown extends StatefulWidget {
+  _ReplyMarkdown({
+    required this.text,
+    required this.styleSheet,
+    required WorkPreferences preferences,
+    required this.openProjectLink,
+    required this.loadProjectImage,
+  }) : showLineNumbers = preferences.showCodeLineNumbers,
+       super(
+         key: ValueKey((
+           preferences.showCodeLineNumbers,
+           preferences.wrapCode,
+           preferences.codeFontSize,
+           openProjectLink != null,
+           loadProjectImage,
+         )),
+       );
+
+  final String text;
+  final MarkdownStyleSheet styleSheet;
+  final bool showLineNumbers;
+  final bool Function(String?)? openProjectLink;
+  final Future<Uint8List> Function(String)? loadProjectImage;
+
+  @override
+  State<_ReplyMarkdown> createState() => _ReplyMarkdownState();
+}
+
+class _ReplyMarkdownState extends State<_ReplyMarkdown> {
+  // The key tracks code preferences, link availability and the image loader.
+  // Read the current link handler even for spans parsed before a parent update.
+  late final _builders = chatPreviewBuilders(
+    showLineNumbers: widget.showLineNumbers,
+    openProjectLink: widget.openProjectLink == null ? null : _openProjectLink,
+    loadProjectImage: widget.loadProjectImage,
+  );
+  MarkdownBody? _body;
+
+  bool _openProjectLink(String? href) =>
+      widget.openProjectLink?.call(href) ?? false;
+
+  @override
+  void didUpdateWidget(_ReplyMarkdown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != oldWidget.text ||
+        widget.styleSheet != oldWidget.styleSheet) {
+      _body = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _body ??= MarkdownBody(
+    data: widget.text,
+    builders: _builders,
+    onTapLink: (_, href, _) {
+      if (!_openProjectLink(href)) _openMessageLink(context, href);
+    },
+    styleSheet: widget.styleSheet,
+  );
+}
+
+MarkdownStyleSheet _replyStyle(ThemeData theme) {
+  final reading = theme.textTheme.bodyLarge!;
+  final colors = theme.colorScheme;
+  return MarkdownStyleSheet.fromTheme(theme).copyWith(
+    p: reading,
+    a: reading.copyWith(decoration: TextDecoration.underline),
+    h1: theme.textTheme.headlineSmall,
+    h2: theme.textTheme.titleLarge,
+    h3: theme.textTheme.titleMedium,
+    h4: theme.textTheme.titleSmall,
+    h5: theme.textTheme.titleSmall,
+    h6: theme.textTheme.titleSmall,
+    listBullet: reading,
+    listIndent: 20,
+    blockSpacing: 10,
+    code: TextStyle(
+      fontFamily: 'monospace',
+      fontSize: theme.textTheme.bodySmall!.fontSize,
+      height: reading.height,
+      backgroundColor: colors.surfaceContainer,
+    ),
+    codeblockDecoration: BoxDecoration(
+      color: colors.surfaceContainer,
+      borderRadius: workControlRadius,
+      border: Border.all(color: colors.outlineVariant),
+    ),
+    blockquote: reading.copyWith(color: colors.onSurfaceVariant),
+    blockquoteDecoration: BoxDecoration(
+      border: BorderDirectional(
+        start: BorderSide(color: colors.outline, width: 2),
+      ),
+    ),
+    tableColumnWidth: const FixedColumnWidth(144),
+    tableBorder: TableBorder.all(color: colors.outlineVariant),
+  );
+}

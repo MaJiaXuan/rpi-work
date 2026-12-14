@@ -9,7 +9,8 @@ import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../work_language.dart';
 
-typedef HistoryMark = ({Object id, String preview});
+// The rail shows at most ten marks, even when thousands of messages are loaded.
+typedef HistoryMark = ({Object id, String Function(BuildContext) preview});
 
 class ConversationHistoryRail extends StatefulWidget {
   const ConversationHistoryRail({
@@ -41,6 +42,7 @@ class _ConversationHistoryRailState extends State<ConversationHistoryRail> {
   static const _pageButtonHeight = 32.0;
   static const _holdDelay = Duration(milliseconds: 450);
   Object? _preview;
+  int? _pointedIndex;
   int _offsetFromLatest = 0;
   int? _pointer;
   double _startY = 0;
@@ -87,6 +89,7 @@ class _ConversationHistoryRailState extends State<ConversationHistoryRail> {
     final count = _count(slots);
     if (count == 0) return;
     final index = _start(slots) + (y / _step).floor().clamp(0, count - 1);
+    _pointedIndex = index;
     final id = widget.marks[index].id;
     if (_preview != id) setState(() => _preview = id);
   }
@@ -159,13 +162,24 @@ class _ConversationHistoryRailState extends State<ConversationHistoryRail> {
     });
   }
 
+  HistoryMark? _pointedMark() {
+    final index = _pointedIndex;
+    if (index != null && index < widget.marks.length) {
+      final mark = widget.marks[index];
+      if (mark.id == _preview) return mark;
+    }
+    // An earlier page can arrive between pointer down and release.
+    return widget.marks.where((mark) => mark.id == _preview).firstOrNull;
+  }
+
   void _release(PointerEvent event, int slots, {required bool cancelled}) {
     if (_pointer != event.pointer) return;
     if (_dragging && !cancelled) _point(event.localPosition.dy, slots);
     final selected = !cancelled && (_dragging || !_held)
-        ? widget.marks.where((mark) => mark.id == _preview).firstOrNull
+        ? _pointedMark()
         : null;
     _pointer = null;
+    _pointedIndex = null;
     _hold?.cancel();
     _edge?.cancel();
     _edge = null;
@@ -281,7 +295,7 @@ class _ConversationHistoryRailState extends State<ConversationHistoryRail> {
                       vertical: 9,
                     ),
                     child: Text(
-                      marks[previewIndex].preview,
+                      marks[previewIndex].preview(context),
                       key: const ValueKey('conversation-history-preview'),
                       maxLines: bounds.maxHeight < 140 ? 2 : 3,
                       overflow: TextOverflow.ellipsis,
@@ -313,7 +327,7 @@ class _ConversationHistoryRailState extends State<ConversationHistoryRail> {
       child: Semantics(
         button: true,
         selected: selected,
-        label: mark.preview,
+        label: mark.preview(context),
         onTap: () => widget.onSelect(mark),
         child: FocusableActionDetector(
           onFocusChange: (focused) {

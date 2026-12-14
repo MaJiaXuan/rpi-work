@@ -280,7 +280,9 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
   );
 
   String _preview(String text) {
-    final line = skillPreview(text).trimLeft().split('\n').first.trimRight();
+    final preview = skillPreview(text).trimLeft();
+    final end = preview.indexOf('\n');
+    final line = (end < 0 ? preview : preview.substring(0, end)).trimRight();
     return line.isEmpty ? context.tr('非文本消息', 'Non-text message') : line;
   }
 

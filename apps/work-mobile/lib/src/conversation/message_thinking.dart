@@ -3,9 +3,9 @@ part of 'transcript.dart';
 // Only the node's explicit, unredacted assistant thinking channel is eligible.
 // Keep it out of answer text, message previews, speech and reply actions.
 class _Thinking {
-  _Thinking(this.parts);
-  final Map<int, String> parts;
-  late final String text = parts.values
+  _Thinking(this.blocks);
+  final _MessageBlocks blocks;
+  late final String text = blocks.parts.values
       .map((s) => s.trim())
       .where((s) => s.isNotEmpty)
       .join('\n\n');
@@ -40,7 +40,7 @@ class _Thinking {
         }
       }
       if (snapshot != null) {
-        return snapshot.isEmpty ? null : _Thinking(snapshot);
+        return snapshot.isEmpty ? null : _Thinking(_MessageBlocks(snapshot));
       }
     }
     if (kind != 'thinking_delta' && kind != 'thinking_end') return previous;
@@ -50,9 +50,15 @@ class _Thinking {
     if (value is! String) return previous;
     final index = data['contentIndex'] ?? update['contentIndex'];
     final slot = index is int && index >= 0 ? index : 0;
-    final parts = SplayTreeMap<int, String>.of(previous?.parts ?? const {});
-    parts[slot] = kind == 'thinking_end' ? value : (parts[slot] ?? '') + value;
-    return _Thinking(parts);
+    if (kind == 'thinking_delta') {
+      return _Thinking(_MessageBlocks.append(previous?.blocks, slot, value));
+    }
+    // A completed slot replaces its deltas without changing earlier snapshots.
+    final parts = SplayTreeMap<int, String>.of(
+      previous?.blocks.parts ?? const {},
+    );
+    parts[slot] = value;
+    return _Thinking(_MessageBlocks(parts));
   }
 }
 
@@ -152,7 +158,7 @@ class _ThinkingSection extends StatelessWidget {
                 start: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
             ),
-            child: _ThinkingMarkdown(message._thinkingText),
+            child: _ThinkingMarkdown(message),
           ),
         ],
       ),
@@ -162,48 +168,57 @@ class _ThinkingSection extends StatelessWidget {
 
 // Build only when expanded. Use the chat code and inert image builders without
 // fetching project files or including this section in the reply's copy action.
-class _ThinkingMarkdown extends StatelessWidget {
-  const _ThinkingMarkdown(this.text);
+class _ThinkingMarkdown extends StatefulWidget {
+  const _ThinkingMarkdown(this.message);
 
-  final String text;
+  final ChatMessage message;
 
   @override
-  Widget build(BuildContext context) {
+  State<_ThinkingMarkdown> createState() => _ThinkingMarkdownState();
+}
+
+class _ThinkingMarkdownState extends State<_ThinkingMarkdown> {
+  late MarkdownStyleSheet _style;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final body = theme.textTheme.bodyMedium!.copyWith(
       color: colors.onSurfaceVariant,
     );
-    final preferences = WorkPreferences.of(context);
-    return SelectionArea(
-      key: const PageStorageKey('thinking-body'),
-      contextMenuBuilder: workReadOnlyMenu,
-      child: MarkdownBody(
-        data: text,
-        builders: chatPreviewBuilders(
-          showLineNumbers: preferences.showCodeLineNumbers,
-        ),
-        onTapLink: (_, href, _) => _openMessageLink(context, href),
-        styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
-          p: body,
-          listBullet: body,
-          listIndent: 20,
-          blockSpacing: 6,
-          h1: theme.textTheme.titleLarge,
-          h2: theme.textTheme.titleMedium,
-          h3: theme.textTheme.titleSmall,
-          code: body.copyWith(
-            fontFamily: 'monospace',
-            backgroundColor: colors.surfaceContainer,
-          ),
-          codeblockDecoration: BoxDecoration(
-            color: colors.surfaceContainer,
-            borderRadius: workControlRadius,
-          ),
-          tableColumnWidth: const FixedColumnWidth(144),
-          tableBorder: TableBorder.all(color: colors.outlineVariant),
-        ),
+    _style = MarkdownStyleSheet.fromTheme(theme).copyWith(
+      p: body,
+      listBullet: body,
+      listIndent: 20,
+      blockSpacing: 6,
+      h1: theme.textTheme.titleLarge,
+      h2: theme.textTheme.titleMedium,
+      h3: theme.textTheme.titleSmall,
+      code: body.copyWith(
+        fontFamily: 'monospace',
+        backgroundColor: colors.surfaceContainer,
       ),
+      codeblockDecoration: BoxDecoration(
+        color: colors.surfaceContainer,
+        borderRadius: workControlRadius,
+      ),
+      tableColumnWidth: const FixedColumnWidth(144),
+      tableBorder: TableBorder.all(color: colors.outlineVariant),
     );
   }
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+    key: const PageStorageKey('thinking-body'),
+    contextMenuBuilder: workReadOnlyMenu,
+    child: _ReplyMarkdown(
+      text: widget.message._thinkingText,
+      styleSheet: _style,
+      preferences: WorkPreferences.of(context),
+      openProjectLink: null,
+      loadProjectImage: null,
+    ),
+  );
 }

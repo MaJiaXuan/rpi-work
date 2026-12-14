@@ -40,6 +40,7 @@ import 'tool_icons.dart';
 import 'transcript.dart';
 
 typedef _ConversationText = (String, String);
+typedef _ToolCardKey = (ChatMessage, ExecutionDuration?, WorkLanguage?);
 typedef _SessionShortcut = ({IconData icon, String label, VoidCallback? open});
 typedef _StatusAction = ({String label, IconData icon, VoidCallback run});
 
@@ -128,6 +129,18 @@ class SessionSubmission extends ChangeNotifier {
   final _reclaimedImages = <ReclaimedQueueImage>[];
   bool? _expandActivities;
   final _activityOverrides = <String, bool>{};
+  Object _activityRevision = Object();
+
+  void _setActivities(bool open, {String? id}) {
+    if (id == null) {
+      _expandActivities = open;
+      _activityOverrides.clear();
+    } else {
+      _activityOverrides[id] = open;
+    }
+    _activityRevision = Object();
+  }
+
   bool _readingAttachments = false;
   final _localPrompts = <_PendingPrompt>[];
   _PendingPrompt? _activePrompt;
@@ -295,7 +308,7 @@ class SessionSubmission extends ChangeNotifier {
 class _PendingPrompt {
   _PendingPrompt(this.message, Transcript transcript)
     : cursor = transcript.cursor,
-      anchor = transcript.displayRows.lastOrNull?.message {
+      anchor = transcript.lastDisplayMessage {
     takeEcho(transcript, <ChatMessage>{});
   }
 
@@ -378,8 +391,7 @@ class _PendingPrompt {
     final after = anchor == null ? -1 : messages.lastIndexWhere(isAnchor);
     var anonymous = 0;
     ChatMessage? echo;
-    for (final (index, entry) in messages.indexed) {
-      if (!entry.matchesUserPrompt(message)) continue;
+    for (final (index, entry) in transcript.matchingUserPrompts(message)) {
       final id = entry.id;
       final unseen = id == null
           ? ++anonymous > _seenAnonymous
@@ -445,12 +457,27 @@ class ConversationScreen extends StatefulWidget {
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
+class _TimelineItems {
+  final items = <({Key key, WidgetBuilder builder})>[];
+  final indices = <Key, int>{};
+  final questions = <HistoryMark>[];
+  final loadedIds = <String>{};
+
+  void add(Key key, WidgetBuilder builder) {
+    indices[key] = items.length;
+    items.add((key: key, builder: builder));
+  }
+}
+
 class _ConversationScreenState extends State<ConversationScreen>
     with WidgetsBindingObserver {
   late final _draft = TextEditingController(text: _submission.draft);
   final _draftFocus = FocusNode();
   final _scroll = ScrollController(keepScrollOffset: false);
+  final _replyUpdates = ValueNotifier(0);
   final _toolUpdates = ValueNotifier(0);
+  final _toolRowUpdates = <String, ValueNotifier<int>>{};
+  bool _scrollScheduled = false;
   final _queueUpdates = ValueNotifier(0);
   late final _trace = ExecutionTrace(timing: _submission._turnTiming);
   late final _scaffold = widget.scaffoldKey ?? GlobalKey<ScaffoldState>();
@@ -472,8 +499,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _showHistoryRail = false;
   bool _loadingHistoryMarks = false;
   Key? _historyAnchor;
+  ({Record key, _TimelineItems layout})? _cachedTimeline;
   int _historyLatestRevision = 0;
   final _olderQuestions = <QuestionSummary>[];
+  final _historyPreviews = Expando<(WorkLanguage?, String)>();
   String? _historyLeaf;
   String? _historyBefore;
   bool _historyEnd = false;
@@ -569,13 +598,25 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   bool _composing = false;
+  bool _editingTextOnly = false;
   void _draftUpdated() {
     final composing = !_draft.value.composing.isCollapsed;
     if (composing != _composing) setState(() => _composing = composing);
     if (_caughtUp && _link.heartbeat.inSeconds == 20) {
       _link.liveActivity(_id, running: _transcript?.running == true);
     }
-    _submission.changeDraft(_draft.text);
+    final text = _draft.text;
+    if (text == _submission.draft) return;
+    // The controller already updates the editor. Only content transitions
+    // affect the surrounding controls. Keep checkpointing every edit.
+    _editingTextOnly =
+        _submission._hasContent ==
+        (text.trim().isNotEmpty || _submission._attachments.isNotEmpty);
+    try {
+      _submission.changeDraft(text);
+    } finally {
+      _editingTextOnly = false;
+    }
   }
 
   void _submissionChanged() {
@@ -596,7 +637,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         selection: TextSelection.collapsed(offset: _submission.draft.length),
       );
     }
-    setState(() {});
+    if (!_editingTextOnly) setState(() {});
     _scheduleReadback();
     _schedulePendingWork();
   }
@@ -623,7 +664,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     _draftFocus.dispose();
     _draft.dispose();
     _scroll.dispose();
+    _replyUpdates.dispose();
     _toolUpdates.dispose();
+    for (final updates in _toolRowUpdates.values) {
+      updates.dispose();
+    }
     _queueUpdates.dispose();
     _trace.dispose();
     stopAutoRead(sessionId: _id);
@@ -1176,49 +1221,82 @@ class _ConversationScreenState extends State<ConversationScreen>
     final nearEnd = !_awayFromLatest;
     final wasCaughtUp = _caughtUp;
     final live = wasCaughtUp && event.seq != null && event.seq! > _targetSeq;
+    final canUpdateRow =
+        live && _submission._localPrompts.isEmpty && _connectionError == null;
+    final previousReply = canUpdateRow && event.type == 'message_update'
+        ? projection.streamingReply
+        : null;
+    final previousTool = canUpdateRow && event.type == 'tool_execution_update'
+        ? projection.runningTool(event.data['toolCallId'])
+        : null;
     try {
       projection.apply(event);
     } on TranscriptResyncRequired catch (error) {
       _liveFailed(generation, error);
       return;
     }
-    setState(() {
-      _lastSync = DateTime.now();
-      if (event.data['message'] case final Json message
-          when event.type.startsWith('message_') &&
-              (message['role'] ?? message['kind']) == 'user') {
-        _reconcilePrompts(projection);
-      }
-      if (event.type == 'ready') {
-        final target = event.data['lastSeq'];
-        if (target is int && target > _targetSeq) _targetSeq = target;
-      }
-      if (event.type == 'operation_accepted' || event.type == 'agent_start') {
-        _canReadState = true;
-        _runtimeStatus = 'running';
-        _pendingResume = false;
-        _setSettlement(null);
-      }
-      if (event.type == 'ui_dialog_closed' && projection.dialogs.isEmpty) {
-        _runtimeStatus = projection.running ? 'running' : 'idle';
-      }
-      if (event.type == 'agent_settled') {
-        _submission._settlements++;
-        _submission._awaitingStop = false;
-        _canReadState = true;
-        _runtimeStatus = 'idle';
-        _pendingResume = event.data['pendingResume'] == true;
-        _setSettlement(event.data);
-        if (_submission.cursor case final start?) {
-          if ((event.seq ?? projection.cursor) > start &&
-              (!_submission.unknown ||
-                  _submission._activePrompt?.accepted == true)) {
-            _settled();
-          }
+    _lastSync = DateTime.now();
+    final reply = previousReply == null ? null : projection.streamingReply;
+    final tool = previousTool == null
+        ? null
+        : projection.runningTool(previousTool.id);
+    // A partial result can reveal an image or a skill read and change the
+    // group layout. Only leave the update to _toolUpdates if it stays stable.
+    final sameToolRow =
+        previousTool != null &&
+        tool != null &&
+        !identical(tool, previousTool) &&
+        tool.toolName == previousTool.toolName &&
+        tool.groupWithTools == previousTool.groupWithTools &&
+        tool.opensToolGroup == previousTool.opensToolGroup;
+    // Keep event sequencing, trace updates and follow-scroll below. Only skip
+    // rebuilding the screen if the same visible row was actually replaced.
+    if (reply != null &&
+        previousReply != null &&
+        !identical(reply, previousReply) &&
+        reply.id == previousReply.id) {
+      _replyUpdates.value++;
+    } else if (sameToolRow) {
+      final updates = _toolRowUpdates[tool.id];
+      if (updates != null) updates.value++;
+    } else {
+      setState(() {
+        if (event.data['message'] case final Json message
+            when event.type.startsWith('message_') &&
+                (message['role'] ?? message['kind']) == 'user') {
+          _reconcilePrompts(projection);
         }
-        _cancelRequested = false;
-      }
-    });
+        if (event.type == 'ready') {
+          final target = event.data['lastSeq'];
+          if (target is int && target > _targetSeq) _targetSeq = target;
+        }
+        if (event.type == 'operation_accepted' || event.type == 'agent_start') {
+          _canReadState = true;
+          _runtimeStatus = 'running';
+          _pendingResume = false;
+          _setSettlement(null);
+        }
+        if (event.type == 'ui_dialog_closed' && projection.dialogs.isEmpty) {
+          _runtimeStatus = projection.running ? 'running' : 'idle';
+        }
+        if (event.type == 'agent_settled') {
+          _submission._settlements++;
+          _submission._awaitingStop = false;
+          _canReadState = true;
+          _runtimeStatus = 'idle';
+          _pendingResume = event.data['pendingResume'] == true;
+          _setSettlement(event.data);
+          if (_submission.cursor case final start?) {
+            if ((event.seq ?? projection.cursor) > start &&
+                (!_submission.unknown ||
+                    _submission._activePrompt?.accepted == true)) {
+              _settled();
+            }
+          }
+          _cancelRequested = false;
+        }
+      });
+    }
     _trace.observe(
       event,
       live: live,
@@ -2428,7 +2506,12 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _scrollToEnd() {
-    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToLatest());
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      _jumpToLatest();
+    });
   }
 
   void _jumpToLatest() {
@@ -2490,6 +2573,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         .where((message) => !message.isTool)
         .toList();
     String query = '';
+    String matchedQuery = '';
+    final matches = <(ChatMessage, String)>[];
     ChatMessage? selected;
     await showWorkPanel<void>(
       context,
@@ -2498,19 +2583,36 @@ class _ConversationScreenState extends State<ConversationScreen>
       avoidKeyboard: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setPanelState) {
-          final pattern = RegExp(
-            RegExp.escape(query),
-            caseSensitive: false,
-            unicode: true,
-          );
-          final matches = <(ChatMessage, String)>[];
-          if (query.isNotEmpty && selected == null) {
-            for (final message in messages) {
-              final text = message.text;
-              final match = pattern.firstMatch(text);
-              if (match == null) continue;
-              matches.add((message, _messageExcerpt(text, match.start)));
-              if (matches.length == 31) break;
+          // The search uses a fixed snapshot. Opening a result and returning
+          // or resizing the keyboard should not search the messages again.
+          if (matchedQuery != query) {
+            // A longer literal can only narrow a complete result set. A capped
+            // search may have skipped older matches. Completing a surrogate
+            // pair also changes the previous pattern's last Unicode character.
+            final narrow =
+                matchedQuery.isNotEmpty &&
+                matches.length <= 30 &&
+                query.startsWith(matchedQuery) &&
+                matchedQuery.codeUnitAt(matchedQuery.length - 1) & 0xfc00 !=
+                    0xd800;
+            final candidates = narrow
+                ? [for (final (message, _) in matches) message]
+                : messages;
+            matchedQuery = query;
+            matches.clear();
+            if (query.isNotEmpty) {
+              final pattern = RegExp(
+                RegExp.escape(query),
+                caseSensitive: false,
+                unicode: true,
+              );
+              for (final message in candidates) {
+                final text = message.text;
+                final match = pattern.firstMatch(text);
+                if (match == null) continue;
+                matches.add((message, _messageExcerpt(text, match.start)));
+                if (matches.length == 31) break;
+              }
             }
           }
           return Column(
@@ -2583,14 +2685,36 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
+  static final _whitespace = RegExp(r'\s+');
+
+  String _historyPreview(ChatMessage message, BuildContext context) {
+    final language = WorkLanguageScope.maybeOf(context)?.language;
+    final cached = _historyPreviews[message];
+    if (cached != null && cached.$1 == language) return cached.$2;
+    final text = message
+        .textFor(context: context)
+        .replaceAll(_whitespace, ' ')
+        .trim();
+    final preview = text.isEmpty
+        ? context.tr('用户消息', 'User message')
+        : _messageExcerpt(text, 0);
+    _historyPreviews[message] = (language, preview);
+    return preview;
+  }
+
   String _messageExcerpt(String text, int matchStart) {
     var start = (matchStart - 32).clamp(0, text.length - 1);
     if (text.codeUnitAt(start) & 0xfc00 == 0xdc00) start++;
-    final runes = text.substring(start).runes.take(151).toList();
-    final excerpt = String.fromCharCodes(runes.take(150))
-        .replaceAll(RegExp(r'\s+'), ' ')
+    final runes = RuneIterator.at(text, start);
+    var end = start;
+    for (var i = 0; i < 150 && runes.moveNext(); i++) {
+      end = runes.rawIndex + runes.currentSize;
+    }
+    final excerpt = text
+        .substring(start, end)
+        .replaceAll(_whitespace, ' ')
         .trim();
-    return '${start == 0 ? '' : '…'}$excerpt${runes.length > 150 ? '…' : ''}';
+    return '${start == 0 ? '' : '…'}$excerpt${end < text.length ? '…' : ''}';
   }
 
   bool get _hasNativeHistory =>
@@ -3239,6 +3363,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _showTrace() => showExecutionTrace(context, _trace);
 
   Future<void> _showTools() async {
+    // The panel hears both trace and transcript events. Keep only the current
+    // page and reuse a card while its immutable message and timing agree.
+    var cards = <_ToolCardKey, ChatMessageTile>{};
     await showWorkPanel<void>(
       context,
       title: '工具记录',
@@ -3246,26 +3373,27 @@ class _ConversationScreenState extends State<ConversationScreen>
       builder: (context) => ListenableBuilder(
         listenable: Listenable.merge([_toolUpdates, _trace]),
         builder: (context, _) {
-          final tools = _transcript!.messages.reversed.where(
-            (entry) => entry.isTool,
-          );
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final tool in tools.take(50))
+          final transcript = _transcript!;
+          final language = WorkLanguageScope.maybeOf(context)?.language;
+          final previous = cards;
+          cards = <_ToolCardKey, ChatMessageTile>{};
+          for (final tool in transcript.toolsNewestFirst.take(50)) {
+            final duration = _trace.toolDuration(tool.id);
+            final key = (tool, duration, language);
+            cards[key] =
+                previous[key] ??
                 ChatMessageTile(
                   key: ValueKey(tool.id),
                   message: tool,
-                  durationLabel: _trace.toolDurationLabel(
-                    tool.id,
-                    context: context,
-                  ),
-                  compactDurationLabel: _trace
-                      .toolDuration(tool.id)
-                      ?.elapsed
-                      .compactToolTime,
-                ),
-              if (tools.isEmpty)
+                  durationLabel: duration?.labelFor(context: context),
+                  compactDurationLabel: duration?.elapsed.compactToolTime,
+                );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ...cards.values,
+              if (cards.isEmpty)
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
@@ -3275,7 +3403,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                     ),
                   ),
                 ),
-              if (tools.length > 50)
+              if (transcript.toolCount > 50)
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Text(
@@ -3566,9 +3694,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       'Session node ${widget.node.origin.authority}',
     );
     final canSearch =
-        transcript?.messages.any((message) => !message.isTool) == true;
-    final hasTools =
-        transcript?.messages.any((message) => message.isTool) == true;
+        transcript != null && transcript.messages.length > transcript.toolCount;
+    final hasTools = transcript != null && transcript.toolCount > 0;
     final hasQuestions =
         _hasNativeHistory ||
         transcript?.messages.any((message) => message.role == 'user') == true;
@@ -3613,10 +3740,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             expand
                 ? context.tr('展开全部工具过程', 'Expand all tool groups')
                 : context.tr('折叠全部工具过程', 'Collapse all tool groups'),
-            () => setState(() {
-              _submission._expandActivities = expand;
-              _submission._activityOverrides.clear();
-            }),
+            () => setState(() => _submission._setActivities(expand)),
           ),
       if (compactActions)
         shortcut(
@@ -4061,23 +4185,36 @@ class _ConversationScreenState extends State<ConversationScreen>
     ),
   );
 
-  Widget _timeline(
-    Transcript? transcript,
+  Listenable _toolRowUpdatesFor(ChatMessage message) {
+    final id = message.id;
+    if (message.toolStatus != 'Running' || id == null) {
+      return const AlwaysStoppedAnimation(0);
+    }
+    return _toolRowUpdates.putIfAbsent(id, () => ValueNotifier(0));
+  }
+
+  _TimelineItems _timelineItems(
+    Transcript transcript,
     List<PendingDialog> dialogs, {
     required bool tight,
+    required bool railVisible,
   }) {
-    if (transcript == null) {
-      return Center(
-        child: _loading
-            ? const CircularProgressIndicator()
-            : Text(
-                context.tr(
-                  '会话记录暂时无法读取。',
-                  'Conversation history is temporarily unavailable.',
-                ),
-              ),
-      );
-    }
+    // Local echoes can move as receipts arrive. Build transient layouts fresh.
+    final streamingReply = transcript.streamingReply;
+    final key = _submission._localPrompts.isEmpty && dialogs.isEmpty
+        ? (
+            transcript,
+            transcript.messageRevision,
+            streamingReply,
+            widget.aggregateTools,
+            _submission._activityRevision,
+            tight,
+            railVisible,
+          )
+        : null;
+    final cached = _cachedTimeline;
+    if (cached != null && cached.key == key) return cached.layout;
+
     final rows = transcript.displayRows;
     for (final pending in _submission._localPrompts.reversed) {
       final position = pending.positionIn(
@@ -4092,79 +4229,81 @@ class _ConversationScreenState extends State<ConversationScreen>
       ));
     }
     final hasMore = transcript.hasMore;
-    if (rows.isEmpty && dialogs.isEmpty && !hasMore) {
-      return Center(
-        child: Text(
-          context.tr('此会话暂无消息', 'There are no messages in this session'),
-        ),
-      );
-    }
-    final items = <({Key key, WidgetBuilder builder})>[];
-    final questions = <HistoryMark>[];
-    final loadedIds = <String>{};
+    final layout = _TimelineItems();
     void addRow(TranscriptRow row, {bool nested = false}) {
       final message = row.message;
       final key = ValueKey((
         message.role,
         message.role == 'compaction' ? message : message.id ?? message,
       ));
-      if (message.role == 'user') {
-        if (message.id case final id?) loadedIds.add(id);
-        final text = message
-            .textFor(context: context)
-            .replaceAll(RegExp(r'\s+'), ' ')
-            .trim();
-        questions.add((
+      if (railVisible && message.role == 'user') {
+        if (message.id case final id?) layout.loadedIds.add(id);
+        layout.questions.add((
           id: key,
-          preview: text.isEmpty
-              ? context.tr('用户消息', 'User message')
-              : _messageExcerpt(text, 0),
+          preview: (context) => _historyPreview(message, context),
         ));
       }
-      items.add((
-        key: key,
-        builder: (context) {
-          final tile = ChatMessageTile(
-            message: message,
-            compact: tight,
-            onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
-            onRestoreInComposer:
-                _submission.sending || _submission._readingAttachments
-                ? null
-                : _restoreInComposer,
-            onEditInComposer:
-                _submission.sending || _submission._readingAttachments
-                ? null
-                : _editInComposer,
-            onBranchFromQuestion: _canForkQuestion ? _branchFromTimeline : null,
-            synthesizeReply: widget.node.synthesizeReply,
-            openProjectLink: widget.openProjectLink,
-            loadProjectImage: _loadProjectImage,
-            durationLabel: _trace.toolDurationLabel(
-              message.id,
-              context: context,
-            ),
-            compactDurationLabel: _trace
-                .toolDuration(message.id)
-                ?.elapsed
-                .compactToolTime,
-            earlierTodoUpdates: row.previousTodoUpdates,
-            onToolExpansionChanged: _keepToolHeader,
+      final streaming = identical(message, streamingReply);
+      Widget buildTile(BuildContext context, ChatMessage message) {
+        final tile = ChatMessageTile(
+          message: message,
+          compact: tight,
+          onQuoteInComposer: _submission.sending ? null : _quoteInComposer,
+          onRestoreInComposer:
+              _submission.sending || _submission._readingAttachments
+              ? null
+              : _restoreInComposer,
+          onEditInComposer:
+              _submission.sending || _submission._readingAttachments
+              ? null
+              : _editInComposer,
+          onBranchFromQuestion: _canForkQuestion ? _branchFromTimeline : null,
+          synthesizeReply: widget.node.synthesizeReply,
+          openProjectLink: widget.openProjectLink,
+          loadProjectImage: _loadProjectImage,
+          durationLabel: _trace.toolDurationLabel(message.id, context: context),
+          compactDurationLabel: _trace
+              .toolDuration(message.id)
+              ?.elapsed
+              .compactToolTime,
+          earlierTodoUpdates: row.previousTodoUpdates,
+          onToolExpansionChanged: _keepToolHeader,
+        );
+        return nested
+            ? Padding(
+                padding: const EdgeInsetsDirectional.only(start: 12),
+                child: tile,
+              )
+            : tile;
+      }
+
+      Widget buildRow(BuildContext context) {
+        if (streaming) {
+          return ListenableBuilder(
+            listenable: _replyUpdates,
+            builder: (context, _) =>
+                buildTile(context, transcript.streamingReply ?? message),
           );
-          return nested
-              ? Padding(
-                  padding: const EdgeInsetsDirectional.only(start: 12),
-                  child: tile,
-                )
-              : tile;
-        },
-      ));
+        }
+        if (!message.isTool) return buildTile(context, message);
+        // Keep the same widget tree on completion to preserve expansion state.
+        final running = message.toolStatus == 'Running';
+        return ListenableBuilder(
+          listenable: _toolRowUpdatesFor(message),
+          builder: (context, _) => buildTile(
+            context,
+            running ? transcript.runningTool(message.id) ?? message : message,
+          ),
+        );
+      }
+
+      layout.add(key, buildRow);
     }
 
     if (hasMore) {
-      items.add((
-        key: const ValueKey('earlier-messages'),
-        builder: (context) => Align(
+      layout.add(
+        const ValueKey('earlier-messages'),
+        (context) => Align(
           child: TextButton.icon(
             onPressed: _canOpenEarlierMessages ? _openEarlierMessages : null,
             icon: const Icon(LucideIcons300.history),
@@ -4178,7 +4317,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             ),
           ),
         ),
-      ));
+      );
     }
     if (widget.aggregateTools) {
       for (final group in transcriptActivityGroups(rows)) {
@@ -4188,27 +4327,29 @@ class _ConversationScreenState extends State<ConversationScreen>
         }
         final first = group.first;
         final id = (first.previousTodoUpdates.firstOrNull ?? first.message).id!;
-        final calls = [
-          for (final row in group)
-            ...row.previousTodoUpdates.followedBy([row.message]),
-        ];
+        final calls = <ChatMessage>[];
+        for (final row in group) {
+          calls.addAll(row.previousTodoUpdates);
+          calls.add(row.message);
+        }
         final open =
             _submission._activityOverrides[id] ??
             _submission._expandActivities ??
             calls.any((tool) => tool.opensToolGroup);
-        items.add((
-          key: ValueKey(('activity', id)),
-          builder: (_) => Builder(
+        layout.add(
+          ValueKey(('activity', id)),
+          (_) => Builder(
             builder: (context) => _activityHeader(
+              transcript: transcript,
               tools: calls,
               open: open,
               onTap: () {
                 _keepToolHeader(context, !open);
-                setState(() => _submission._activityOverrides[id] = !open);
+                setState(() => _submission._setActivities(!open, id: id));
               },
             ),
           ),
-        ));
+        );
         if (open) {
           for (final row in group) {
             addRow(row, nested: true);
@@ -4221,9 +4362,9 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
     }
     for (final dialog in dialogs) {
-      items.add((
-        key: ValueKey(('dialog', dialog.id)),
-        builder: (_) => _QuestionCard(
+      layout.add(
+        ValueKey(('dialog', dialog.id)),
+        (_) => _QuestionCard(
           dialog: dialog,
           enabled:
               _caughtUp &&
@@ -4232,30 +4373,73 @@ class _ConversationScreenState extends State<ConversationScreen>
           answer: (value) => _respond(dialog, value: value),
           cancel: () => _respond(dialog, cancelled: true),
         ),
-      ));
+      );
     }
-    final indices = {
-      for (final (index, item) in items.indexed) item.key: index,
-    };
+    _cachedTimeline = key == null ? null : (key: key, layout: layout);
+    return layout;
+  }
+
+  Widget _timeline(
+    Transcript? transcript,
+    List<PendingDialog> dialogs, {
+    required bool tight,
+  }) {
+    _toolRowUpdates.removeWhere((id, updates) {
+      if (transcript?.runningTool(id) != null) return false;
+      updates.dispose();
+      return true;
+    });
+    if (transcript == null) {
+      return Center(
+        child: _loading
+            ? const CircularProgressIndicator()
+            : Text(
+                context.tr(
+                  '会话记录暂时无法读取。',
+                  'Conversation history is temporarily unavailable.',
+                ),
+              ),
+      );
+    }
+    final railVisible = !_reading && _showHistoryRail;
+    final layout = _timelineItems(
+      transcript,
+      dialogs,
+      tight: tight,
+      railVisible: railVisible,
+    );
+    final items = layout.items;
+    if (items.isEmpty) {
+      return Center(
+        child: Text(
+          context.tr('此会话暂无消息', 'There are no messages in this session'),
+        ),
+      );
+    }
+    final hasMore = transcript.hasMore;
+    final questions = layout.questions;
+    final loadedIds = layout.loadedIds;
+    final indices = layout.indices;
     final anchor = indices[_historyAnchor];
-    final marks = [
-      for (final question in _olderQuestions)
-        if (!loadedIds.contains(question.entryId))
-          (
-            id: question.entryId,
-            preview: question.preview.isEmpty
-                ? context.tr('图片附件', 'Image attachment')
-                : skillPreview(question.preview),
-          ),
-      ...questions,
-    ];
+    final marks = !railVisible || _olderQuestions.isEmpty
+        ? questions
+        : [
+            for (final question in _olderQuestions)
+              if (!loadedIds.contains(question.entryId))
+                (
+                  id: question.entryId,
+                  preview: (BuildContext context) => question.preview.isEmpty
+                      ? context.tr('图片附件', 'Image attachment')
+                      : skillPreview(question.preview),
+                ),
+            ...questions,
+          ];
     final canLoadEarlier =
         hasMore &&
         (_hasNativeHistory && !_historyUnavailable
             ? !_historyEnd
             : _limit < 2000 && _access?.snapshotLimit == true);
-    final showRail =
-        !_reading && _showHistoryRail && (marks.isNotEmpty || canLoadEarlier);
+    final showRail = railVisible && (marks.isNotEmpty || canLoadEarlier);
     final padding = EdgeInsetsDirectional.fromSTEB(
       showRail ? ConversationHistoryRail.width : 18,
       tight ? 4 : 18,
@@ -4359,6 +4543,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Widget _activityHeader({
+    required Transcript transcript,
     required List<ChatMessage> tools,
     required bool open,
     required VoidCallback onTap,
@@ -4396,9 +4581,13 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
     final running =
         _caughtUp && _transcript?.running == true && active.isNotEmpty;
-    final percent = running && !open && active.length == 1
-        ? active.first.delegatePercent
+    final delegate = running && !open && delegated && active.length == 1
+        ? active.first
         : null;
+    Widget runningIcon() => Tooltip(
+      message: context.tr('工具运行中', 'Tools running'),
+      child: const SizedBox.square(dimension: 14, child: WorkRunningDot()),
+    );
     final ids = [for (final tool in tools) tool.id!];
     final muted = colors.onSurfaceVariant;
     return Semantics(
@@ -4439,22 +4628,25 @@ class _ConversationScreenState extends State<ConversationScreen>
                         status: status.$1,
                       ),
                     ),
-                  if (percent != null)
-                    Tooltip(
-                      message: context.tr('委派任务进度', 'Delegate progress'),
-                      child: Text(
-                        '$percent%',
-                        style: theme.textTheme.labelSmall,
-                      ),
+                  if (delegate != null)
+                    ListenableBuilder(
+                      listenable: _toolRowUpdatesFor(delegate),
+                      builder: (context, _) {
+                        final current =
+                            transcript.runningTool(delegate.id) ?? delegate;
+                        final percent = current.delegatePercent;
+                        if (percent == null) return runningIcon();
+                        return Tooltip(
+                          message: context.tr('委派任务进度', 'Delegate progress'),
+                          child: Text(
+                            '$percent%',
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        );
+                      },
                     )
                   else if (running)
-                    Tooltip(
-                      message: context.tr('工具运行中', 'Tools running'),
-                      child: const SizedBox.square(
-                        dimension: 14,
-                        child: WorkRunningDot(),
-                      ),
-                    ),
+                    runningIcon(),
                   _ActivityElapsed(trace: _trace, ids: ids, running: running),
                   Icon(
                     open
@@ -4783,9 +4975,11 @@ class _ActivityElapsed extends StatelessWidget {
   final bool running;
 
   @override
-  Widget build(BuildContext context) {
-    Widget elapsed() {
-      final duration = trace.groupDuration(ids, live: running);
+  Widget build(BuildContext context) => _ElapsedLabel(
+    running: running,
+    elapsed: () => trace.groupDuration(ids, live: running),
+    tenthsUntil: 1,
+    label: (context, duration) {
       if (duration == null) return const SizedBox.shrink();
       return Tooltip(
         message: context.tr('本组耗时', 'Group elapsed time'),
@@ -4803,24 +4997,11 @@ class _ActivityElapsed extends StatelessWidget {
           ],
         ),
       );
-    }
-
-    if (!running ||
-        !TickerMode.valuesOf(context).enabled ||
-        trace.groupDuration(ids, live: true) == null) {
-      return elapsed();
-    }
-    return StreamBuilder<int>(
-      stream: Stream.periodic(
-        const Duration(milliseconds: 250),
-        (tick) => tick,
-      ),
-      builder: (_, _) => elapsed(),
-    );
-  }
+    },
+  );
 }
 
-class _TurnClock extends StatefulWidget {
+class _TurnClock extends StatelessWidget {
   const _TurnClock({
     required this.trace,
     required this.running,
@@ -4833,35 +5014,60 @@ class _TurnClock extends StatefulWidget {
   final Widget Function(String, String) metric;
 
   @override
-  State<_TurnClock> createState() => _TurnClockState();
+  Widget build(BuildContext context) => _ElapsedLabel(
+    running: running,
+    elapsed: () => running ? trace.runningDuration : null,
+    tenthsUntil: 60,
+    label: (context, live) {
+      final elapsed = live ?? finished?.elapsed;
+      final detail = switch (elapsed) {
+        null => context.tr('暂无本轮计时记录', 'No timing for this turn'),
+        _ when live != null && trace.joinedInProgress => context.tr(
+          '本轮耗时（从手机看到任务运行起）',
+          'Current turn duration (since first seen running)',
+        ),
+        _ when live != null => context.tr(
+          '本轮耗时（本机观测）',
+          'Current turn duration (observed locally)',
+        ),
+        _ when finished?.source == ExecutionDurationSource.recorded =>
+          context.tr('最近一轮耗时（节点记录）', 'Latest turn duration (recorded by node)'),
+        _ => context.tr(
+          '最近一轮耗时（本机观测）',
+          'Latest turn duration (observed locally)',
+        ),
+      };
+      final value = elapsed == null
+          ? '—'
+          : elapsed.inSeconds < 60
+          ? '${elapsed.inSeconds}.${elapsed.inMilliseconds ~/ 100 % 10} s'
+          : elapsed.compactToolTime;
+      return metric('$detail · $value', value);
+    },
+  );
 }
 
-class _TurnClockState extends State<_TurnClock> {
+/// Only wake when the displayed precision can change. Retain the pending
+/// boundary across unrelated rebuilds and suspend it in inactive tabs.
+class _ElapsedLabel extends StatefulWidget {
+  const _ElapsedLabel({
+    required this.running,
+    required this.elapsed,
+    required this.tenthsUntil,
+    required this.label,
+  });
+  final bool running;
+  final Duration? Function() elapsed;
+  final int tenthsUntil;
+  final Widget Function(BuildContext, Duration?) label;
+
+  @override
+  State<_ElapsedLabel> createState() => _ElapsedLabelState();
+}
+
+class _ElapsedLabelState extends State<_ElapsedLabel> {
   Timer? _timer;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _updateTimer();
-  }
-
-  @override
-  void didUpdateWidget(_TurnClock oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _updateTimer();
-  }
-
-  void _updateTimer() {
-    if (widget.running && TickerMode.valuesOf(context).enabled) {
-      _timer ??= Timer.periodic(
-        const Duration(milliseconds: 100),
-        (_) => setState(() {}),
-      );
-    } else {
-      _timer?.cancel();
-      _timer = null;
-    }
-  }
+  int? _bucket;
 
   @override
   void dispose() {
@@ -4871,32 +5077,25 @@ class _TurnClockState extends State<_TurnClock> {
 
   @override
   Widget build(BuildContext context) {
-    final trace = widget.trace;
-    final running = widget.running ? trace.runningDuration : null;
-    final elapsed = running ?? widget.finished?.elapsed;
-    final detail = switch (elapsed) {
-      null => context.tr('暂无本轮计时记录', 'No timing for this turn'),
-      _ when running != null && trace.joinedInProgress => context.tr(
-        '本轮耗时（从手机看到任务运行起）',
-        'Current turn duration (since first seen running)',
-      ),
-      _ when running != null => context.tr(
-        '本轮耗时（本机观测）',
-        'Current turn duration (observed locally)',
-      ),
-      _ when widget.finished?.source == ExecutionDurationSource.recorded =>
-        context.tr('最近一轮耗时（节点记录）', 'Latest turn duration (recorded by node)'),
-      _ => context.tr(
-        '最近一轮耗时（本机观测）',
-        'Latest turn duration (observed locally)',
-      ),
-    };
-    final value = elapsed == null
-        ? '—'
-        : elapsed.inSeconds < 60
-        ? '${elapsed.inSeconds}.${elapsed.inMilliseconds ~/ 100 % 10} s'
-        : elapsed.compactToolTime;
-    return widget.metric('$detail · $value', value);
+    final elapsed = widget.elapsed();
+    if (elapsed == null ||
+        !widget.running ||
+        !TickerMode.valuesOf(context).enabled) {
+      _timer?.cancel();
+      _timer = null;
+    } else {
+      final step = elapsed.inSeconds < widget.tenthsUntil ? 100 : 1000;
+      final ms = elapsed.inMilliseconds;
+      final bucket = ms - ms % step;
+      if (_timer == null || _bucket != bucket) {
+        _timer?.cancel();
+        _bucket = bucket;
+        _timer = Timer(Duration(milliseconds: bucket + step - ms), () {
+          setState(() => _timer = null);
+        });
+      }
+    }
+    return widget.label(context, elapsed);
   }
 }
 

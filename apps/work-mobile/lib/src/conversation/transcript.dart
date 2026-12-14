@@ -105,6 +105,16 @@ class Transcript {
   final _messages = <ChatMessage>[];
   final _messagePositions = <(String, String), int>{};
   final _toolPositions = <String, int>{};
+  int get toolCount => _toolPositions.length;
+
+  // The map follows transcript insertion order. Materialize its positions
+  // only when tool history opens, and read the latest version of each card.
+  List<int>? _toolOrder;
+  Iterable<ChatMessage> get toolsNewestFirst =>
+      (_toolOrder ??= _toolPositions.values.toList()).reversed.map(
+        (index) => _messages[index],
+      );
+
   final _dialogs = <String, PendingDialog>{};
   late final List<ChatMessage> messages = UnmodifiableListView(_messages);
   MessageUsage? _usage;
@@ -126,6 +136,7 @@ class Transcript {
       if (message.role == 'user' || message.role == 'compaction') break;
       if (message.role == 'assistant' &&
           message._complete &&
+          message._blocks.hasText &&
           message.text.trim().isNotEmpty) {
         return message.entryId ?? message.id;
       }
@@ -133,36 +144,113 @@ class Transcript {
     return null;
   }
 
+  /// Only a visible, unfinished reply at the end can change in place without
+  /// affecting tool groups, history anchors or the number of displayed rows.
+  ChatMessage? get streamingReply {
+    if (!_running || _activeAssistant != _messages.length - 1) return null;
+    final message = _messages.last;
+    return !message._complete &&
+            (message._blocks.hasText || message._hasThinking)
+        ? message
+        : null;
+  }
+
+  ChatMessage? runningTool(Object? id) {
+    if (!_running || id is! String) return null;
+    final index = _toolPositions[id];
+    if (index == null) return null;
+    final tool = _messages[index];
+    return tool.toolStatus == 'Running' ? tool : null;
+  }
+
+  // Index prompts on first use, then only inspect newly appended messages.
+  // Duplicate and anonymous prompts must stay in transcript order.
+  late final _promptPositions = <(bool, String), List<int>>{};
+  int _indexedThrough = 0;
+
+  Iterable<(int, ChatMessage)> matchingUserPrompts(ChatMessage prompt) sync* {
+    for (var i = _indexedThrough; i < _messages.length; i++) {
+      final entry = _messages[i];
+      if (entry.role != 'user') continue;
+      (_promptPositions[entry._promptKey] ??= []).add(i);
+    }
+    _indexedThrough = _messages.length;
+    final positions = _promptPositions[prompt._promptKey];
+    if (positions == null) return;
+    for (final index in positions) {
+      yield (index, _messages[index]);
+    }
+  }
+
+  ChatMessage? get lastDisplayMessage => _projectedRows.lastOrNull?.message;
+
   List<ChatMessage> get displayMessages => [
-    for (final row in displayRows) row.message,
+    for (final row in _projectedRows) row.message,
   ];
 
-  List<TranscriptRow> get displayRows {
-    final rows = <TranscriptRow>[];
-    for (final message in _messages) {
+  // The timeline may insert local prompts into its own copy.
+  List<TranscriptRow> get displayRows => List.of(_projectedRows);
+
+  // One row can cover multiple completed todos and skip tool-only messages.
+  // Store the last source index of each row so a late correction can rewind
+  // through a collapsed group without replaying the preceding conversation.
+  final _rows = <TranscriptRow>[];
+  final _rowEnds = <int>[];
+  int _projectedCount = 0;
+  int _replacements = 0;
+
+  /// Within a snapshot messages are only appended or replaced. Unlike the
+  /// event cursor this also changes for updates without a sequence number.
+  int get messageRevision => _messages.length + _replacements;
+
+  void _replaceMessage(int position, ChatMessage next) {
+    if (position < _indexedThrough && next.role == 'user') {
+      _promptPositions.clear();
+      _indexedThrough = 0;
+    }
+    _messages[position] = next;
+    _replacements++;
+    if (position >= _projectedCount) return;
+    while (_rowEnds.isNotEmpty && _rowEnds.last >= position) {
+      _rows.removeLast();
+      _rowEnds.removeLast();
+    }
+    _projectedCount = (_rowEnds.lastOrNull ?? -1) + 1;
+  }
+
+  List<TranscriptRow> get _projectedRows {
+    List<ChatMessage>? merging;
+    for (var i = _projectedCount; i < _messages.length; i++) {
+      final message = _messages[i];
       // Tool-only assistant messages already get their own tool cards.
       if (message.role == 'assistant' &&
-          !message._hasThinking &&
-          message.text.trim().isEmpty) {
+          !message._blocks.hasText &&
+          !message._hasThinking) {
         continue;
       }
-      final previous = rows.lastOrNull;
+      final previous = _rows.lastOrNull;
       if (previous != null &&
-          isTodoUpdate(previous.message) &&
-          isTodoUpdate(message) &&
           previous.message.toolStatus == 'Completed' &&
           message.toolStatus == 'Completed' &&
+          isTodoUpdate(previous.message) &&
+          isTodoUpdate(message) &&
           structuredToolSummary(message) != null) {
-        previous.previousTodoUpdates.add(previous.message);
-        rows[rows.length - 1] = (
+        // Never mutate a group already passed to an earlier widget.
+        merging ??= previous.previousTodoUpdates.toList();
+        merging.add(previous.message);
+        _rows.last = (
           message: message,
-          previousTodoUpdates: previous.previousTodoUpdates,
+          previousTodoUpdates: UnmodifiableListView(merging),
         );
+        _rowEnds.last = i;
       } else {
-        rows.add((message: message, previousTodoUpdates: []));
+        merging = null;
+        _rows.add((message: message, previousTodoUpdates: const []));
+        _rowEnds.add(i);
       }
     }
-    return rows;
+    _projectedCount = _messages.length;
+    return _rows;
   }
 
   ChatMessage? _justCompletedReply;
@@ -235,6 +323,7 @@ class Transcript {
     _messages.clear();
     _messagePositions.clear();
     _toolPositions.clear();
+    _toolOrder = null;
     _activeAssistant = null;
 
     final anonymous = <(String, String, Object?), int>{};
@@ -272,10 +361,12 @@ class Transcript {
         if (identical(message, active)) _activeAssistant = position;
         continue;
       }
-      final key = message._historyKey;
-      if (id == null && message._complete && (anonymous[key] ?? 0) > 0) {
-        anonymous.update(key, (count) => count - 1);
-        continue;
+      if (id == null && message._complete && anonymous.isNotEmpty) {
+        final key = message._historyKey;
+        if ((anonymous[key] ?? 0) > 0) {
+          anonymous.update(key, (count) => count - 1);
+          continue;
+        }
       }
       // An older anonymous row can precede the active one in this replay.
       final index = _messages.length;
@@ -351,7 +442,7 @@ class Transcript {
       ChatMessage._(
         id: _messageId(data) ?? (seq == null ? null : 'compaction:$seq'),
         role: 'compaction',
-        blocks: {0: ?summary},
+        blocks: _MessageBlocks({0: ?summary}),
         tokensBefore: count is int && count >= 0 ? count : null,
         complete: true,
       ),
@@ -395,7 +486,7 @@ class Transcript {
       if (id == null || activeId == null || canonicalEnd) position = active;
     }
     final previous = position == null ? null : _messages[position];
-    final blocks = SplayTreeMap<int, String>();
+    final _MessageBlocks blocks;
     var images = role == 'user'
         ? _historyImages(content)
         : const <_HistoryImage>[];
@@ -406,21 +497,24 @@ class Transcript {
     if (isDelta) {
       images = previous?._images ?? images;
       incomplete |= previous?._incompleteDraft ?? false;
-      blocks.addAll(previous?._blocks ?? const {});
       final index = data['contentIndex'] ?? delta['contentIndex'];
       final slot = index is int && index >= 0 ? index : 0;
       final text = _publicText(data['delta'] ?? delta['delta']);
-      blocks[slot] = (blocks[slot] ?? '') + text;
+      blocks = _MessageBlocks.append(previous?._blocks, slot, text);
     } else {
-      blocks.addAll(_textBlocks(content));
-      if (role == 'user' && blocks.containsKey(0)) {
-        blocks[0] = displaySkillPrompt(blocks[0]!);
-      }
       final placeholder = content == '' || (content is List && content.isEmpty);
       if (content == null || (placeholder && type != 'message_end')) {
-        blocks.addAll(previous?._blocks ?? const {});
+        blocks = previous?._blocks ?? _MessageBlocks(const {});
+        // A content-less acknowledgement can leave the last burst off screen.
+        if (type == 'message_end') blocks.flush();
         images = previous?._images ?? images;
         incomplete |= previous?._incompleteDraft ?? false;
+      } else {
+        final parts = _textBlocks(content);
+        if (role == 'user' && parts.containsKey(0)) {
+          parts[0] = displaySkillPrompt(parts[0]!);
+        }
+        blocks = _MessageBlocks(parts);
       }
     }
 
@@ -464,11 +558,13 @@ class Transcript {
       position = _messages.length;
       _messages.add(projected);
     } else {
-      _messages[position] = projected;
+      _replaceMessage(position, projected);
     }
     final projectedId = projected.id;
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;
     if (role == 'assistant') {
+      // Release buffered fragments even if the section stayed collapsed.
+      if (type == 'message_end') projected._thinking?.blocks.flush();
       if (type == 'message_end' || previous?._complete == true) _usage = null;
       if (type == 'message_end' &&
           previous?._complete != true &&
@@ -494,13 +590,12 @@ class Transcript {
     final position = _toolPositions[id];
     if (position != null) previous = _messages[position];
     final result = data['result'] ?? data['partialResult'] ?? data['content'];
-    final rawArguments =
+    final suppliedArguments =
         data['arguments'] ??
         data['args'] ??
         historyCall?['arguments'] ??
         historyCall?['input'] ??
-        historyCall?['args'] ??
-        previous?.rawToolArguments;
+        historyCall?['args'];
     final rawResult = historyCall != null || data.containsKey('role')
         ? data
         : result ?? previous?.rawToolResult;
@@ -520,16 +615,19 @@ class Transcript {
       role: 'tool',
       sessionId: _sessionId,
       blocks: result == null
-          ? previous?._blocks ?? const {}
-          : {0: _publicText(result)},
+          ? previous?._blocks ?? _MessageBlocks(const {})
+          : _MessageBlocks({0: _publicText(result)}),
       toolName:
           _string(data['toolName']) ??
           _string(data['name']) ??
           _string(historyCall?['name']) ??
           _string(historyCall?['toolName']) ??
           previous?.toolName,
-      toolArguments: _toolArguments(rawArguments),
-      rawToolArguments: rawArguments,
+      // A progress-only event inherits both representations of the arguments.
+      toolArguments: suppliedArguments == null
+          ? previous?.toolArguments
+          : _toolArguments(suppliedArguments),
+      rawToolArguments: suppliedArguments ?? previous?.rawToolArguments,
       rawToolResult: rawResult,
       images: _hiddenPart(data)
           ? const []
@@ -544,10 +642,11 @@ class Transcript {
       toolStatus: status,
     );
     if (position == null) {
+      _toolOrder?.add(_messages.length);
       _toolPositions[id] = _messages.length;
       _messages.add(projected);
     } else {
-      _messages[position] = projected;
+      _replaceMessage(position, projected);
     }
   }
 
@@ -557,12 +656,72 @@ class Transcript {
   }
 }
 
+// Each event gets its own immutable tail. A retained message can still be
+// read after later deltas arrive, without keeping older ChatMessages alive.
+class _TextDelta {
+  const _TextDelta(this.previous, this.slot, this.text);
+
+  final _TextDelta? previous;
+  final int slot;
+  final String text;
+}
+
+class _MessageBlocks {
+  _MessageBlocks(this._base);
+
+  _MessageBlocks.append(_MessageBlocks? previous, int slot, String text)
+    : _base = previous?._base ?? const {},
+      _tail = _TextDelta(previous?._tail, slot, text),
+      _hasText = (previous?.hasText ?? false) || text.trim().isNotEmpty;
+
+  Map<int, String> _base;
+  _TextDelta? _tail;
+  bool? _hasText;
+  bool get hasText => _hasText ??= _base.values.any((s) => s.trim().isNotEmpty);
+
+  // Materialize at read time, usually once per frame. A burst may contain
+  // interleaved block indices, so restore both block order and arrival order.
+  void flush() {
+    final tail = _tail;
+    if (tail == null) return;
+    if (tail.previous == null &&
+        (_base.isEmpty ||
+            (_base.length == 1 && _base.containsKey(tail.slot)))) {
+      _base = {tail.slot: (_base[tail.slot] ?? '') + tail.text};
+      _tail = null;
+      return;
+    }
+    final chunks = <int, List<String>>{};
+    for (_TextDelta? delta = tail; delta != null; delta = delta.previous) {
+      (chunks[delta.slot] ??= []).add(delta.text);
+    }
+    final merged = SplayTreeMap<int, String>.of(_base);
+    chunks.forEach((slot, parts) {
+      if (_base[slot] case final prefix?) parts.add(prefix);
+      merged[slot] = parts.reversed.join();
+    });
+    _base = merged;
+    _tail = null;
+  }
+
+  Map<int, String> get parts {
+    flush();
+    return _base;
+  }
+
+  String join(String separator) {
+    final values = parts.values;
+    if (values.length == 1) return values.first;
+    return values.where((s) => s.isNotEmpty).join(separator);
+  }
+}
+
 class ChatMessage {
   ChatMessage._({
     required this.id,
     required this.role,
     this.entryId,
-    required Map<int, String> blocks,
+    required this._blocks,
     this.toolName,
     this.toolStatus,
     this.toolArguments,
@@ -583,8 +742,7 @@ class ChatMessage {
     this._usage,
     this._thinking,
     Object? displayIdentity,
-  }) : _displayIdentity = displayIdentity ?? Object(),
-       _blocks = Map.unmodifiable(blocks);
+  }) : _displayIdentity = displayIdentity ?? Object();
 
   ChatMessage.pendingPrompt(
     String text, {
@@ -592,20 +750,20 @@ class ChatMessage {
   }) : this._(
          id: null,
          role: 'user',
-         blocks: {0: text},
+         blocks: _MessageBlocks({0: text}),
          hasImage: images.isNotEmpty,
          images: images.map(_HistoryImage.local).toList(growable: false),
        );
 
+  (bool, String) get _promptKey => (_hasImage, _body.trim());
+
   bool matchesUserPrompt(ChatMessage prompt) =>
-      role == 'user' &&
-      _hasImage == prompt._hasImage &&
-      _body.trim() == prompt._body.trim();
+      role == 'user' && _promptKey == prompt._promptKey;
 
   final String? id;
   final String? entryId;
   final String role;
-  final Map<int, String> _blocks;
+  final _MessageBlocks _blocks;
   final String? _sessionId;
   final String? replyId;
   final int? tokensBefore;
@@ -629,7 +787,11 @@ class ChatMessage {
         when note.isNotEmpty && note != _thinking?.text)
       note,
   ].join('\n\n');
-  bool get _hasThinking => role == 'assistant' && _thinkingText.isNotEmpty;
+  // Visibility is checked on every event, including between rendered frames.
+  bool get _hasThinking =>
+      role == 'assistant' &&
+      (_thinking?.blocks.hasText == true ||
+          (_blocks.hasText && _tagged?.$1.isNotEmpty == true));
   (String, String, Object?) get _historyKey => (role, text, _timestamp);
   final String? toolName;
   final String? toolStatus;
@@ -643,14 +805,14 @@ class ChatMessage {
   bool get isTool => role == 'tool';
   late final String? skillName = skillReadName(toolName, rawToolArguments);
   // Skill reads and answered questions have their own place in the timeline.
-  bool get groupWithTools =>
+  late final bool groupWithTools =
       isTool &&
       skillName == null &&
       !(toolKind(toolName) == ToolKind.question &&
           (toolStatus == 'Completed' ||
               toolStatus == 'Unknown' && rawToolResult != null));
 
-  bool get opensToolGroup =>
+  late final bool opensToolGroup =
       (toolKind(toolName) == ToolKind.read &&
           (toolStatus == 'Completed' ||
               toolStatus == 'Unknown' && rawToolResult != null)) ||
@@ -686,9 +848,7 @@ class ChatMessage {
   }
 
   // Desktop text attachments and project references carry their own spacing.
-  late final String _rawBody = _blocks.values
-      .where((text) => text.isNotEmpty)
-      .join(role == 'assistant' ? '\n\n' : '');
+  late final String _rawBody = _blocks.join(role == 'assistant' ? '\n\n' : '');
 
   late final (String, String)? _tagged = role == 'assistant'
       ? _taggedThinking(_rawBody, streaming: !_complete)
@@ -838,29 +998,22 @@ class ChatMessageTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final base = Theme.of(context);
     final preferences = WorkPreferences.of(context);
-    final textTheme = base.textTheme.apply(
-      fontSizeFactor: preferences.messageFontSize / 16,
-    );
-    final height = preferences.messageLineHeight;
-    final theme = base.copyWith(
-      textTheme: textTheme.copyWith(
-        bodyLarge: textTheme.bodyLarge?.copyWith(
-          fontSize: preferences.messageFontSize,
-          height: height,
-        ),
-        bodyMedium: textTheme.bodyMedium?.copyWith(height: height),
-        bodySmall: textTheme.bodySmall?.copyWith(height: height),
-      ),
-    );
+    final styles = _MessageTheme.of(Theme.of(context), preferences);
     return Theme(
-      data: theme,
-      child: Builder(builder: (context) => _message(context, theme)),
+      data: styles.data,
+      child: Builder(
+        builder: (context) => _message(context, styles, preferences),
+      ),
     );
   }
 
-  Widget _message(BuildContext context, ThemeData theme) {
+  Widget _message(
+    BuildContext context,
+    _MessageTheme styles,
+    WorkPreferences preferences,
+  ) {
+    final theme = styles.data;
     final colors = theme.colorScheme;
     if (message.role == 'compaction') {
       final details = message.text;
@@ -902,7 +1055,6 @@ class ChatMessageTile extends StatelessWidget {
       feedback: context.tr('已复制回复 Markdown', 'Reply copied as Markdown'),
     );
     final entryId = message.entryId;
-    final preferences = WorkPreferences.of(context);
     final stamp = preferences.showMessageTime
         ? _messageTime(message._timestamp)
         : null;
@@ -1136,69 +1288,12 @@ class ChatMessageTile extends StatelessWidget {
                                   region.contextMenuButtonItems,
                                   region.hideToolbar,
                                 ),
-                          child: MarkdownBody(
-                            key: ValueKey((
-                              preferences.showCodeLineNumbers,
-                              preferences.wrapCode,
-                              preferences.codeFontSize,
-                            )),
-                            data: text,
-                            builders: chatPreviewBuilders(
-                              showLineNumbers: WorkPreferences.of(context)
-                                  .showCodeLineNumbers,
-                              openProjectLink: openProjectLink,
-                              loadProjectImage: loadProjectImage,
-                            ),
-                            onTapLink: (_, href, _) {
-                              if (openProjectLink?.call(href) != true) {
-                                _openMessageLink(context, href);
-                              }
-                            },
-                            styleSheet: MarkdownStyleSheet.fromTheme(theme)
-                                .copyWith(
-                                  p: reading,
-                                  a: reading.copyWith(
-                                    decoration: TextDecoration.underline,
-                                  ),
-                                  h1: theme.textTheme.headlineSmall,
-                                  h2: theme.textTheme.titleLarge,
-                                  h3: theme.textTheme.titleMedium,
-                                  h4: theme.textTheme.titleSmall,
-                                  h5: theme.textTheme.titleSmall,
-                                  h6: theme.textTheme.titleSmall,
-                                  listBullet: reading,
-                                  listIndent: 20,
-                                  blockSpacing: 10,
-                                  code: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize:
-                                        theme.textTheme.bodySmall!.fontSize,
-                                    height: reading.height,
-                                    backgroundColor: colors.surfaceContainer,
-                                  ),
-                                  codeblockDecoration: BoxDecoration(
-                                    color: colors.surfaceContainer,
-                                    borderRadius: workControlRadius,
-                                    border: Border.all(
-                                      color: colors.outlineVariant,
-                                    ),
-                                  ),
-                                  blockquote: reading.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                  blockquoteDecoration: BoxDecoration(
-                                    border: BorderDirectional(
-                                      start: BorderSide(
-                                        color: colors.outline,
-                                        width: 2,
-                                      ),
-                                    ),
-                                  ),
-                                  tableColumnWidth: const FixedColumnWidth(144),
-                                  tableBorder: TableBorder.all(
-                                    color: colors.outlineVariant,
-                                  ),
-                                ),
+                          child: _ReplyMarkdown(
+                            text: text,
+                            styleSheet: styles.markdown,
+                            preferences: preferences,
+                            openProjectLink: openProjectLink,
+                            loadProjectImage: loadProjectImage,
                           ),
                         ),
                       ),

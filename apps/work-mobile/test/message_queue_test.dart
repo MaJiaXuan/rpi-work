@@ -233,6 +233,7 @@ void main() {
         find.text('Open'),
         () => action.evaluate().isNotEmpty,
       );
+      expect(find.text('queued text'), findsOneWidget);
       await _tapAndWait(tester, action, () => action.evaluate().isEmpty);
       expect(find.textContaining('Internal goal instructions'), findsNothing);
       expect(mutations, [

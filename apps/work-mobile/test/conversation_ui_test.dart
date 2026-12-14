@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io' show File;
 
@@ -18,6 +19,7 @@ import 'package:work_mobile/src/conversation/conversation.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:work_mobile/src/conversation/draft_store.dart';
+import 'package:work_mobile/src/conversation/history_rail.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 
 final _input = find.byWidgetPredicate(
@@ -57,7 +59,433 @@ Future<void> _expectNotice(WidgetTester t, String message) async {
   await t.pumpAndSettle();
 }
 
+class _CountedMarks extends UnmodifiableListView<HistoryMark> {
+  _CountedMarks(super.source);
+  int reads = 0;
+
+  @override
+  HistoryMark operator [](int index) {
+    reads++;
+    return super[index];
+  }
+}
+
 void main() {
+  testWidgets('typing in a long thread preserves the visible history', (
+    t,
+  ) async {
+    _display(t, const Size(520, 1280), scale: 1);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          for (var i = 0; i < 200; i++)
+            {'role': 'user', 'entryId': 'q$i', 'content': 'Question $i'},
+        ],
+      );
+    final writer = _TestWriter();
+    final submission = await _open(t, node, writer: writer);
+    await t.pumpAndSettle();
+    await t.enterText(_input, 'a');
+    await t.pumpAndSettle();
+    final tiles = find.byType(ChatMessageTile);
+    final before = t.widgetList<ChatMessageTile>(tiles).toList();
+    expect(before, isNotEmpty);
+    for (var i = 2; i <= 11; i++) {
+      final text = 'a' * i;
+      await t.enterText(_input, text);
+      await t.pump();
+      expect(submission.draft, text);
+      expect(writer.latest.text, text);
+      expect(t.widgetList<ChatMessageTile>(tiles), orderedEquals(before));
+    }
+    expect(t.widget<IconButton>(_send).onPressed, isNotNull);
+    await t.enterText(_input, '   ');
+    await t.pump();
+    expect(t.widget<IconButton>(_send).onPressed, isNull);
+  });
+
+  testWidgets(
+    'timeline reuses unchanged history and refreshes edits and appends',
+    (t) async {
+      _display(t, const Size(520, 950), scale: 1);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (var i = 0; i < 200; i++)
+              {'role': 'user', 'entryId': 'q$i', 'content': 'Question $i'},
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('显示历史消息导航'));
+      await t.pumpAndSettle();
+      final screen = t.element(find.byType(ConversationScreen));
+      List<HistoryMark> marks() => t
+          .widget<ConversationHistoryRail>(find.byType(ConversationHistoryRail))
+          .marks;
+      final before = marks();
+      expect(before, hasLength(200));
+      screen.markNeedsBuild();
+      await t.pump();
+      expect(marks(), same(before));
+
+      void question(int seq, String id, String text) {
+        node.emit('message_end', seq, {
+          'message': {'role': 'user', 'entryId': id, 'content': text},
+        });
+      }
+
+      question(8, 'q199', 'Corrected');
+      await t.pumpAndSettle();
+      expect(marks(), hasLength(200));
+      expect(marks().last.preview(screen), 'Corrected');
+      expect(find.widgetWithText(SelectableText, 'Corrected'), findsOneWidget);
+      question(9, 'q200', 'Next');
+      await t.pumpAndSettle();
+      expect(marks(), hasLength(201));
+      expect(marks().last.preview(screen), 'Next');
+      expect(before, hasLength(200));
+      expect(before.last.preview(screen), 'Question 199');
+    },
+  );
+
+  testWidgets('bursts follow the latest reply only while near the end', (
+    t,
+  ) async {
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          for (var i = 0; i < 35; i++)
+            {'role': 'user', 'content': 'history $i'},
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    final scroll = t.widget<ListView>(find.byType(ListView)).controller!;
+    void append(int seq) => node.emit('message_update', seq, {
+      'eventType': 'text_delta',
+      'delta': 'x',
+    });
+    node.emit('agent_start', 8);
+    append(9);
+    await t.pump();
+    await t.pump();
+    scroll.jumpTo(50);
+    for (var seq = 10; seq < 20; seq++) {
+      append(seq);
+    }
+    await t.pump();
+    expect(scroll.offset, 0);
+    scroll.jumpTo(60);
+    append(20);
+    await t.pump();
+    expect(scroll.offset, 0);
+    scroll.jumpTo(240);
+    append(21);
+    append(22);
+    await t.pump();
+    expect(scroll.offset, 240);
+    node.emit('agent_settled', 23, {'outcome': 'completed'});
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('parallel tool updates leave other active cards intact', (
+    t,
+  ) async {
+    final aggregate = ValueNotifier(false);
+    addTearDown(aggregate.dispose);
+    final node = _Node();
+    await _open(t, node, aggregateTools: aggregate);
+    await t.pumpAndSettle();
+    node.emit('agent_start', 8);
+    for (final (seq, id) in [(9, 'a'), (10, 'b')]) {
+      node.emit('tool_execution_start', seq, {
+        'toolCallId': id,
+        'toolName': 'bash',
+      });
+    }
+    await t.pump();
+    await t.pump();
+    ChatMessageTile tile(String id) => t
+        .widgetList<ChatMessageTile>(find.byType(ChatMessageTile))
+        .singleWhere((w) => w.message.id == id);
+    final other = tile('b');
+    for (var seq = 11; seq <= 20; seq++) {
+      node.emit('tool_execution_update', seq, {
+        'toolCallId': 'a',
+        'partialResult': 'step $seq',
+      });
+      await t.pump();
+      expect(tile('a').message.text, 'step $seq');
+      expect(tile('b'), same(other));
+    }
+    node.emit('tool_execution_end', 21, {'toolCallId': 'a', 'isError': false});
+    node.emit('tool_execution_update', 22, {
+      'toolCallId': 'b',
+      'partialResult': 'still running',
+    });
+    await t.pump();
+    expect(tile('b').message.text, 'still running');
+    node.emit('tool_execution_end', 23, {'toolCallId': 'b', 'isError': false});
+    node.emit('agent_settled', 24, {'outcome': 'completed'});
+    await t.pumpAndSettle();
+    expect(tile('b').message.toolStatus, 'Completed');
+  });
+
+  testWidgets('text deltas update the reply without rebuilding earlier tiles', (
+    t,
+  ) async {
+    final node = _Node()..frame = _snapshot(messages: [_saved]);
+    await _open(t, node);
+    await t.pumpAndSettle();
+    node.emit('agent_start', 8);
+    void append(int seq, String text) => node.emit('message_update', seq, {
+      'eventType': 'text_delta',
+      'delta': text,
+    });
+    append(9, 'a');
+    await t.pump();
+    await t.pump();
+    final tiles = find.byType(ChatMessageTile);
+    expect(tiles, findsNWidgets(2));
+    ChatMessageTile tile(String role) => t
+        .widgetList<ChatMessageTile>(tiles)
+        .singleWhere((tile) => tile.message.role == role);
+    final earlier = tile('user');
+    for (final (seq, delta) in [(10, 'b'), (11, 'c'), (12, 'd')]) {
+      append(seq, delta);
+      await t.pump();
+      expect(tile('user'), same(earlier));
+      expect(tile('assistant').message.text, 'abcd'.substring(0, seq - 8));
+    }
+    node.emit('message_end', 13, {
+      'message': {'role': 'assistant', 'content': 'final'},
+    });
+    node.emit('agent_settled', 14, {'outcome': 'completed'});
+    await t.pumpAndSettle();
+    expect(tile('assistant').message.text, 'final');
+    expect(_stop, findsNothing);
+  });
+
+  testWidgets(
+    'history taps use the pointed index and follow moved marks by ID',
+    (t) async {
+      final selected = <Object>[];
+      final marks = _CountedMarks([
+        for (var i = 0; i < 2000; i++)
+          (id: i, preview: (BuildContext context) => 'Question $i'),
+      ]);
+      Future<void> render(List<HistoryMark> items) => t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ConversationHistoryRail(
+              marks: items,
+              active: 1999,
+              followingLatest: true,
+              latestRevision: 0,
+              onSelect: (mark) => selected.add(mark.id),
+            ),
+          ),
+        ),
+      );
+      await render(marks);
+      final last = find.byKey(
+        const ValueKey<(String, Object)>(('history-mark', 1999)),
+      );
+      marks.reads = 0;
+      await t.tap(last);
+      expect(selected, [1999]);
+      expect(marks.reads, lessThan(20));
+      await t.pump();
+
+      final tap = await t.startGesture(t.getCenter(last));
+      await render([
+        (id: -1, preview: (BuildContext context) => 'Earlier'),
+        ...marks,
+      ]);
+      await tap.up();
+      expect(selected, [1999, 1999]);
+    },
+  );
+
+  testWidgets('the history rail only requests previews for visible marks', (
+    t,
+  ) async {
+    final requested = <int>{};
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ConversationHistoryRail(
+            marks: [
+              for (var i = 0; i < 500; i++)
+                (
+                  id: i,
+                  preview: (BuildContext context) {
+                    requested.add(i);
+                    return 'question $i';
+                  },
+                ),
+            ],
+            active: 499,
+            followingLatest: true,
+            latestRevision: 0,
+            onSelect: (_) {},
+          ),
+        ),
+      ),
+    );
+    expect(requested, {for (var i = 490; i < 500; i++) i});
+    requested.clear();
+    await t.tap(find.byTooltip('更早的提问'));
+    await t.pump();
+    expect(requested, {for (var i = 480; i < 490; i++) i});
+  });
+
+  testWidgets('tool history reuses unchanged cards and keeps the newest 50', (
+    t,
+  ) async {
+    _display(t, const Size(980, 900), scale: 1);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          for (var i = 0; i < 100; i++) _toolResult('call-$i', 'bash'),
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    await t.tap(_icon('工具记录'));
+    await t.pumpAndSettle();
+    final tiles = find.descendant(
+      of: find.byType(WorkPanel),
+      matching: find.byType(ChatMessageTile),
+    );
+    List<ChatMessageTile> cards() =>
+        t.widgetList<ChatMessageTile>(tiles).toList();
+    expect(tiles, findsNWidgets(50));
+    expect(cards().last.message.id, 'call-50');
+    expect(find.textContaining('这里显示最近 50 条'), findsOneWidget);
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'new',
+      'toolName': 'bash',
+    });
+    await t.pump();
+    await t.pump();
+    final before = cards();
+    expect(before.first.message.id, 'new');
+    expect(before.last.message.id, 'call-51');
+    for (var seq = 10; seq < 20; seq++) {
+      node.emit('tool_execution_update', seq, {
+        'toolCallId': 'new',
+        'partialResult': 'step $seq',
+      });
+      await t.pump();
+      final now = cards();
+      expect(now.first.message.text, 'step $seq');
+      expect(now.skip(1), orderedEquals(before.skip(1)));
+    }
+    node.emit('tool_execution_end', 20, {
+      'toolCallId': 'new',
+      'isError': false,
+    });
+    node.emit('agent_settled', 21, {'outcome': 'completed'});
+    await t.pumpAndSettle();
+    expect(cards().first.message.toolStatus, 'Completed');
+    // A late duration can change without replacing the original message.
+    final finished = cards().first;
+    node.emit('message_end', 22, {
+      'message': {
+        ..._toolResult('new', 'bash'),
+        'webTiming': {'running': false, 'elapsedMs': 4200},
+      },
+    });
+    await t.pumpAndSettle();
+    final timed = cards().first;
+    expect(timed.message, same(finished.message));
+    expect(timed.compactDurationLabel, '4 s');
+    expect(timed.durationLabel, contains('已记录'));
+    await t.tap(_icon('关闭'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('narrowing a capped search still finds older matches', (t) async {
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          {'role': 'user', 'content': 'Find[old] 🌿'},
+          for (var i = 0; i < 35; i++)
+            {'role': 'assistant', 'content': 'Find $i'},
+          {'role': 'user', 'content': 'Find[other]'},
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    await t.tap(_icon('搜索消息'));
+    await t.pumpAndSettle();
+    final panel = find.byType(WorkPanel);
+    final field = find.descendant(of: panel, matching: find.byType(TextField));
+    Future<List<String>> search(String query) async {
+      await t.enterText(field, query);
+      await t.pump();
+      return t
+          .widgetList<WorkPanelAction>(
+            find.descendant(of: panel, matching: find.byType(WorkPanelAction)),
+          )
+          .map((action) => action.label)
+          .toList();
+    }
+
+    expect(await search('find'), hasLength(30));
+    expect(await search('find['), ['Find[other]', 'Find[old] 🌿']);
+    expect(await search('find[ol'), ['Find[old] 🌿']);
+    expect(await search('find[olx'), isEmpty);
+    expect(await search('find[olxy'), isEmpty);
+    expect(await search('find['), ['Find[other]', 'Find[old] 🌿']);
+    expect(await search('🌿'), ['Find[old] 🌿']);
+    await t.tap(_icon('关闭'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets(
+    'message search respects Unicode boundaries and clears stale matches',
+    (t) async {
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            {'role': 'user', 'content': '🌿${'a' * 31}Needle${'🌿' * 300}'},
+            _saved,
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('搜索消息'));
+      await t.pumpAndSettle();
+      final panel = find.byType(WorkPanel);
+      final field = find.descendant(
+        of: panel,
+        matching: find.byType(TextField),
+      );
+      await t.enterText(field, 'needle');
+      await t.pump();
+      final excerpt = find.widgetWithText(
+        WorkPanelAction,
+        '…${'a' * 31}Needle${'🌿' * 113}…',
+      );
+      expect(excerpt, findsOneWidget);
+      await t.enterText(field, '  ');
+      await t.pump();
+      expect(excerpt, findsNothing);
+      await t.enterText(field, '已保存');
+      await t.pump();
+      expect(
+        find.widgetWithText(WorkPanelAction, _saved['content']!),
+        findsOneWidget,
+      );
+      await t.tap(_icon('关闭'));
+      await t.pumpAndSettle();
+    },
+  );
+
   testWidgets(
     'the left history marks preview, scrub and jump to the exact question',
     (t) async {
@@ -828,6 +1256,80 @@ void main() {
     expect(find.textContaining('工具过程 ·'), findsNothing);
   });
 
+  testWidgets('tool progress updates collapsed and open rows in place', (
+    t,
+  ) async {
+    final node = _Node()..frame = _snapshot(messages: [_saved]);
+    await _open(t, node);
+    await t.pumpAndSettle();
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'worker',
+      'toolName': 'delegate_task',
+    });
+    await t.pump();
+    await t.pump();
+    ChatMessageTile tile(String role) => t
+        .widgetList<ChatMessageTile>(find.byType(ChatMessageTile))
+        .singleWhere((tile) => tile.message.role == role);
+    void progress(int seq, int percent) =>
+        node.emit('tool_execution_update', seq, {
+          'toolCallId': 'worker',
+          'partialResult': {
+            'content': [
+              {'type': 'text', 'text': 'step $percent'},
+            ],
+            'details': {'progressPercent': percent},
+          },
+        });
+    final earlier = tile('user');
+    progress(10, 45);
+    await t.pump();
+    expect(find.text('45%'), findsOneWidget);
+    expect(tile('user'), same(earlier));
+    await t.tap(find.text('委派任务 1 次'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 300));
+    expect(tile('tool').message.text, 'step 45');
+    final expanded = tile('user');
+    for (final (seq, percent) in [(11, 60), (12, 80)]) {
+      progress(seq, percent);
+      await t.pump();
+      expect(tile('tool').message.text, 'step $percent');
+      expect(tile('user'), same(expanded));
+    }
+    node.emit('tool_execution_end', 13, {
+      'toolCallId': 'worker',
+      'isError': false,
+    });
+    await t.pumpAndSettle();
+    expect(tile('tool').message.toolStatus, 'Completed');
+  });
+
+  testWidgets('a partial image opens a previously collapsed tool group', (
+    t,
+  ) async {
+    final node = _Node();
+    await _open(t, node);
+    node.emit('agent_start', 8);
+    node.emit('tool_execution_start', 9, {
+      'toolCallId': 'fetch',
+      'toolName': 'webfetch',
+    });
+    await t.pump();
+    expect(find.text('webfetch'), findsNothing);
+    node.emit('tool_execution_update', 10, {
+      'toolCallId': 'fetch',
+      'partialResult': {
+        'content': [
+          {'type': 'image', 'mimeType': 'image/png', 'data': _pixel},
+        ],
+      },
+    });
+    await t.pump();
+    expect(find.text('webfetch'), findsOneWidget);
+  });
+
   testWidgets('a collapsed delegated call reports progress then success', (
     t,
   ) async {
@@ -1322,35 +1824,59 @@ void main() {
     expect(submission.draft, '未发送');
   });
 
-  testWidgets('copy reply preserves the original Markdown and the draft', (
-    t,
-  ) async {
-    const reply = '**检查完成**\n\n```sh\nflutter analyze\n```';
-    String? copied;
-    final messenger = t.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copied = (call.arguments as Map)['text'] as String;
-      }
-      return null;
-    });
-    addTearDown(
-      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  for (final streamed in [false, true]) {
+    testWidgets(
+      'copy reply preserves the original Markdown and the draft (streamed: $streamed)',
+      (t) async {
+        const reply = '**检查完成**\n\n```sh\nflutter analyze\n```';
+        String? copied;
+        final messenger = t.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        final node = _Node()
+          ..frame = _snapshot(
+            messages: [
+              if (!streamed) {'role': 'assistant', 'content': reply},
+            ],
+          );
+        final submission = await _open(t, node, draft: '后续问题');
+        if (streamed) {
+          node.emit('agent_start', 8);
+          void append(int seq, int index, String delta) => node.emit(
+            'message_update',
+            seq,
+            {'eventType': 'text_delta', 'contentIndex': index, 'delta': delta},
+          );
+          append(9, 0, '**检查');
+          await t.pump();
+          append(10, 1, '```sh\nflutter');
+          append(11, 0, '完成**');
+          append(12, 1, ' analyze\n```');
+          node.emit('message_end', 13, {
+            'message': {'role': 'assistant'},
+          });
+          node.emit('agent_settled', 14, {'outcome': 'completed'});
+          await t.pumpAndSettle();
+        }
+        await t.tap(_icon('复制回复 Markdown'));
+        await t.pumpAndSettle();
+        expect(copied, reply);
+        expect(find.text('已复制回复 Markdown'), findsOneWidget);
+        expect(submission.draft, '后续问题');
+        expect(node.prompts, isEmpty);
+      },
     );
-    final node = _Node()
-      ..frame = _snapshot(
-        messages: [
-          {'role': 'assistant', 'content': reply},
-        ],
-      );
-    final submission = await _open(t, node, draft: '后续问题');
-    await t.tap(_icon('复制回复 Markdown'));
-    await t.pumpAndSettle();
-    expect(copied, reply);
-    expect(find.text('已复制回复 Markdown'), findsOneWidget);
-    expect(submission.draft, '后续问题');
-    expect(node.prompts, isEmpty);
-  });
+  }
 
   testWidgets('the session shortcut grid scrolls on a short screen', (t) async {
     _display(t, const Size(390, 340), scale: 2);

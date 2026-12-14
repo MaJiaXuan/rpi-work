@@ -79,6 +79,253 @@ Transcript _snapshot({
 );
 
 void main() {
+  test(
+    'message revision tracks unsequenced edits independently of the cursor',
+    () {
+      final transcript = _snapshot();
+      final empty = transcript.messageRevision;
+      transcript.apply(const WireEvent(type: 'agent_start', seq: 5, data: {}));
+      expect(transcript.messageRevision, empty);
+      const delta = WireEvent(
+        type: 'message_update',
+        data: {'eventType': 'text_delta', 'delta': 'x'},
+      );
+      transcript.apply(delta);
+      final first = transcript.messageRevision;
+      expect(first, greaterThan(empty));
+      transcript.apply(delta);
+      expect(transcript.cursor, 5);
+      expect(transcript.messageRevision, greaterThan(first));
+      expect(transcript.displayRows.single.message.text, 'xx');
+    },
+  );
+
+  test('unread streamed snapshots keep their own indexed text', () {
+    final transcript = _snapshot();
+    var seq = 4;
+    void append(int slot, Object text) {
+      transcript.apply(
+        WireEvent(
+          type: 'message_update',
+          seq: ++seq,
+          data: {
+            'eventType': 'text_delta',
+            'contentIndex': slot,
+            'delta': text,
+          },
+        ),
+      );
+    }
+
+    append(2, ' \n');
+    append(1, {'type': 'thinking', 'text': 'hidden'});
+    expect(transcript.streamingReply, isNull);
+    expect(transcript.displayRows, isEmpty);
+    append(2, 'B');
+    final early = transcript.streamingReply!;
+    append(0, 'A');
+    final middle = transcript.displayRows.single.message;
+    append(2, '😄');
+    append(-1, '1');
+    expect(transcript.streamingReply!.text, 'A1\n\n \nB😄');
+    // Read the older versions only after the newest version has been joined.
+    expect(early.text, ' \nB');
+    expect(middle.text, 'A\n\n \nB');
+    append(0, '2');
+    append(2, '3');
+    final latest = transcript.streamingReply!;
+    expect(latest.text, 'A12\n\n \nB😄3');
+    transcript.apply(
+      WireEvent(
+        type: 'message_end',
+        seq: ++seq,
+        data: {
+          'message': {'role': 'assistant', 'content': ''},
+        },
+      ),
+    );
+    expect(transcript.streamingReply, isNull);
+    expect(transcript.displayRows, isEmpty);
+    expect(latest.text, 'A12\n\n \nB😄3');
+  });
+
+  test('long replay supports interleaving and later authoritative content', () {
+    const count = 6000;
+    final transcript = Transcript.fromSnapshot(
+      SessionSnapshot(
+        sessionId: 'session',
+        status: 'running',
+        lastSeq: count,
+        messages: const [],
+        events: [
+          for (var i = 1; i <= count; i++)
+            WireEvent(
+              type: 'message_update',
+              seq: i,
+              data: {
+                'eventType': 'text_delta',
+                'contentIndex': i % 2,
+                'delta': i.isEven ? '字' : 'x',
+              },
+            ),
+        ],
+        pendingDialogs: const [],
+        hasMore: false,
+      ),
+    );
+    final replay = transcript.streamingReply!;
+    transcript.apply(
+      const WireEvent(
+        type: 'message_update',
+        seq: count + 1,
+        data: {
+          'message': {'role': 'assistant', 'content': 'replacement'},
+        },
+      ),
+    );
+    expect(transcript.streamingReply!.text, 'replacement');
+    expect(replay.text, '${'字' * (count ~/ 2)}\n\n${'x' * (count ~/ 2)}');
+  });
+
+  test('history rows survive appends and rewind across hidden assistant and todo edits', () {
+    Json todo(String id) => {
+      'role': 'toolResult',
+      'toolName': 'functions.todo',
+      'toolCallId': id,
+      'content': '1/1 completed\n[✓] #0: Done $id',
+    };
+    final history = <Json>[
+      for (var i = 0; i < 500; i++)
+        {'role': 'user', 'entryId': 'q$i', 'content': 'question $i'},
+      todo('a'),
+      {'role': 'assistant', 'entryId': 'hidden', 'content': ''},
+      todo('b'),
+    ];
+    final transcript = _snapshot(messages: history);
+    final initial = transcript.displayRows;
+    final previous = initial.last.previousTodoUpdates;
+    expect(previous.single.id, 'a');
+    initial.clear();
+    expect(transcript.displayRows.length, 501);
+
+    // A local copy of the old grouping must remain unchanged after a merge.
+    final events = <WireEvent>[];
+    void project(String type, Json data) {
+      final event = WireEvent(type: type, seq: 5 + events.length, data: data);
+      events.add(event);
+      transcript.apply(event);
+      final fresh = _snapshot(messages: history);
+      for (final e in events) {
+        fresh.apply(e);
+      }
+      List<Object> snapshot(Transcript t) => [
+        for (final row in t.displayRows)
+          (
+            row.message.id,
+            row.message.text,
+            row.message.toolStatus,
+            row.previousTodoUpdates.map((m) => m.id).join(','),
+          ),
+      ];
+      expect(snapshot(transcript), snapshot(fresh));
+    }
+
+    project('tool_execution_end', {...todo('c'), 'isError': false});
+    final merged = transcript.displayRows.last.previousTodoUpdates;
+    expect(merged.map((m) => m.id), ['a', 'b']);
+    expect(previous.single.id, 'a');
+    project('message_update', {'eventType': 'text_delta', 'delta': 'hello'});
+    project('message_update', {'eventType': 'text_delta', 'delta': '!'});
+    expect(transcript.displayRows[500].previousTodoUpdates, same(merged));
+    project('message_end', {
+      'message': {
+        'role': 'assistant',
+        'entryId': 'hidden',
+        'content': 'visible',
+      },
+    });
+    expect(transcript.displayRows[501].message.text, 'visible');
+    project('tool_execution_update', {
+      'toolCallId': 'b',
+      'partialResult': 'working',
+    });
+    expect(transcript.displayRows[502].message.toolStatus, 'Running');
+    project('tool_execution_end', {...todo('b'), 'isError': false});
+    project('message_end', {
+      'message': {'role': 'assistant', 'entryId': 'hidden', 'content': ''},
+    });
+    expect(transcript.displayRows[500].previousTodoUpdates.map((m) => m.id), [
+      'a',
+      'b',
+    ]);
+    expect(merged.map((m) => m.id), ['a', 'b']);
+  });
+
+  test(
+    'prompt matches keep duplicates, image flags and corrected positions',
+    () {
+      final transcript = _snapshot(
+        messages: const [
+          {'role': 'user', 'entryId': 'first', 'content': '  same  '},
+          {'role': 'assistant', 'content': 'same'},
+          {'role': 'user', 'content': 'same'},
+          {
+            'role': 'user',
+            'entryId': 'photo',
+            'content': [
+              {'type': 'text', 'text': 'same'},
+              {'type': 'image', 'data': 'opaque image payload'},
+            ],
+          },
+          {'role': 'assistant', 'content': ''},
+        ],
+      );
+      final prompt = ChatMessage.pendingPrompt('same');
+      final photo = transcript.messages[3];
+      void check(ChatMessage target, List<int> expected) {
+        final matches = transcript.matchingUserPrompts(target).toList();
+        expect(matches.map((entry) => entry.$1), expected);
+        expect(
+          matches,
+          transcript.messages.indexed.where(
+            (entry) => entry.$2.matchesUserPrompt(target),
+          ),
+        );
+      }
+
+      expect(transcript.lastDisplayMessage, same(photo));
+      check(prompt, [0, 2]);
+      check(photo, [3]);
+      transcript.apply(
+        const WireEvent(
+          type: 'message_end',
+          seq: 5,
+          data: {
+            'message': {'role': 'user', 'entryId': 'new', 'content': 'same'},
+          },
+        ),
+      );
+      check(prompt, [0, 2, 5]);
+      expect(transcript.lastDisplayMessage!.id, 'new');
+      transcript.apply(
+        const WireEvent(
+          type: 'message_end',
+          seq: 6,
+          data: {
+            'message': {'role': 'user', 'entryId': 'first', 'content': 'fixed'},
+          },
+        ),
+      );
+      check(prompt, [2, 5]);
+      check(ChatMessage.pendingPrompt('fixed'), [0]);
+      check(photo, [3]);
+      expect(
+        transcript.lastDisplayMessage,
+        same(transcript.displayRows.last.message),
+      );
+    },
+  );
+
   test('same text in different persisted messages keeps both identities', () {
     final transcript = _snapshot(
       messages: const [
@@ -228,6 +475,72 @@ void main() {
     expect(transcript.running, false);
     expect(transcript.settlementCount, 1);
   });
+
+  test(
+    'tool progress reuses inherited arguments until replaced or cleared',
+    () {
+      final transcript = _snapshot(events: const [_toolStart]);
+      ChatMessage update(Json payload) {
+        transcript.apply(
+          WireEvent(
+            type: 'tool_execution_update',
+            data: {'toolCallId': 'read', ...payload},
+          ),
+        );
+        return transcript.messages.single;
+      }
+
+      final start = transcript.messages.single;
+      final progress = update({'partialResult': 'running'});
+      expect(progress.toolArguments, same(start.toolArguments));
+      expect(progress.rawToolArguments, same(start.rawToolArguments));
+      expect(progress.text, 'running');
+
+      final changed = update({
+        'arguments': {'path': 'new.md'},
+      });
+      expect(changed.toolArguments, contains('new.md'));
+      expect(changed.rawToolArguments, {'path': 'new.md'});
+      expect(start.toolArguments, _formattedToolArgs);
+      final cleared = update({'args': <String, Object?>{}});
+      expect(cleared.rawToolArguments, isEmpty);
+      expect(cleared.toolArguments, isNull);
+      expect(update({'partialResult': 'done'}).toolArguments, isNull);
+    },
+  );
+
+  test(
+    'newest tools follow merged history order and read live replacements',
+    () {
+      final transcript = _snapshot(
+        messages: const [
+          {'role': 'toolResult', 'toolCallId': 'saved', 'content': 'old'},
+          {'role': 'user', 'content': 'question'},
+        ],
+        events: const [_toolStart],
+      );
+      Iterable<String?> ids() => transcript.toolsNewestFirst.map((m) => m.id);
+      expect(ids(), ['read', 'saved']);
+      transcript.apply(
+        const WireEvent(
+          type: 'tool_execution_start',
+          data: {'toolCallId': 'new', 'toolName': 'ls'},
+        ),
+      );
+      transcript.apply(
+        const WireEvent(
+          type: 'tool_execution_end',
+          data: {'toolCallId': 'read', 'result': 'updated', 'isError': false},
+        ),
+      );
+      expect(ids(), ['new', 'read', 'saved']);
+      expect(transcript.toolsNewestFirst.elementAt(1).text, 'updated');
+      expect(
+        transcript.toolsNewestFirst,
+        transcript.messages.reversed.where((m) => m.isTool),
+      );
+    },
+  );
 
   test('live ACP tool args survive an error-only end with partial output', () {
     final transcript = _snapshot()

@@ -58,11 +58,9 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
     final source = element.textContent;
     final codeClass = element.attributes['class'];
     if (codeClass?.toLowerCase() == 'language-mermaid') {
-      final diagram = _parseMermaid(source);
       return _MermaidPreview(
         key: ValueKey(source),
         source: source,
-        diagram: diagram,
         codeStyle: preferredStyle,
         showLineNumbers: showLineNumbers,
       );
@@ -92,13 +90,40 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
   }
 }
 
-class _FencedCode extends StatelessWidget {
+class _FencedCode extends StatefulWidget {
   const _FencedCode({required this.source, required this.showLineNumbers});
   final String source;
   final bool showLineNumbers;
 
   @override
-  Widget build(BuildContext context) {
+  State<_FencedCode> createState() => _FencedCodeState();
+}
+
+class _FencedCodeState extends State<_FencedCode> {
+  // Markdown revisits closed fences on every delta after the block.
+  Widget? _view;
+
+  @override
+  void didUpdateWidget(_FencedCode oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.source != oldWidget.source ||
+        widget.showLineNumbers != oldWidget.showLineNumbers) {
+      _view = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _view = null;
+  }
+
+  @override
+  Widget build(BuildContext context) => _view ??= _buildCode(context);
+
+  Widget _buildCode(BuildContext context) {
+    final source = widget.source;
+    final showLineNumbers = widget.showLineNumbers;
     final preferences = WorkPreferences.of(context);
     final style = TextStyle(
       fontFamily: 'monospace',
@@ -1099,13 +1124,11 @@ class _MermaidPreview extends StatefulWidget {
   const _MermaidPreview({
     super.key,
     required this.source,
-    required this.diagram,
     required this.codeStyle,
     required this.showLineNumbers,
   });
 
   final String source;
-  final _Diagram? diagram;
   final TextStyle? codeStyle;
   final bool showLineNumbers;
 
@@ -1114,11 +1137,13 @@ class _MermaidPreview extends StatefulWidget {
 }
 
 class _MermaidPreviewState extends State<_MermaidPreview> {
-  late bool _showSource = widget.diagram == null;
+  // The preview is keyed by source, so appended prose needs no new parse.
+  late final _diagram = _parseMermaid(widget.source);
+  late bool _showSource = _diagram == null;
   bool? _copySucceeded;
-  late final _DiagramDrawing? _drawing = widget.diagram == null
+  late final _DiagramDrawing? _drawing = _diagram == null
       ? null
-      : _DiagramDrawing(widget.diagram!);
+      : _DiagramDrawing(_diagram);
 
   Future<void> _copySource() async {
     var copied = true;

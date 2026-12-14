@@ -4,6 +4,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/draft_attachment.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
+import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 
 import 'content_actions_test.dart'
@@ -167,6 +168,153 @@ void main() {
       await t.tap(find.text('Expand reply'));
       await t.pumpAndSettle();
       expect(find.byType(MarkdownBody), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('replies share styles until the theme or typography changes', (
+    t,
+  ) async {
+    final replies = [
+      for (final value in ['first', 'second'])
+        message({'role': 'assistant', 'content': value}),
+    ];
+    Future<MarkdownStyleSheet> render(
+      ThemeData theme,
+      WorkPreferences prefs,
+    ) async {
+      await showContent(
+        t,
+        Theme(
+          data: theme,
+          child: Column(
+            children: [
+              for (final reply in replies) ChatMessageTile(message: reply),
+            ],
+          ),
+        ),
+        preferences: prefs,
+      );
+      final bodies = t.widgetList<MarkdownBody>(find.byType(MarkdownBody));
+      expect(bodies.map((body) => body.data), ['first', 'second']);
+      expect(bodies.last.styleSheet, same(bodies.first.styleSheet));
+      return bodies.first.styleSheet!;
+    }
+
+    final light = ThemeData.light();
+    final dark = ThemeData.dark();
+    const initial = WorkPreferences();
+    final original = await render(light, initial);
+    expect(
+      await render(light.copyWith(), initial.copyWith(showMessageTime: true)),
+      same(original),
+    );
+    final larger = initial.copyWith(messageFontSize: 20);
+    expect((await render(light, larger)).p!.fontSize, 20);
+    final spaced = larger.copyWith(messageLineHeight: 2);
+    final updated = await render(light, spaced);
+    expect(updated.p!.height, 2);
+    expect(updated.code!.backgroundColor, light.colorScheme.surfaceContainer);
+    final night = await render(dark, spaced);
+    expect(night.code!.backgroundColor, dark.colorScheme.surfaceContainer);
+    expect(night.p!.fontSize, 20);
+    expect(night.p!.height, 2);
+    expect((await render(light, initial)).p, original.p);
+  });
+
+  testWidgets('unchanged history uses the latest project link handlers', (
+    t,
+  ) async {
+    final reply = message({
+      'role': 'assistant',
+      'content': '[Guide](guide.md)\n\n`lib/main.dart:3`',
+    });
+    final opened = <String>[];
+    Future<void> render(String project) => showContent(
+      t,
+      ChatMessageTile(
+        message: reply,
+        openProjectLink: (href) {
+          opened.add('$project/$href');
+          return true;
+        },
+      ),
+    );
+    await render('old');
+    final body = t.widget<MarkdownBody>(find.byType(MarkdownBody));
+    await render('new');
+    expect(t.widget<MarkdownBody>(find.byType(MarkdownBody)), same(body));
+    await t.tap(find.text('Guide', findRichText: true));
+    await t.tap(find.text('lib/main.dart:3'));
+    expect(opened, ['new/guide.md', 'new/lib/main.dart#L3']);
+  });
+
+  testWidgets(
+    'streaming reuses closed code but updates growing code and preferences',
+    (t) async {
+      final copies = captureCopies(t);
+      final transcript = Transcript.fromSnapshot(
+        SessionSnapshot(
+          sessionId: 'session',
+          status: 'running',
+          lastSeq: 0,
+          messages: const [],
+          events: const [],
+          pendingDialogs: const [],
+          hasMore: false,
+        ),
+      );
+      var seq = 0;
+      const wrapped = WorkPreferences(wrapCode: true);
+      Future<void> render(
+        String delta, [
+        WorkPreferences prefs = wrapped,
+      ]) async {
+        if (delta.isNotEmpty) {
+          transcript.apply(
+            WireEvent(
+              type: 'message_update',
+              seq: ++seq,
+              data: {'eventType': 'text_delta', 'delta': delta},
+            ),
+          );
+        }
+        await showContent(
+          t,
+          SingleChildScrollView(
+            child: ChatMessageTile(message: transcript.streamingReply!),
+          ),
+          preferences: prefs,
+        );
+      }
+
+      MarkdownBody body() => t.widget<MarkdownBody>(find.byType(MarkdownBody));
+      Text line() => t.widget<Text>(find.text('final x = 1;'));
+
+      await render('```dart\nfinal x');
+      expect(find.text('final x'), findsOneWidget);
+      await render(' = 1;\nprint(x);\n```\n\nDone');
+      expect(find.text('final x'), findsNothing);
+      final closed = line();
+      final previous = body();
+      await render(' now');
+      expect(body().data, endsWith('Done now'));
+      expect(body().styleSheet, same(previous.styleSheet));
+      expect(body().builders, same(previous.builders));
+      expect(line(), same(closed));
+      await t.tap(find.byTooltip('Copy code'));
+      await t.pumpAndSettle();
+      expect(copies, ['final x = 1;\nprint(x);\n']);
+
+      await render('', wrapped.copyWith(messageFontSize: 20));
+      expect(body().styleSheet!.p!.fontSize, 20);
+      await render('', wrapped.copyWith(codeFontSize: 18));
+      expect(line().style!.fontSize, 18);
+      expect(find.text('2  '), findsOneWidget);
+      await render('', wrapped.copyWith(showCodeLineNumbers: false));
+      expect(find.text('2  '), findsNothing);
+      expect(find.text('final x = 1;\nprint(x);'), findsOneWidget);
+      await render('', wrapped.copyWith(wrapCode: false));
+      expect(find.text('1\n2'), findsOneWidget);
     },
   );
 

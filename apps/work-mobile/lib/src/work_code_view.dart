@@ -71,10 +71,12 @@ class WorkCodeContent {
   String? get completePatch => hasCompleteDiff ? _originalPatch : null;
   bool hasCompleteDiff = false;
 
-  int get added =>
-      _diff.values.where((row) => row.kind == _LineKind.added).length;
-  int get removed =>
-      _diff.values.where((row) => row.kind == _LineKind.removed).length;
+  late final int added = _diff.values
+      .where((row) => row.kind == _LineKind.added)
+      .length;
+  late final int removed = _diff.values
+      .where((row) => row.kind == _LineKind.removed)
+      .length;
   final _diff = <int, _DiffLine>{};
   late final int columns;
   int _lastLine = 0;
