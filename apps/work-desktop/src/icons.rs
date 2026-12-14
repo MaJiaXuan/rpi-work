@@ -193,6 +193,7 @@ impl AssetSource for Icons {
                 r#"<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3m8-17v7M4 12c0 1.7 3.6 3 8 3m5 6v-8m-3 3 3-3 3 3"/>"#
             }
             "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
+            "chart-column" => r#"<path d="M3 3v16a2 2 0 0 0 2 2h16M8 16v-5m5 5V5m5 11V8"/>"#,
             "timer" => r#"<circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 5v7l3-2m3-5 2-2"/>"#,
             "gauge" => r#"<path d="M4.9 19a10 10 0 1 1 14.2 0ZM12 14l4-4"/>"#,
             "smartphone" => {

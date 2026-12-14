@@ -146,7 +146,7 @@ Install with `rpi-work install ./review-workbench-ui.tar` or import in the deskt
 | --- | --- |
 | `home.cards` | Home and project welcome cards |
 | `sidebar.entries`, `sidebar.footer.actions` | Navigation and footer actions require `action` |
-| `sidebar.rail.actions` | Left rail, `icon: "clock"`, tooltip title and openPanel or openSettings |
+| `sidebar.rail.actions` | Far-left rail. Set `icon` to `clock` or `chartColumn`. Hover to see `title` and click to run `openPanel` or `openSettings`. |
 | `conversation.message.actions` | Session message menu, requires an action |
 | `conversation.turn.after`, `conversation.tool.result` | Session cards after turns or results. Match exact `tool` names for results. |
 | `inspector.tabs`, `inspector.menu` | Right pane tabs and menu with pinning |
@@ -161,6 +161,24 @@ Each UI item needs `id`, `slot` and `title`. Scope defaults to `device` and supp
 Render plain `text` and optional `metric` (`inputTokens`, `outputTokens`, `contextPercent`). Missing metrics require other visible content. Actions `openPanel` and `openSettings` target in-scope contributions in the same plugin. `insertDraft` and `copyText` use text. `copyMessage` is limited to the selected message menu.
 
 A toggle needs ID, label and Boolean default. A choice needs nonempty options containing the string default. Use `when: {"section":"prefs","field":"enabled","equals":true}` for visibility. Values are device-local by plugin, section and field. `onboarding.text` explains setup and `onboarding.settings` links to a device section. Dismissal persists. After first v2 install, `gpui-plugin-archives-v2.json` becomes authoritative. Older clients retain their separate snapshot.
+
+### Left rail icons
+
+Add this entry to `contributions` in `plugin.json`. Clicking the column chart opens the same plugin’s device-scoped `inspector.tabs` panel with ID `usage`. A scheduler plugin can keep `"icon": "clock"` and appear alongside it.
+
+```json
+{
+  "type": "ui",
+  "id": "usage-entry",
+  "slot": "sidebar.rail.actions",
+  "icon": "chartColumn",
+  "scope": "device",
+  "title": "Token usage",
+  "action": { "type": "openPanel", "target": "usage" }
+}
+```
+
+Only `sidebar.rail.actions` accepts `icon`. Names are case-sensitive. The desktop sets the size and theme color. Omit `text` and `metric` on this slot. Both the desktop and any CLI used to install the plugin must recognize `chartColumn`.
 
 ### Nested slots
 

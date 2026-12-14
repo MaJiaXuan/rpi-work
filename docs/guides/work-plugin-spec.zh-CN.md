@@ -164,7 +164,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | --- | --- | --- |
 | `home.cards` | 首页和项目欢迎页卡片 | `device` 或 `project` 常用 |
 | `sidebar.entries` | 侧栏导航入口 | 需要 `action` |
-| `sidebar.rail.actions` | 窗口最左侧图标栏 | 需要 `icon: "clock"` 和 `openPanel` 或 `openSettings`，`title` 用作提示 |
+| `sidebar.rail.actions` | 窗口最左侧图标栏 | `icon` 必填，可选 `clock`（时钟）或 `chartColumn`（柱状图）。悬停显示 `title`，点击执行 `openPanel` 或 `openSettings` |
 | `sidebar.footer.actions` | 侧栏底部动作 | 需要 `action` |
 | `conversation.message.actions` | 消息插件菜单项 | `session`，需要 `action` |
 | `conversation.turn.after` | 回合尾部卡片 | `session` |
@@ -187,6 +187,24 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 - `action` 支持 `openPanel`、`openSettings`、`insertDraft`、`copyText`、`copyMessage`。前两项的 `target` 是同一插件内对应贡献项的 ID，并须在来源作用域内可用。`insertDraft` 和 `copyText` 使用 `text`。`copyMessage` 只可在消息菜单使用，复制用户选中的那条消息。
 - `fields` 的 `toggle` 必填 `id`、`label` 和布尔 `default`。`choice` 还须给出非空 `options`，且字符串 `default` 必须在选项中。可用 `when: { "section": "设置贡献 ID", "field": "开关 ID", "equals": true }` 把某个贡献的可见性绑定到本插件的设置开关。
 - 首次安装 v2 后，当前 CLI 与桌面使用 `gpui-plugin-archives-v2.json`。原注册文件保留为旧版客户端的回退快照，旧版对该文件的后续修改只影响旧版视图。
+
+### 左侧图标栏
+
+在 `plugin.json` 的 `contributions` 中添加以下入口。点击柱状图会打开同一插件中 ID 为 `usage`、作用域为 `device` 的 `inspector.tabs` 面板。定时任务插件可继续使用 `"icon": "clock"`，两个入口可以同时显示。
+
+```json
+{
+  "type": "ui",
+  "id": "usage-entry",
+  "slot": "sidebar.rail.actions",
+  "icon": "chartColumn",
+  "scope": "device",
+  "title": "Token 用量",
+  "action": { "type": "openPanel", "target": "usage" }
+}
+```
+
+仅 `sidebar.rail.actions` 支持 `icon`。图标名区分大小写，由桌面端统一设置尺寸和主题颜色。此挂载点不能声明 `text` 或 `metric`。使用 `chartColumn` 时，桌面端和安装插件的 CLI 都需要支持该图标名。
 
 ### 子槽位与可复用组件
 

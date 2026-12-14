@@ -35,6 +35,13 @@ pub(super) const HOST_OUTLETS: &[(UiSlot, &str)] = &[
     (UiSlot::MarkdownCodeAfter, "markdown-code-after"),
 ];
 
+fn rail_icon_path(icon: UiIcon) -> &'static str {
+    match icon {
+        UiIcon::Clock => "clock",
+        UiIcon::ChartColumn => "chart-column",
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::shell) struct Key {
     pub plugin: String,
@@ -502,7 +509,8 @@ impl Shell {
                 )
             };
             let element = if clickable {
-                let button = if let Some(UiIcon::Clock) = icon {
+                let button = if let Some(icon) = icon {
+                    let icon_path = rail_icon_path(*icon);
                     let target = match action {
                         Some(UiAction::OpenPanel { target }) => {
                             self.plugin_ui.inspector.as_ref().zip(Some(target))
@@ -517,10 +525,11 @@ impl Shell {
                     });
                     let button = self
                         .button_frame(id)
+                        .debug_selector(|| format!("plugin-rail/{icon_path}/{label}"))
                         .size(px(34.0))
                         .hover(move |button| button.bg(palette.hover))
                         .when(active, |button| button.bg(palette.hover))
-                        .child(super::super::icon("clock", 16.0, palette.muted));
+                        .child(super::super::icon(icon_path, 16.0, palette.muted));
                     self.navigation_tooltip(
                         self.navigation_control(button, self.plugin_keyboard_enabled(slot)),
                         label,
@@ -1767,5 +1776,100 @@ impl Shell {
 
     pub(in crate::shell) fn plugin_preference_error(&self) -> Option<&str> {
         self.plugin_ui.error.as_deref()
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
+fn rail_icons_open_their_own_panels(cx: &mut gpui::TestAppContext) {
+    use crate::shell::{WORKBENCH_RAIL_WIDTH, desktop_plugins::Store, workbench::Workbench};
+    use gpui::AssetSource;
+    use serde_json::json;
+
+    let plugin = |id: &str, title: &str, scope: &str, icon: &str, target: &str| {
+        json!({
+            "manifest": {
+                "schemaVersion": 2, "id": id, "name": title, "version": "1.0.0",
+                "engines": {"work": "^0.1.39"},
+                "contributions": [
+                    {"type": "ui", "id": "entry", "slot": "sidebar.rail.actions",
+                     "scope": scope, "title": title, "icon": icon,
+                     "action": {"type": "openPanel", "target": target}},
+                    {"type": "ui", "id": target, "slot": "inspector.tabs",
+                     "scope": scope, "title": title, "text": title}
+                ]
+            },
+            "enabled": true, "sha256": "a".repeat(64)
+        })
+    };
+    let records = [
+        plugin(
+            "token-usage",
+            "Token 用量",
+            "device",
+            "chartColumn",
+            "usage",
+        ),
+        plugin(
+            "job-scheduler",
+            "定时任务",
+            "project",
+            "clock",
+            "jobs-panel",
+        ),
+    ];
+    let store = Store(serde_json::from_value(json!({"records": records})).unwrap());
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            );
+            shell.desktop_plugins.set_archives(store);
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let asset = |icon| {
+        crate::icons::Icons
+            .load(rail_icon_path(icon))
+            .unwrap()
+            .unwrap()
+    };
+    assert_ne!(asset(UiIcon::ChartColumn), asset(UiIcon::Clock));
+    for (selector, plugin, target) in [
+        (
+            "plugin-rail/chart-column/Token 用量",
+            "token-usage",
+            "usage",
+        ),
+        ("plugin-rail/clock/定时任务", "job-scheduler", "jobs-panel"),
+    ] {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(bounds.left() >= px(0.) && bounds.right() <= px(WORKBENCH_RAIL_WIDTH));
+        assert_eq!(bounds.size, gpui::size(px(34.), px(34.)));
+        cx.simulate_mouse_move(bounds.center(), None, Default::default());
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            let shell = view.read(cx);
+            assert!(shell.desktop_inspector_open());
+            let key = &shell.plugin_ui.inspector.as_ref().unwrap().key;
+            assert_eq!(key.plugin, plugin);
+            assert_eq!(key.contribution, target);
+        });
     }
 }

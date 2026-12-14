@@ -58,6 +58,7 @@ pub enum UiScope {
 #[serde(rename_all = "camelCase")]
 pub enum UiIcon {
     Clock,
+    ChartColumn,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

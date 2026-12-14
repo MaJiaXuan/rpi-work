@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
-use work_plugin_api::{Contribution, Manifest, UiAction, UiField, UiMetric, UiScope, UiSlot};
+use work_plugin_api::{
+    Contribution, Manifest, UiAction, UiField, UiIcon, UiMetric, UiScope, UiSlot,
+};
 
 const HOST: &str = "0.1.34";
 
@@ -108,16 +110,37 @@ fn rail_icon_opens_a_panel_in_its_scope() {
         "sidebar.rail.actions",
         json!({"scope": "project", "icon": "clock", "action": {"type": "openPanel", "target": "jobs"}}),
     );
-    let archive = manifest(2, vec![rail.clone(), panel.clone()]);
-    archive.validate(HOST).unwrap();
-    assert_eq!(
-        serde_json::to_value(&archive.contributions[0]).unwrap()["icon"],
-        "clock"
+    let usage = json!({
+        "type": "ui", "id": "usage-entry", "slot": "sidebar.rail.actions",
+        "icon": "chartColumn", "scope": "device", "title": "Token 用量",
+        "action": {"type": "openPanel", "target": "usage"}
+    });
+    let archive = manifest(
+        2,
+        vec![
+            rail.clone(),
+            usage,
+            panel.clone(),
+            ui("usage", "inspector.tabs", json!({})),
+        ],
     );
+    archive.validate(HOST).unwrap();
+    for (item, (expected, wire)) in archive.contributions.iter().zip([
+        (UiIcon::Clock, "clock"),
+        (UiIcon::ChartColumn, "chartColumn"),
+    ]) {
+        let Contribution::Ui { icon, .. } = item else {
+            panic!("expected rail action")
+        };
+        assert_eq!(*icon, Some(expected));
+        assert_eq!(serde_json::to_value(item).unwrap()["icon"], wire);
+    }
 
-    let mut unsupported = rail.clone();
-    unsupported["icon"] = json!("unknown");
-    assert!(serde_json::from_value::<Contribution>(unsupported).is_err());
+    for invalid in ["unknown", "chart-column", "ChartColumn"] {
+        let mut unsupported = rail.clone();
+        unsupported["icon"] = json!(invalid);
+        assert!(serde_json::from_value::<Contribution>(unsupported).is_err());
+    }
 
     let mut wrong_scope = rail.clone();
     wrong_scope["scope"] = json!("device");
