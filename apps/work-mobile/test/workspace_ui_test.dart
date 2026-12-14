@@ -458,7 +458,7 @@ void main() {
     final oldRow = find.widgetWithText(WorkPanelAction, 'old.example');
     final progress = find.descendant(
       of: nextRow,
-      matching: find.byType(CircularProgressIndicator),
+      matching: find.byType(WorkReconnectIndicator),
     );
     await openConnections();
     expect(_nodeStatus(tester, oldRow), WorkNodeConnectionStatus.connected);
@@ -468,7 +468,13 @@ void main() {
     expect(_nodeStatus(tester, oldRow), WorkNodeConnectionStatus.connected);
     expect(_nodeStatus(tester, nextRow), WorkNodeConnectionStatus.connecting);
     expect(progress.hitTestable(), findsOneWidget);
-    expect(tester.widget<CircularProgressIndicator>(progress).value, isNull);
+    expect(
+      find.descendant(
+        of: progress,
+        matching: find.byIcon(LucideIcons300.refreshCw),
+      ),
+      findsOneWidget,
+    );
     expect(tester.widget<WorkPanelAction>(oldRow).onPressed, isNull);
     expect(next.catalogCalls, 0);
     expect(old.closes, 0);
@@ -711,10 +717,11 @@ void main() {
     expect(
       find.descendant(
         of: _drawer,
-        matching: find.byType(CircularProgressIndicator),
+        matching: find.byType(WorkReconnectIndicator),
       ),
       findsOneWidget,
     );
+    expect(_drawerText('正在重连…'), findsOneWidget);
     pending.complete(node.data);
     await tester.pumpAndSettle();
     expect(_nodeStatus(tester, _drawer), WorkNodeConnectionStatus.connected);

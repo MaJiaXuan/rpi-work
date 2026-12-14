@@ -1564,6 +1564,91 @@ void main() {
     },
   );
 
+  testWidgets(
+    'manual reconnect recovers a missed online hint and waits for live confirmation',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      final submission = await _open(t, node, draft: '保留');
+      node.recovery.networkChanged('offline');
+      await t.pump();
+      node.autoSubscribe = false;
+      final reconnect = find.widgetWithText(TextButton, '重连');
+      expect(t.widget<TextButton>(reconnect).onPressed, isNotNull);
+      await t.tap(reconnect);
+      await t.pump();
+      expect(node.afterSequences, [7, 7]);
+      expect(find.text('正在重连…'), findsOneWidget);
+      expect(t.widget<TextButton>(reconnect).onPressed, isNull);
+      expect(_enabled(t, _send), isFalse);
+      node.subscribe!();
+      await t.pumpAndSettle();
+      expect(node.recovery.recoveries, 1);
+      expect(find.byType(WorkOfflineNotice), findsNothing);
+      expect(submission.draft, '保留');
+      expect(node.prompts, isEmpty);
+      expect(_enabled(t, _send), isTrue);
+    },
+  );
+
+  testWidgets(
+    'a delayed subscription from the old network cannot finish recovery',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'one';
+      await _open(t, node, draft: '保留');
+      node.autoSubscribe = false;
+      node.recovery.networkChanged('mobile:2');
+      await t.pump();
+      final lateSubscription = node.subscribe!;
+      node.recovery.networkChanged('wifi:3');
+      await t.pump();
+      lateSubscription();
+      await t.pump();
+      expect(find.byType(WorkReconnectIndicator), findsOneWidget);
+      expect(_enabled(t, _send), isFalse);
+      expect(node.recovery.recoveries, 0);
+      node.subscribe!();
+      await t.pumpAndSettle();
+      expect(node.recovery.recoveries, 1);
+      expect(node.afterSequences, [7, 7, 7]);
+      expect(node.prompts, isEmpty);
+      expect(_enabled(t, _send), isTrue);
+    },
+  );
+
+  testWidgets(
+    'reconnect indicator rotates in place and respects reduced motion',
+    (t) async {
+      Future<void> render(bool reduce) => t.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduce),
+            child: const Center(child: WorkReconnectIndicator()),
+          ),
+        ),
+      );
+      await render(false);
+      final icon = find.byIcon(LucideIcons300.refreshCw);
+      final center = t.getCenter(icon);
+      double angleCosine() => t
+          .widget<Transform>(
+            find.ancestor(of: icon, matching: find.byType(Transform)).first,
+          )
+          .transform
+          .entry(0, 0);
+      await t.pump(const Duration(milliseconds: 375));
+      expect(angleCosine(), closeTo(0, 0.01));
+      expect(t.getCenter(icon), center);
+      await render(true);
+      final stopped = angleCosine();
+      await t.pump(const Duration(milliseconds: 375));
+      expect(angleCosine(), stopped);
+      expect(t.binding.hasScheduledFrame, isFalse);
+    },
+  );
+
   testWidgets('053 realtime loss retains the history and draft across retry', (
     t,
   ) async {
@@ -1597,7 +1682,9 @@ void main() {
     node.frame = _snapshot(seq: 9, messages: [_saved]);
     node.autoSubscribe = false;
     snapshot.complete(node.frame);
-    await t.pumpAndSettle();
+    await t.pump();
+    expect(find.byType(WorkReconnectIndicator), findsOneWidget);
+    expect(find.text('正在重连…'), findsOneWidget);
     expect(offline.hitTestable(), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();

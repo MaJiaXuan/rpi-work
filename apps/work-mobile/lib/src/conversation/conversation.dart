@@ -666,12 +666,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   Future<void> _manualSync() async {
-    if (_link.waiting || _link.blocked == LinkFailure.certificate) {
-      _epoch = null;
-      _link.manual();
-      return;
-    }
-    _link.manual();
+    _epoch = null;
+    if (_link.manual()) return;
     await _sync();
   }
 
@@ -792,7 +788,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         _targetSeq = snapshot.lastSeq;
         _canReadState =
             _knownState(snapshot.status) || _pendingResume || _canContinueRun;
-        _loading = false;
+        // A snapshot alone does not restore the live connection.
+        _loading = _connectionError != null && openError == null;
         if (openError != null) {
           _connectionError = workNodeErrorTranslation(openError);
         }
@@ -1540,6 +1537,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         : null;
     return WorkOfflineNotice(
       syncedAt: _lastSync,
+      reconnecting: _loading && _link.available && _link.blocked == null,
+      blocked: reauthorize != null || _link.blocked != null,
       label: reauthorize != null
           ? context.tr(
               '${widget.node.origin.authority} 的登录已失效',
@@ -1555,7 +1554,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       actionLabel: reauthorize != null
           ? context.tr('重新登录', 'Sign in again')
           : context.tr('重连', 'Reconnect'),
-      onPressed: _loading || _link.offline ? null : reauthorize ?? _manualSync,
+      onPressed: _loading ? null : reauthorize ?? _manualSync,
     );
   }
 
@@ -3335,6 +3334,10 @@ class _ConversationScreenState extends State<ConversationScreen>
     final stoppingLabel = context.tr('正在停止…', 'Stopping…');
     final runningLabel = context.tr('执行中', 'Running');
     final (status, statusIcon) = switch (sessionStatus) {
+      _ when _loading && _connectionError != null => (
+        context.tr('正在重连…', 'Reconnecting…'),
+        LucideIcons300.refreshCw,
+      ),
       _ when widget.node.keepsHistory && _connectionError != null => (
         context.tr('离线', 'Offline'),
         LucideIcons300.unplug,
@@ -3615,9 +3618,15 @@ class _ConversationScreenState extends State<ConversationScreen>
                     if (_connectionError != null && !tight)
                       _offlineNotice()
                     else if (_online && !_caughtUp && !tight)
-                      Text(
-                        context.tr('正在同步离线期间的消息…', 'Syncing missed messages…'),
-                        style: theme.textTheme.labelMedium,
+                      WorkOfflineNotice(
+                        syncedAt: _lastSync,
+                        label: context.tr(
+                          '正在同步离线期间的消息…',
+                          'Syncing missed messages…',
+                        ),
+                        actionLabel: context.tr('重连', 'Reconnect'),
+                        onPressed: null,
+                        reconnecting: true,
                       )
                     else if (_loading && transcript != null)
                       const LinearProgressIndicator(),

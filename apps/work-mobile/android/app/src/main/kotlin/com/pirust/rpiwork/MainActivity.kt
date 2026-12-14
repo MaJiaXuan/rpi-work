@@ -155,11 +155,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onStart() {
         super.onStart()
+        networkMonitor?.setForeground(true)
         findViewById<View>(FLUTTER_VIEW_ID)?.setOnDragListener(::onAttachmentDrag)
         replySpeech?.setForeground(true)
     }
 
     override fun onStop() {
+        networkMonitor?.setForeground(false)
         replySpeech?.setForeground(false)
         super.onStop()
     }

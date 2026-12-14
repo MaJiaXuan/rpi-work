@@ -208,6 +208,13 @@ void main() {
         expect(epoch, isNotNull);
         node.recovery.networkChanged('offline');
         await expectLater(node.catalog(), throwsA(isA<TransportFailure>()));
+        // Explicitly recover when the OS misses an online callback.
+        expect(node.recovery.manual(), isTrue);
+        await node.checkConnection();
+        expect((await node.catalog()).sessions.any((s) => s.id == id), isTrue);
+        node.recovery.verified();
+        expect(node.recovery.recoveries, 1);
+        node.recovery.networkChanged('offline');
         node.recovery.networkChanged('wifi:local');
         await node.checkConnection();
         final reopened = Transcript.fromSnapshot(await node.snapshot(id));

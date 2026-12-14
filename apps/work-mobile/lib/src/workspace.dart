@@ -574,9 +574,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final link = widget.node!.recovery;
     if (manual) {
       _idleRefreshes = 0;
-      final wake = link.waiting || link.blocked == LinkFailure.certificate;
-      link.manual();
-      if (wake) return _loading;
+      if (link.manual()) return _loading;
     }
     if (!link.available || link.waiting || link.blocked != null) return;
     _refreshTimer?.cancel();
@@ -597,8 +595,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       if (queued != null) return queued;
     }
     final clearReadError =
-        _catalog == null && _error?.authorizationLost == false;
-    if (clearReadError || (manual && !_online)) {
+        _catalog == null &&
+        _error?.authorizationLost == false &&
+        !link.recovering;
+    if (clearReadError || (!_online && (manual || link.recovering))) {
       setState(() {
         if (clearReadError) _error = null;
         _connectionStatus.value = WorkNodeConnectionStatus.connecting;
@@ -2010,6 +2010,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Widget _navigationList({bool compact = false, VoidCallback? closeDrawer}) {
     final catalog = _catalog;
     final authorizationExpired = _error?.authorizationLost == true;
+    final reconnecting =
+        _connectionStatus.value == WorkNodeConnectionStatus.connecting;
     final projects = _sidebar.orderedProjects(
       catalog,
       WorkPreferences.of(context).projectOrder,
@@ -2323,14 +2325,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ),
               ],
             ),
-            if (_connectionStatus.value ==
-                    WorkNodeConnectionStatus.disconnected &&
+            if (_connectionStatus.value != WorkNodeConnectionStatus.connected &&
                 (authorizationExpired ||
                     (_error != null &&
                         (widget.welcomeDraft != null ||
                             widget.node!.keepsHistory))))
               WorkOfflineNotice(
                 syncedAt: _catalogSyncedAt,
+                blocked:
+                    authorizationExpired ||
+                    widget.node!.recovery.blocked != null,
                 label: authorizationExpired
                     ? context.tr('登录已失效', 'Sign-in expired')
                     : widget.node!.recovery.offline
@@ -2340,6 +2344,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                       )
                     : widget.node!.recovery.blocked == LinkFailure.certificate
                     ? context.tr('节点证书验证失败', 'Certificate verification failed')
+                    : reconnecting
+                    ? context.tr('正在重连…', 'Reconnecting…')
                     : context.tr('节点离线', 'Node offline'),
                 actionLabel: authorizationExpired
                     ? context.tr('重新登录', 'Sign in again')
@@ -2349,7 +2355,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         closeDrawer?.call();
                         (widget.reauthorize ?? _showConnections)();
                       }
-                    : widget.node!.recovery.offline
+                    : reconnecting
                     ? null
                     : refresh,
               ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show pi;
 
 // Keep Material for focus, ink, and route behavior.
 // ignore: deprecated_member_use
@@ -127,15 +128,7 @@ class WorkNodeConnectionIndicator extends StatelessWidget {
       ),
       WorkNodeConnectionStatus.connecting => (
         context.tr('正在连接节点', 'Connecting to node'),
-        SizedBox.square(
-          dimension: 14,
-          child: ExcludeSemantics(
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              value: MediaQuery.disableAnimationsOf(context) ? 0.75 : null,
-            ),
-          ),
-        ),
+        const WorkReconnectIndicator(),
       ),
     };
     return Tooltip(
@@ -213,16 +206,37 @@ String _lastSync(BuildContext context, DateTime date) {
   return context.tr('上次同步 $stamp', 'Last synced $stamp');
 }
 
+class WorkReconnectIndicator extends StatelessWidget {
+  const WorkReconnectIndicator({super.key});
+
+  @override
+  Widget build(BuildContext context) => RepeatingAnimationBuilder<double>(
+    animatable: Tween(begin: 0.0, end: 2 * pi),
+    duration: const Duration(milliseconds: 1500),
+    paused: MediaQuery.disableAnimationsOf(context),
+    builder: (_, angle, child) => Transform.rotate(angle: angle, child: child),
+    child: Icon(
+      LucideIcons300.refreshCw,
+      size: 16,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    ),
+  );
+}
+
 class WorkOfflineNotice extends StatelessWidget {
   const WorkOfflineNotice({
     super.key,
     this.syncedAt,
+    this.reconnecting = false,
+    this.blocked = false,
     required this.label,
     required this.actionLabel,
     required this.onPressed,
   });
 
   final DateTime? syncedAt;
+  final bool reconnecting;
+  final bool blocked;
   final String label;
   final String actionLabel;
   final VoidCallback? onPressed;
@@ -232,16 +246,29 @@ class WorkOfflineNotice extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     return ColoredBox(
-      color: Color.alphaBlend(
-        colors.error.withValues(alpha: 0.12),
-        colors.surface,
-      ),
+      color: blocked
+          ? Color.alphaBlend(
+              colors.error.withValues(alpha: 0.12),
+              colors.surface,
+            )
+          : colors.surfaceContainerLow,
       child: Padding(
         padding: const EdgeInsetsDirectional.only(start: 12, end: 6),
         child: Row(
           spacing: 8,
           children: [
-            Icon(LucideIcons300.unplug, size: 18, color: colors.error),
+            SizedBox.square(
+              dimension: 20,
+              child: Center(
+                child: reconnecting
+                    ? const WorkReconnectIndicator()
+                    : Icon(
+                        LucideIcons300.unplug,
+                        size: 16,
+                        color: blocked ? colors.error : colors.onSurfaceVariant,
+                      ),
+              ),
+            ),
             Expanded(
               child: Semantics(
                 liveRegion: true,

@@ -33,6 +33,7 @@ class NodeRecovery {
   void Function(Duration)? _ping;
   void Function()? _preferDirect;
   String? _path;
+  bool _offlineProbe = false;
   String? route;
   String? ownerEpoch;
   bool _suspended = false;
@@ -55,7 +56,7 @@ class NodeRecovery {
   LinkFailure? lastFailure;
   LinkFailure? blocked;
   int revision = 0;
-  bool get offline => _path == 'offline';
+  bool get offline => _path == 'offline' && !_offlineProbe;
   bool get available => !_closed && !_suspended && !offline;
   bool get waiting => _retry != null;
   bool get recovering => _interruption != null;
@@ -84,6 +85,7 @@ class NodeRecovery {
   void remove(void Function(LinkEvent) listener) {
     _listeners.remove(listener);
     if (_listeners.isEmpty) {
+      _offlineProbe = false;
       _cancelTimers();
       _monitor?.cancel().ignore();
       _monitor = null;
@@ -111,7 +113,18 @@ class NodeRecovery {
   }
 
   void networkChanged(String value) {
-    if (_closed || value == _path) return;
+    if (_closed) return;
+    const validated = 'validated:';
+    if (value.startsWith(validated)) {
+      // The same network becoming usable is only a wake hint. It must not
+      // interrupt a healthy LAN socket or mark a node as authenticated.
+      if (!waiting || value.substring(validated.length) != _path) return;
+      _failures = 0;
+      _wake();
+      return;
+    }
+    if (value == _path && !_offlineProbe) return;
+    _offlineProbe = false;
     final previous = _path;
     _path = value;
     if (_suspended || (previous == null && !offline && !recovering)) return;
@@ -131,6 +144,7 @@ class NodeRecovery {
   void suspend() {
     if (_suspended || _closed) return;
     _suspended = true;
+    _offlineProbe = false;
     _invalidate();
     _interruption?.stop();
   }
@@ -157,6 +171,19 @@ class NodeRecovery {
       TransportFailure(:final reason) => reason,
       _ => LinkFailure.stream,
     };
+    if (_offlineProbe) {
+      _offlineProbe = false;
+      if (reason == LinkFailure.network ||
+          reason == LinkFailure.timeout ||
+          reason == LinkFailure.stream) {
+        _invalidate();
+        _interruption?.stop();
+        _emit(LinkEvent.offline);
+        return;
+      }
+      // An HTTP or certificate response supersedes the stale offline hint.
+      _path = null;
+    }
     if (reason == LinkFailure.authorization ||
         reason == LinkFailure.certificate) {
       if (blocked == reason) return;
@@ -172,8 +199,8 @@ class NodeRecovery {
     _invalidate();
     const delays = [500, 1000, 2000, 4000, 8000, 15000];
     final delay = delays[min(_failures++, delays.length - 1)];
-    // Back off further during prolonged outages to avoid waking the radio.
-    final base = _failures > 10 ? 60000 : delay;
+    // A live session must not wait a minute when the same route recovers.
+    final base = _liveSession != null ? min(delay, 8000) : delay;
     _retry = Timer(
       Duration(milliseconds: base - _random.nextInt(base ~/ 5)),
       _wake,
@@ -190,14 +217,19 @@ class NodeRecovery {
     _emit(LinkEvent.retry);
   }
 
-  void manual() {
-    if (!available) return;
-    if (blocked == LinkFailure.certificate) {
-      blocked = null;
-      _wake();
-    } else if (waiting) {
-      _wake();
+  /// Returns true when the shared retry event already started the refresh.
+  bool manual() {
+    if (_closed || _suspended || blocked == LinkFailure.authorization) {
+      return false;
     }
+    _failures = 0;
+    if (!offline && !waiting && blocked == null) return false;
+    // A platform callback can be missed. Allow one explicit attempt, without
+    // polling the server while the device remains offline.
+    if (offline) _offlineProbe = true;
+    if (blocked == LinkFailure.certificate) blocked = null;
+    _wake();
+    return true;
   }
 
   void _authorized() {
@@ -210,12 +242,12 @@ class NodeRecovery {
   }
 
   void verified({bool live = false}) {
-    if (!available ||
-        blocked != null ||
-        waiting ||
-        (_liveSession != null && !live)) {
-      return;
+    if (!available || blocked != null || waiting) return;
+    if (_offlineProbe) {
+      _path = null;
+      _offlineProbe = false;
     }
+    if (_liveSession != null && !live) return;
     _failures = 0;
     final elapsed = _interruption;
     if (elapsed != null) {

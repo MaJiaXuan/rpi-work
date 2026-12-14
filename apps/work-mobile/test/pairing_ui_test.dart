@@ -11,6 +11,7 @@ import 'package:work_mobile/main.dart';
 import 'package:work_mobile/src/connect.dart';
 import 'package:work_mobile/src/node/nearby_nodes.dart';
 import 'package:work_mobile/src/node/work_node.dart';
+import 'package:work_mobile/src/work_controls.dart';
 
 const _origin = 'https://studio-node.example:13031';
 const _expired = '授权码已过期，请在电脑上生成新二维码。';
@@ -684,12 +685,10 @@ void main() {
           expect(find.text('正在授权…'), findsOneWidget);
           final progress = find.descendant(
             of: find.widgetWithText(FilledButton, '正在授权…'),
-            matching: find.byType(CircularProgressIndicator),
+            matching: find.byType(WorkReconnectIndicator),
           );
-          expect(
-            flow.tester.widget<CircularProgressIndicator>(progress).value,
-            isNull,
-          );
+          expect(progress, findsOneWidget);
+          expect(flow.tester.binding.hasScheduledFrame, isTrue);
           expect(find.text(_origin), findsOneWidget);
           await flow.tester.tap(find.text('正在授权…'));
           await flow.tester.tap(find.text('取消'));
