@@ -179,7 +179,7 @@ impl Shell {
         self.settings.setup.confirming = None;
         self.settings.agent_install_guide = LOCAL_AGENTS
             .iter()
-            .find(|(agent, _)| *agent == id && *agent != "rpi")
+            .find(|(agent, _)| *agent == id)
             .map(|p| p.0);
         cx.notify();
     }
@@ -355,10 +355,12 @@ impl Shell {
                 row = row.child(self.text("—", 12.0, palette.muted));
             }
             let mut instructions = None;
-            if let Some(agent) = local_agent.filter(|&agent| agent != "rpi") {
+            if let Some(agent) = local_agent {
                 let expanded = self.settings.agent_install_guide == Some(agent);
                 instructions = expanded.then(|| {
-                    if available && self.node.as_ref().is_some_and(|node| node.is_local()) {
+                    if agent == "rpi" {
+                        self.rpi_host_settings(cx).px_3().pb_3()
+                    } else if available && self.node.as_ref().is_some_and(|node| node.is_local()) {
                         self.agent_setup_panel(agent, cx)
                     } else {
                         self.agent_install_instructions(agent)
@@ -390,7 +392,9 @@ impl Shell {
                             }),
                     );
                 }
-                let label = if !narrow && !available && !can_install {
+                let label = if !narrow && agent == "rpi" {
+                    self.tr("Host 模式", "Host Mode")
+                } else if !narrow && !available && !can_install {
                     self.tr("安装指引", "Install guide")
                 } else {
                     ""
@@ -415,9 +419,14 @@ impl Shell {
                             (shell.settings.agent_install_guide != Some(agent)).then_some(agent);
                         cx.notify();
                     }));
-                row = row.child(
-                    self.navigation_tooltip(button, self.tr("安装与配置", "Install and configure")),
-                );
+                row = row.child(self.navigation_tooltip(
+                    button,
+                    if agent == "rpi" {
+                        self.tr("Host 模式与高级设置", "Host mode and advanced settings")
+                    } else {
+                        self.tr("安装与配置", "Install and configure")
+                    },
+                ));
             }
             list = list.child(row).children(instructions);
         }
@@ -471,7 +480,7 @@ impl Shell {
                             .on_click(cx.listener(
                                 |shell, _, _, cx| {
                                     shell.settings.setup = Setup::default();
-                                    shell.read_agent_backends(cx);
+                                    shell.read_integration_settings(cx);
                                     cx.notify();
                                 },
                             )),

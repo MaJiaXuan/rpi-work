@@ -28,7 +28,7 @@ New sessions use an updated host immediately. A manually selected rpi executable
 
 ## Choose an agent
 
-In Settings, open the extension feature controls and set the default backend for new conversations. Existing sessions keep their agent. Click the agent name below the composer to return to settings. Expand the installed agent, sign in and test it. If login is required, finish setup and resend the preserved draft. For agents other than RPI, connect and select a model to create a session and see the options it reports.
+Open **Settings → Agents → Default agent** to choose the agent for new conversations. Existing sessions keep their agent. Click the agent name below the composer to return to settings. Expand the installed agent, sign in and test it. If login is required, finish setup and resend the preserved draft. For agents other than RPI, connect and select a model to create a session and see the options it reports.
 
 Managed local Pi supports its own login or a supported local custom provider. Confirm the model source to share its API key with newly launched Pi processes. Switch back to independent Pi configuration to stop sharing.
 
@@ -200,15 +200,21 @@ Use standard JSON. Omitted fields use defaults. `color` accepts light, dark or s
 
 ## Extensions and Host mode
 
-In Settings, configure feature entry points for goals, Git and MCP. Check `rpi-goal` in project/global directories, install if needed, refresh dependencies, restart rpi and try `/goal status`. Install `rpi install rpi-mcp-adapter`, configure Streamable HTTP names and URLs in `~/.rpi/agent/mcp.json` (or `RPI_CODING_AGENT_DIR`), enable in a new session and copy the `mcp_list` instructions. Configure remote MCP on the executing computer.
+- Turn on **General → Quick Access → Goal Mode** to check for `rpi-goal`. Git actions and the Collaboration shortcut are in the same group.
+- Open **Tools & MCP → MCP Servers** to check for `rpi-mcp-adapter` and add a server on the computer running the node. The **Desktop Tools** tab manages built-in actions.
+- Open **Chatbots** on the bot computer to check for `rpi-im-message`. Save a Feishu or WeCom profile and run the copied start command in a local terminal.
 
-On macOS and Linux, compatible `rpi --host` runtimes use the `WorkrPi` domain by default. Advanced settings show counts and configure domain, session cap (256) and idle timeout (0 disables). Local previews show saved messages until connected. Older or remote hosts wait for live history. Reopening within roughly 30 seconds may reuse a host with matching workspace, domain, runtime and extensions. Domain changes use `host.json` and preserve credentials and history. Restart idle sessions or apply to new sessions only.
+Click **Install Extension** to review the release. Check its source, choose the node and scope, then click **Trust and Install**. After the download, return to the feature to recheck installation. Alternatively, copy the install command, run it on the execution node and click **Recheck**. For Goal Mode and MCP, enable the extension in **Resource Configuration** and test in a new RPI chat.
+
+Configure Streamable HTTP names and URLs in `~/.rpi/agent/mcp.json` (or `RPI_CODING_AGENT_DIR`) and copy the `mcp_list` instructions. Configure remote MCP on the executing computer.
+
+Expand RPI in **Settings → Agents** to manage Host mode. On macOS and Linux, compatible `rpi --host` runtimes use the `WorkrPi` domain by default. Advanced settings show counts and configure domain, session cap (256) and idle timeout (0 disables). Local previews show saved messages until connected. Older or remote hosts wait for live history. Reopening within roughly 30 seconds may reuse a host with matching workspace, domain, runtime and extensions. Domain changes use `host.json` and preserve credentials and history. Restart idle sessions or apply to new sessions only.
 
 ## Messaging integrations
 
 On the bot computer, configure Feishu App ID/Secret and long-connection `im.message.receive_v1` or a WeCom long-connection bot ID/Secret. Allow specific `chat_id` (Feishu), `chatid` (WeCom group) or `userid` (direct). Auto-reply starts off per bot.
 
-Secrets typed into the masked form are saved in `~/.rpi/agent/im.json`. Existing configurations may use `appSecretEnv` or `botSecretEnv`. `RPI_IM_CONFIG` takes priority over project `.rpi/im.json` and then user settings. Run `rpi install rpi-im-message`, refresh, save and run the copied command such as `rpi --im-message-server --im-profile feishu-main`. Stop with Ctrl+C. [Platform configuration](https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-im-message)
+Secrets typed into the masked form are saved in `~/.rpi/agent/im.json`. Existing configurations may use `appSecretEnv` or `botSecretEnv`. `RPI_IM_CONFIG` takes priority over project `.rpi/im.json` and then user settings. In **Settings → Chatbots**, install `rpi-im-message`, save a profile and run the copied command such as `rpi --im-message-server --im-profile feishu-main`. Stop with Ctrl+C. [Platform configuration](https://github.com/pi-rust/rpi-extension/tree/main/packages/rpi-im-message)
 
 ## Local templates and skills
 

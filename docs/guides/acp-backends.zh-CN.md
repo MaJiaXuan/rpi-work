@@ -2,7 +2,7 @@
 
 [English](acp-backends.md) · **简体中文**
 
-在 WorkrPi 桌面端打开「设置 → 扩展功能入口 → 默认执行后端」，可以选择所连节点公布的 RPI、Claude、Codex、OpenCode 或 Pi。初始值是 RPI，选择后保存在本机桌面设置中。执行后端决定由哪个 Agent 运行对话。ACP 会话的模型和推理选项来自该 Agent 公布的 `configOptions`。
+在 WorkrPi 桌面端打开「设置 → 智能体 → 默认智能体」，可以选择所连节点公布的 RPI、Claude、Codex、OpenCode 或 Pi。初始值是 RPI，选择后保存在本机桌面设置中。执行后端决定由哪个 Agent 运行对话。ACP 会话的模型和推理选项来自该 Agent 公布的 `configOptions`。
 
 ## 会话切换规则
 

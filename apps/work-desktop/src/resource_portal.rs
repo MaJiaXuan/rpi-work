@@ -200,7 +200,40 @@ impl ResourceTab {
     }
 }
 
+// Only a unique prebuilt extension with this exact name may open its trust review.
+// An unavailable or ambiguous result stays in the ordinary, filtered catalog.
+fn guided_extension<'a>(entries: &'a [PortalPackage], name: &str) -> Option<&'a PortalPackage> {
+    let mut matching = entries
+        .iter()
+        .filter(|entry| entry.kind == "extension" && entry.name == name);
+    let entry = matching.next()?;
+    (entry.build_mode == "prebuilt" && matching.next().is_none()).then_some(entry)
+}
+
 impl Shell {
+    pub(in crate::shell) fn open_extension_catalog(
+        &mut self,
+        name: &'static str,
+        scroll: gpui::ScrollHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resource_tab = Some(ResourceTab::Extensions);
+        self.resource_settings.scroll = scroll;
+        self.resource_search.set_value(name);
+        self.resource_settings.portal = Panel {
+            online: true,
+            ..Panel::default()
+        };
+        self.read_resource_catalog(cx);
+        if self.extension_downloading(name) {
+            self.resource_settings.downloads = true;
+            self.resource_settings.portal_install.unread = false;
+        } else {
+            self.read_portal(1, name.to_owned(), Some(window.window_handle()), cx);
+        }
+    }
+
     pub(crate) fn portal_open(&self) -> bool {
         self.resource_settings.portal.online && self.resource_tab.is_some()
     }
@@ -327,7 +360,12 @@ impl Shell {
         if !self.portal_open() || self.resource_settings.portal.form.is_some() {
             return;
         }
-        self.read_portal(1, self.resource_search.buffer.text.trim().to_owned(), cx);
+        self.read_portal(
+            1,
+            self.resource_search.buffer.text.trim().to_owned(),
+            None,
+            cx,
+        );
     }
 
     pub(super) fn portal_read_pending(&self) -> bool {
@@ -345,15 +383,23 @@ impl Shell {
         let previous = &self.resource_settings.portal.query.q;
         let (page, text) =
             super::catalog_request(previous, &self.resource_search.buffer.text, page);
-        self.read_portal(page, text, cx);
+        self.read_portal(page, text, None, cx);
     }
 
-    fn read_portal(&mut self, page: u32, text: String, cx: &mut Context<Self>) {
+    fn read_portal(
+        &mut self,
+        page: u32,
+        text: String,
+        review_window: Option<gpui::AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(kind) = self.resource_tab.and_then(ResourceTab::portal_kind) else {
             return;
         };
         let lang = self.tr("zh", "en");
         let Some(node) = &self.node else { return };
+        let review =
+            review_window.and_then(|window| Some((window, self.resource_management_target()?)));
         let panel = &mut self.resource_settings.portal;
         panel.query = PortalQuery {
             kind: kind.into(),
@@ -388,8 +434,37 @@ impl Shell {
                 panel.catalog = Some(catalog);
                 cx.notify();
             });
+            if let Some((handle, target)) = review {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.review_guided_extension(&target, window, cx)
+                    });
+                });
+            }
         }));
         cx.notify();
+    }
+
+    fn review_guided_extension(
+        &mut self,
+        target: &ManagementTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = &self.resource_settings.portal;
+        if self.resource_management_target().as_ref() != Some(target)
+            || !self.guided_review_visible(&panel.query.q)
+            || self.resource_search.buffer.text != panel.query.q
+            || self.resource_catalog_form_open()
+            || self.resource_settings.downloads
+        {
+            return;
+        }
+        if let Some(Ok(page)) = &panel.catalog
+            && let Some(entry) = guided_extension(&page.items, &panel.query.q)
+        {
+            self.review_portal(entry.clone(), false, window, cx);
+        }
     }
 
     pub(super) fn portal_category_picker(
@@ -1076,7 +1151,7 @@ impl Shell {
         if self.resource_settings.portal.query.q != term {
             self.resource_search.clear();
             self.resource_search.buffer.replace(None, term);
-            self.read_portal(1, term.to_owned(), cx);
+            self.read_portal(1, term.to_owned(), None, cx);
         }
         self.read_resource_offers(cx);
         let portal = &self.resource_settings.portal;
@@ -1700,7 +1775,7 @@ impl Shell {
                         shell.resource_settings.destination = None;
                     }
                 }
-                if active && !cancelled && shell.resource_tab.is_some() {
+                if active && !cancelled && (shell.resource_tab.is_some() || shell.integration_page_open()) {
                     // Refresh the current scope again so overlapping installs cannot publish old snapshots.
                     shell.resource_settings.pending = None;
                     shell.read_resource_catalog(cx);
@@ -1724,6 +1799,18 @@ impl Shell {
             });
         cx.notify();
         Ok(result)
+    }
+
+    pub(in crate::shell) fn extension_downloading(&self, name: &str) -> bool {
+        self.resource_settings
+            .portal_install
+            .pending
+            .iter()
+            .any(|job| {
+                job.target.kind == NativeKind::Extension
+                    && job.target.entry.name == name
+                    && job.target.visible_from(self)
+            })
     }
 
     pub(in crate::shell) fn resource_download_count(&self) -> usize {
@@ -2220,6 +2307,136 @@ fn matches_release(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn guided_review_round_trip(cx: &mut gpui::TestAppContext) {
+        use crate::shell::{feature_entries::Entry, workbench::Workbench};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    Some(crate::data::Node::column_test_node()),
+                    window.appearance(),
+                    cx,
+                );
+                if !shell.preferences.entries.shows(Entry::Goal) {
+                    shell.preferences.entries.toggle(Entry::Goal);
+                }
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        let viewport = gpui::size(px(1080.), px(820.));
+        cx.simulate_resize(viewport);
+        cx.run_until_parked();
+        let view = cx.update(|window, cx| {
+            let view = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.open_feature_settings(window, cx);
+                shell.resource_settings.pending = None;
+                shell.resource_settings.catalog = Some(Err(()));
+            });
+            view
+        });
+        cx.run_until_parked();
+        let install = cx
+            .debug_bounds("integration-install-rpi-goal")
+            .unwrap()
+            .center();
+        assert!(
+            install.y > px(0.) && install.y < viewport.height,
+            "Goal Mode should reveal the installation action, found {install:?}"
+        );
+        cx.simulate_click(install, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                assert!(shell.resource_tab == Some(ResourceTab::Extensions));
+                assert_eq!(shell.resource_search.buffer.text, "rpi-goal");
+                let target = shell.resource_management_target().unwrap();
+                let portal = &mut shell.resource_settings.portal;
+                portal.read = None;
+                portal.catalog = Some(Ok(serde_json::from_value(json!({
+                    "items": [{"name":"rpi-goal", "type":"extension", "version":"1.0.0",
+                    "repository":"https://github.com/example/extension", "buildMode":"prebuilt"}],
+                    "meta":{"page":1,"perPage":24,"total":1}
+                }))
+                .unwrap()));
+                // Do not steal focus if the user has started another catalog search.
+                shell.resource_search.set_value("other");
+                shell.review_guided_extension(&target, window, cx);
+                assert!(!shell.resource_catalog_form_open());
+                shell.resource_search.set_value("rpi-goal");
+                shell.review_guided_extension(&target, window, cx);
+                let review = shell.resource_settings.portal.form.as_ref().unwrap();
+                assert_eq!(review.entry.name, "rpi-goal");
+                assert!(review.state == ReviewState::Ready);
+                assert_eq!(shell.resource_download_count(), 0);
+            });
+        });
+        cx.run_until_parked();
+        let back = cx.debug_bounds("integration-return").unwrap().center();
+        cx.simulate_click(back, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            assert!(shell.integration_page_open());
+            assert!(shell.resource_tab.is_none());
+            assert!(!shell.resource_catalog_form_open());
+            assert_eq!(shell.resource_download_count(), 0);
+        });
+        // Switching tabs on a remote node must not offer to install a local MCP dependency.
+        cx.update(|window, cx| {
+            view.update(cx, |shell, cx| {
+                shell
+                    .desktop_settings_section("settings-desktop-tools", window, cx)
+                    .unwrap();
+                assert!(!shell.integration_page_open());
+            });
+        });
+        cx.run_until_parked();
+        let mcp = cx.debug_bounds("tools-mcp").unwrap().center();
+        cx.simulate_click(mcp, Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).integration_page_open()));
+        assert!(cx.debug_bounds("mcp-requires-local").is_some());
+        assert!(
+            cx.debug_bounds("integration-install-rpi-mcp-adapter")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn extension_guides_require_one_exact_prebuilt_release() {
+        let make = |name: &str, kind: &str, mode: &str| -> PortalPackage {
+            serde_json::from_value(json!({
+                "name": name, "type": kind, "buildMode": mode,
+                "version": "1.0.0", "repository": "https://github.com/example/extension",
+            }))
+            .unwrap()
+        };
+        let name = "rpi-goal";
+        let mut entries = vec![
+            make(name, "package", "prebuilt"),
+            make("rpi-goal-tools", "extension", "prebuilt"),
+        ];
+        assert!(guided_extension(&entries, name).is_none());
+        entries.push(make(name, "extension", "source"));
+        assert!(guided_extension(&entries, name).is_none());
+        entries[2].build_mode = "prebuilt".into();
+        assert_eq!(guided_extension(&entries, name), Some(&entries[2]));
+        entries.push(entries[2].clone());
+        assert!(guided_extension(&entries, name).is_none());
+    }
 
     #[test]
     fn batch_activity_is_pending_until_every_release_is_finished() {
