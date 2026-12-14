@@ -276,7 +276,7 @@ void main() {
     expect(_drawer, findsNothing);
     expect(find.text('附近节点'), findsOneWidget);
     expect(find.text('打开相机'), findsOneWidget);
-    expect(find.text('用户名和密码登录'), findsOneWidget);
+    expect(find.text('密码登录'), findsOneWidget);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(_drawer, findsNothing);

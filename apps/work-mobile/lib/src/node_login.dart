@@ -41,12 +41,8 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
   late final _address = TextEditingController(
     text: (widget.address ?? widget.initialAddress)?.toString(),
   );
-  final _username = TextEditingController(text: WorkNode.sharedUsername);
   final _secret = TextEditingController();
-  final _verificationCode = TextEditingController();
   String? _confirmedPin;
-  final _codeFocus = FocusNode();
-  bool _codeRequired = false;
   bool _busy = false;
   bool _visible = false;
   NodeException? _error;
@@ -54,10 +50,7 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
   @override
   void dispose() {
     _address.dispose();
-    _username.dispose();
     _secret.dispose();
-    _verificationCode.dispose();
-    _codeFocus.dispose();
     super.dispose();
   }
 
@@ -127,73 +120,92 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
         true;
   }
 
+  String? _validateAddress(String? input) {
+    if (input == null || input.trim().isEmpty) {
+      return context.tr('请输入节点地址。', 'Enter the node address.');
+    }
+    try {
+      WorkNode.loginOrigin(input);
+      return null;
+    } on FormatException {
+      return context.tr(
+        '请输入有效的 IP 或 HTTPS 地址。',
+        'Enter a valid IP or HTTPS address.',
+      );
+    }
+  }
+
+  void _completeAddress() {
+    if (widget.address != null) return;
+    try {
+      final address = WorkNode.loginOrigin(_address.text).toString();
+      if (address != _address.text) _address.text = address;
+    } on FormatException {
+      // Leave partial input intact until the user submits the form.
+    }
+  }
+
   Future<void> _submit() async {
     if (_busy || !_form.currentState!.validate()) return;
     final route = ModalRoute.of(context);
     final navigator = Navigator.of(context);
-    bool isCurrent() => mounted && route?.isCurrent == true;
+    _completeAddress();
+    final address = _address.text;
+    bool isCurrent() =>
+        mounted && route?.isCurrent == true && _address.text == address;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _visible = false;
       _error = null;
     });
+    String? code;
     try {
-      final address = _address.text;
-      Future<void> login() => widget.login(
-        address,
-        _username.text,
-        _secret.text,
-        _codeRequired ? _verificationCode.text : null,
-        isCurrent,
-        expectedNodeId: widget.expectedNodeId,
-        certificatePin: _confirmedPin,
-      );
-      try {
-        await login();
-      } on NodeCertificateException catch (error) {
-        final pin = error.offeredFingerprint;
-        if (!isCurrent() ||
-            _confirmedPin != null ||
-            error.outcomeUnknown ||
-            pin == null ||
-            !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) {
-          rethrow;
-        }
-        if (!await _confirmComputer(address, pin) ||
-            !isCurrent() ||
-            _address.text != address) {
+      while (isCurrent()) {
+        try {
+          await widget.login(
+            address,
+            WorkNode.sharedUsername,
+            _secret.text,
+            code,
+            isCurrent,
+            expectedNodeId: widget.expectedNodeId,
+            certificatePin: _confirmedPin,
+          );
+          if (isCurrent()) {
+            TextInput.finishAutofillContext();
+            navigator.pop();
+          }
           return;
+        } on NodeCertificateException catch (error) {
+          final pin = error.offeredFingerprint;
+          if (!isCurrent() ||
+              code != null ||
+              _confirmedPin != null ||
+              error.outcomeUnknown ||
+              pin == null ||
+              !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) {
+            rethrow;
+          }
+          if (!await _confirmComputer(address, pin) || !isCurrent()) return;
+          _confirmedPin = pin;
+        } on NodeException catch (error) {
+          if (!mounted ||
+              !isCurrent() ||
+              error.status != 428 ||
+              error.outcomeUnknown) {
+            rethrow;
+          }
+          final retry = code != null;
+          code = await showDialog<String>(
+            context: context,
+            builder: (_) => _VerificationDialog(retry: retry),
+          );
+          if (code == null) return;
         }
-        _confirmedPin = pin;
-        await login();
-      }
-      if (isCurrent()) {
-        TextInput.finishAutofillContext();
-        navigator.pop();
       }
     } on NodeException catch (error) {
-      if (isCurrent()) {
-        setState(() {
-          // A first challenge is the next login step, not a failed code.
-          _error = error.status == 428 && !_codeRequired ? null : error;
-          if (error is NodeCertificateException) {
-            _codeRequired = false;
-            _verificationCode.clear();
-          }
-          if (error.status == 428) {
-            _codeRequired = true;
-            _verificationCode.clear();
-          }
-        });
-        if (error.status == 428) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (isCurrent() && _codeRequired && !_busy) {
-              _codeFocus.requestFocus();
-            }
-          });
-        }
-      }
+      if (isCurrent()) setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -213,51 +225,34 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             ),
             const SizedBox(height: 12),
           ],
-          TextFormField(
-            controller: _address,
-            autofillHints: null,
-            readOnly: widget.address != null,
-            onChanged: (_) {
-              if (_codeRequired || _confirmedPin != null || _error != null) {
-                setState(() {
-                  _codeRequired = false;
-                  _confirmedPin = null;
-                  _verificationCode.clear();
-                  _error = null;
-                });
-              }
+          Focus(
+            canRequestFocus: false,
+            onFocusChange: (focused) {
+              if (!focused && mounted && !_busy) _completeAddress();
             },
-            enabled: !_busy,
-            keyboardType: TextInputType.url,
-            textInputAction: TextInputAction.next,
-            autocorrect: false,
-            contextMenuBuilder: workEditableMenu,
-            decoration: InputDecoration(
-              labelText: context.tr('节点地址', 'Node address'),
-              hintText: 'https://work.example.org',
+            child: TextFormField(
+              controller: _address,
+              autofillHints: null,
+              readOnly: widget.address != null,
+              onChanged: (_) {
+                if (_confirmedPin != null || _error != null) {
+                  setState(() {
+                    _confirmedPin = null;
+                    _error = null;
+                  });
+                }
+              },
+              enabled: !_busy,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.next,
+              autocorrect: false,
+              contextMenuBuilder: workEditableMenu,
+              decoration: InputDecoration(
+                labelText: context.tr('节点地址', 'Node address'),
+                hintText: '192.168.1.10:13033',
+              ),
+              validator: _validateAddress,
             ),
-            validator: (value) =>
-                value?.trim().isNotEmpty == true ? null : '请输入节点地址。',
-            errorBuilder: (context, error) =>
-                Text(context.tr(error, 'Enter the node address.')),
-          ),
-          const SizedBox(height: 12),
-          TextFormField(
-            controller: _username,
-            autofillHints: const [AutofillHints.username],
-            enabled: !_busy,
-            textInputAction: TextInputAction.next,
-            autocorrect: false,
-            enableSuggestions: false,
-            contextMenuBuilder: workEditableMenu,
-            decoration: InputDecoration(
-              labelText: context.tr('用户名', 'Username'),
-            ),
-            validator: (value) => value?.trim() == WorkNode.sharedUsername
-                ? null
-                : '共享登录的用户名为 work。',
-            errorBuilder: (context, error) =>
-                Text(context.tr(error, 'The shared username is work.')),
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -267,10 +262,8 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
             obscureText: !_visible,
             enableSuggestions: false,
             autocorrect: false,
-            textInputAction: _codeRequired
-                ? TextInputAction.next
-                : TextInputAction.done,
-            onFieldSubmitted: _codeRequired ? null : (_) => _submit(),
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => _submit(),
             decoration: InputDecoration(
               labelText: context.tr('共享密码', 'Shared password'),
               suffixIcon: IconButton(
@@ -289,36 +282,6 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
                 ? null
                 : context.tr('请输入共享密码。', 'Enter the shared password.'),
           ),
-          if (_codeRequired) ...[
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _verificationCode,
-              focusNode: _codeFocus,
-              autofillHints: const [AutofillHints.oneTimeCode],
-              enableSuggestions: false,
-              autocorrect: false,
-              enabled: !_busy,
-              keyboardType: TextInputType.number,
-              textInputAction: TextInputAction.done,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              maxLength: 6,
-              decoration: InputDecoration(
-                labelText: context.tr('动态验证码', 'Verification code'),
-                helperText: _error == null
-                    ? context.tr(
-                        '此节点已开启两步验证，请输入验证器中的 6 位数字。',
-                        'This node requires two-step verification. Enter the six digits from your authenticator.',
-                      )
-                    : null,
-                helperMaxLines: 4,
-                counterText: '',
-              ),
-              onFieldSubmitted: (_) => _submit(),
-              validator: (value) => value?.length == 6
-                  ? null
-                  : context.tr('请输入 6 位验证码。', 'Enter the six-digit code.'),
-            ),
-          ],
           if (_error case final error?) ...[
             const SizedBox(height: 10),
             Semantics(
@@ -347,5 +310,79 @@ class _NodeLoginFormState extends State<NodeLoginForm> {
         ],
       ),
     ),
+  );
+}
+
+class _VerificationDialog extends StatefulWidget {
+  const _VerificationDialog({required this.retry});
+  final bool retry;
+
+  @override
+  State<_VerificationDialog> createState() => _VerificationDialogState();
+}
+
+class _VerificationDialogState extends State<_VerificationDialog> {
+  final _field = GlobalKey<FormFieldState<String>>();
+  late bool _rejected = widget.retry;
+
+  void _confirm() {
+    final field = _field.currentState!;
+    if (ModalRoute.isCurrentOf(context) == true && field.validate()) {
+      Navigator.pop(context, field.value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => WorkDialog(
+    title: context.tr('两步验证', 'Two-step verification'),
+    content: AutofillGroup(
+      onDisposeAction: AutofillContextAction.cancel,
+      child: TextFormField(
+        key: _field,
+        autofocus: true,
+        autofillHints: const [AutofillHints.oneTimeCode],
+        enableSuggestions: false,
+        autocorrect: false,
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.done,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        maxLength: 6,
+        decoration: InputDecoration(
+          labelText: context.tr('动态验证码', 'Verification code'),
+          helperText: _rejected
+              ? null
+              : context.tr(
+                  '此节点已开启两步验证，请输入验证器中的 6 位数字。',
+                  'Enter the six digits from your authenticator.',
+                ),
+          helperMaxLines: 4,
+          errorText: _rejected
+              ? context.tr(
+                  '请输入验证器上的有效验证码。',
+                  'Enter a fresh code from your authenticator.',
+                )
+              : null,
+          errorMaxLines: 3,
+          counterText: '',
+        ),
+        onChanged: (_) {
+          if (_rejected) setState(() => _rejected = false);
+        },
+        onFieldSubmitted: (_) => _confirm(),
+        validator: (value) => value?.length == 6
+            ? null
+            : context.tr('请输入 6 位验证码。', 'Enter the six-digit code.'),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(context.tr('取消', 'Cancel')),
+      ),
+      FilledButton(
+        onPressed: _confirm,
+        child: Text(context.tr('验证', 'Verify')),
+      ),
+    ],
   );
 }

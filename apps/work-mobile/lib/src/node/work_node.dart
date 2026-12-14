@@ -480,6 +480,21 @@ class WorkNode {
     }
   }
 
+  /// Only manual login accepts a bare address. Pairing codes and saved
+  /// origins must continue to carry an explicit HTTPS endpoint.
+  static Uri loginOrigin(String input) {
+    final text = input.trim();
+    if (text.contains('://')) return _normalizeNodeOrigin(text);
+    final host = text.endsWith('/') ? text.substring(0, text.length - 1) : text;
+    final ip = InternetAddress.tryParse(host);
+    if (ip?.type == InternetAddressType.IPv6) {
+      return _normalizeNodeOrigin('https://[$host]:13033');
+    }
+    final origin = _normalizeNodeOrigin('https://$text');
+    if (ip != null || host.endsWith(']')) return origin.replace(port: 13033);
+    return origin;
+  }
+
   static Future<WorkNode> login(
     String address,
     String username,
@@ -496,7 +511,7 @@ class WorkNode {
     if (password.isEmpty) throw const NodeException('请输入共享密码。');
     final Uri origin;
     try {
-      origin = _normalizeNodeOrigin(address);
+      origin = loginOrigin(address);
     } on FormatException {
       throw const NodeException('请输入完整的 HTTPS 节点地址。');
     }

@@ -106,7 +106,7 @@ void main() {
       final camera = tester.getRect(find.text('打开相机'));
       expect(camera.left, greaterThan(recent.right));
 
-      await tester.tap(find.text('用户名和密码登录'));
+      await tester.tap(find.text('密码登录'));
       await tester.pumpAndSettle();
       final panel = find.byType(WorkPanel);
       expect(tester.getRect(panel).center, const Offset(512, 384));

@@ -173,6 +173,85 @@ void main() {
     },
   );
 
+  test('manual login completes IP addresses without changing explicit HTTPS endpoints', () {
+    for (final (input, expected) in [
+      (' 192.0.2.20 ', 'https://192.0.2.20:13033'),
+      ('192.0.2.20:14000', 'https://192.0.2.20:14000'),
+      ('[2001:db8::2]', 'https://[2001:db8::2]:13033'),
+      ('2001:db8::2', 'https://[2001:db8::2]:13033'),
+      ('[2001:db8::2]:15000', 'https://[2001:db8::2]:15000'),
+      ('node.example.org', 'https://node.example.org'),
+      ('https://192.0.2.20', 'https://192.0.2.20'),
+      ('https://work.example.org:12345/', 'https://work.example.org:12345'),
+    ]) {
+      expect(WorkNode.loginOrigin(input).toString(), expected);
+    }
+    for (final input in [
+      'http://192.0.2.20',
+      '127.0.0.1',
+      '::1',
+      '192.0.2.500',
+      'node:0',
+      'user@work.example',
+      'work.example/other',
+      'work.example?test',
+    ]) {
+      expect(
+        () => WorkNode.loginOrigin(input),
+        throwsFormatException,
+        reason: input,
+      );
+    }
+  });
+
+  testWidgets(
+    'manual IP sign-in offers two fields, completes HTTPS on blur and skips 2FA without a challenge',
+    (t) async {
+      final attempts = <String>[];
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: ConnectScreen(
+            connect: (_, _) async => fail('Unexpected QR login'),
+            login:
+                (
+                  address,
+                  user,
+                  secret,
+                  code,
+                  current, {
+                  expectedNodeId,
+                  certificatePin,
+                }) async {
+                  expect(user, WorkNode.sharedUsername);
+                  expect(code, isNull);
+                  expect(current(), isTrue);
+                  attempts.add(address);
+                },
+          ),
+        ),
+      );
+      await t.tap(find.text('密码登录'));
+      await t.pumpAndSettle();
+      expect(find.byType(TextFormField), findsNWidgets(2));
+      final address = find.widgetWithText(TextFormField, '节点地址');
+      final secret = find.widgetWithText(TextFormField, '共享密码');
+      await t.enterText(address, 'http://192.0.2.20');
+      await t.enterText(secret, 'example');
+      await t.tap(find.text('登录并打开'));
+      await t.pumpAndSettle();
+      expect(attempts, isEmpty);
+      expect(find.text('请输入有效的 IP 或 HTTPS 地址。'), findsOneWidget);
+      await t.enterText(address, '192.0.2.20');
+      await t.showKeyboard(secret);
+      await t.pumpAndSettle();
+      expect(find.text('https://192.0.2.20:13033'), findsOneWidget);
+      await t.testTextInput.receiveAction(TextInputAction.done);
+      await t.pumpAndSettle();
+      expect(attempts, ['https://192.0.2.20:13033']);
+      expect(find.text('两步验证'), findsNothing);
+    },
+  );
+
   for (final size in [const Size(390, 844), const Size(1280, 800)]) {
     testWidgets('only a node challenge reveals the code field at $size', (
       tester,
@@ -207,14 +286,17 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.text('用户名和密码登录'));
+      await tester.tap(find.text('密码登录'));
       await tester.pumpAndSettle();
       final address = find.widgetWithText(TextFormField, '节点地址');
       final code = find.widgetWithText(TextFormField, '动态验证码');
       final submit = find.text('登录并打开');
       Future<void> login() async {
-        await tester.ensureVisible(submit);
-        await tester.tap(submit);
+        final button = find.text('验证').evaluate().isEmpty
+            ? submit
+            : find.text('验证');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
         await tester.pumpAndSettle();
       }
 
@@ -226,7 +308,11 @@ void main() {
       );
       await login();
       expect(received, [null]);
-      expect(code, findsOneWidget);
+      expect(find.text('两步验证'), findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(Dialog), matching: code),
+        findsOneWidget,
+      );
       expect(find.textContaining('此节点已开启两步验证'), findsOneWidget);
       expect(find.text('请输入验证器上的有效验证码。'), findsNothing);
       await tester.enterText(code, '1234');
@@ -239,6 +325,9 @@ void main() {
       expect(find.text('043218'), findsNothing);
       expect(find.text('请输入验证器上的有效验证码。'), findsOneWidget);
       await tester.enterText(code, '005612');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(received, [null, '043218']);
       await tester.enterText(address, 'https://other.example:13033');
       await tester.pumpAndSettle();
       expect(code, findsNothing);
@@ -303,8 +392,11 @@ void main() {
       await tester.pumpAndSettle();
       final submit = find.text('登录并打开');
       Future<void> login() async {
-        await tester.ensureVisible(submit);
-        await tester.tap(submit);
+        final button = find.text('验证').evaluate().isEmpty
+            ? submit
+            : find.text('验证');
+        await tester.ensureVisible(button);
+        await tester.tap(button);
         await tester.pumpAndSettle();
       }
 
@@ -354,7 +446,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('用户名和密码登录'));
+      await tester.tap(find.text('密码登录'));
       await tester.pumpAndSettle();
       final address = find.widgetWithText(TextFormField, '节点地址');
       await tester.enterText(address, 'https://example.org');
@@ -433,7 +525,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('打开相机'), findsOneWidget);
-      final open = find.text('用户名和密码登录');
+      final open = find.text('密码登录');
       await tester.ensureVisible(open);
       await tester.tap(open);
       await tester.pumpAndSettle();
@@ -460,7 +552,7 @@ void main() {
 
       await tester.enterText(address, _origin);
       await tester.showKeyboard(secret);
-      autofill(username, AutofillHints.username, 'work');
+      expect(username, findsNothing);
       autofill(secret, AutofillHints.password, ' example ');
       expect(
         tester
@@ -492,10 +584,13 @@ void main() {
             .hasFocus,
         isTrue,
       );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 282);
+      await tester.pumpAndSettle();
       await tester.ensureVisible(code);
+      expect(find.text('验证').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
       autofill(code, AutofillHints.oneTimeCode, '043218');
-      await tester.ensureVisible(submit);
-      await tester.tap(submit);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pumpAndSettle();
       expect(logins, 3);
       expect(address, findsNothing);
@@ -519,7 +614,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('用户名和密码登录'));
+    await tester.tap(find.text('密码登录'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, '节点地址'), _origin);
     await tester.enterText(

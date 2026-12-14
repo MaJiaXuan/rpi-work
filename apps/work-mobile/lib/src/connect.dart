@@ -272,9 +272,9 @@ class _ConnectScreenState extends State<ConnectScreen>
     var connected = false;
     final scan = await showWorkPanel<bool>(
       context,
-      title: target == null ? '用户名和密码登录' : '登录 $target',
+      title: target == null ? '密码登录' : '登录 $target',
       englishTitle: target == null
-          ? 'Sign in with username and password'
+          ? 'Sign in with password'
           : 'Sign in to $target',
       avoidKeyboard: true,
       builder: (panelContext) => Column(
@@ -907,9 +907,7 @@ class _ConnectScreenState extends State<ConnectScreen>
               TextButton.icon(
                 onPressed: busy ? null : () => _manualLogin(login),
                 icon: const Icon(LucideIcons300.logIn),
-                label: Text(
-                  context.tr('用户名和密码登录', 'Sign in with username and password'),
-                ),
+                label: Text(context.tr('密码登录', 'Sign in with password')),
               ),
             ],
           ],
