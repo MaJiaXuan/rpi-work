@@ -25,6 +25,10 @@ use system::Surface;
 #[cfg(target_os = "linux")]
 pub(in crate::shell) use system::build_embedded_child;
 
+#[cfg(any(target_os = "windows", all(test, feature = "ui-tests")))]
+#[path = "browser_startup.rs"]
+mod startup;
+
 #[path = "browser_interaction.rs"]
 mod interaction;
 #[path = "browser_upload.rs"]
@@ -1216,7 +1220,9 @@ impl Shell {
                 gpui::canvas(
                     |_, _, _| (),
                     move |bounds, (), window, cx| {
-                        window.defer(cx, move |window, _| preview.mount(window, bounds, failure));
+                        window.defer(cx, move |window, cx| {
+                            preview.mount(window, bounds, failure, cx)
+                        });
                     },
                 )
                 .flex_1()

@@ -5,7 +5,6 @@ use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{Bounds, Entity, Pixels, SharedString, Subscription, Window};
 use gpui_component::input::InputState;
-#[cfg(target_os = "linux")]
 use raw_window_handle::HasWindowHandle;
 use work_viewmodel::conversation::markdown::safe_href;
 use wry::{
@@ -31,6 +30,8 @@ struct State {
     loaded: Option<String>,
     notice: Option<SharedString>,
     native: Option<NativeView>,
+    #[cfg(target_os = "windows")]
+    starting: bool,
     mobile: bool,
 }
 
@@ -234,11 +235,21 @@ impl Surface {
         self.state.borrow_mut().notice = notice;
     }
 
-    pub(super) fn mount(&self, window: &mut Window, bounds: Bounds<Pixels>, failure: &str) {
+    pub(super) fn mount(
+        &self,
+        window: &mut Window,
+        bounds: Bounds<Pixels>,
+        failure: &'static str,
+        _cx: &gpui::App,
+    ) {
         let mut state = self.state.borrow_mut();
         let Some(url) = state.url.clone() else { return };
         if bounds.size.width <= gpui::px(0.) || bounds.size.height <= gpui::px(0.) {
             hide(&mut state);
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        if state.starting {
             return;
         }
         // A failed mount can be retried explicitly by submitting the address again.
@@ -289,14 +300,52 @@ impl Surface {
                 window.refresh();
             }
         } else if navigate {
-            match create(
-                self.profile,
-                window,
-                &url,
-                bounds,
-                self.title.clone(),
-                self.changed.clone(),
-            ) {
+            #[cfg(target_os = "windows")]
+            {
+                state.starting = true;
+                let profile = self.profile;
+                let title = self.title.clone();
+                let changed = self.changed.clone();
+                let store = self._store.clone();
+                super::startup::schedule(
+                    window,
+                    _cx,
+                    &self.state,
+                    move |cx| {
+                        // Keep the profile lease even if the tab closes in WebView2's message loop.
+                        let _store = store;
+                        create_windows(cx, profile, bounds, title, changed)
+                    },
+                    move |state, result| {
+                        state.starting = false;
+                        match result {
+                            Ok(view) => {
+                                // Only the next visible mount may navigate or show the child.
+                                state.loaded = None;
+                                state.native = Some(NativeView {
+                                    view,
+                                    bounds,
+                                    logical_size,
+                                    visible: false,
+                                });
+                            }
+                            Err(error) if state.loaded.is_some() && state.notice.is_none() => {
+                                state.notice = Some(format!("{failure} {error}").into());
+                            }
+                            Err(_) => {} // A newer address or validation error superseded this attempt.
+                        }
+                    },
+                );
+            }
+            #[cfg(target_os = "linux")]
+            match with_browser_context(self.profile, |context| {
+                let builder =
+                    browser_builder(context, bounds, self.title.clone(), self.changed.clone())
+                        .with_url(&url);
+                let view = build_embedded_child(window, builder)?;
+                view.set_bounds(bounds).map_err(|error| error.to_string())?;
+                Ok(view)
+            }) {
                 Ok(view) => {
                     state.native = Some(NativeView {
                         view,
@@ -422,61 +471,76 @@ fn hide(state: &mut State) {
     }
 }
 
-fn create(
+fn browser_builder(
+    context: &mut WebContext,
+    bounds: Rect,
+    title: Rc<RefCell<String>>,
+    changed: tokio::sync::mpsc::Sender<()>,
+) -> WebViewBuilder<'_> {
+    let loaded = changed.clone();
+    WebViewBuilder::new_with_web_context(context)
+        .with_bounds(bounds)
+        .with_focused(false)
+        .with_devtools(true)
+        .with_initialization_script(super::CONSOLE_SCRIPT)
+        .with_document_title_changed_handler(move |value| {
+            *title.borrow_mut() = value.chars().take(512).collect();
+            let _ = changed.try_send(());
+        })
+        .with_on_page_load_handler(move |_, _| {
+            let _ = loaded.try_send(());
+        })
+        .with_navigation_handler(|url| safe_href(&url).is_some())
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_download_started_handler(|_, _| false)
+}
+
+#[cfg(target_os = "windows")]
+fn create_windows(
+    cx: &mut gpui::AsyncWindowContext,
     profile: Profile,
-    window: &mut Window,
-    url: &str,
     bounds: Rect,
     title: Rc<RefCell<String>>,
     changed: tokio::sync::mpsc::Sender<()>,
 ) -> Result<WebView, String> {
-    with_browser_context(profile, |context| {
-        let loaded = changed.clone();
-        let builder = WebViewBuilder::new_with_web_context(context)
-            .with_bounds(bounds)
-            .with_focused(false)
-            .with_devtools(true)
-            .with_initialization_script(super::CONSOLE_SCRIPT)
-            .with_document_title_changed_handler(move |value| {
-                *title.borrow_mut() = value.chars().take(512).collect();
-                let _ = changed.try_send(());
-            })
-            .with_on_page_load_handler(move |_, _| {
-                let _ = loaded.try_send(());
-            })
-            .with_navigation_handler(|url| safe_href(&url).is_some())
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_download_started_handler(|_, _| false);
-        #[cfg(target_os = "linux")]
-        let builder = builder.with_url(url);
-        #[cfg(target_os = "windows")]
-        let profile_name = match profile {
-            Profile::Personal => None,
-            Profile::Work => Some("Work".to_owned()),
-            Profile::Named(_) => Some(profile.id()),
-        };
-        #[cfg(target_os = "windows")]
-        let builder = if let Some(name) = profile_name.as_deref() {
-            use wry::WebViewBuilderExtWindows;
-            builder.with_profile_name(name)
-        } else {
-            builder.with_url(url)
-        };
-        let view = build_embedded_child(window, builder)?;
-        #[cfg(target_os = "windows")]
-        if let Some(name) = profile_name.as_deref() {
-            verify_profile_storage(
-                &view,
-                context
-                    .data_directory()
-                    .ok_or("Missing browser profile directory")?,
-                name,
-            )?;
-            view.load_url(url).map_err(|error| error.to_string())?;
-        }
-        view.set_bounds(bounds).map_err(|error| error.to_string())?;
-        Ok(view)
-    })
+    use raw_window_handle::{RawWindowHandle, WindowHandle};
+    use wry::WebViewBuilderExtWindows;
+
+    // Wry uses the context's directory on Windows. Release the registry borrow
+    // before the nested message loop can open or close another profile.
+    let directory = with_browser_context(profile, |context| {
+        context
+            .data_directory()
+            .map(PathBuf::from)
+            .ok_or_else(|| "Missing browser profile directory".into())
+    })?;
+    let mut context = WebContext::new(Some(directory.clone()));
+    let name = match profile {
+        Profile::Personal => None,
+        Profile::Work => Some("Work".to_owned()),
+        Profile::Named(_) => Some(profile.id()),
+    };
+    let mut builder = browser_builder(&mut context, bounds, title, changed).with_visible(false);
+    if let Some(name) = name.as_deref() {
+        builder = builder.with_profile_name(name);
+    }
+    let raw = cx
+        .update(|window, _| HasWindowHandle::window_handle(window).map(|h| h.as_raw()))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let RawWindowHandle::Win32(_) = raw else {
+        return Err("WebView2 requires a Win32 window".into());
+    };
+    // SAFETY: Wry copies the HWND immediately on this same UI thread, before
+    // pumping any messages. No GPUI window borrow survives into build_as_child.
+    let parent = unsafe { WindowHandle::borrow_raw(raw) };
+    let view = builder
+        .build_as_child(&parent)
+        .map_err(|error| error.to_string())?;
+    if let Some(name) = name.as_deref() {
+        verify_profile_storage(&view, &directory, name)?;
+    }
+    Ok(view)
 }
 
 fn browser_profile_path(profile: Profile) -> Result<PathBuf, String> {
@@ -691,13 +755,6 @@ pub(crate) fn build_embedded_child(
     };
     builder
         .build_as_child(&parent)
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "windows")]
-fn build_embedded_child(window: &Window, builder: WebViewBuilder<'_>) -> Result<WebView, String> {
-    builder
-        .build_as_child(window)
         .map_err(|error| error.to_string())
 }
 
