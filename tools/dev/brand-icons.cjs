@@ -5,7 +5,7 @@ const macosArtworkScale = 824 / 1024;
 const macosCornerRadius = 214;
 const macosSizes = [128, 256, 512, 1024];
 const desktopBackground = '#ffffff';
-const androidBackground = '#f4f1e9';
+const androidBackground = desktopBackground;
 
 // Continuous rounded rectangle path matching SwiftUI RoundedRectangle(cornerRadius: 214, style: .continuous)
 // on CGRect(x: 100, y: 100, width: 824, height: 824) in a 1024x1024 macOS icon canvas.

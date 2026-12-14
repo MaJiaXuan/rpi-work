@@ -61,17 +61,29 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
   assert.deepEqual(actualSizes,metadata.macosSizes);
   const android = JSON.parse(read('android-icons.json'));
   assert.equal(android.sourceSha256, sha256(svg));
-  assert.equal(android.background, '#f4f1e9');
-  const androidSvg = Buffer.from(svg.toString().replace('fill="#ffffff"', `fill="${android.background}"`));
+  assert.equal(android.background, '#ffffff');
   assert.equal(android.markSource, 'rpi-gear.png');
   assert.equal(android.markSourceSha256, sha256(mark));
   assert.deepEqual(android.adaptive, { layerPixels:432, markPixels:256, insetPixels:88 });
   for (const [name, expected] of Object.entries(android.hashes)) assert.equal(sha256(read(`android/${name}`)), expected, name);
   if (!macosOnly) {
-    for (const [density,size] of [['mdpi',48],['hdpi',72],['xhdpi',96],['xxhdpi',144],['xxxhdpi',192]]) {
-      frames.push({ name:`Android-${density}`,size,svg:androidSvg,bytes:read(`android/mipmap-${density}/ic_launcher.png`) });
+    const mobile = path.join(root, 'apps/work-mobile');
+    assert.deepEqual(fs.readFileSync(path.join(mobile, 'assets/rpi.png')), read('rpi-256.png'), 'Flutter logo');
+    for (const file of Object.keys(android.hashes)) {
+      assert.deepEqual(fs.readFileSync(path.join(mobile, 'android/app/src/main/res', file)), read(`android/${file}`), file);
     }
-    frames.push({ name:'Android-adaptive',size:432,markSize:256,inset:88,svg:androidSvg,bytes:read('android/drawable-nodpi/rpi_launcher_foreground.png') });
+    const ios = path.join(mobile, 'ios/Runner/Assets.xcassets/AppIcon.appiconset');
+    const { images } = JSON.parse(fs.readFileSync(path.join(ios, 'Contents.json'), 'utf8'));
+    const square = Buffer.from(svg.toString().replace(' rx="6"', ''));
+    for (const { filename, size, scale } of images) {
+      const bytes = fs.readFileSync(path.join(ios, filename));
+      assert.equal(bytes[25], 2, `${filename} must be opaque RGB`);
+      frames.push({ name: `iOS-${filename}`, size: parseFloat(size) * parseFloat(scale), svg: square, bytes });
+    }
+    for (const [density,size] of [['mdpi',48],['hdpi',72],['xhdpi',96],['xxhdpi',144],['xxxhdpi',192]]) {
+      frames.push({ name:`Android-${density}`,size,bytes:read(`android/mipmap-${density}/ic_launcher.png`) });
+    }
+    frames.push({ name:'Android-adaptive',size:432,markSize:256,inset:88,bytes:read('android/drawable-nodpi/rpi_launcher_foreground.png') });
   }
   const adaptive = read('android/mipmap-anydpi-v26/ic_launcher.xml').toString();
   assert(adaptive.includes('@color/rpi_launcher_background') && adaptive.includes('@drawable/rpi_launcher_foreground'));
@@ -111,5 +123,5 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
   if (!macosOnly) {
     fs.writeFileSync('artifacts/android-official-icon-assets.json',JSON.stringify({passed:true,sourceSha256:sha256(svg),frames:results.filter(r=>r.name.startsWith('Android-')),scope:'Committed legacy/adaptive pixel equivalence, not APK or device installation acceptance'},null,2));
   }
-  console.log(`PASS ${frames.length} ${macosOnly ? 'macOS' : 'desktop and Android'} icon frames match their SVGs; hashes, safe-zone padding and dimensions verified`);
+  console.log(`PASS ${frames.length} ${macosOnly ? 'macOS' : 'desktop and mobile'} icon frames match their SVGs; hashes, safe-zone padding and dimensions verified`);
 })().catch(error=>{console.error(error);process.exitCode=1;});

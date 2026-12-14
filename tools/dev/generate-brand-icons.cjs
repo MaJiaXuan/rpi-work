@@ -15,6 +15,7 @@ const {
 } = require('./brand-icons.cjs');
 const root = path.resolve(__dirname, '../..');
 const folder = path.join(root, 'assets/branding');
+const mobile = path.join(root, 'apps/work-mobile');
 const macosOnly = process.argv.includes('--macos');
 
 async function renderSvgToPng(browser, svgBuffer, canvasSize, inset = 0, drawSize = canvasSize) {
@@ -37,6 +38,25 @@ async function renderSvgToPng(browser, svgBuffer, canvasSize, inset = 0, drawSiz
   }
 }
 
+// iOS masks the icon itself and requires RGB artwork without an alpha channel.
+async function writeIosIcons(browser, source) {
+  const folder = path.join(mobile, 'ios/Runner/Assets.xcassets/AppIcon.appiconset');
+  const { images } = JSON.parse(fs.readFileSync(path.join(folder, 'Contents.json'), 'utf8'));
+  const rendered = new Map();
+  for (const { filename, size, scale } of images) {
+    const pixels = parseFloat(size) * parseFloat(scale);
+    if (!rendered.has(pixels)) {
+      const page = await browser.newPage({ viewport: { width: pixels, height: pixels } });
+      try {
+        await page.route('http**://**', route => route.abort());
+        await page.setContent(`<style>body{margin:0}svg{display:block}</style>${source}`);
+        rendered.set(pixels, await page.screenshot());
+      } finally { await page.close(); }
+    }
+    fs.writeFileSync(path.join(folder, filename), rendered.get(pixels));
+  }
+}
+
 (async () => {
   const mark = fs.readFileSync(path.join(folder, 'rpi-gear.png'));
   const sourcePath = path.join(folder, 'rpi.svg');
@@ -52,7 +72,9 @@ async function renderSvgToPng(browser, svgBuffer, canvasSize, inset = 0, drawSiz
       for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
         frames.set(size, await renderSvgToPng(browser, source, size));
       }
-      const androidSource = buildCanonicalSvg(mark, androidBackground);
+      fs.writeFileSync(path.join(mobile, 'assets/rpi.png'), frames.get(256));
+      await writeIosIcons(browser, source);
+      const androidSource = source;
       for (const [density, size] of [['mdpi',48],['hdpi',72],['xhdpi',96],['xxhdpi',144],['xxxhdpi',192]]) {
         androidFiles.set(`mipmap-${density}/ic_launcher.png`, await renderSvgToPng(browser, androidSource, size));
       }
@@ -71,6 +93,9 @@ async function renderSvgToPng(browser, svgBuffer, canvasSize, inset = 0, drawSiz
     for (const [file, bytes] of androidFiles) {
       const target = path.join(folder, 'android', file);
       fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, bytes);
+      const resource = path.join(mobile, 'android/app/src/main/res', file);
+      fs.mkdirSync(path.dirname(resource), { recursive: true });
+      fs.writeFileSync(resource, bytes);
       androidHashes[file] = createHash('sha256').update(bytes).digest('hex');
     }
     fs.writeFileSync(path.join(folder, 'android-icons.json'), JSON.stringify({
@@ -120,5 +145,5 @@ async function renderSvgToPng(browser, svgBuffer, canvasSize, inset = 0, drawSiz
     generator: 'tools/dev/generate-brand-icons.cjs', windowsSizes: sizes,
     macosArtworkScale, macosCornerRadius, macosSizes, hashes: orderedHashes,
   }, null, 2) + '\n');
-  console.log(`PASS generated ${macosOnly ? 'macOS squircle PNG and ICNS' : 'desktop and Android icons'} from the supplied gear logo; zero network requests`);
+  console.log(`PASS generated ${macosOnly ? 'macOS squircle PNG and ICNS' : 'desktop and mobile icons'} from the supplied gear logo; zero network requests`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,7 +1,7 @@
 {
   "source": "rpi.svg",
   "sourceSha256": "d4102fc3b85676ff4c29dc4b244c3ab89c4b198a9aa07425931a9f6e0b7cc5cb",
-  "background": "#f4f1e9",
+  "background": "#ffffff",
   "markSource": "rpi-gear.png",
   "markSourceSha256": "182645f4ef3e4f893134ad0d0ca6ecf3ee0e52c44a4ba7bf4f599991e0b45535",
   "generator": "tools/dev/generate-brand-icons.cjs",
@@ -11,13 +11,13 @@
     "insetPixels": 88
   },
   "hashes": {
-    "mipmap-mdpi/ic_launcher.png": "d88e02e5289894043e0dfc9193afa1bbb54a8fc2022a8612ba5ab979fe4be5ab",
-    "mipmap-hdpi/ic_launcher.png": "d75ae653b37d80919cbc0d5c9ad000d02c3cf96cf9dbbf6d15e7d26cb532f3e2",
-    "mipmap-xhdpi/ic_launcher.png": "b6b27996e105f451ef40c642283a2503aca0034eb6cf11ce4068f47a88856322",
-    "mipmap-xxhdpi/ic_launcher.png": "43d75706cc2ceb31b69dd0913a96fceb7abedb3d358b9ae2bad9a27a151f0135",
-    "mipmap-xxxhdpi/ic_launcher.png": "9e1e9bd5c7d972117f4e520be6b917be761c14256ec2ddd20d9bd12c9b111e6b",
-    "drawable-nodpi/rpi_launcher_foreground.png": "57488b873e512fd5cec8c273172692060d9ef2d4fe3c24aeb32dc9cf9bb029f1",
-    "values/rpi_launcher.xml": "2e3cf973038e4fb4d709d044f54fe3fa943fd00d56ab05eb66af522e313b1dde",
+    "mipmap-mdpi/ic_launcher.png": "4fa3b90301f992fe0803792dbda3b5403f5c7dfaf2f44323f2d77934b94246d8",
+    "mipmap-hdpi/ic_launcher.png": "53ba28cb420910dad8fec555b4b5d7319752f0c6eb66c76af4d0712bf274b673",
+    "mipmap-xhdpi/ic_launcher.png": "6ce95ffe0157f1d2c57978ad9e3923069e12fd0cbd1aa2f144abc1a9d4242e2a",
+    "mipmap-xxhdpi/ic_launcher.png": "c0157729e86ffe092b69260c429094b4526afb725fdcb4cd8724f8d1a5bac4a6",
+    "mipmap-xxxhdpi/ic_launcher.png": "6f09a93b6ed9d70cfd51a3da8d9670f06f998e6c6ee1e71838916b5ed4953d9c",
+    "drawable-nodpi/rpi_launcher_foreground.png": "f286bfa086d28c761e1d548380e926a0e0027825a036ac2433996e1dfecab513",
+    "values/rpi_launcher.xml": "e13900fb74d9f0af7f4d6ecc9f664b8bf0e1c9e9f26ce1bfa2597d6096f78b09",
     "mipmap-anydpi-v26/ic_launcher.xml": "b7586ee1b60d828b523390778f937a49edfebf57a9b5308c8191a4eedee4ff82"
   }
 }
