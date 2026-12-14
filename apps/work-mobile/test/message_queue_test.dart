@@ -105,6 +105,43 @@ void main() {
     expect(items.last.canEdit, isFalse);
   });
 
+  const goal = {
+    'role': 'custom',
+    'kind': 'custom',
+    'content': [
+      {'type': 'text', 'text': 'Internal goal instructions'},
+    ],
+    'data': {'customType': 'goal', 'display': true},
+  };
+  const goalItem = {
+    'entryId': 'goal',
+    'queue': 'steer',
+    'text': 'Internal goal instructions',
+    'message': goal,
+  };
+
+  test(
+    'pending extension messages cannot be restored as user drafts',
+    () async {
+      final node = await _node(
+        (_) => _reply('get_queue', {
+          'count': 2,
+          'items': [
+            goalItem,
+            {
+              ...goalItem,
+              'entryId': 'wrapped',
+              'message': {'type': 'message', 'message': goal},
+            },
+          ],
+        }),
+      );
+      final items = await node.getQueue(_session);
+      expect(items.where((item) => item.isPending), hasLength(2));
+      expect(items.where((item) => item.canEdit), isEmpty);
+    },
+  );
+
   for (final scenario in [
     'send next',
     'restore draft',
@@ -124,8 +161,9 @@ void main() {
           switch (command) {
             case 'get_queue':
               return _reply(command, {
-                'count': queued ? 1 : 0,
+                'count': queued ? 2 : 1,
                 'items': [
+                  goalItem,
                   if (queued)
                     {'entryId': 'q1', 'queue': 'followUp', 'text': _message},
                 ],
@@ -196,6 +234,7 @@ void main() {
         () => action.evaluate().isNotEmpty,
       );
       await _tapAndWait(tester, action, () => action.evaluate().isEmpty);
+      expect(find.textContaining('Internal goal instructions'), findsNothing);
       expect(mutations, [
         {'type': 'cancel_queued', 'entryId': 'q1'},
       ]);

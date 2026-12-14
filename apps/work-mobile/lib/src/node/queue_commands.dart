@@ -20,11 +20,25 @@ class QueuedMessage {
     _ => false,
   };
 
+  Object? get _payload => switch (_message) {
+    {'message': Json message} => message,
+    _ => _message,
+  };
+
+  // Extensions share the node queue with user messages. Their pending work
+  // still affects dispatch, but it must not appear in the user's draft list.
+  bool get isUserMessage {
+    final message = _payload;
+    if (message is! Json) return true;
+    final role = message['role'] ?? message['kind'];
+    return role == null || role == 'user';
+  }
+
   // A queue preview may be truncated. Preserve the original message and
   // never withdraw a mixed-content item to send just its visible text.
   String? get editableText {
-    Object? value = _message;
-    if (value is Json && value['message'] is Json) value = value['message'];
+    if (!isUserMessage) return null;
+    Object? value = _payload;
     if (value is Json && value.containsKey('content')) value = value['content'];
     final original = switch (value) {
       null => text,

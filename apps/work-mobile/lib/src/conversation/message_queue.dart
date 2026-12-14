@@ -146,7 +146,9 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
         final items = await widget.node.getQueue(widget.sessionId);
         if (!mounted) return;
         setState(() {
-          _items = items.where((item) => item.isPending).toList();
+          _items = items
+              .where((item) => item.isPending && item.isUserMessage)
+              .toList();
           _readError = null;
           if (_uncertainEntries.isNotEmpty) {
             final stillPending = _items.any(
