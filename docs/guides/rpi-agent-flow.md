@@ -1,5 +1,7 @@
 # Local worker sessions for rpi-agent-flow
 
+**English** · [简体中文](rpi-agent-flow.zh-CN.md)
+
 The preview host adds four local desktop actions to the inspector protocol. Each action requires an archive grant, a session-scoped inspector and the local node. The desktop derives the project path, session ID, plugin ID and archive digest from the live binding. Panels never supply shell commands, worktree paths or arbitrary session IDs.
 
 | Capability | Request | Result |
