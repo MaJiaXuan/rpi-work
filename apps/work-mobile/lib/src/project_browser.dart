@@ -29,6 +29,9 @@ final _badPercentEscape = RegExp(r'%(?![0-9a-fA-F]{2})');
   final hash = link.indexOf('#');
   var rawPath = hash < 0 ? link : link.substring(0, hash);
   if (rawPath.startsWith('./')) rawPath = rawPath.substring(2);
+  if (rawPath.endsWith('/')) {
+    rawPath = rawPath.substring(0, rawPath.length - 1);
+  }
   if (rawPath.contains('?')) return null;
   try {
     final segments = rawPath.split('/').map(Uri.decodeComponent).toList();
@@ -164,11 +167,23 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   ProjectChange? _change;
   bool _staged = false;
 
-  Future<T> _read<T>(Future<T> Function() load) async {
+  Future<T> _read<T>(Future<T> Function() load, {String? previewPath}) async {
     try {
       return await load();
     } on NodeException catch (error) {
       if (!mounted) rethrow;
+      // Chat links do not carry the entry kind. A macOS .app, for example,
+      // can be a directory even though the name looks like a file.
+      if (error is ProjectNotFile &&
+          previewPath != null &&
+          _file == previewPath) {
+        setState(() {
+          _directory = previewPath;
+          _visitedDirectory = true;
+          _file = null;
+          _line = null;
+        });
+      }
       final notify = widget.authorizationLost;
       if (error.authorizationLost &&
           notify != null &&
@@ -350,6 +365,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
         load: () async {
           final bytes = await _read(
             () => widget.node.projectImage(widget.projectId, path),
+            previewPath: path,
           );
           await _checkImageDimensions(bytes);
           return bytes;
@@ -360,7 +376,10 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     }
     return _ReadView<WorkCodeContent>(
       load: () async => WorkCodeContent(
-        await _read(() => widget.node.projectFile(widget.projectId, path)),
+        await _read(
+          () => widget.node.projectFile(widget.projectId, path),
+          previewPath: path,
+        ),
       ),
       content: (code, _) => code.lines.isEmpty
           ? _BrowserNotice(context.tr('空文件。', 'This file is empty.'))
@@ -844,6 +863,12 @@ class _ReadViewState<T> extends State<_ReadView<T>> {
 }
 
 String _readError(BuildContext context, Object error) => switch (error) {
+  NodeException(status: 400, message: 'select a changed file') => context.tr(
+    '该路径没有可预览的文件差异，请返回并刷新变更列表。',
+    'No file diff is available here. Go back and refresh Changes.',
+  ),
+  NodeException(status: 400, message: 'project is not a Git repository') =>
+    context.tr('此项目没有 Git 仓库。', 'This project has no Git repository.'),
   NodeException(status: 404) => context.tr(
     '找不到此内容。',
     'This content could not be found.',

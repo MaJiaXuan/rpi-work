@@ -54,6 +54,8 @@ void main() {
 
 `./README.md#L7`
 
+`dist/WorkrPi-rpi-agent-flow.app`
+
 `/tmp/main.ts:42` `../main.ts:42` `src/../../main.ts` `src/%2e%2e/a.ts`
 
 `$(cat src/main.ts)` `cat src/main.ts` `https://host/main.ts`
@@ -70,10 +72,15 @@ src/main.ts:99
       },
     );
     final clicks = find.byType(InkWell);
-    expect(clicks, findsNWidgets(2));
+    expect(clicks, findsNWidgets(3));
     await tester.tap(find.text('src/main.ts:42'));
     await tester.tap(find.text('./README.md#L7'));
-    expect(opened, ['src/main.ts#L42', 'README.md#L7']);
+    await tester.tap(find.text('dist/WorkrPi-rpi-agent-flow.app'));
+    expect(opened, [
+      'src/main.ts#L42',
+      'README.md#L7',
+      'dist/WorkrPi-rpi-agent-flow.app',
+    ]);
     expect(find.text('src/main.ts:99', findRichText: true), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

@@ -273,6 +273,19 @@ extension ProjectReads on WorkNode {
           recoverCookie: false,
         );
       }
+      if (status == 400) {
+        final reason = await _projectErrorField(response, 'error');
+        if (reason == 'select a regular file' &&
+            (endpoint.first == 'file' || endpoint.first == 'image')) {
+          throw const ProjectNotFile();
+        }
+        if (endpoint.first == 'git' &&
+            (reason == 'select a changed file' ||
+                reason == 'project is not a Git repository')) {
+          throw NodeException(reason!, status: 400);
+        }
+        throw _httpError(status);
+      }
       if (status == 403) {
         // A project path can be denied while the node session is still valid.
         await _checkProjectForbidden(response);
@@ -297,6 +310,11 @@ extension ProjectReads on WorkNode {
   }
 }
 
+/// The project entry may be a directory. Only a directory read can confirm it.
+class ProjectNotFile extends NodeException {
+  const ProjectNotFile() : super('select a regular file', status: 400);
+}
+
 class _ProjectPathDenied extends NodeException {
   const _ProjectPathDenied() : super('无法访问此项目路径。', status: 403);
 
@@ -304,18 +322,26 @@ class _ProjectPathDenied extends NodeException {
   bool get authorizationLost => false;
 }
 
-Future<Never> _checkProjectForbidden(HttpClientResponse response) async {
-  bool sharingDisabled = false;
+Future<String?> _projectErrorField(
+  HttpClientResponse response,
+  String key,
+) async {
   try {
     final bytes = await _readProjectBody(response, _projectErrorLimit);
     final data = _object(jsonDecode(utf8.decode(bytes)));
-    sharingDisabled = data['code'] == 'sharing_disabled';
+    return _optionalString(data[key]);
   } on FormatException {
     // Some intermediaries return a plain-text or empty denial.
   } on NodeException {
     // The error body can be discarded once it exceeds the read limit.
   }
-  if (sharingDisabled) throw _httpError(403);
+  return null;
+}
+
+Future<Never> _checkProjectForbidden(HttpClientResponse response) async {
+  if (await _projectErrorField(response, 'code') == 'sharing_disabled') {
+    throw _httpError(403);
+  }
   throw const _ProjectPathDenied();
 }
 
