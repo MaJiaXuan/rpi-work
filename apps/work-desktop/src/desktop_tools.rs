@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path, time::Duration};
 use work_host::setup::DesktopSetup;
 
+#[path = "desktop_project_queries.rs"]
+mod project_queries;
+
 macro_rules! actions {
     ($( $(#[$attr:meta])* $case:ident => ($name:literal, $args:literal, $help:literal, $english:literal) ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq)]
@@ -50,10 +53,19 @@ actions! {
     SessionPin => ("sessions.pin", "pinned", "固定或取消固定当前会话", "Pin or unpin the current conversation"),
     Sessions => ("sessions.list", "", "列出当前项目的会话", "List conversations in this project"),
     SessionOpen => ("sessions.open", "id", "切换到同项目的指定会话", "Switch to another conversation in this project"),
+    SessionInfo => ("sessions.info", "", "读取当前会话的项目、活动、固定和归档状态", "Read current session metadata, activity, pin and archive state"),
+    SessionResources => ("sessions.resources", "", "打开当前会话能力配置，不更改资源", "Open the current session's resource configuration without changing it"),
     SessionStatus => ("sessions.status", "", "打开当前会话状态", "Show the current conversation's status"),
     SessionRename => ("sessions.rename", "", "打开当前会话重命名表单", "Open the current conversation's rename form"),
     Fork => ("sessions.fork", "", "从当前会话创建分支会话", "Fork the current conversation"),
     Usage => ("sessions.usage", "", "刷新并打开会话用量与上下文", "Refresh and open conversation usage and context"),
+    FileList => ("files.list", "path?, cursor?", "分页列出当前项目目录，省略 path 从根目录开始", "List a project directory page. Omit path for the project root"),
+    FileRead => ("files.read", "path, offset?", "分页读取已保存的项目文本，offset 使用上一页的 nextOffset 字节偏移", "Read saved project text. Use nextOffset for the next UTF-8 byte offset"),
+    FileSearch => ("files.search", "query, mode?, directory?", "在项目内搜索 text（默认）或 fileName，返回相对路径和匹配预览", "Search project text (default) or fileName and return relative paths and previews"),
+    FileHistory => ("files.open_history", "path, compare?", "在右栏打开文件历史，可用 compare 对比 HEAD", "Open file history in the inspector, optionally comparing with HEAD"),
+    GitStatus => ("git.status", "offset?", "按文件分页读取当前项目 Git 分支、暂存和未暂存状态", "List project Git branch and changes, paged by file offset"),
+    GitDiff => ("git.diff", "path, staged, offset?", "分页读取指定文件的暂存或未暂存差异，staged 为布尔值", "Read a staged or unstaged file patch by UTF-8 byte offset. Pass a boolean staged"),
+    GitHistory => ("git.history", "path", "读取项目文件提交历史及重命名记录", "Read file commit history including renames"),
     FileTabs => ("files.tabs", "", "列出当前项目已打开的源码标签", "List open source file tabs for this project"),
     FileSave => ("files.save", "", "保存活动源码标签的修改", "Save changes to the active source file"),
     FileClose => ("files.close", "", "关闭活动源码标签，沿用未保存修改确认", "Close the active file, prompting for unsaved changes"),
@@ -97,6 +109,9 @@ actions! {
     Refresh => ("resources.refresh", "kind?", "刷新资源目录", "Refresh the resource catalog"),
     Install => ("resources.install", "name, kind?, source?, version?", "打开官方资源安装预览，或按本机路径预填安装表单", "Open an installation preview or prefill a local install form"),
     ResourceChange => ("resources.change", "operation, reference, kind?", "为已安装资源打开 update、reinstall、copy 或 remove 确认页；reference 来自 resources.list", "Open confirmation for updating, reinstalling, copying or removing a resource"),
+    PluginPanels => ("plugins.panels", "", "列出当前可用插件面板的插件 ID、面板 ID 和选中状态", "List available plugin panels, their IDs, scope and selection"),
+    PluginOpen => ("plugins.open_panel", "plugin, panel", "用 plugins.panels 返回的 plugin 和 panel 打开右栏插件面板", "Open an inspector panel using plugin and panel from plugins.panels"),
+    PluginGrants => ("plugins.permissions", "id", "查看指定插件当前版本登记的面板授权，不修改权限", "Read recorded panel grants for an installed plugin version"),
     PluginEnabled => ("plugins.set_enabled", "id, enabled", "启用或停用已安装桌面插件", "Enable or disable an installed desktop plugin"),
     InstallState => ("resources.status", "", "查看安装操作是否仍在执行、等待确认或已结束", "Show installation progress or pending confirmation"),
     Providers => ("providers.list", "", "列出服务商及模型 ID", "List providers and model IDs"),
@@ -148,7 +163,17 @@ impl Action {
             };
             let valid = match name {
                 "changes" | "definition" => value.is_object(),
-                "enabled" | "pinned" | "checked" => value.is_boolean(),
+                "enabled" | "pinned" | "checked" | "staged" | "compare" => value.is_boolean(),
+                "offset" => value.as_u64().is_some_and(|n| usize::try_from(n).is_ok()),
+                "mode" if self == Self::FileSearch => {
+                    matches!(value.as_str(), Some("text" | "fileName"))
+                }
+                "query" => value.as_str().is_some_and(|s| {
+                    !s.trim().is_empty() && s.len() <= 256 && !s.contains(['\n', '\r', '\0'])
+                }),
+                "cursor" => value
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 256),
                 "profile" => valid_profile_id(value),
                 "count" => value
                     .as_u64()
@@ -321,6 +346,17 @@ impl Shell {
                 return;
             }
         };
+        if let Some(query) = action.project_query(&request.arguments) {
+            self.dispatch_project_query(
+                session,
+                request,
+                query,
+                move |reply| response.send(reply),
+                window,
+                cx,
+            );
+            return;
+        }
         let args = &request.arguments;
         let interaction = match action {
             Action::Screenshot => Some(super::browser::Interaction::Screenshot),
@@ -543,6 +579,20 @@ impl Shell {
                 self.select_session(target, cx);
                 json!({"status":"selected","id":id})
             }
+            SessionInfo => {
+                let item = &self.snapshot.sessions[session];
+                json!({"id":item.id, "projectId":item.project_id, "title":item.title,
+                       "activity":item.activity, "archived":item.archived, "pinned":item.pinned,
+                       "createdAt":item.created_at, "updatedAt":item.updated_at})
+            }
+            SessionResources => {
+                if !self.snapshot.sessions[session].visible() {
+                    return Err("Current conversation is unavailable".into());
+                }
+                let item_id = self.snapshot.sessions[session].id.clone();
+                self.open_quick_session_resources(&item_id, window, cx);
+                json!({"status":"open_requested"})
+            }
             SessionStatus => {
                 self.open_session_status(session, window, cx);
                 json!({"status":"opened"})
@@ -565,6 +615,40 @@ impl Shell {
                 self.refresh_session_usage(cx);
                 self.open_session_context(window, cx);
                 json!({"status":"refresh_requested"})
+            }
+            FileList | FileRead | FileSearch | GitStatus | GitDiff | GitHistory => {
+                return Err("Project queries require asynchronous dispatch".into());
+            }
+            PluginPanels => self.desktop_plugin_panels(),
+            PluginOpen => {
+                let target = self
+                    .resolve_plugin_target(
+                        required(args, "plugin")?.to_owned(),
+                        required(args, "panel")?.to_owned(),
+                        work_plugin_api::UiSlot::InspectorTabs,
+                    )
+                    .ok_or("Plugin panel unavailable in the current context")?;
+                self.show_plugin_panel(target, window, cx);
+                json!({"status":"open_requested","plugin":args["plugin"],"panel":args["panel"]})
+            }
+            PluginGrants => {
+                let id = required(args, "id")?;
+                let record = self
+                    .desktop_plugins
+                    .archives
+                    .records()
+                    .iter()
+                    .find(|record| record.manifest.id == id)
+                    .ok_or("Unknown installed plugin")?;
+                json!({"id":id,"version":record.manifest.version,"enabled":record.enabled,
+                    "grants":record.inspector_grants})
+            }
+            FileHistory => {
+                let p = project.ok_or("No project selected")?;
+                let path = project_file(&p.path, required(args, "path")?)?;
+                let compare = args["compare"].as_bool().unwrap_or(false);
+                self.open_file_history(path.clone(), compare, window, cx);
+                json!({"status":"open_requested","path":path,"compare":compare})
             }
             FileTabs | FileSave | FileClose => return self.desktop_documents(name, window, cx),
             File => {

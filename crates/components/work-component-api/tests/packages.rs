@@ -164,3 +164,52 @@ fn streaming_validation_preserves_digest_and_exact_wire_size_limit() {
     )
     .is_err());
 }
+
+#[test]
+fn project_session_actions_require_local_grants() {
+    let mut example = bundle("review");
+    example.manifest.panels[0].slot = "inspector.tabs".into();
+    for capability in [
+        "desktop.listProjectModels",
+        "desktop.openProjectSession",
+        "desktop.unknownProjectCommand",
+    ] {
+        for local_only in [false, true] {
+            example.manifest.actions.insert(
+                "run".into(),
+                Action {
+                    capability: capability.into(),
+                    local_only,
+                },
+            );
+            assert_eq!(
+                Bundle::new_desktop_inspector(example.manifest.clone(), example.files.clone())
+                    .is_ok(),
+                local_only && capability != "desktop.unknownProjectCommand"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_project_operations_are_individual_explicit_grants() {
+    let mut example = bundle("project");
+    example.manifest.panels[0].slot = "inspector.tabs".into();
+    for &capability in work_component_api::PROJECT_OPERATIONS {
+        for local_only in [false, true] {
+            example.manifest.actions.insert(
+                "run".into(),
+                Action {
+                    capability: capability.into(),
+                    local_only,
+                },
+            );
+            assert_eq!(
+                Bundle::new_desktop_inspector(example.manifest.clone(), example.files.clone())
+                    .is_ok(),
+                local_only,
+                "{capability}"
+            );
+        }
+    }
+}

@@ -590,6 +590,17 @@ async fn perform(
     }
     let path_query = query.get("path").map_or("", String::as_str);
     let value = match (method.as_str(), parts.as_slice()) {
+        ("POST", ["local", "restricted-session"]) if state.security.is_control() => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Restricted {
+                project: String,
+                tools: Vec<String>,
+            }
+            let request: Restricted = typed_body(&body)?;
+            let tools: Vec<_> = request.tools.iter().map(String::as_str).collect();
+            json!({"sessionId":w.create_restricted_session(&request.project, &tools).await?})
+        }
         ("POST", ["local", "control-session"]) if state.security.is_control() => {
             json!({"sessionId":w.control_session().await?})
         }

@@ -24,6 +24,18 @@ Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled ac
 
 Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
 
+### Project queries and panels
+
+- `files.list` defaults to the project root. Use `path` for a subdirectory and pass `pagination.nextCursor` as `cursor` for the same path. `files.search` accepts `query`, an optional `directory` and `mode` (`text` by default or `fileName`).
+- `files.read` reads saved text. `git.diff` requires `staged` to select the index (`true`) or working tree (`false`). Both require a project-relative `path` and return `content`, full `sha256` and `nextOffset`. Continue with the byte `offset` until `nextOffset` is null. Restart if the digest changes.
+- `git.status` lists the branch and changes with a file-based `offset`. Use `git.history` for a file’s commit history or `files.open_history` to display it in the inspector. Both take `path`. Set `compare` to `true` on `files.open_history` to compare against HEAD.
+- `sessions.info` returns current session metadata. `sessions.resources` requests the resource configuration screen without changing selections.
+- `plugins.panels` lists available tabs. Pass `plugin` and `panel` from a row to `plugins.open_panel`. `plugins.permissions` takes the plugin `id` and returns recorded grants for its installed version. `open_requested` acknowledges navigation only.
+
+```json
+{"action":"git.diff","arguments":{"path":"src/main.rs","staged":false}}
+```
+
 ## Multiple accounts in the embedded browser
 
 **+** opens a regular tab with the former Personal login. The dropdown offers legacy Work tabs when detected. These appear in container management only while open in this window. Create a named container per account using the dropdown. Named containers persist after closing tabs. Tabs share site data within each container.

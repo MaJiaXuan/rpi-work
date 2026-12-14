@@ -8,6 +8,20 @@ use std::{
 };
 pub const MAX_BUNDLE: usize = 2 * 1024 * 1024;
 pub const UI_PROTOCOL: u32 = 1;
+/// These operations are restricted to the local project bound by the desktop.
+pub const PROJECT_OPERATIONS: &[&str] = &[
+    "desktop.files.list",
+    "desktop.files.read",
+    "desktop.files.search",
+    "desktop.files.save",
+    "desktop.git.status",
+    "desktop.git.diff",
+    "desktop.git.history",
+    "desktop.tasks.run",
+    "desktop.tasks.status",
+    "desktop.network.get",
+    "desktop.agent.run",
+];
 pub const UI_BRIDGE: &str = include_str!("../ui-host/bridge.js");
 pub fn valid_id(s: &str) -> bool {
     !s.is_empty()
@@ -138,9 +152,14 @@ impl Bundle {
         }
         if let Some(action) = self.manifest.actions.values().find(|action| {
             action.capability.starts_with("desktop.")
+                && !PROJECT_OPERATIONS.contains(&action.capability.as_str())
                 && !matches!(
                     action.capability.as_str(),
                     "desktop.insertDraft"
+                        | "desktop.notify"
+                        | "desktop.observeTools"
+                        | "desktop.openProjectSession"
+                        | "desktop.listProjectModels"
                         | "desktop.setComposerCompletions"
                         | "desktop.usageNodes"
                         | "desktop.queryUsage"
@@ -165,6 +184,16 @@ impl Bundle {
                 "Unsupported desktop capability: {}",
                 action.capability
             ));
+        }
+        if self.manifest.actions.values().any(|a| {
+            !a.local_only
+                && (PROJECT_OPERATIONS.contains(&a.capability.as_str())
+                    || matches!(
+                        a.capability.as_str(),
+                        "desktop.openProjectSession" | "desktop.listProjectModels"
+                    ))
+        }) {
+            return Err("Project capabilities require localOnly".into());
         }
         self.validate_for_slot("inspector.tabs")
     }

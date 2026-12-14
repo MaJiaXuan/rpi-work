@@ -36,6 +36,18 @@
 
 文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
 
+### 项目查询与面板操作
+
+- `files.list` 省略 `path` 时列出项目根目录。下一页沿用路径并传入 `pagination.nextCursor` 作为 `cursor`。`files.search` 接收 `query`、可选子目录 `directory` 及 `mode`（默认 `text`，按文件名搜索用 `fileName`）。
+- `files.read` 只读磁盘上已保存的文本。`git.diff` 还要求 `staged`，传 `true` 读取暂存区，传 `false` 读取未暂存差异。两者都传项目相对路径 `path`，返回 `content`、全文 `sha256` 和 `nextOffset`。用字节偏移 `offset` 续读到 `nextOffset` 为空，摘要改变时重新读取。
+- `git.status` 查看分支和改动，`offset` 按文件计数。`git.history` 获取 `path` 的提交记录。`files.open_history` 在右栏显示历史，传 `compare:true` 可与 HEAD 对比。
+- `sessions.info` 读取当前会话元数据。`sessions.resources` 请求打开「当前会话能力」，不会更改选择。
+- `plugins.panels` 列出当前可用面板。将返回的 `plugin` 和 `panel` 传给 `plugins.open_panel`。`plugins.permissions` 接收插件 `id`，显示当前已登记版本的面板授权。`open_requested` 表示已请求打开，实际加载取决于面板和宿主。
+
+```json
+{"action":"git.diff","arguments":{"path":"src/main.rs","staged":false}}
+```
+
 ## 操作内置网页
 
 点「＋」打开普通网页，沿用原「个人」的登录状态。检测到旧版工作网页的使用记录时，下拉菜单会提供「打开旧版工作网页」。这两类网页只在本窗口有对应标签时出现在「管理容器」中。点面板顶部的「新建容器」即可按需创建「个人」「工作」等独立账号，关闭标签后仍会保留。

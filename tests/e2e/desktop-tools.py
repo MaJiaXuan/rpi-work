@@ -1,6 +1,6 @@
 """Run the embedded extension against a real WorkrPi window and a local model fixture.
 
-Usage: python3 tests/e2e/desktop-tools.py /absolute/work-desktop /absolute/rpi
+Usage: python3 tests/e2e/desktop-tools.py [--project-only] /absolute/work-desktop /absolute/rpi
        python3 tests/e2e/desktop-tools.py --native-browser   (macOS)
 Requires a graphical session on macOS, Windows or Linux and Python 3.11+.
 """
@@ -284,6 +284,30 @@ def check_results(server):
             assert sections[sections.index("settings-configuration") + 1] == "settings-agents"
             assert "settings-feature-entries" not in sections
             assert {"settings-desktop-tools", "settings-chat-integrations"} <= set(sections)
+        elif action == "sessions.info":
+            assert result["id"] == server.session and result["projectId"] and not result["archived"]
+        elif action == "plugins.panels":
+            assert any(p["plugin"] == "review-workbench-panel" and p["panel"] == "review-guide"
+                       and p["scope"] == "project" for p in result["panels"])
+        elif action == "plugins.permissions":
+            assert result["enabled"] and result["grants"] == [] and "source" not in result
+        elif action in ("plugins.open_panel", "sessions.resources"):
+            assert result["status"] == "open_requested"
+        elif action == "files.list":
+            assert any(e["path"] == "sample.txt" for e in result["entries"])
+            assert not any(e["path"] in (".git", ".rpi") for e in result["entries"])
+        elif action == "files.search":
+            assert any(h["path"] == "sample.txt" for h in result["hits"])
+        elif action == "files.read":
+            assert result["content"].endswith("fixture updated") and result["nextOffset"] is None
+        elif action == "git.status":
+            assert any(f["path"] == "sample.txt" and f["unstaged"] for f in result["files"])
+        elif action == "git.diff":
+            assert "+Desktop tools integration fixture updated" in result["content"]
+        elif action == "git.history":
+            assert result["entries"][0]["commit"]["subject"] == "Desktop fixture"
+        elif action == "files.open_history":
+            assert result["status"] == "open_requested" and result["compare"]
         elif action == "files.open":
             assert result["path"] == "sample.txt"
         elif action == "files.tabs":
@@ -324,7 +348,8 @@ def check_results(server):
         else:
             raise AssertionError(("Missing check", action))
         print("PASS", action, flush=True)
-    assert len(server.snapshots) == 2 and server.snapshots[0] != server.snapshots[1], "Scroll produced identical screenshots"
+    if any(name == "browser.screenshot" for name, _ in server.calls):
+        assert len(server.snapshots) == 2 and server.snapshots[0] != server.snapshots[1], "Scroll produced identical screenshots"
 
 
 def browser_fixture(stack):
@@ -356,7 +381,7 @@ def run_native_browser():
         assert "/clicked" in server.events and server.scrolled.wait(timeout=3), server.events
 
 
-def run(desktop, rpi):
+def run(desktop, rpi, *, project_only=False):
     with tempfile.TemporaryDirectory(prefix="wrdt-") as directory, ExitStack() as stack:
         root = Path(directory).resolve()
         agent, project, config, temp = (root / name for name in ("agent", "project", "config", "tmp"))
@@ -364,6 +389,13 @@ def run(desktop, rpi):
             path.mkdir(mode=0o700)
         (project / ".rpi/extensions").mkdir(parents=True)
         (project / "sample.txt").write_text("Desktop tools integration fixture")
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "commit.gpgsign=false", *args], cwd=project, check=True)
+        git("init", "-q")
+        git("add", "sample.txt")
+        git("commit", "-qm", "Desktop fixture")
+        (project / "sample.txt").write_text("Desktop tools integration fixture updated")
 
         server = browser_fixture(stack)
         origin = f"http://127.0.0.1:{server.server_port}"
@@ -376,6 +408,11 @@ def run(desktop, rpi):
         }))
         manifest = Path(__file__).resolve().parents[2] / "apps/work-desktop/Cargo.toml"
         version = tomllib.loads(manifest.read_text())["package"]["version"]
+        # The fixture uses an existing declarative tab without granting any host actions.
+        panel = manifest.parents[2] / "examples/work-plugin-rich-panel/plugin.json"
+        (config / "gpui-plugin-archives-v2.json").write_text(json.dumps({"records": [{
+            "manifest": json.loads(panel.read_text()), "enabled": True, "sha256": "a" * 64,
+        }]}))
         (config / "changelog-seen").mkdir()
         (config / "changelog-seen" / version).touch()
         # Use a one-shot caller. A persistent Host can outlive the fixture and
@@ -419,6 +456,20 @@ def run(desktop, rpi):
             ("workspace.state", {}),
             ("projects.list", {}),
             ("sessions.list", {}),
+            ("sessions.info", {}),
+            ("plugins.panels", {}),
+            ("plugins.permissions", {"id": "review-workbench-panel"}),
+            ("plugins.open_panel", {"plugin": "review-workbench-panel", "panel": "review-guide"}),
+            ("sessions.resources", {}),
+            ("settings.close", {}),
+            ("files.list", {}),
+            ("files.search", {"query": "integration fixture"}),
+            ("files.search", {"query": "sample", "mode": "fileName"}),
+            ("files.read", {"path": "sample.txt", "offset": 0}),
+            ("git.status", {}),
+            ("git.diff", {"path": "sample.txt", "staged": False}),
+            ("git.history", {"path": "sample.txt"}),
+            ("files.open_history", {"path": "sample.txt", "compare": True}),
             ("sessions.open", {"id": session}),
             ("commands.run", {"id": "workbench.settings.open"}),
             ("settings.open", {"section": "settings-appearance"}),
@@ -484,6 +535,8 @@ def run(desktop, rpi):
             ("mcp.update", {"name": "example", "url": origin + "/updated"}),
             ("mcp.list", {}),
         ]
+        if project_only:
+            server.calls = server.calls[:server.calls.index(("git.open", {})) + 1]
         server.seen = []
         server.failure = None
         # The caller uses the selected session ID and its own history directory.
@@ -506,7 +559,8 @@ def run(desktop, rpi):
 
         until(completed, 100)
         check_results(server)
-        assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
+        if not project_only:
+            assert json.loads((agent / "mcp.json").read_text())["mcpServers"]["example"]["url"] == origin + "/updated"
         assert json.loads((config / "settings.json").read_text())["messageWidth"] == "narrow"
         print(f"PASS {len(server.calls)} calls across {len({name for name, _ in server.calls})} actions")
 
@@ -515,4 +569,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--native-browser"] and sys.platform == "darwin":
         run_native_browser()
     else:
-        run(*(str(Path(path).resolve()) for path in sys.argv[1:]))
+        project_only = sys.argv[1:2] == ["--project-only"]
+        paths = sys.argv[2:] if project_only else sys.argv[1:]
+        run(*(str(Path(path).resolve()) for path in paths), project_only=project_only)

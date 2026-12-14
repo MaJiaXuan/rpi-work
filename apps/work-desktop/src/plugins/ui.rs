@@ -1434,7 +1434,25 @@ impl Shell {
         cx.notify();
     }
 
-    fn show_plugin_panel(&mut self, surface: Surface, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn desktop_plugin_panels(&self) -> Value {
+        let panels = self.desktop_plugins.entries(UiSlot::InspectorTabs).filter_map(|entry| {
+            let Contribution::Ui { id, title, scope, .. } = entry.view else { return None };
+            let binding = self.plugin_binding(*scope)?;
+            let key = entry.key();
+            let selected = self.plugin_ui.inspector.as_ref()
+                .is_some_and(|current| current.key == key && current.binding == binding);
+            Some(serde_json::json!({"plugin":entry.plugin, "panel":id, "title":title,
+                "scope":scope, "selected":selected, "closed":self.plugin_ui.closed_tabs.contains(&key)}))
+        }).collect::<Vec<_>>();
+        serde_json::json!({"panels":panels})
+    }
+
+    pub(in crate::shell) fn show_plugin_panel(
+        &mut self,
+        surface: Surface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.plugin_ui.closed_tabs.remove(&surface.key);
         let pinned = self.plugin_ui.pinned && self.plugin_ui.inspector.as_ref() == Some(&surface);
         self.plugin_ui.close_inspector();
