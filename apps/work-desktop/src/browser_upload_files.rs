@@ -162,22 +162,22 @@ fn open_file(path: &Path) -> Option<File> {
 }
 
 fn mime(path: &Path, bytes: &[u8], image: bool) -> Option<&'static str> {
-    if let Ok(format) = image::guess_format(bytes) {
-        if matches!(
+    if let Ok(format) = image::guess_format(bytes)
+        && matches!(
             format,
             image::ImageFormat::Png
                 | image::ImageFormat::Jpeg
                 | image::ImageFormat::Gif
                 | image::ImageFormat::WebP
                 | image::ImageFormat::Bmp
-        ) {
-            if image {
-                image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
-                    .into_dimensions()
-                    .ok()?;
-            }
-            return Some(format.to_mime_type());
+        )
+    {
+        if image {
+            image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+                .into_dimensions()
+                .ok()?;
         }
+        return Some(format.to_mime_type());
     }
     if image {
         return None;

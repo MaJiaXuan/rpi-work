@@ -1,5 +1,7 @@
 # 侧栏浏览器自动化
 
+[English](browser-automation.md) · **简体中文**
+
 轻量动作由工作台的系统 WebView 执行。桌面工具和插件共用动作参数、启停设置、可见页检查和处理函数。主程序运行这些动作无需安装 Node.js、Playwright 或 Chromium。独立引擎、跨页面流程和网站适配可由用户选择安装。详见[内置操作及文件授权](../../apps/work-desktop/agent-extension/src/desktop-docs.zh-CN.md#侧栏自动化和接管)。
 
 ## 运行边界
