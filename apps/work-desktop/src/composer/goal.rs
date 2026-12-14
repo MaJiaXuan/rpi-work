@@ -254,8 +254,7 @@ impl Shell {
                 "请先处理输入框里的草稿，再编辑目标。",
                 "Finish the current draft before editing the goal.",
             ));
-        } else {
-            let text = replacement(goal);
+        } else if let Some(text) = replacement(goal) {
             let warning = if goal.max_turns.is_some() || goal.deadline_ms.is_some() {
                 self.tr(
                     "发送将替换目标并重新计时，轮次和时限会重置。",
@@ -273,6 +272,11 @@ impl Shell {
             draft.notice = Some(warning.into());
             self.focus_composer(window);
             self.persist_drafts(cx.background_executor());
+        } else {
+            self.composer.goal.error = Some(self.tr(
+                "目标或备注中的引号和空白无法通过 /goal 原样保留，未生成草稿。",
+                "The /goal command cannot preserve the quotes and spacing in this goal or its notes. No draft was created.",
+            ));
         }
         cx.notify();
     }
@@ -416,17 +420,65 @@ impl Shell {
     }
 }
 
+// rpi-goal toggles grouping on every double quote, treats backslashes
+// literally and strips one pair of either kind of surrounding quote.
+fn quoted_part(value: &str) -> Option<String> {
+    let mut inside = false;
+    let mut inner_space = false;
+    let mut outer_space = false;
+    for ch in value.chars() {
+        if ch == '"' {
+            inside = !inside;
+        } else if ch.is_whitespace() {
+            if inside {
+                inner_space = true;
+            } else {
+                outer_space = true;
+            }
+        }
+    }
+    if inside {
+        None
+    } else if !inner_space {
+        Some(format!("\"{value}\""))
+    } else if !outer_space {
+        Some(format!("'{value}'"))
+    } else {
+        None
+    }
+}
+
+fn goal_argument(value: &str) -> Option<String> {
+    if let Some(part) = quoted_part(value) {
+        return Some(part);
+    }
+    // The parser joins parts with one ASCII space. Keep empty parts for
+    // repeated spaces and quote every part so literal flags stay data.
+    let mut inside = false;
+    let parts = value
+        .split(|ch| {
+            if ch == '"' {
+                inside = !inside;
+            }
+            ch == ' ' && !inside
+        })
+        .map(quoted_part)
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join(" "))
+}
+
 // /goal start archives the previous objective. Stage the public command only;
 // the user decides when to submit it. Never copy the internal turn prompt.
-fn replacement(goal: &Goal) -> String {
-    let mut draft = format!("/goal start \"{}\"", goal.title);
+fn replacement(goal: &Goal) -> Option<String> {
+    let mut draft = format!("/goal start {}", goal_argument(&goal.title)?);
     if !goal.notes.trim().is_empty() {
-        draft.push_str(&format!(" --notes \"{}\"", goal.notes));
+        draft.push_str(" --notes ");
+        draft.push_str(&goal_argument(&goal.notes)?);
     }
     if let Some(tokens) = goal.token_budget {
         draft.push_str(&format!(" --tokens {tokens}"));
     }
-    draft
+    Some(draft)
 }
 
 #[cfg(test)]
@@ -444,8 +496,39 @@ mod tests {
         .unwrap();
         assert_eq!(goal.elapsed(5000), None);
         assert_eq!(
-            replacement(&goal),
+            replacement(&goal).unwrap(),
             r#"/goal start "pause tests" --notes "preserve drafts" --tokens 1000"#
         );
+    }
+
+    #[test]
+    fn goal_edit_keeps_quotes_backslashes_and_literal_flags() {
+        let goal: Goal = serde_json::from_value(serde_json::json!({
+            "id":"internal", "status":"blocked", "tokenBudget":1000,
+            "title":r#"ship  "a --tokens 42" C:\tmp\"#,
+            "notes":r#"'check' "--notes here" --tokens 7"#,
+        }))
+        .unwrap();
+        assert_eq!(
+            replacement(&goal).unwrap(),
+            r#"/goal start "ship" "" '"a --tokens 42"' "C:\tmp\" --notes "'check'" '"--notes here"' "--tokens" "7" --tokens 1000"#
+        );
+        assert_eq!(
+            goal_argument("start\n--notes").unwrap(),
+            "\"start\n--notes\""
+        );
+        assert_eq!(goal_argument(r#"say \"ok\""#).unwrap(), r#""say \"ok\"""#);
+    }
+
+    #[test]
+    fn goal_edit_declines_lossy_drafts() {
+        let mut goal: Goal = serde_json::from_value(serde_json::json!({
+            "id":"internal", "status":"blocked", "title":"unfinished \"quote", "notes":"keep"
+        }))
+        .unwrap();
+        assert!(replacement(&goal).is_none());
+        goal.title = "valid".into();
+        goal.notes = "before\n\"two words\"".into();
+        assert!(replacement(&goal).is_none());
     }
 }
