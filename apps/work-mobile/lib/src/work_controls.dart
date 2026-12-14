@@ -434,6 +434,7 @@ class WorkComposerAction extends StatelessWidget {
     required this.icon,
     required this.primary,
     this.loading = false,
+    this.stopping = false,
   });
 
   final String tooltip;
@@ -441,6 +442,7 @@ class WorkComposerAction extends StatelessWidget {
   final IconData icon;
   final bool primary;
   final bool loading;
+  final bool stopping;
 
   @override
   Widget build(BuildContext context) {
@@ -461,7 +463,9 @@ class WorkComposerAction extends StatelessWidget {
         child: SizedBox.square(
           dimension: 32,
           child: Center(
-            child: loading
+            child: stopping
+                ? const _StoppingIndicator()
+                : loading
                 ? SizedBox.square(
                     dimension: 15,
                     child: CircularProgressIndicator(
@@ -474,6 +478,36 @@ class WorkComposerAction extends StatelessWidget {
                     size: 17,
                     color: primary ? colors.surface : colors.onSurfaceVariant,
                   ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StoppingIndicator extends StatelessWidget {
+  const _StoppingIndicator();
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    return RepeatingAnimationBuilder<double>(
+      animatable: Tween(begin: 0.0, end: 2 * pi),
+      duration: const Duration(milliseconds: 900),
+      paused: MediaQuery.disableAnimationsOf(context),
+      builder: (_, angle, child) =>
+          Transform.rotate(angle: angle, child: child),
+      // The arc length is decorative. The button announces the stopping state.
+      child: ExcludeSemantics(
+        child: SizedBox.square(
+          dimension: 15,
+          child: CircularProgressIndicator(
+            value: .75,
+            strokeWidth: 1.5,
+            strokeCap: StrokeCap.round,
+            padding: EdgeInsets.zero,
+            color: color,
+            backgroundColor: color.withValues(alpha: .25),
           ),
         ),
       ),

@@ -52,15 +52,21 @@ void main() {
     final submission = SessionSubmission();
     final statuses = <String?>[];
     await _open(t, submission, node: node, onStatus: statuses.add);
+    final stopping = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Stopping…',
+    );
+    expect(find.byTooltip('Stop generation'), findsOneWidget);
     final stop = submission.stopRun(node, 'target', recoverQueue: false);
     await t.pump();
-    await t.tap(find.byTooltip('Stop generation'));
+    expect(t.widget<IconButton>(stopping).onPressed, isNull);
+    await t.tap(stopping);
     node.abortReply.complete();
     await stop;
     await t.pump();
     expect(statuses.last, 'stopping');
     await submission.stopRun(node, 'target', recoverQueue: false);
-    await t.tap(find.byTooltip('Stop generation'));
+    expect(t.widget<IconButton>(stopping).onPressed, isNull);
+    await t.tap(stopping);
     expect(node.aborts, 1);
   });
 

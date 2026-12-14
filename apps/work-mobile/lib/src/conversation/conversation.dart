@@ -4418,6 +4418,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         running &&
         !hasContent &&
         _access?.commands.contains('abort') == true;
+    final stopping = showAbort && _cancelling;
     final showContinue =
         !offline &&
         !running &&
@@ -4560,6 +4561,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                         'Save on this device and send when idle',
                       )
                     : context.tr('加入消息队列', 'Add to message queue')
+              : stopping
+              ? context.tr('正在停止…', 'Stopping…')
               : showAbort
               ? context.tr('停止生成', 'Stop generation')
               : showContinue
@@ -4568,6 +4571,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           onPressed: action,
           primary: primary,
           loading: !showAbort && _submission.sending,
+          stopping: stopping,
           icon: showAbort
               ? LucideIcons300.square
               : showContinue

@@ -28,6 +28,14 @@ Finder _icon(String tooltip) => find.byWidgetPredicate(
 );
 final _send = _icon('发送消息');
 final _stop = _icon('停止生成');
+final _stopping = find.descendant(
+  of: find.byType(WorkComposerAction),
+  matching: _icon('正在停止…'),
+);
+final _stopRing = find.descendant(
+  of: _stopping,
+  matching: find.byType(CircularProgressIndicator),
+);
 final _notice = _icon('会话提示');
 const _unknown = NodeException('回复超时', outcomeUnknown: true);
 const _saved = {'role': 'user', 'content': '已保存的消息'};
@@ -2076,28 +2084,45 @@ void main() {
       );
       final composer = find.byType(WorkComposerFrame);
       expect(t.getRect(running).bottom, lessThan(t.getRect(composer).top));
-      expect(t.getSize(_stop).shortestSide, greaterThanOrEqualTo(48));
+      final button = t.getRect(_stop);
+      expect(button.shortestSide, greaterThanOrEqualTo(48));
+      double cosine() => t
+          .widget<Transform>(
+            find
+                .ancestor(of: _stopRing, matching: find.byType(Transform))
+                .first,
+          )
+          .transform
+          .entry(0, 0);
       await t.tap(_stop);
       await t.pump();
       expect(stopping, findsOneWidget);
       expect(find.byType(WorkRunningDot), findsNothing);
       expect(find.byTooltip('执行中'), findsNothing);
-      expect(_enabled(t, _stop), isFalse);
+      expect(_stopRing, findsOneWidget);
+      expect(t.getRect(_stopping), button);
+      expect(_enabled(t, _stopping), isFalse);
       final beforeResponse = _waitingDots(t);
-      await t.pump(const Duration(milliseconds: 240));
+      await t.pump(const Duration(milliseconds: 225));
+      expect(cosine(), closeTo(0, 0.01));
+      await t.pump(const Duration(milliseconds: 15));
       expect(_waitingDots(t), isNot(beforeResponse));
-      await t.tap(_stop, warnIfMissed: false);
+      await t.tap(_stopping, warnIfMissed: false);
       expect(node.aborts, 1);
       node.abortRequest!.complete();
-      await t.pumpAndSettle();
-      expect(find.byTooltip('正在停止…'), findsNWidgets(2));
+      await t.pump();
+      expect(find.byTooltip('正在停止…'), findsNWidgets(3));
       expect(stopping, findsOneWidget);
-      expect(_enabled(t, _stop), isFalse);
+      expect(_stopRing, findsOneWidget);
+      expect(t.getRect(_stopping), button);
+      expect(_enabled(t, _stopping), isFalse);
       final afterResponse = _waitingDots(t);
-      await t.pump(const Duration(milliseconds: 240));
+      await t.pump(const Duration(milliseconds: 660));
+      expect(cosine(), closeTo(1, 0.01));
       expect(_waitingDots(t), isNot(afterResponse));
       await t.enterText(_input, '下一条');
       await t.pump();
+      expect(_stopping, findsNothing);
       expect(_stop, findsNothing);
       expect(_enabled(t, _send), isFalse);
       node.emit('agent_settled', 8);
@@ -2105,8 +2130,28 @@ void main() {
       expect(find.byTooltip('已连接'), findsOneWidget);
       expect(stopping, findsNothing);
       expect(find.byKey(const ValueKey('waiting-dot-0')), findsNothing);
+      expect(_stopping, findsNothing);
       expect(_stop, findsNothing);
       expect(_enabled(t, _send), isTrue);
+    },
+  );
+
+  testWidgets(
+    'stopping snapshot shows a static ring with reduced motion until settlement',
+    (t) async {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final node = _Node()..frame = _snapshot(status: 'cancelling');
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(t.widget<CircularProgressIndicator>(_stopRing).value, .75);
+      expect(_enabled(t, _stopping), isFalse);
+      node.emit('agent_settled', 8);
+      await t.pumpAndSettle();
+      expect(_stopping, findsNothing);
+      expect(_send, findsOneWidget);
+      expect(node.aborts, 0);
     },
   );
 
@@ -2117,7 +2162,7 @@ void main() {
     await _open(t, node);
     await t.tap(_stop);
     await t.pump();
-    expect(find.byTooltip('正在停止…'), findsNWidgets(2));
+    expect(_stopRing, findsOneWidget);
     node.abortRequest!.completeError(const NodeException('节点拒绝停止。'));
     await t.pumpAndSettle();
     await _expectNotice(t, '节点拒绝停止。');
