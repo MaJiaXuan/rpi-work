@@ -169,7 +169,10 @@ fn read_routes(
     let routes: Vec<_> = peers
         .into_iter()
         .zip(modes)
-        .map(|(url, mode)| Route { mode, url })
+        .map(|(url, mode)| Route {
+            mode,
+            url: work_pair_bridge::access::advertised_peer(url),
+        })
         .collect();
     validate(&routes)?;
     Ok(routes)
@@ -295,6 +298,8 @@ impl Tunnel {
             self.request(&json!({"op":"revoke","id":id}))?;
             return Err(e);
         }
+        // Never return the authenticated dial path in mobile profiles.
+        profile["relay"] = json!(self.routes[0].url);
         profile["expiresAt"] = json!(expires);
         // Old Android versions know only one extra peer and one relay. New
         // clients fetch the full list during the authenticated login check.

@@ -1,5 +1,6 @@
 //! Rendezvous for opaque, end-to-end pinned App TLS streams.
 
+pub mod access;
 mod broker;
 mod connector;
 

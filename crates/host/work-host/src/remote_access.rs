@@ -6,7 +6,7 @@ use serde_json::Value;
 use work_node_host::roaming::validate;
 pub use work_node_host::roaming::{Mode, Route};
 
-pub const DEFAULT_RELAY: &str = "wss://rpi-net.bigfisharc.cn";
+pub use work_node_host::roaming::DEFAULT_RELAY;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -121,7 +121,11 @@ impl Settings {
             } else if self.routes.iter().any(|r| r.url == DEFAULT_RELAY) {
                 command.env(bridge, format!("{DEFAULT_RELAY}/workrpi/v1/bridge"));
             }
-            let peers: Vec<_> = self.routes.iter().map(|r| &r.url).collect();
+            let peers: Vec<_> = self
+                .routes
+                .iter()
+                .map(|r| work_node_host::roaming::dial_peer(&r.url))
+                .collect();
             let modes: Vec<_> = self.routes.iter().map(|r| r.mode).collect();
             command.env(
                 "RPI_NODE_EASYTIER_PEERS",
@@ -131,8 +135,8 @@ impl Settings {
                 "RPI_WORK_ROAMING_MODES",
                 serde_json::json!(modes).to_string(),
             );
-            if let [single] = self.routes.as_slice() {
-                command.env("RPI_NODE_EASYTIER_RELAY", &single.url);
+            if let [single] = peers.as_slice() {
+                command.env("RPI_NODE_EASYTIER_RELAY", single);
             }
         }
     }

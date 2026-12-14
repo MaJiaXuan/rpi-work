@@ -16,7 +16,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     Connector as TlsConnector, MaybeTlsStream, client_async_tls_with_config,
-    tungstenite::{Message, http::Uri},
+    tungstenite::{Message, client::IntoClientRequest, http::Uri},
 };
 
 /// Owns one outbound registration and all streams opened under it.
@@ -138,10 +138,16 @@ impl Endpoint {
             .map_err(|_| ())?;
         let _ = tcp.set_nodelay(true);
         let tls = TlsConnector::Rustls(self.tls.clone());
-        let (socket, _) =
-            client_async_tls_with_config(self.uri.clone(), tcp, Some(config()), Some(tls))
-                .await
+        let mut request = self.uri.clone().into_client_request().map_err(|_| ())?;
+        if let Some(value) = super::access::bridge_authorization(&self.uri.to_string()) {
+            let mut header = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value)
                 .map_err(|_| ())?;
+            header.set_sensitive(true);
+            request.headers_mut().insert("Authorization", header);
+        }
+        let (socket, _) = client_async_tls_with_config(request, tcp, Some(config()), Some(tls))
+            .await
+            .map_err(|_| ())?;
         Ok(Peer::new(socket))
     }
 }

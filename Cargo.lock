@@ -2905,6 +2905,7 @@ dependencies = [
  "futures-util",
  "rand 0.9.5",
  "rustls",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.29.0",
  "webpki-roots 1.0.11",

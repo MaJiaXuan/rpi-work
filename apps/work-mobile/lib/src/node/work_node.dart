@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:rpi_node/rpi_node.dart';
 
 import 'easytier_link.dart';
+import 'relay_access.dart';
 
 part 'bridge.dart';
 part 'device_pairing.dart';

@@ -106,11 +106,23 @@ jobs:
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
       - name: Build GPUI release from source
+        shell: bash
         env:
           RPI_WORK_GPUI_DISTRIBUTION: '1'
           RPI_WORK_UPDATE_METADATA_URL: ${{ vars.RPI_WORK_UPDATE_METADATA_URL }}
           RPI_WORK_UPDATE_RELEASES_URL: ${{ vars.RPI_WORK_UPDATE_RELEASES_URL }}
-        run: cargo build --locked --release --target ${{ matrix.target }}
+          RPI_WORK_RELAY_PASSWORD: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && secrets.RPI_WORK_RELAY_PASSWORD || '' }}
+          RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 ../../scripts/ci/relay-access.py
+          fi
+          cargo build --locked --release --target ${{ matrix.target }}
+          if [[ -n "$RPI_WORK_RELAY_PASSWORD" ]]; then
+            binary="target/$GPUI_TARGET/release/work-desktop"
+            if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
+            python3 ../../scripts/ci/relay-access.py --verify "$binary"
+          fi
       - name: Package and verify the macOS application
         if: runner.os == 'macOS'
         shell: bash
@@ -202,7 +214,19 @@ jobs:
       - name: Build the rpi-work CLI
         shell: bash
         working-directory: ${{ github.workspace }}
-        run: cargo build --locked --release -p work-cli --bin rpi-work --target "$GPUI_TARGET"
+        env:
+          RPI_WORK_RELAY_PASSWORD: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && secrets.RPI_WORK_RELAY_PASSWORD || '' }}
+          RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python3 scripts/ci/relay-access.py
+          fi
+          cargo build --locked --release -p work-cli --bin rpi-work --target "$GPUI_TARGET"
+          if [[ -n "$RPI_WORK_RELAY_PASSWORD" ]]; then
+            binary="target/$GPUI_TARGET/release/rpi-work"
+            if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
+            python3 scripts/ci/relay-access.py --verify "$binary"
+          fi
       - uses: actions/setup-python@v6
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         with:
@@ -270,6 +294,8 @@ jobs:
         env:
           RPI_WORK_UPDATE_METADATA_URL: ${{ vars.RPI_WORK_UPDATE_METADATA_URL }}
           RPI_WORK_UPDATE_RELEASES_URL: ${{ vars.RPI_WORK_UPDATE_RELEASES_URL }}
+          RPI_WORK_RELAY_PASSWORD: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && secrets.RPI_WORK_RELAY_PASSWORD || '' }}
+          RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
         run: |
           version_args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -285,7 +311,16 @@ jobs:
             fi
             version_args=(--build-name "${GITHUB_REF_NAME#v}" --build-number "$code")
           fi
+          if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            scratch=$(mktemp -d "$RUNNER_TEMP/relay.XXXXXXXX")
+            trap 'rm -rf -- "$scratch"' EXIT
+            python3 ../../scripts/ci/relay-access.py --dart-file "$scratch/relay.env"
+            version_args+=("--dart-define-from-file=$scratch/relay.env")
+          fi
           flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64 "${version_args[@]}"
+          if [[ -n "$RPI_WORK_RELAY_PASSWORD" ]]; then
+            python3 ../../scripts/ci/relay-access.py --verify build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          fi
       - name: Sign and verify the APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
@@ -314,6 +349,7 @@ jobs:
           node --test tests/structure/check-structure.test.cjs
           node tools/review/check-structure.cjs
           node tools/review/check-node-boundaries.cjs
+          python3 tests/unit/test_relay_access.py
       - name: Install Rust build dependencies
         run: |
           bash ./scripts/ci/install-ubuntu-deps.sh \

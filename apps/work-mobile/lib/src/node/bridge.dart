@@ -150,6 +150,10 @@ final class _BridgeConnection {
       );
       final request = await _client.getUrl(url);
       final key = _prepareUpgrade(request);
+      final authorization = RelayAccess.packaged.authorization(config.url);
+      if (authorization != null) {
+        request.headers.set(HttpHeaders.authorizationHeader, authorization);
+      }
       final response = await request.close();
       if (response.statusCode != HttpStatus.switchingProtocols) return;
       final raw = _raw = await response.detachSocket();

@@ -23,6 +23,9 @@ jobs:
           channel: stable
           flutter-version: '3.50.1'
       - name: Prepare the Flutter iOS project
+        env:
+          RPI_WORK_RELAY_PASSWORD: ${{ secrets.RPI_WORK_RELAY_PASSWORD }}
+          RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
         run: |
           xcode_version=$(xcodebuild -version)
           printf '%s\n' "$xcode_version"
@@ -33,7 +36,10 @@ jobs:
           fi
           xcrun --sdk iphoneos --show-sdk-version
           flutter pub get --enforce-lockfile
-          flutter build ios --release --no-pub --config-only --no-codesign
+          scratch=$(mktemp -d "$RUNNER_TEMP/relay.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          python3 ../../scripts/ci/relay-access.py --dart-file "$scratch/relay.env"
+          flutter build ios --release --no-pub --config-only --no-codesign --dart-define-from-file="$scratch/relay.env"
       - name: Archive, export and verify the signed IPA
         env:
           IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}

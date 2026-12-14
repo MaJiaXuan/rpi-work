@@ -1,6 +1,7 @@
 //! Work-specific dial policy. The node extension receives addresses only.
 use serde::{Deserialize, Serialize};
 use url::Url;
+pub use work_pair_bridge::access::{DEFAULT_RELAY, dial_peer};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

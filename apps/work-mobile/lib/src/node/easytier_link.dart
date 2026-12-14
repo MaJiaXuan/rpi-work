@@ -1,5 +1,7 @@
 import 'package:rpi_node/rpi_node.dart';
 
+import 'relay_access.dart';
+
 /// Work's persisted wire format, including pre-directory pairing responses.
 final class EasyTierProfile extends DeviceBinding {
   EasyTierProfile._(
@@ -22,6 +24,17 @@ final class EasyTierProfile extends DeviceBinding {
         routeLimit: 8,
       );
   bool _legacy;
+
+  // Only decorate live dials. Stored routes and directory updates stay public.
+  static PeerRoute _dial(PeerRoute route) =>
+      (url: RelayAccess.packaged.dialPeer(route.url), mode: route.mode);
+
+  @override
+  List<PeerRoute> get routes => super.routes.map(_dial).toList(growable: false);
+
+  @override
+  List<PeerRoute> discover() =>
+      super.discover().map(_dial).toList(growable: false);
 
   factory EasyTierProfile.parse(Object? value) {
     if (value is! Map<String, dynamic> ||
