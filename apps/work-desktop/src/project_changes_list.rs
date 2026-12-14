@@ -10,7 +10,7 @@ use gpui_component::menu::ContextMenuExt;
 use work_core::api::ChangedFile;
 
 use super::{Route, Shell, changes_menu, split_source_path};
-use crate::{icons::icon, theme::Palette};
+use crate::{icons::icon, shell::change_location::Change, theme::Palette};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Row<'a> {
@@ -231,6 +231,7 @@ impl Shell {
             .when_some(self.files.line_counts.get(&file.path), |row, counts| {
                 row.child(self.git_line_counts(*counts))
             })
+            .child(self.change_location_button(("change-location", index), Change::Git(file), cx))
             .when_some(changes_menu::change_route(file, None), |row, target| {
                 row.cursor_pointer().on_click(
                     cx.listener(move |this, _, _, cx| this.read_project(Some(target.clone()), cx)),

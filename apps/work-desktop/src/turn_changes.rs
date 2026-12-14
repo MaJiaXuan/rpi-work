@@ -1,7 +1,8 @@
 //! Per-turn file changes derived from successful tool results captured in the transcript.
 use super::{
     Row, Shell,
-    tool_files::{self, FileButton, FileLocation},
+    change_location::Change,
+    tool_files,
     tool_preview::{MAX_PATCH_BYTES, MAX_PATCH_ROWS},
 };
 use crate::icons::icon;
@@ -331,7 +332,7 @@ impl Shell {
                         let patches = file.patches.clone();
                         let incomplete = file.incomplete;
                         let (directory, name) =
-                            path.rsplit_once('/').unwrap_or(("", path.as_str()));
+                            path.rsplit_once(['/', '\\']).unwrap_or(("", path.as_str()));
                         let row = self
                             .button(("turn-change-file", i), "")
                             .flex_1()
@@ -369,13 +370,9 @@ impl Shell {
                                     );
                                 }
                             }));
-                        let source = self.tool_file_button(
+                        let source = self.change_location_button(
                             ("turn-change-source", i),
-                            &FileLocation {
-                                path: path.clone(),
-                                line: None,
-                            },
-                            FileButton::ProjectIcon,
+                            Change::Turn(path),
                             cx,
                         );
                         let diff_tooltip =
@@ -385,7 +382,7 @@ impl Shell {
                             .min_w_0()
                             .items_center()
                             .child(self.navigation_tooltip(row, diff_tooltip))
-                            .children(source.map(|button| button.flex_none().mr_2()))
+                            .child(source.mr_2())
                     }),
                 ))
             })

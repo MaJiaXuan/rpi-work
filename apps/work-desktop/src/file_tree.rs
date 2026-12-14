@@ -210,7 +210,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn locate_source_in_tree(
+    pub(in crate::shell) fn locate_source_in_tree(
         &mut self,
         project: &str,
         path: &str,
@@ -875,6 +875,95 @@ impl Shell {
 mod tests {
     use super::*;
     use gpui::AssetSource;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn change_folder_buttons_open_sources_without_triggering_the_diff(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::Tab;
+        use crate::data::{Node, Snapshot};
+        use serde_json::json;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut snapshot = Snapshot::fixture();
+            snapshot.projects[0].path = "/work/app".into();
+            snapshot.projects[1].path = "/work/plugins".into();
+            snapshot.blocks.clear();
+            snapshot.history = std::sync::Arc::new(vec![
+                json!({"entryId":"u", "role":"user", "content":"Edit files"}),
+                json!({"entryId":"a", "role":"assistant", "content":[
+                    {"type":"toolCall","id":"edit","name":"edit","arguments":{"path":"docs/intro.md"}}
+                ]}),
+                json!({"entryId":"r","role":"toolResult","toolCallId":"edit","toolName":"edit","isError":false,
+                    "details":{"patch":concat!(
+                        "--- /work/app/docs/intro.md\n+++ /work/app/docs/intro.md\n@@ -1 +1 @@\n-old\n+new\n",
+                        "--- /work/plugins/docs/intro.md\n+++ /work/plugins/docs/intro.md\n@@ -1 +1 @@\n-one\n+two\n"
+                    )},"content":[{"type":"text","text":"ok"}]}),
+                json!({"entryId":"done", "role":"assistant", "content":"Done"}),
+            ]);
+            let view = cx.new(|cx| Shell::new(snapshot, None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            view.update(cx, |shell, cx| {
+                shell.node = Some(Node::column_test_node());
+                shell.preferences = Default::default();
+                shell.preferences.follow_source_in_tree = false;
+                shell.preferences.git_panel.tree_view = false;
+                shell.files.tab = Tab::Changes;
+                shell.files.changes = Some(work_client::GitStatus {
+                    is_repository: true, branch: None, repository_root: None, worktree_path: None,
+                    files: vec![work_core::api::ChangedFile {
+                        path: "src/main.rs".into(), original_path: None,
+                        status: " M".into(), staged: false, unstaged: true,
+                    }],
+                });
+                shell.reveal_inspector(window);
+                cx.notify();
+            });
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let view = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        // Cached transcript frames reuse hitboxes without rebuilding debug selectors.
+        let buttons = [
+            ("change-source/src/main.rs", Some("src/main.rs")),
+            ("turn-source/docs/intro.md", Some("docs/intro.md")),
+            ("turn-source//work/plugins/docs/intro.md", None),
+        ]
+        .map(|(selector, expected)| {
+            let button = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("missing {selector}"));
+            assert!(button.size.width >= px(22.));
+            (button.center(), expected)
+        });
+        for (point, expected) in buttons {
+            cx.simulate_click(point, Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let shell = view.read(cx);
+                assert_eq!((shell.project, shell.session), (Some(0), Some(0)));
+                if let Some(expected) = expected {
+                    assert_eq!(shell.files.tab, Tab::Files);
+                    assert!(
+                        matches!(&shell.files.route, Some(Route::Source(path)) if path == expected)
+                    );
+                    assert_eq!(shell.files.tree.reveal.as_deref(), Some(expected));
+                } else {
+                    assert_eq!(shell.files.tab, Tab::Attachment);
+                }
+            });
+        }
+    }
 
     #[test]
     fn collapsing_a_directory_does_not_match_siblings_with_the_same_prefix() {

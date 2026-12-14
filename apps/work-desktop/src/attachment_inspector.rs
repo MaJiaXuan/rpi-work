@@ -2,7 +2,7 @@
 use super::{OpenAttachment, PreviewContent, PreviewFiles, Shell, action};
 use crate::shell::{
     Overlay, desktop_plugins,
-    project_files::Tab,
+    project_files::{Contents, Route, Tab},
     tool_files::{FileButton, FileLocation},
 };
 use gpui::{
@@ -93,6 +93,53 @@ impl OpenAttachment {
 }
 
 impl Shell {
+    // Keep the original conversation, editor tabs and drafts when the tool
+    // modified a file in a different project on the same node.
+    pub(in crate::shell) fn preview_change_source(
+        &mut self,
+        project: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.node.clone() else {
+            return;
+        };
+        let Some((_, owner)) = self
+            .snapshot
+            .registered_projects()
+            .find(|(_, p)| p.id == project)
+        else {
+            return;
+        };
+        let label = format!("{} / {path}", owner.name);
+        let request = node.read_project(project.to_owned(), Route::Source(path.to_owned()));
+        let revision = self.show_attachment(label, OpenAttachment::Loading, window, cx);
+        cx.spawn(async move |this, cx| {
+            let content = match request.await {
+                Ok(Ok(Contents::Source(file))) => {
+                    OpenAttachment::Preview(PreviewContent::text(&file.content))
+                }
+                Ok(Ok(Contents::Image(image))) => image
+                    .into_parts()
+                    .map_or(OpenAttachment::Failed, |(image, _)| {
+                        OpenAttachment::Preview(PreviewContent::Image(image))
+                    }),
+                _ => OpenAttachment::Failed,
+            };
+            let _ = this.update(cx, |shell, cx| {
+                if shell
+                    .node
+                    .as_ref()
+                    .is_some_and(|n| n.same_connection(&node))
+                {
+                    shell.finish_attachment(revision, content, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn clear_attachment_preview(&mut self) {
         self.attachment_panel.current = None;
         self.attachment_panel.return_to = ReturnTo::default();

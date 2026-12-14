@@ -12,6 +12,8 @@ pub(crate) mod attachments;
 mod browser;
 #[path = "btw.rs"]
 mod btw;
+#[path = "change_location.rs"]
+mod change_location;
 #[path = "changelog.rs"]
 mod changelog;
 #[path = "chat_integrations.rs"]

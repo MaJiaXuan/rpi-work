@@ -7,6 +7,7 @@ use work_core::api::{ChangedFile, ProjectGitAction};
 
 use super::{DocumentId, Route, Shell, Tab};
 use crate::icons::icon;
+use crate::shell::change_location::Change;
 use crate::shell::git_plugin::{Request, Response};
 
 pub(super) fn change_route(file: &ChangedFile, staged: Option<bool>) -> Option<Route> {
@@ -271,6 +272,34 @@ impl Shell {
             .project
             .and_then(|index| self.snapshot.projects.get(index))
         {
+            if self.node.as_ref().is_some_and(|node| node.is_local())
+                && let Some(scope) = self.project_lookup_scope()
+            {
+                let root = std::path::PathBuf::from(&project.path);
+                let path = file.path.clone();
+                let owner = shell.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(self.tr("在文件管理器中显示", "Reveal in File Manager"))
+                        .disabled(Change::Git(file).deleted())
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |shell, cx| {
+                                if shell.project_lookup_scope().as_ref() != Some(&scope) {
+                                    return;
+                                }
+                                if let Some(file) = super::local_file(&root, &path) {
+                                    cx.reveal_path(&file);
+                                } else {
+                                    let error = shell.tr(
+                                        "无法在本机找到此文件。",
+                                        "This file could not be found on this computer.",
+                                    );
+                                    shell.files.git_file_notice = Some((error.into(), true));
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
             let target = DocumentId {
                 project: project.id.clone(),
                 path: file.path.clone(),
