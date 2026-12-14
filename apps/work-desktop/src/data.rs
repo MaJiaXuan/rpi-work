@@ -21,6 +21,7 @@ use work_core::{ApplyResult, MessageBlock, RunProjection, ToolStatus};
 use work_viewmodel::observability::metrics::{Context, MessageUsage, Metrics};
 
 pub(crate) mod agent_flow;
+pub(crate) mod goal;
 pub(crate) mod plugin_project;
 pub(crate) mod project_session;
 mod project_task;

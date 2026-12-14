@@ -316,6 +316,8 @@ impl Shell {
         if include_draft {
             self.drafts.persist(key, &self.queue);
         }
+        let goal_command = matches!(&input, Prompt::Command { kind: "execute_command", payload }
+            if payload["command"] == "goal");
         let request = node.prompt(id, input);
         cx.spawn(async move |this, cx| {
             let outcome = Acknowledgement::response(kind, request.await.ok());
@@ -332,6 +334,9 @@ impl Shell {
                     shell.request_session_catalog_refresh();
                 }
                 outcome.apply(index, &mut shell.drafts, &mut shell.queue);
+                if goal_command && shell.session == Some(index) {
+                    shell.refresh_goal(cx);
+                }
                 shell.send_deferred_prompt(cx);
                 cx.notify();
             })

@@ -1825,14 +1825,8 @@ impl Shell {
             Some(SendFeedback::Sending) => self.tr("正在发送", "Sending"),
             None => self.tr(chinese, english),
         };
-        let button = div()
-            .id(shape)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded(px(6.0))
+        let button = self
+            .activity_button(shape, enabled)
             .when(feedback.is_some(), |button| {
                 button.child(self.status_spinner(
                     "queue-send-spinner",
@@ -1848,14 +1842,9 @@ impl Shell {
                 ))
             })
             .when(enabled, |button| {
-                button
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .hover(move |style| style.bg(palette.hover))
-                    .focus(|style| style.bg(palette.hover))
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.queue_row_action(index, entry.clone(), action, window, cx);
-                    }))
+                button.on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.queue_row_action(index, entry.clone(), action, window, cx);
+                }))
             });
         self.navigation_tooltip(button, label)
     }
@@ -2116,14 +2105,67 @@ impl Shell {
             )
     }
 
-    pub(super) fn queue_panel(&self, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
-        let panel = div().flex().flex_col();
-        let Some(index) = self.session else {
-            return panel;
-        };
-        if !self.queue.shows_panel(index) {
-            return panel;
+    pub(super) fn activity_button(&self, id: &'static str, enabled: bool) -> Stateful<Div> {
+        let palette = self.palette;
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(Self::COMPACT_ICON_SIZE)
+            .rounded(px(6.0))
+            .when(enabled, |button| {
+                button
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .hover(move |style| style.bg(palette.hover))
+                    .focus(move |style| style.bg(palette.hover))
+            })
+    }
+
+    // The goal stays visible below the collapsible, scrollable queue. Both
+    // share the composer width and chrome, but only user messages are counted.
+    pub(super) fn composer_activity(
+        &self,
+        controls: &SessionControls,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let index = self.session?;
+        let queued = self.queue.shows_panel(index);
+        let goal = self.goal_strip(width, cx);
+        if !queued && goal.is_none() {
+            return None;
         }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .bg(self.palette.side)
+                .border_1()
+                .border_color(self.palette.line)
+                .rounded(px(12.0))
+                .p_1()
+                .mb_2()
+                .when(queued, |panel| {
+                    panel.child(self.queue_panel(index, controls, cx))
+                })
+                .when_some(goal, |panel, goal| {
+                    panel.child(goal.when(queued, |row| {
+                        row.mt_1()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(self.palette.line)
+                    }))
+                }),
+        )
+    }
+
+    fn queue_panel(&self, index: usize, controls: &SessionControls, cx: &mut Context<Self>) -> Div {
+        let panel = div().flex().flex_col();
         let deferred = self.queue.deferred.get(&index);
         let count = self
             .queue
@@ -2188,6 +2230,7 @@ impl Shell {
         header = if first.is_some() {
             header.child(
                 self.button("queue-expand", "")
+                    .debug_selector(|| "queue-expand".into())
                     .flex_1()
                     .min_w_0()
                     .justify_start()
@@ -2238,12 +2281,6 @@ impl Shell {
             );
         }
         panel
-            .bg(palette.side)
-            .border_1()
-            .border_color(palette.line)
-            .rounded(px(12.0))
-            .p_1()
-            .mb_2()
             .child(header)
             .when(deferred.is_some_and(|items| items.iter().any(|item| item.stage == DeferredStage::Recovered)), |panel| {
                 panel.child(self.text(self.tr("已恢复本机消息，未自动发送。请核对历史、节点队列和模型后逐条发送或移除。", "Local messages restored, not sent. Check history, node queue and model before sending or removing each one."),12.,palette.muted).px_2().py_1())
@@ -2259,6 +2296,7 @@ impl Shell {
                 panel.child(
                     div()
                         .id("queue-messages")
+                        .debug_selector(|| "queue-messages".into())
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -2378,6 +2416,111 @@ mod tests {
             "data": data,
         }))
         .unwrap()
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn goal_and_queue_share_the_composer_without_sharing_scroll_or_count(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{Workbench, data::Snapshot};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| Shell::new(Snapshot::fixture(), None, window.appearance(), cx));
+            crate::prepare_node_view(&view, window, cx, false);
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1150.), px(840.)));
+        cx.run_until_parked();
+        let shell = cx.update(|window, cx| {
+            let shell = Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            shell.update(cx, |shell, cx| {
+                shell.composer.goal.current = Some(
+                    serde_json::from_value(json!({
+                        "id":"goal","title":"检查移动端性能\n".repeat(100),
+                        "status":"active","activeMs":874000
+                    }))
+                    .unwrap(),
+                );
+                let items: Vec<_> = (0..6)
+                    .map(|i| {
+                        json!({
+                            "entryId":i.to_string(),"queue":"followUp","text":"Queued task"
+                        })
+                    })
+                    .collect();
+                shell.queue.replace_snapshot(
+                    serde_json::from_value(json!({
+                        "items":items,"count":6
+                    }))
+                    .unwrap(),
+                    &[],
+                    false,
+                );
+                assert_eq!(shell.queue.pending_count(), Some(6));
+                cx.notify();
+            });
+            shell
+        });
+        cx.run_until_parked();
+        for width in [1150., 700.] {
+            cx.simulate_resize(gpui::size(px(width), px(840.)));
+            cx.run_until_parked();
+            let summary = cx.debug_bounds("goal-summary").unwrap();
+            let list = cx.debug_bounds("queue-messages").unwrap();
+            let clear = cx.debug_bounds("goal-clear").unwrap();
+            let pause = cx.debug_bounds("goal-toggle").unwrap();
+            let edit = cx.debug_bounds("goal-edit").unwrap();
+            assert!(list.bottom() <= summary.top());
+            assert!(summary.right() <= clear.left());
+            assert!(clear.right() <= pause.left() && pause.right() <= edit.left());
+            assert!(edit.right() <= px(width));
+            assert!(summary.size.height <= px(28.));
+            assert_eq!(clear.size, gpui::size(px(28.), px(28.)));
+            assert_eq!(clear.size, edit.size);
+            assert_eq!(clear.size, pause.size);
+        }
+        let expand = cx.debug_bounds("queue-expand").unwrap();
+        cx.simulate_click(expand.center(), Default::default());
+        cx.run_until_parked();
+        // GPUI keeps old debug bounds for unmounted elements. Check the
+        // remaining rows and the space reclaimed by the collapsed list.
+        let collapsed = cx.debug_bounds("queue-expand").unwrap();
+        let summary = cx.debug_bounds("goal-summary").unwrap();
+        assert!(collapsed.bottom() <= summary.top());
+        assert!(summary.top() - collapsed.bottom() < px(24.));
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.queue.collapsed);
+                assert_eq!(shell.queue.pending_count(), Some(6));
+                shell.queue.select();
+                assert!(
+                    shell
+                        .composer_activity(&Default::default(), 500., cx)
+                        .is_some()
+                );
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.composer.reset_session();
+                assert!(
+                    shell
+                        .composer_activity(&Default::default(), 500., cx)
+                        .is_none()
+                );
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
     }
 
     #[test]

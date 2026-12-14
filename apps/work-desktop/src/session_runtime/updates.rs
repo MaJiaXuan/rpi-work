@@ -287,6 +287,16 @@ impl Shell {
             || (final_access || frame.event == "agent_settled")
                 && frame.projection.phase == RunPhase::Settled(SettlementOutcome::Compacted);
         self.runtime.frame = Some(frame);
+        if clear_config {
+            self.composer.goal.reset();
+        } else if self.runtime.frame.as_ref().is_some_and(|frame| {
+            matches!(
+                frame.event.as_str(),
+                "agent_start" | "agent_settled" | "connection_online"
+            )
+        }) {
+            self.refresh_goal(cx);
+        }
         if read_compaction {
             self.refresh_compaction_details(cx);
         }

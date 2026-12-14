@@ -139,6 +139,7 @@ impl Shell {
                 {
                     shell.composer.slash_catalog.read = None;
                     shell.composer.slash_catalog.result = Some(result);
+                    shell.refresh_goal(cx);
                     cx.notify();
                 }
             });
@@ -181,13 +182,17 @@ impl Shell {
     }
 
     pub(super) fn has_btw_command(&self) -> bool {
+        self.has_extension_command("btw")
+    }
+
+    pub(super) fn has_extension_command(&self, name: &str) -> bool {
         self.composer
             .slash_catalog
             .result
             .as_ref()
             .is_some_and(|catalog| {
                 catalog.commands.iter().any(|command| {
-                    command.name == "btw" && command.kind == SlashCommandKind::Extension
+                    command.name == name && command.kind == SlashCommandKind::Extension
                 })
             })
     }

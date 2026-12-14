@@ -34,6 +34,12 @@ Use Enter to send and Shift+Enter for a new line outside IME composition. Ordere
 
 Desktop checks running and queued sessions about every two seconds. Node queues are shared across devices and claimed messages enter history. Each device holds up to 8 local follow-ups per session privately until sent. Failed saves retain drafts. Check history, queue and model before prioritizing, restoring or removing items. Stop, resume and approvals depend on capabilities and state.
 
+## Goals and the desktop queue
+
+When a session has `rpi-goal` loaded and the node supports reading goal state, the current goal appears above the composer. It shares a panel with follow-ups and stays visible below the list when you collapse or scroll the queue. Only messages count toward the queue total. Hover over a long title to read it in full.
+
+Use pause or resume to control the goal. Paused time is excluded. The trash button asks for confirmation before clearing the goal. The pencil loads the goal into an empty composer for review and leaves existing drafts intact. Sending the edited command replaces the goal, restarts the timer and resets turn and time limits.
+
 ## Verification
 
 [Desktop](desktop-user-guide.md) · [Providers](provider-management.md) · [Desktop limits](../../apps/work-desktop/README.md) · [Mobile limits](../../apps/work-mobile/README.md) · [Interaction rules](../architecture/session-interactions.md) · [Tests](../../tests/README.md) · [Historical Web behavior](https://github.com/pi-rust/rpi-work/blob/2246984681e9185f04d7ac342f195f4b878b78c2/docs/guides/codex-interactions.md)
