@@ -47,6 +47,22 @@ fn main() {
             compiler.flag("-mmacosx-version-min=11.0");
         }
         compiler.compile("work_desktop_browser");
+        // Objective-C @available uses Clang's version helper. With ThinLTO
+        // rustc can omit its own copy and links with -nodefaultlibs.
+        let runtime = compiler
+            .get_compiler()
+            .to_command()
+            .arg("-print-file-name=libclang_rt.osx.a")
+            .output()
+            .expect("locate macOS Clang runtime");
+        let archive = std::str::from_utf8(&runtime.stdout)
+            .expect("Clang runtime path must be UTF-8")
+            .trim();
+        assert!(
+            runtime.status.success() && std::path::Path::new(archive).is_file(),
+            "cannot locate libclang_rt.osx.a for the macOS desktop"
+        );
+        println!("cargo:rustc-link-arg-bin=work-desktop={archive}");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=ImageIO");

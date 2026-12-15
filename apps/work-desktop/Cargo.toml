@@ -11,6 +11,26 @@ rust-version = "1.92"
 publish = false
 description = "Native GPUI workbench for WorkrPi."
 
+# Keep the native desktop and its embedded tools small without removing
+# languages or changing panic handling. This workspace is desktop-only.
+[profile.release]
+strip = "symbols"
+lto = "thin"
+opt-level = "s"
+
+# Favor throughput in layout, drawing and streaming Markdown parsing.
+[profile.release.package.gpui]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.work-viewmodel]
+opt-level = 3
+
+[profile.release.package.pulldown-cmark]
+opt-level = 3
+
 [features]
 agent-flow-preview = ["dep:rpi-mess", "work-plugin-api/agent-flow-preview"]
 ui-tests = ["gpui/test-support"]
