@@ -20,7 +20,7 @@ pub const BROWSER_OPERATIONS: &[&str] = &[
 ];
 
 mod project;
-pub use project::{PROJECT_OPERATIONS, ProjectCapability, ProjectQuery};
+pub use project::{ProjectCapability, ProjectQuery, PROJECT_OPERATIONS};
 
 pub const UI_BRIDGE: &str = include_str!("../ui-host/bridge.js");
 pub fn valid_id(s: &str) -> bool {
