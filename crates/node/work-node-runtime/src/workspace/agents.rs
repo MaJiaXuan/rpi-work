@@ -23,7 +23,10 @@ use work_node_api::api::{
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+mod pnpm;
+
 struct Profile {
+    managed: bool,
     option: AgentBackendOption,
     executable: Option<PathBuf>,
     args: Vec<String>,
@@ -165,12 +168,13 @@ fn resolve_profile(
     settings: Option<&Path>,
 ) -> Profile {
     let prefix = format!("RPI_WORK_{}_ACP", spec.id.to_ascii_uppercase());
-    if configured.is_none()
-        && std::env::var_os(format!("{prefix}_BIN")).is_none()
+    let automatic = configured.is_none() && std::env::var_os(format!("{prefix}_BIN")).is_none();
+    if automatic
         && std::env::var_os(format!("{prefix}_ARGS")).is_none()
         && let Some(launch) = settings.and_then(|path| crate::managed_acp::launch(path, spec.id))
     {
         return Profile {
+            managed: true,
             option: AgentBackendOption {
                 id: spec.id.into(),
                 name: spec.name.into(),
@@ -190,6 +194,7 @@ fn resolve_profile(
         Ok(value) => serde_json::from_str::<Vec<String>>(&value),
         Err(_) => Ok(spec.args.iter().map(|arg| (*arg).to_owned()).collect()),
     };
+    let mut child_path = None;
     let (args, executable, reason) = match parsed {
         Ok(args) => {
             let found = if let Some(path) = configured.map(Path::new) {
@@ -197,11 +202,23 @@ fn resolve_profile(
             } else {
                 resolve(&program)
             };
+            // Only default commands fall back to pnpm. An explicit path or
+            // environment override must never silently select another install.
+            let (found, args) =
+                if let Some(launch) = pnpm::launch(spec, found.as_deref(), automatic) {
+                    child_path = Some(launch.path);
+                    (
+                        Some(launch.executable),
+                        launch.args.into_iter().chain(args).collect(),
+                    )
+                } else {
+                    (found, args)
+                };
             let reason = found.is_none().then(|| {
                 if configured.is_some() {
                     format!("Configured CLI path {program:?} is not an executable file")
                 } else {
-                    format!("Executable {program:?} not found on PATH (or not a safe native executable); set {prefix}_BIN and {prefix}_ARGS")
+                    format!("Executable {program:?} not found on PATH or in pnpm global bins (or not a safe native executable); set {prefix}_BIN and {prefix}_ARGS")
                 }
             });
             (args, found, reason)
@@ -213,6 +230,7 @@ fn resolve_profile(
         ),
     };
     Profile {
+        managed: false,
         option: AgentBackendOption {
             id: spec.id.into(),
             name: spec.name.into(),
@@ -221,7 +239,7 @@ fn resolve_profile(
         },
         executable,
         args,
-        path: None,
+        path: child_path,
     }
 }
 
@@ -946,7 +964,7 @@ pub(crate) fn managed_pi(settings: &Path) -> bool {
     ACP_BACKENDS
         .iter()
         .find(|s| s.id == "pi")
-        .is_some_and(|s| profile_from(s, Some(settings)).path.is_some())
+        .is_some_and(|s| profile_from(s, Some(settings)).managed)
 }
 
 async fn start_profile(
@@ -954,7 +972,7 @@ async fn start_profile(
     cwd: &Path,
     settings: Option<&Path>,
 ) -> Result<AcpClient, WorkspaceError> {
-    let shared = if profile.option.id == "pi" && profile.path.is_some() {
+    let shared = if profile.option.id == "pi" && profile.managed {
         settings
             .map(crate::managed_acp::setup::pi_profile)
             .transpose()?

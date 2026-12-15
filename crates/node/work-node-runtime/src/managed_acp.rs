@@ -111,11 +111,18 @@ pub(crate) fn launch(settings: &Path, id: &str) -> Option<Launch> {
     installed.launch(&root, &package)
 }
 
-fn node_installations() -> impl Iterator<Item = (PathBuf, PathBuf)> {
+#[cfg(any(windows, test))]
+pub(crate) fn adapter_entry(id: &str) -> Option<&'static str> {
+    let entry = package(id)?.entry;
+    Path::new(entry)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+        .then_some(entry)
+}
+
+pub(crate) fn node_bin_dirs() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut roots: Vec<_> = std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .collect();
+    let mut roots: Vec<_> = std::env::split_paths(&path).collect();
     #[cfg(target_os = "macos")]
     roots.extend(
         [
@@ -132,7 +139,12 @@ fn node_installations() -> impl Iterator<Item = (PathBuf, PathBuf)> {
     roots.extend(["/usr/local/bin", "/usr/bin"].map(PathBuf::from));
     #[cfg(windows)]
     roots.extend(std::env::var_os("ProgramFiles").map(|dir| PathBuf::from(dir).join("nodejs")));
-    roots.into_iter().filter_map(|root| {
+    roots.retain(|dir| dir.is_absolute());
+    roots
+}
+
+fn node_installations() -> impl Iterator<Item = (PathBuf, PathBuf)> {
+    node_bin_dirs().into_iter().filter_map(|root| {
         let node = root.join(format!("node{}", std::env::consts::EXE_SUFFIX));
         if !node.is_file() {
             return None;

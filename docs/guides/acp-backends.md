@@ -37,6 +37,10 @@ Install and sign in on the actual node host. Expand the agent row for instructio
 | OpenCode | [Installer](https://opencode.ai/docs/#install) | `opencode acp` | 1.4.3 |
 | Pi | `npm install -g @earendil-works/pi-coding-agent pi-acp` | `pi-acp` and `pi` on PATH | 0.0.35 / Pi 1.8.0 handshake |
 
+For a global pnpm install, use e.g. `pnpm add -g @agentclientprotocol/claude-agent-acp`. Automatic detection checks managed installs and the node's PATH first, then `PNPM_HOME/bin` and `PNPM_HOME`. If `PNPM_HOME` is unset or relative, the defaults are `~/Library/pnpm` on macOS, `$XDG_DATA_HOME/pnpm` (normally `~/.local/share/pnpm`) on Linux and `%LOCALAPPDATA%\pnpm` on Windows. Check custom locations with `pnpm bin -g`. Clear stale overrides with **Restore auto-detection**, then choose **Recheck Agents** and **Test Connection**.
+
+On Windows, known Claude, Codex and Pi entries referenced by standard pnpm shims are launched directly with `node.exe`. For other layouts configure the paths explicitly as described below.
+
 Redetect agents. On Unix use `command -v` and select the executable with the folder button. Ensure `node` is available for `/usr/bin/env node`. Restart in the updated environment, for example `/Applications/WorkrPi.app/Contents/MacOS/WorkrPi` on macOS.
 
 Set an absolute path or a single executable name in an absolute PATH directory. Arguments are JSON string arrays. OpenCode defaults to `["acp"]`.

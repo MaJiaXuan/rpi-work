@@ -41,6 +41,10 @@
 | OpenCode | [官方安装说明](https://opencode.ai/docs/#install) | `opencode`，WorkrPi 自动传入 `acp` |
 | Pi | `npm install -g @earendil-works/pi-coding-agent pi-acp` | `pi-acp`，还需要在节点 PATH 中找到 `pi` |
 
+也可以使用 pnpm 全局安装，例如 `pnpm add -g @agentclientprotocol/claude-agent-acp`。自动检测先沿用受管安装和节点 PATH，再查找 `PNPM_HOME/bin` 和 `PNPM_HOME`。未设置绝对路径 `PNPM_HOME` 时，macOS 使用 `~/Library/pnpm`，Linux 使用 `$XDG_DATA_HOME/pnpm`（默认 `~/.local/share/pnpm`），Windows 使用 `%LOCALAPPDATA%\pnpm`。自定义全局目录可用 `pnpm bin -g` 核对。若此前选择了失效的 CLI 路径，先点「恢复自动检测」，再点「重新检测 Agent」和「测试连接」。
+
+Windows 上可识别指向已知 Claude、Codex 或 Pi 入口的标准 pnpm 包装器。节点用 `node.exe` 直接启动对应的 JavaScript 文件。若入口布局不同，请按下方说明显式配置。
+
 手动安装完成后点击「重新检测 Agent」。macOS 和 Linux 上，可用 `command -v` 查询表中启动程序的绝对路径。如果终端能找到程序而本机节点找不到，点击该行的文件夹按钮并选择启动程序。通过 `/usr/bin/env node` 启动的入口也需要节点进程能找到 `node`。更改 PATH 后，从更新后的环境重启 WorkrPi 或节点服务。若 macOS 的 PATH 只在终端里生效，可以在该终端运行 `/Applications/WorkrPi.app/Contents/MacOS/WorkrPi`，应用装在其他位置时使用实际路径。Windows 的 npm 适配器按下方的 PowerShell 方式配置。
 
 各 Agent 沿用节点宿主上的 CLI 登录与模型供应商配置。发现启动程序后，新建对话即可验证连接。此前本机验证使用过以下版本。
