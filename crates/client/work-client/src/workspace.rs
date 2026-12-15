@@ -408,6 +408,67 @@ impl WorkspaceClient {
         }
     }
 
+    /// Use distinct routes so an older node cannot silently ignore a checkout selector.
+    pub async fn file_location(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<work_core::api::ProjectFileLocation, ClientError> {
+        match self {
+            Self::Remote(client) => {
+                client
+                    .get_url(client.file_read_url(project, path, "file-location")?)
+                    .await
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .file_location(project, path)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
+    pub async fn checkout_file(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<FileContent, ClientError> {
+        match self {
+            Self::Remote(client) => {
+                client
+                    .get_url(client.file_read_url(project, path, "checkout-file")?)
+                    .await
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .checkout_file(project, path)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
+    pub async fn checkout_image(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<crate::ProjectImage, ClientError> {
+        match self {
+            Self::Remote(client) => {
+                client
+                    .read_project_image(project, path, "checkout-image")
+                    .await
+            }
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .checkout_image(project, path)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
     pub async fn save_project_file(
         &self,
         project_id: &str,

@@ -13,6 +13,7 @@ pedantic = "warn"
 
 [dependencies]
 base64 = "0.22"
+percent-encoding = "2"
 pulldown-cmark = { version = "0.12.2", default-features = false }
 url = "2"
 serde = { version = "1", features = ["derive"] }

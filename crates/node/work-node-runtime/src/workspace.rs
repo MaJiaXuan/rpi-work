@@ -37,6 +37,7 @@ mod command_allowlist;
 mod components;
 mod configuration;
 mod directory;
+mod file_location;
 mod langfuse;
 mod migration;
 mod navigation;

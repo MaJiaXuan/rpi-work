@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use work_client::{ClientError, Diff, FileContent, FileListing, GitStatus, WorkspaceClient};
 use work_core::api::{ChangedFile, GitFileHistory, ProjectSearchQuery, ProjectSearchResults};
+use work_viewmodel::conversation::markdown::FileReference;
 use work_viewmodel::diff_view::LineCounts;
 use work_viewmodel::{diff_view, file_view};
 
@@ -101,6 +102,37 @@ pub(crate) enum Route {
     },
 }
 
+pub(crate) async fn read_source(
+    client: &WorkspaceClient,
+    id: &str,
+    path: String,
+    checkout: bool,
+) -> Result<Contents, ClientError> {
+    if file_preview::image_format(&path).is_some() {
+        let image = if checkout {
+            client.checkout_image(id, &path).await?
+        } else {
+            client.image(id, &path).await?
+        };
+        let preview =
+            tokio::task::spawn_blocking(move || file_preview::ImagePreview::decode(image.bytes))
+                .await
+                .map_err(|error| ClientError::Protocol(error.to_string()))?;
+        return Ok(Contents::Image(preview));
+    }
+    let source = if checkout {
+        client.checkout_file(id, &path).await?
+    } else {
+        client.file(id, &path).await?
+    };
+    if source.path != path {
+        return Err(ClientError::Protocol(
+            "file path does not match request".into(),
+        ));
+    }
+    Ok(Contents::Source(source))
+}
+
 impl Route {
     pub(crate) async fn read(
         self,
@@ -112,24 +144,7 @@ impl Route {
                 .files_page(id, &path, cursor.as_deref())
                 .await
                 .map(Contents::Directory),
-            Self::Source(path) => {
-                if file_preview::image_format(&path).is_some() {
-                    let image = client.image(id, &path).await?;
-                    let preview = tokio::task::spawn_blocking(move || {
-                        file_preview::ImagePreview::decode(image.bytes)
-                    })
-                    .await
-                    .map_err(|error| ClientError::Protocol(error.to_string()))?;
-                    return Ok(Contents::Image(preview));
-                }
-                let source = client.file(id, &path).await?;
-                if source.path != path {
-                    return Err(ClientError::Protocol(
-                        "file path does not match request".into(),
-                    ));
-                }
-                Ok(Contents::Source(source))
-            }
+            Self::Source(path) => read_source(client, id, path, false).await,
             Self::Changes => client.git_status(id).await.map(Contents::Changes),
             Self::Search(query) => client.project_search(id, query).await.map(Contents::Search),
             Self::FileHistory(path) => client
@@ -537,12 +552,8 @@ impl Shell {
             .child(self.text(format!("−{}", counts.removed), 11.0, self.palette.danger))
     }
 
-    /// Follow a project-relative file link from a rendered reply. The parser has
-    /// already rejected absolute paths, schemes, traversal and hidden entries;
-    /// the node re-checks browsability before reading, so this only routes the
-    /// click into the existing source viewer instead of a browser.
     pub(super) fn open_message_file_link(path: &str, window: &mut Window, cx: &mut gpui::App) {
-        let Some(path) = work_viewmodel::conversation::markdown::safe_project_path(path) else {
+        let Some(file) = FileReference::parse(path) else {
             return;
         };
         let shell = window
@@ -561,8 +572,22 @@ impl Shell {
                 return;
             };
             let project = selected.id.clone();
-            shell.open_tool_source(&project, &path, None, window, cx);
+            shell.open_file_reference(&project, &file, window, cx);
         });
+    }
+
+    pub(super) fn open_file_reference(
+        &mut self,
+        project: &str,
+        file: &FileReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if file.absolute() {
+            self.preview_checkout(project, file, window, cx);
+        } else {
+            self.open_tool_source(project, &file.path, file.line, window, cx);
+        }
     }
 
     pub(super) fn open_tool_source(
@@ -659,6 +684,11 @@ impl Shell {
         if action == "files.close" {
             self.close_source_tabs(&id, CloseSourceTabs::Current, window, cx);
             return Ok(serde_json::json!({"status":"close_requested","path":id.path}));
+        }
+        // A background window may not have rendered since the read finished.
+        // Only materialize the matching loaded document, never a pending read.
+        if !self.files.documents.contains_key(&id) {
+            self.sync_source_editor(window, cx);
         }
         self.desktop_save_document(&id, cx)
     }
@@ -2332,7 +2362,7 @@ fn message_file_links_open_in_the_files_pane_and_reject_escapes(cx: &mut gpui::T
     });
     cx.update(|window, cx| {
         view.update(cx, |shell, _| shell.project = Some(0));
-        Shell::open_message_file_link("docs/article.md", window, cx);
+        Shell::open_message_file_link("docs/article.md#L42", window, cx);
         view.update(cx, |shell, _| {
             assert_eq!(shell.files.tab, Tab::Files);
             assert!(matches!(
@@ -2340,12 +2370,41 @@ fn message_file_links_open_in_the_files_pane_and_reject_escapes(cx: &mut gpui::T
                 Some(Route::Source(path)) if path == "docs/article.md"
             ));
         });
+        view.update(cx, |shell, _| assert_eq!(shell.files.source_line, Some(42)));
         Shell::open_message_file_link("../secret.md", window, cx);
         view.update(cx, |shell, _| {
             assert!(matches!(
                 &shell.files.route,
                 Some(Route::Source(path)) if path == "docs/article.md"
             ));
+        });
+        Shell::open_message_file_link("/repo B/docs/article.md:12", window, cx);
+        view.update(cx, |shell, cx| {
+            assert_eq!(shell.files.tab, Tab::Attachment);
+            assert!(shell.files.route.is_none());
+            let project = &shell.snapshot.projects[0].id;
+            let tabs = &shell.files.source_tabs[project];
+            assert_eq!(tabs.paths, ["docs/article.md"]);
+            assert!(shell.desktop_documents("files.save", window, cx).is_err());
+            shell.show_project_tab(Tab::Files, cx);
+            assert!(matches!(
+                &shell.files.route,
+                Some(Route::Source(path)) if path == "docs/article.md"
+            ));
+            shell.files.file_write_capabilities = Some(
+                serde_json::from_value(serde_json::json!({
+                    "protocol":"test", "supportedActions":[work_core::api::PROJECT_FILE_SAVE_ACTION]
+                }))
+                .unwrap(),
+            );
+            shell.files.pending = None;
+            shell.files.result = Some(Ok(Contents::Source(FileContent {
+                path: "docs/article.md".into(),
+                content: "Original file".into(),
+            })));
+            let saved = shell.desktop_documents("files.save", window, cx).unwrap();
+            assert_eq!(saved["status"], "unchanged");
+            assert_eq!(saved["path"], "docs/article.md");
         });
     });
 }

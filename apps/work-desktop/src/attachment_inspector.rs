@@ -11,6 +11,7 @@ use gpui::{
 };
 use std::path::Path;
 use std::sync::Arc;
+use work_viewmodel::conversation::markdown::FileReference;
 
 #[cfg(target_os = "macos")]
 #[path = "quick_look.rs"]
@@ -114,11 +115,45 @@ impl Shell {
         };
         let label = format!("{} / {path}", owner.name);
         let request = node.read_project(project.to_owned(), Route::Source(path.to_owned()));
+        self.preview_source_request(node, request, label, None, window, cx);
+    }
+
+    pub(in crate::shell) fn preview_checkout(
+        &mut self,
+        project: &str,
+        file: &FileReference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.node.clone() else {
+            return;
+        };
+        if !self
+            .project
+            .and_then(|i| self.snapshot.projects.get(i))
+            .is_some_and(|p| !p.removed && p.id == project)
+        {
+            return;
+        }
+        let request = node.read_checkout(project.into(), file.path.clone());
+        let label = format!("{} · {}", self.tr("只读", "Read only"), file.target());
+        self.preview_source_request(node, request, label, file.line, window, cx);
+    }
+
+    fn preview_source_request(
+        &mut self,
+        node: crate::data::Node,
+        request: tokio::task::JoinHandle<Result<Contents, work_client::ClientError>>,
+        label: String,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let revision = self.show_attachment(label, OpenAttachment::Loading, window, cx);
         cx.spawn(async move |this, cx| {
             let content = match request.await {
                 Ok(Ok(Contents::Source(file))) => {
-                    OpenAttachment::Preview(PreviewContent::text(&file.content))
+                    OpenAttachment::Preview(PreviewContent::source(&file.content, line))
                 }
                 Ok(Ok(Contents::Image(image))) => image
                     .into_parts()
@@ -349,16 +384,22 @@ impl Shell {
                             "Some operations did not record a text diff.",
                         )
                     };
-                    body.child(note(message)).children(self.tool_file_button(
-                        "turn-current-file",
-                        &FileLocation {
-                            path: item.label.clone(),
-                            line: None,
-                        },
-                        FileButton::ProjectLocation,
-                        cx,
-                    ))
+                    body.child(note(message))
                 })
+                .when(
+                    *incomplete || FileReference::parse(&item.label).is_some_and(|f| f.absolute()),
+                    |body| {
+                        body.children(self.tool_file_button(
+                            "turn-current-file",
+                            &FileLocation {
+                                path: item.label.clone(),
+                                line: None,
+                            },
+                            FileButton::ProjectLocation,
+                            cx,
+                        ))
+                    },
+                )
                 .into_any_element(),
             OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => div()
                 .id(("attachment-text", self.attachment_panel.revision))
@@ -372,7 +413,7 @@ impl Shell {
                 .child(crate::shell::rich_text::selectable_plain(body, palette))
                 .when(*truncated, |view| {
                     view.child(self.text(
-                        self.tr("仅预览前 32 KiB", "Showing the first 32 KiB"),
+                        self.tr("仅预览部分内容（32 KiB）", "Partial preview (32 KiB)"),
                         12.0,
                         palette.muted,
                     ))

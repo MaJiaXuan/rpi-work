@@ -10509,6 +10509,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "gloo-timers",
+ "percent-encoding",
  "pulldown-cmark",
  "serde",
  "serde_json",

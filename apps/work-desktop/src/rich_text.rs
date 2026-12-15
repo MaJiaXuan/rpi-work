@@ -10,7 +10,7 @@ use gpui::{
 };
 use work_viewmodel::conversation::{
     code_tokens,
-    markdown::{CodeToken, Element as Tag, MarkdownView, Node, safe_href},
+    markdown::{CodeToken, Element as Tag, FileReference, MarkdownView, Node, safe_href},
 };
 
 use super::{
@@ -1299,6 +1299,26 @@ impl Inline {
                     }
                     Tag::Code => {
                         style.code = true;
+                        // Only infer standalone code spans in chat, never code inside
+                        // an explicit link, a fenced block or a document preview.
+                        if project_links
+                            && bare_links
+                            && let [Node::Text { text }] = children.as_slice()
+                            && let Some(file) = FileReference::parse(text)
+                            && file.path.contains('/')
+                            && file.path.rsplit_once('.').is_some_and(|(_, ext)| {
+                                !ext.is_empty() && ext.chars().all(char::is_alphanumeric)
+                            })
+                            && (file.absolute() || !file.path.contains(char::is_whitespace))
+                        {
+                            let start = self.text.len();
+                            style.highlight.color = Some(palette.info);
+                            style.highlight.background_color = Some(palette.subtle);
+                            self.write(text, style);
+                            self.links
+                                .push((start..self.text.len(), LinkRef::File(file.target())));
+                            return;
+                        }
                         style.highlight.background_color =
                             Some(palette.subtle.blend(palette.warning_bg.opacity(0.25)));
                     }
@@ -1659,6 +1679,25 @@ mod tests {
                 ("https://example.net/", "https://example.net/"),
             ]
         );
+    }
+
+    #[test]
+    fn checkout_and_inline_links_preserve_identity_and_skip_commands() {
+        let view = markdown::present(
+            "`src/a.rs:5` [other](</repo B/src/a.rs#L12>) `cat src/a.rs` `../src/a.rs` [`src/a.rs`](https://example.org)",
+        );
+        let Node::Element { children, .. } = &view.nodes[0] else {
+            panic!()
+        };
+        let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+        let mut inline = Inline::default();
+        for node in children {
+            inline.push(node, InlineStyle::default(), palette, true, true);
+        }
+        assert_eq!(inline.links.len(), 3);
+        assert!(matches!(&inline.links[0].1,LinkRef::File(p) if p=="src/a.rs:5"));
+        assert!(matches!(&inline.links[1].1,LinkRef::File(p) if p=="/repo B/src/a.rs:12"));
+        assert!(matches!(&inline.links[2].1, LinkRef::Url(_)));
     }
 
     #[test]

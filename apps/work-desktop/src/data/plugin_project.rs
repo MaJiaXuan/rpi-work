@@ -165,9 +165,44 @@ async fn verify_project(client: &WorkspaceClient, project: &str, root: &str) -> 
     Ok(())
 }
 
+// Desktop-only location checks do not extend plugin permissions.
+pub(crate) enum DesktopRead {
+    Project(Query),
+    Resolve(work_viewmodel::conversation::markdown::FileReference),
+}
+
+impl DesktopRead {
+    async fn execute(self, client: &WorkspaceClient, project: &str) -> Result<Value, String> {
+        match self {
+            Self::Project(query) => query.execute(client, project).await,
+            Self::Resolve(mut file) => {
+                let location = client
+                    .file_location(project, &file.path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let absolute = location.absolute_path();
+                file.path = if location.worktree {
+                    absolute.clone()
+                } else {
+                    location.path.clone()
+                };
+                Ok(json!({
+                    "root": location.root, "path": location.path, "worktree": location.worktree,
+                    "absolutePath": absolute, "line": file.line, "linkPath": file.target()
+                }))
+            }
+        }
+    }
+}
+
 type Job = tokio::task::JoinHandle<Result<Value, String>>;
 impl Node {
-    pub(crate) fn desktop_project_read(&self, query: Query, project: String, root: String) -> Job {
+    pub(crate) fn desktop_project_read(
+        &self,
+        query: DesktopRead,
+        project: String,
+        root: String,
+    ) -> Job {
         let client = self.client.clone();
         self.project_job(20, async move {
             verify_project(&client, &project, &root).await?;

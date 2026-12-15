@@ -170,6 +170,37 @@ fn local_project_reads_edits_and_git_share_the_registered_root() {
             std::path::Path::new(root)
         );
         let root = project.path.as_str();
+        let checkout = base.join("linked checkout");
+        git(&["worktree", "add", "--detach", "../linked checkout"]);
+        let path = checkout.join("note.txt");
+        fs::write(&path, "other\n").unwrap();
+        let absolute = path
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        for (input, target, linked) in [
+            ("note.txt#L1".to_owned(), "note.txt:1".to_owned(), false),
+            (format!("{absolute}#L1"), format!("{absolute}:1"), true),
+        ] {
+            let file =
+                work_viewmodel::conversation::markdown::FileReference::parse(&input).unwrap();
+            let resolved = DesktopRead::Resolve(file)
+                .execute(&client, &project.id)
+                .await
+                .unwrap();
+            assert_eq!(resolved["linkPath"], target);
+            assert_eq!(resolved["worktree"], linked);
+            assert_eq!(resolved["path"], "note.txt");
+        }
+        assert_eq!(
+            client
+                .checkout_file(&project.id, &absolute)
+                .await
+                .unwrap()
+                .content,
+            "other\n"
+        );
         let call = |name: &str, args| {
             Operation::parse(name, args).unwrap().execute(
                 client.clone(),

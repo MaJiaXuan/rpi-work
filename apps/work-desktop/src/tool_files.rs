@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use serde_json::Value;
-use work_viewmodel::conversation::tool_display;
+use work_viewmodel::conversation::{markdown::FileReference, tool_display};
 
 use super::{Shell, message_attachments::PreviewLink, tool_preview::ToolDiff};
 use crate::icons::icon;
@@ -227,12 +227,14 @@ impl Shell {
             }
             _ => {
                 let project = project?;
-                let path = project_path(&location.path, &project.path)?;
+                let raw = location.path.strip_prefix('@').unwrap_or(&location.path);
+                let mut file = FileReference::parse(raw)?;
+                file.line = line.or(file.line);
                 let project = project.id.clone();
                 wrapper.child(button.on_click(cx.listener(move |shell, _, window, cx| {
                     cx.stop_propagation();
                     if shell.session == session {
-                        shell.open_tool_source(&project, &path, line, window, cx);
+                        shell.open_file_reference(&project, &file, window, cx);
                     }
                 })))
             }

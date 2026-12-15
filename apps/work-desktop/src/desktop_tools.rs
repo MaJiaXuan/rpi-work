@@ -60,6 +60,7 @@ actions! {
     Fork => ("sessions.fork", "", "从当前会话创建分支会话", "Fork the current conversation"),
     Usage => ("sessions.usage", "", "刷新并打开会话用量与上下文", "Refresh and open conversation usage and context"),
     FileList => ("files.list", "path?, cursor?", "分页列出当前项目目录，省略 path 从根目录开始", "List a project directory page. Omit path for the project root"),
+    FileResolve => ("files.resolve", "path, line?", "核验项目相对路径或 Git 工作树绝对路径，返回回复可用的 linkPath", "Verify a project-relative or absolute Git worktree file. Use linkPath for replies"),
     FileRead => ("files.read", "path, offset?", "分页读取已保存的项目文本，offset 使用上一页的 nextOffset 字节偏移", "Read saved project text. Use nextOffset for the next UTF-8 byte offset"),
     FileSearch => ("files.search", "query, mode?, directory?", "在项目内搜索 text（默认）或 fileName，返回相对路径和匹配预览", "Search project text (default) or fileName and return relative paths and previews"),
     FileHistory => ("files.open_history", "path, compare?", "在右栏打开文件历史，可用 compare 对比 HEAD", "Open file history in the inspector, optionally comparing with HEAD"),
@@ -69,7 +70,7 @@ actions! {
     FileTabs => ("files.tabs", "", "列出当前项目已打开的源码标签", "List open source file tabs for this project"),
     FileSave => ("files.save", "", "保存活动源码标签的修改", "Save changes to the active source file"),
     FileClose => ("files.close", "", "关闭活动源码标签，沿用未保存修改确认", "Close the active file, prompting for unsaved changes"),
-    File => ("files.open", "path, line?", "在右栏打开项目文件，可定位行号", "Open a project file at an optional line number"),
+    File => ("files.open", "path, line?", "打开项目文件或只读预览工作树文件，可定位行号", "Open a project file or preview a linked checkout at an optional line number"),
     Changes => ("changes.open", "", "在右栏查看工作树变更", "Show working tree changes in the inspector"),
     Git => ("git.open", "", "打开 Git 面板", "Open the Git panel"),
     Review => ("review.run", "", "按桌面当前审阅设置发起工作树审阅", "Start a working tree review using desktop review settings"),
@@ -666,7 +667,8 @@ impl Shell {
                 self.open_session_context(window, cx);
                 json!({"status":"refresh_requested"})
             }
-            FileList | FileRead | FileSearch | GitStatus | GitDiff | GitHistory => {
+            File | FileResolve | FileList | FileRead | FileSearch | GitStatus | GitDiff
+            | GitHistory => {
                 return Err("Project queries require asynchronous dispatch".into());
             }
             PluginPanels => self.desktop_plugin_panels(),
@@ -701,16 +703,6 @@ impl Shell {
                 json!({"status":"open_requested","path":path,"compare":compare})
             }
             FileTabs | FileSave | FileClose => return self.desktop_documents(name, window, cx),
-            File => {
-                let p = project.ok_or("No project selected")?;
-                let path = project_file(&p.path, required(args, "path")?)?;
-                let line = number(args, "line")?
-                    .map(u32::try_from)
-                    .transpose()
-                    .map_err(|_| "Invalid line number")?;
-                self.open_tool_source(&p.id.clone(), &path, line, window, cx);
-                json!({"status":"open_requested","path":path,"line":line})
-            }
             Changes | Git => {
                 if action == Git && !self.git_plugin_available() {
                     return Err("Git panel unavailable".into());

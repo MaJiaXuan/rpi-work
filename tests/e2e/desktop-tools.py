@@ -321,6 +321,10 @@ def check_results(server):
             assert not any(e["path"] in (".git", ".rpi") for e in result["entries"])
         elif action == "files.search":
             assert any(h["path"] == "sample.txt" for h in result["hits"])
+        elif action == "files.resolve":
+            linked = args["path"] != "sample.txt"
+            assert result["linkPath"] == args["path"] + ":1" and result["worktree"] == linked, result
+            assert result["path"] == "sample.txt" and result["absolutePath"].endswith("/sample.txt"), result
         elif action == "files.read":
             assert result["content"].endswith("fixture updated") and result["nextOffset"] is None
         elif action == "git.status":
@@ -332,7 +336,8 @@ def check_results(server):
         elif action == "files.open_history":
             assert result["status"] == "open_requested" and result["compare"]
         elif action == "files.open":
-            assert result["path"] == "sample.txt"
+            assert result["path"] == "sample.txt" and result["linkPath"] == args["path"] + ":1", result
+            assert result["status"] == "open_requested", result
         elif action == "files.tabs":
             assert "sample.txt" in result["paths"]
         elif action == "preferences.update":
@@ -418,6 +423,9 @@ def run(desktop, rpi, *, browser_only=False, project_only=False):
         git("init", "-q")
         git("add", "sample.txt")
         git("commit", "-qm", "Desktop fixture")
+        checkout = root / "linked checkout"
+        git("worktree", "add", "--detach", str(checkout))
+        other = (checkout / "sample.txt").as_posix()
         (project / "sample.txt").write_text("Desktop tools integration fixture updated")
 
         server = browser_fixture(stack)
@@ -489,6 +497,9 @@ def run(desktop, rpi, *, browser_only=False, project_only=False):
             ("files.list", {}),
             ("files.search", {"query": "integration fixture"}),
             ("files.search", {"query": "sample", "mode": "fileName"}),
+            ("files.resolve", {"path": "sample.txt", "line": 1}),
+            ("files.resolve", {"path": other, "line": 1}),
+            ("files.open", {"path": other, "line": 1}),
             ("files.read", {"path": "sample.txt", "offset": 0}),
             ("git.status", {}),
             ("git.diff", {"path": "sample.txt", "staged": False}),

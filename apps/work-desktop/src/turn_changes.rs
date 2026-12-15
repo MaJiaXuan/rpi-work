@@ -15,6 +15,7 @@ use std::{
 };
 use work_viewmodel::{
     conversation::{
+        markdown::FileReference,
         tool_display,
         transcript_view::{ActivityItem, ToolView},
     },
@@ -94,6 +95,11 @@ fn patch_edits(patch: &str) -> Vec<Edit> {
 }
 
 fn observed_edits(tool: &ToolView, history: &[Value]) -> Vec<Edit> {
+    let location = || match tool.historical_arguments(history) {
+        Some(value) if value.is_object() => tool_files::FileLocation::from_arguments(value),
+        _ => tool_files::FileLocation::from_call(&tool.name, &tool.display_arguments(history))
+            .map(|loc| loc.path),
+    };
     let result = tool.result_message.and_then(|index| history.get(index));
     let patch = result
         .and_then(|msg| msg["details"]["patch"].as_str())
@@ -105,7 +111,24 @@ fn observed_edits(tool: &ToolView, history: &[Value]) -> Vec<Edit> {
         if patch.is_empty() {
             return Vec::new();
         }
-        let edits = patch_edits(patch);
+        let mut edits = patch_edits(patch);
+        // A single-file edit may report a repo-relative diff header even
+        // when its tool argument explicitly named another checkout.
+        if let [edit] = edits.as_mut_slice()
+            && let Some(raw) = location()
+            && let Some(file) = FileReference::parse(raw.strip_prefix('@').unwrap_or(&raw))
+            && file.absolute()
+            && file.line.is_none()
+            && let Some(header) = FileReference::parse(&edit.path)
+            && !header.absolute()
+            && header.line.is_none()
+            && file
+                .path
+                .strip_suffix(&header.path)
+                .is_some_and(|prefix| prefix.ends_with('/'))
+        {
+            edit.path = file.path;
+        }
         if !edits.is_empty() {
             return edits;
         }
@@ -130,12 +153,7 @@ fn observed_edits(tool: &ToolView, history: &[Value]) -> Vec<Edit> {
         }
     }
     // Legacy or oversized writes can have a successful receipt without a diff.
-    let location = match tool.historical_arguments(history) {
-        Some(value) if value.is_object() => tool_files::FileLocation::from_arguments(value),
-        _ => tool_files::FileLocation::from_call(&tool.name, &tool.display_arguments(history))
-            .map(|loc| loc.path),
-    };
-    location
+    location()
         .into_iter()
         .map(|path| Edit { path, diff: None })
         .collect()
@@ -498,6 +516,44 @@ mod tests {
                 removed: 1
             }
         );
+    }
+
+    #[test]
+    fn relative_patch_headers_do_not_merge_edits_from_different_checkouts() {
+        let mut messages = vec![json!({"entryId":"u","role":"user","content":"edit"})];
+        let patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+        append_tool(
+            &mut messages,
+            "one",
+            "edit",
+            "/main/src/a.rs",
+            Some(patch),
+            false,
+        );
+        append_tool(
+            &mut messages,
+            "two",
+            "edit",
+            "/linked checkout/src/a.rs",
+            Some(patch),
+            false,
+        );
+        messages.push(json!({"entryId":"r","role":"assistant","content":"done"}));
+        let history = Arc::new(messages);
+        let rows = super::super::present_rows(
+            &mut TranscriptOrder::default(),
+            "different-checkouts",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        let turns = Cache::default().summaries(&rows, &history, "/main", true);
+        let files = &turns.values().next().unwrap().files;
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["src/a.rs"].counts.added, 1);
+        assert_eq!(files["/linked checkout/src/a.rs"].counts.added, 1);
     }
 
     #[test]

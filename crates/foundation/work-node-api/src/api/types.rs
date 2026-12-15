@@ -114,6 +114,22 @@ pub struct FileContent {
     pub content: String,
 }
 
+/// A checked file location on the executing node. `path` is relative to `root`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectFileLocation {
+    pub root: String,
+    pub path: String,
+    pub worktree: bool,
+}
+
+impl ProjectFileLocation {
+    #[must_use]
+    pub fn absolute_path(&self) -> String {
+        format!("{}/{}", self.root.trim_end_matches('/'), self.path)
+    }
+}
+
 pub const PROJECT_TEXT_MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Deserialize, Serialize)]

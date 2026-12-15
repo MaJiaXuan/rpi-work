@@ -243,3 +243,99 @@ async fn draft_instructions_reach_rpi_directly_and_over_loopback_http() {
     server.drain().await.unwrap();
     owner.shutdown().await;
 }
+
+#[tokio::test]
+async fn checkout_links_preserve_file_identity_over_the_private_api() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("main");
+    std::fs::create_dir(&root).unwrap();
+    git(&root, &["init", "--initial-branch=main"]);
+    git(&root, &["config", "user.name", "Test"]);
+    git(&root, &["config", "user.email", "test@example.invalid"]);
+    let name = "同名 (1).txt";
+    std::fs::write(root.join(name), "main").unwrap();
+    git(&root, &["add", "."]);
+    git(
+        &root,
+        &["-c", "commit.gpgSign=false", "commit", "-m", "fixture"],
+    );
+    let owner = Arc::new(
+        LocalWorkspace::new(temp.path().join("unused-rpi"), temp.path().join("data")).unwrap(),
+    );
+    let project = owner
+        .create_project("main", Some(root.to_str().unwrap()), false)
+        .await
+        .unwrap();
+    let capability = "worktree-test-control-0123456789abcdef";
+    let mut private =
+        HttpServer::start_control(owner.clone(), git_config(), capability.into()).unwrap();
+    let client = WorkspaceClient::from(
+        WorkClient::local_control(&format!("http://{}/", private.address()), capability).unwrap(),
+    );
+    let id = &project.id;
+    let primary = client.file_location(id, name).await.unwrap();
+    assert!(!primary.worktree);
+    let tree = temp.path().join("other checkout");
+    git(
+        &root,
+        &["worktree", "add", "--detach", tree.to_str().unwrap()],
+    );
+    let canonical = tree.canonicalize().unwrap();
+    let path = |name: &str| {
+        canonical
+            .join(name)
+            .to_str()
+            .unwrap()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+    };
+    std::fs::write(tree.join(name), "linked").unwrap();
+    let absolute = path(name);
+    let resolved = client.file_location(id, &absolute).await.unwrap();
+    assert!(resolved.worktree);
+    assert_eq!(resolved.path, name);
+    assert_eq!(resolved.absolute_path(), absolute);
+    assert_eq!(
+        client.checkout_file(id, &absolute).await.unwrap().content,
+        "linked"
+    );
+    assert_eq!(client.file(id, name).await.unwrap().content, "main");
+    assert!(client.file(id, &absolute).await.is_err());
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    std::fs::write(tree.join("image.png"), png).unwrap();
+    assert_eq!(
+        client
+            .checkout_image(id, &path("image.png"))
+            .await
+            .unwrap()
+            .bytes,
+        png
+    );
+    std::fs::write(tree.join(".env.local"), "hidden").unwrap();
+    let foreign = temp.path().join("unrelated.txt");
+    std::fs::write(&foreign, "outside").unwrap();
+    for p in [
+        path(".env.local"),
+        path("../unrelated.txt"),
+        path(".git"),
+        foreign.to_string_lossy().into_owned(),
+        path("missing.txt"),
+    ] {
+        assert!(client.file_location(id, &p).await.is_err(), "{p}");
+        assert!(client.checkout_file(id, &p).await.is_err(), "{p}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&foreign, tree.join("alias")).unwrap();
+        assert!(client.checkout_file(id, &path("alias")).await.is_err());
+    }
+    git(
+        &root,
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(&absolute, "unregistered").unwrap();
+    assert!(client.checkout_file(id, &absolute).await.is_err());
+    private.drain().await.unwrap();
+    owner.shutdown().await;
+}

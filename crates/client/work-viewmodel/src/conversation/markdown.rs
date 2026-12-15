@@ -37,7 +37,7 @@ pub enum Node {
     Link {
         /// An explicit HTTP(S) destination, safe to hand to a browser.
         href: Option<String>,
-        /// A read-only project-relative file suggestion. The node decides
+        /// An untrusted file reference, possibly absolute. The node decides
         /// whether the file exists and is browsable.
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
@@ -142,11 +142,7 @@ pub fn safe_href(value: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
-/// A project-relative file link may only name an ordinary descendant of the
-/// project root. Absolute paths, schemes, credentials, traversal, hidden and
-/// generated directories never become clickable: the desktop hands this string
-/// to the node, so accepting a wider shape would grant a file capability that a
-/// reply could otherwise acquire just by looking like a document.
+/// Strict relative paths for callers that cannot resolve checkout references.
 #[must_use]
 pub fn safe_project_path(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 4096 {
@@ -162,6 +158,71 @@ pub fn safe_project_path(value: &str) -> Option<String> {
         .split('/')
         .all(|part| !part.is_empty() && part != "." && part != ".." && !hidden(part))
         .then(|| value.to_owned())
+}
+
+/// A message can suggest a location, never authorize it. Absolute references
+/// must go through the executing node's checkout-aware reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileReference {
+    pub path: String,
+    pub line: Option<u32>,
+}
+
+impl FileReference {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.len() > 4096
+            || value.contains(char::is_control)
+            || value.starts_with('~')
+            || value.starts_with(".//")
+        {
+            return None;
+        }
+        let (path, line) = match value.rsplit_once("#L").or_else(|| value.rsplit_once(':')) {
+            Some((path, n)) if n.bytes().all(|b| b.is_ascii_digit()) => {
+                (path, Some(n.parse::<u32>().ok().filter(|n| *n > 0)?))
+            }
+            _ => (value, None),
+        };
+        let windows = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && (path.get(1..3) == Some(":/") || path.get(1..3) == Some(":\\"));
+        let path = if windows {
+            path.replace('\\', "/")
+        } else {
+            path.strip_prefix("./").unwrap_or(path).to_owned()
+        };
+        let relative = if windows {
+            &path[3..]
+        } else {
+            path.strip_prefix('/').unwrap_or(&path)
+        };
+        if relative.contains([':', '#', '?', '\\', '<', '>'])
+            || relative
+                .split('/')
+                .any(|part| part.is_empty() || part.ends_with(['.', ' ']) || hidden(part))
+        {
+            return None;
+        }
+        Some(Self { path, line })
+    }
+
+    #[must_use]
+    pub fn absolute(&self) -> bool {
+        self.path.starts_with('/') || self.path.as_bytes().get(1) == Some(&b':')
+    }
+
+    #[must_use]
+    pub fn target(&self) -> String {
+        self.line
+            .map_or_else(|| self.path.clone(), |n| format!("{}:{n}", self.path))
+    }
+}
+
+fn file_destination(value: &str) -> Option<String> {
+    let decoded = percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .ok()?;
+    FileReference::parse(&decoded).map(|f| f.target())
 }
 
 fn hidden(name: &str) -> bool {
@@ -209,7 +270,7 @@ fn start_node(tag: Tag<'_>, stack: &[Node]) -> Node {
             let href = safe_href(&dest_url);
             let path = href
                 .is_none()
-                .then(|| safe_project_path(&dest_url))
+                .then(|| file_destination(&dest_url))
                 .flatten();
             return Node::Link {
                 href,
@@ -779,6 +840,36 @@ mod tests {
             "docs/a b.md",
         ] {
             assert!(safe_project_path(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn file_references_keep_checkout_names_and_line_numbers() {
+        let output = view("[src](</work/other tree/同名 (1).rs#L42>) [space](docs/a%20b.md:7)");
+        let children = &output["nodes"][0]["children"];
+        assert_eq!(children[0]["path"], "/work/other tree/同名 (1).rs:42");
+        assert_eq!(children[2]["path"], "docs/a b.md:7");
+        assert_eq!(
+            FileReference::parse(r"C:\repo\src\a.rs:7")
+                .unwrap()
+                .target(),
+            "C:/repo/src/a.rs:7"
+        );
+        for path in [
+            "./../x",
+            "//host/x",
+            "file:///tmp/a",
+            "/a/.git/x",
+            "a/../x",
+            "a%2f..%2fx",
+            "%2eenv",
+            "a%00b",
+            "docs/x:0",
+            "a#L-2",
+            "x:9999999999999",
+            "src/a#part",
+        ] {
+            assert!(file_destination(path).is_none(), "{path}");
         }
     }
 

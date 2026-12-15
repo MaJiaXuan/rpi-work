@@ -1,10 +1,11 @@
 //! Local desktop-tools reads share project routing and pagination with the inspector.
 use super::{Action, Reply, Request, Shell, Workbench};
-use crate::data::plugin_project::Query;
+use crate::data::plugin_project::{DesktopRead, Query};
 use gpui::{Context, Window, prelude::*};
 use serde_json::{Value, json};
 use std::time::Duration;
 use work_plugin_api::ProjectQuery;
+use work_viewmodel::conversation::markdown::FileReference;
 
 impl Action {
     fn read_capability(self) -> Option<ProjectQuery> {
@@ -19,7 +20,10 @@ impl Action {
         })
     }
 
-    pub(super) fn project_query(self, args: &Value) -> Option<Result<Query, String>> {
+    pub(super) fn project_query(self, args: &Value) -> Option<Result<DesktopRead, String>> {
+        if matches!(self, Self::FileResolve | Self::File) {
+            return Some(parse_location(args).map(DesktopRead::Resolve));
+        }
         let capability = self.read_capability()?;
         let mut args = args.clone();
         if let Some(fields) = args.as_object_mut() {
@@ -31,8 +35,21 @@ impl Action {
                 fields.entry("mode").or_insert(json!("text"));
             }
         }
-        Some(Query::parse(capability, args))
+        Some(Query::parse(capability, args).map(DesktopRead::Project))
     }
+}
+
+fn parse_location(args: &Value) -> Result<FileReference, String> {
+    let path = super::required(args, "path")?;
+    let mut file = FileReference::parse(path).ok_or("Invalid file reference")?;
+    if let Some(n) = super::number(args, "line")? {
+        let n = u32::try_from(n).map_err(|_| "Invalid line number")?;
+        if file.line.is_some_and(|line| line != n) {
+            return Err("Conflicting line numbers".into());
+        }
+        file.line = Some(n);
+    }
+    Ok(file)
 }
 
 impl Shell {
@@ -48,7 +65,7 @@ impl Shell {
         &self,
         session: usize,
         request: Request,
-        query: Result<Query, String>,
+        query: Result<DesktopRead, String>,
         respond: impl FnOnce(Reply) + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -80,7 +97,7 @@ impl Shell {
             };
             let result = this
                 .update_in(cx, |shell, window, cx| {
-                    let (current, _) = shell.validated_request(&request)?;
+                    let (current, action) = shell.validated_request(&request)?;
                     if request.expired()
                         || !Workbench::shows(owner, window, cx)
                         || shell.navigation_revision != revision
@@ -90,7 +107,16 @@ impl Shell {
                     {
                         return Err("The calling session or project changed".into());
                     }
-                    result
+                    let mut result = result?;
+                    if action == Action::File {
+                        let file = result["linkPath"]
+                            .as_str()
+                            .and_then(FileReference::parse)
+                            .ok_or("Invalid file location")?;
+                        shell.open_file_reference(&id, &file, window, cx);
+                        result["status"] = json!("open_requested");
+                    }
+                    Ok(result)
                 })
                 .unwrap_or_else(|_| Err("Workbench closed".into()));
             cx.background_spawn(async move { respond(result) }).await;
@@ -103,6 +129,36 @@ impl Shell {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn file_resolution_is_independent_and_keeps_the_explicit_checkout() {
+        for action in [Action::FileResolve, Action::File] {
+            let args = json!({"path":"/work/tree B/src/a.rs#L12"});
+            action.validate(&args).unwrap();
+            let DesktopRead::Resolve(file) = action.project_query(&args).unwrap().unwrap() else {
+                panic!()
+            };
+            assert_eq!(file.target(), "/work/tree B/src/a.rs:12");
+            assert!(
+                action
+                    .validate(&json!({"path":"a","root":"/other"}))
+                    .is_err()
+            );
+            assert!(
+                action
+                    .project_query(&json!({"path":"../a"}))
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(
+                action
+                    .project_query(&json!({"path":"a:4","line":5}))
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(Action::resolve(action.id(), &BTreeSet::from([action.id().into()])).is_err());
+        }
+    }
 
     #[test]
     fn desktop_query_contracts_are_read_only_and_independently_switchable() {

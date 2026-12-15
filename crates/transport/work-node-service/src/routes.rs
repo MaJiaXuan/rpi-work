@@ -799,8 +799,14 @@ async fn perform(
         }
         ("GET", ["projects", id, "files"]) => json!(w.files(id, path_query).await?),
         ("GET", ["projects", id, "file"]) => json!(w.file(id, path_query).await?),
-        ("GET", ["projects", id, "image"]) => {
-            let image = w.image(id, path_query).await?;
+        ("GET", ["projects", id, "file-location"]) => json!(w.file_location(id, path_query).await?),
+        ("GET", ["projects", id, "checkout-file"]) => json!(w.checkout_file(id, path_query).await?),
+        ("GET", ["projects", id, operation @ ("image" | "checkout-image")]) => {
+            let image = if *operation == "image" {
+                w.image(id, path_query).await?
+            } else {
+                w.checkout_image(id, path_query).await?
+            };
             return Ok((
                 [
                     (header::CONTENT_TYPE, image.media_type.as_str()),

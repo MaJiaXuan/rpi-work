@@ -703,6 +703,21 @@ fn text_preview_excerpt(text: &str) -> (&str, bool) {
 }
 
 impl PreviewContent {
+    fn source(text: &str, line: Option<u32>) -> Self {
+        let Some(line) = line else {
+            return Self::text(text);
+        };
+        let start = text
+            .split_inclusive('\n')
+            .take(line.saturating_sub(1) as usize)
+            .map(str::len)
+            .sum::<usize>();
+        if start >= text.len() {
+            return Self::text(text);
+        }
+        Self::text(&text[start..])
+    }
+
     fn text(text: &str) -> Self {
         let (body, truncated) = text_preview_excerpt(text);
         Self::Text {
@@ -1963,6 +1978,14 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         drop(file);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn checkout_source_starts_at_the_requested_line_beyond_the_preview_limit() {
+        let text = format!("{}\r\n第二行\nend", "x".repeat(MAX_TEXT_PREVIEW));
+        assert!(
+            matches!(PreviewContent::source(&text,Some(2)),PreviewContent::Text{body,..} if body=="第二行\nend")
+        );
     }
 
     #[test]

@@ -836,13 +836,35 @@ impl WorkClient {
 
     /// Fetch a bounded raster using the shared authenticated API client.
     pub async fn image(&self, project_id: &str, path: &str) -> Result<ProjectImage, ClientError> {
+        self.read_project_image(project_id, path, "image").await
+    }
+
+    fn file_read_url(
+        &self,
+        project_id: &str,
+        path: &str,
+        operation: &str,
+    ) -> Result<Url, ClientError> {
+        if project_id.is_empty() || project_id.contains('/') || matches!(project_id, "." | "..") {
+            return Err(ClientError::Protocol("invalid project ID".into()));
+        }
         let mut url = self.url("api/v1/projects/")?;
         url.path_segments_mut()
             .map_err(|()| ClientError::ProtocolMismatch("Invalid HTTP API URL".into()))?
             .pop_if_empty()
             .push(project_id)
-            .push("image");
+            .push(operation);
         url.query_pairs_mut().append_pair("path", path);
+        Ok(url)
+    }
+
+    async fn read_project_image(
+        &self,
+        project_id: &str,
+        path: &str,
+        operation: &str,
+    ) -> Result<ProjectImage, ClientError> {
+        let url = self.file_read_url(project_id, path, operation)?;
         let response = authenticated(
             self.http.get(url).header("x-rpi-web", "1"),
             self.bearer_token.as_deref(),

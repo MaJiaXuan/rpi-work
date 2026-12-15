@@ -1798,6 +1798,17 @@ impl Node {
         })
     }
 
+    pub(super) fn read_checkout(
+        &self,
+        id: String,
+        path: String,
+    ) -> JoinHandle<Result<crate::shell::project_files::Contents, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            crate::shell::project_files::read_source(&client, &id, path, true).await
+        })
+    }
+
     pub fn read_project(
         &self,
         id: String,
