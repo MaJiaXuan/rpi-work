@@ -114,6 +114,7 @@ fn local_project_reads_edits_and_git_share_the_registered_root() {
         )
     };
     git(&["init", "-q"]);
+    git(&["config", "core.autocrlf", "false"]);
     fs::write(root.join("note.txt"), "old\n").unwrap();
     fs::write(root.join(".env"), "hidden").unwrap();
     git(&["add", "note.txt"]);
@@ -142,6 +143,13 @@ fn local_project_reads_edits_and_git_share_the_registered_root() {
             .create_project("test", Some(root), false)
             .await
             .unwrap();
+        // Windows registration returns a display path without the verbatim
+        // prefix. Use the same registered identity as the inspector does.
+        assert_eq!(
+            std::fs::canonicalize(&project.path).unwrap(),
+            std::path::Path::new(root)
+        );
+        let root = project.path.as_str();
         let call = |name: &str, args| {
             Operation::parse(name, args).unwrap().execute(
                 client.clone(),

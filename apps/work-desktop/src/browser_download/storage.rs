@@ -132,13 +132,16 @@ mod platform {
         fs,
         os::windows::fs::{MetadataExt, OpenOptionsExt},
     };
+    use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
     // Deny rename/delete sharing until publication or cleanup. Reject junctions
     // as well as symlinks by inspecting the opened reparse point itself.
     fn pin(path: &Path) -> io::Result<File> {
         let dir = fs::OpenOptions::new()
             .read(true)
-            .share_mode(1)
+            // Renaming a child requires write sharing on its parent. Keep
+            // FILE_SHARE_DELETE off so the pinned directories cannot move.
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
             .custom_flags(0x0200_0000 | 0x0020_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
             .open(path)?;
         let metadata = dir.metadata()?;

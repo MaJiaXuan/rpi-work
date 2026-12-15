@@ -29,6 +29,23 @@ fn identity(runtime: &Path) -> Option<String> {
         hash.update(meta.ctime().to_le_bytes());
         hash.update(meta.ctime_nsec().to_le_bytes());
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        // NTFS can reuse the creation time of a replaced file. Size and
+        // timestamps alone cannot distinguish two rapid, same-size installs.
+        let file = fs::File::open(&path).ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `file` owns the handle and `info` is writable for the call.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        hash.update(info.dwVolumeSerialNumber.to_le_bytes());
+        hash.update(info.nFileIndexHigh.to_le_bytes());
+        hash.update(info.nFileIndexLow.to_le_bytes());
+    }
     Some(format!("{:x}", hash.finalize()))
 }
 
