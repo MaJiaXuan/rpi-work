@@ -368,7 +368,7 @@ pub(super) struct RowStyle {
 }
 
 pub(super) enum StableRow {
-    User,
+    User(Weak<MessageMarkdown>),
     CollapsedActivity(usize),
     Assistant {
         view: Weak<MessageMarkdown>,
@@ -380,7 +380,7 @@ pub(super) enum StableRow {
 impl StableRow {
     fn matches(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::User, Self::User) => true,
+            (Self::User(view), Self::User(next)) => Weak::ptr_eq(view, next),
             (Self::CollapsedActivity(sections), Self::CollapsedActivity(next_sections)) => {
                 sections == next_sections
             }
@@ -406,6 +406,7 @@ impl StableRow {
 }
 
 pub(super) struct RowMeasurement {
+    pub(super) first: usize,
     history: WeakHistory<Vec<Value>>,
     style: RowStyle,
     stable: Vec<Option<StableRow>>,
@@ -418,6 +419,7 @@ impl RowMeasurement {
         stable: Vec<Option<StableRow>>,
     ) -> Self {
         Self {
+            first: 0,
             history: Arc::downgrade(history),
             style,
             stable,
@@ -438,18 +440,41 @@ impl MeasuredRows {
         keys: &[(String, bool)],
         visible: std::ops::Range<Pixels>,
     ) -> Vec<Option<Pixels>> {
-        if !WeakHistory::ptr_eq(&self.input.history, &input.history)
-            || self.input.style != input.style
-        {
+        if self.input.style != input.style {
             return Vec::new();
         }
+        // Loading earlier messages replaces the history Arc. Align the old
+        // suffix only if every key still matches. Text rows also require the
+        // exact Markdown instance retained by RowBuilder for unchanged source.
+        let added = if WeakHistory::ptr_eq(&self.input.history, &input.history) {
+            0
+        } else {
+            let added = input.stable.len().saturating_sub(self.input.stable.len());
+            if added == 0
+                || self.input.first != 0
+                || !keys
+                    .iter()
+                    .skip(added)
+                    .zip(&geometry.rows)
+                    .all(|((key, _), (old, _, _))| key == old)
+            {
+                return Vec::new();
+            }
+            added
+        };
         keys.iter()
             .zip(&input.stable)
             .enumerate()
             .map(|(index, ((key, _), row))| {
-                let (previous_key, _, top) = geometry.rows.get(index)?;
-                let height = *self.heights.get(index)?;
-                let previous_row = self.input.stable.get(index)?.as_ref()?;
+                // The previous layout may only contain the latest rows.
+                let previous = index.checked_sub(added)?;
+                let local = previous.checked_sub(self.input.first)?;
+                let (previous_key, _, top) = geometry.rows.get(local)?;
+                let height = *self.heights.get(local)?;
+                let previous_row = self.input.stable.get(previous)?.as_ref()?;
+                if added != 0 && matches!(previous_row, StableRow::CollapsedActivity(_)) {
+                    return None;
+                }
                 (previous_key == key
                     && (*top + height <= visible.start || *top >= visible.end)
                     && row.as_ref()?.matches(previous_row))
@@ -705,6 +730,46 @@ impl Reading {
         self.viewport.borrow().active_user.clone()
     }
 
+    /// Measure a long initial history from the live edge. Keep original indices
+    /// for actions and only publish real bounds for the suffix already laid out.
+    /// A scroll, restore or page change ends batching and uses the normal anchor.
+    pub(super) fn first_row(&self, scroll: &ScrollHandle, input: &RowMeasurement) -> usize {
+        // Leave headroom for presenting all messages in the first frame.
+        // Later frames only have to lay out the next batch and the live tail.
+        const FIRST: usize = 40;
+        let state = self.viewport.borrow();
+        let count = input.stable.len();
+        if count < 2 * FIRST
+            || state
+                .restore
+                .as_ref()
+                .is_some_and(|p| *p != Position::Bottom)
+            || (state.restore.is_none()
+                && state
+                    .geometry
+                    .as_ref()
+                    .is_some_and(|g| g.has_later_content(scroll.offset().y)))
+        {
+            return 0;
+        }
+        match &state.measured_rows {
+            Some(previous) if WeakHistory::ptr_eq(&previous.input.history, &input.history) => {
+                previous
+                    .input
+                    .first
+                    .saturating_sub(2 * FIRST)
+                    .min(count - FIRST)
+            }
+            // Don't keep rebuilding expensive, uncacheable cards in every batch.
+            None if state.geometry.as_ref().is_none_or(|g| g.rows.len() < FIRST)
+                && input.stable.iter().all(Option::is_some) =>
+            {
+                count - FIRST
+            }
+            _ => 0,
+        }
+    }
+
     pub(super) fn reusable_row_heights(
         &self,
         scroll: &ScrollHandle,
@@ -716,6 +781,7 @@ impl Reading {
         let height = scroll.bounds().size.height;
         if let (Some(geometry), Some(measured)) = (&state.geometry, &state.measured_rows)
             && (state.restore.is_none()
+                || (offset == px(0.) && state.restore == Some(Position::Offset(px(0.))))
                 || (state.restore == Some(Position::Bottom) && !geometry.has_later_content(offset)))
             && height > px(0.0)
         {
@@ -740,6 +806,7 @@ impl Reading {
         track_user: bool,
         view: WeakEntity<Shell>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
+        let first = measurement.as_ref().map_or(0, |input| input.first);
         let viewport = Rc::clone(&self.viewport);
         let offset_before_layout = scroll.offset().y;
         if !keys.is_empty() {
@@ -782,6 +849,7 @@ impl Reading {
             let geometry = Geometry {
                 rows: keys
                     .iter()
+                    .skip(first)
                     .zip(&bounds)
                     .map(|((key, durable), bounds)| {
                         (key.clone(), *durable, bounds.top() - content_top)
@@ -832,7 +900,7 @@ impl Reading {
                         input: Rc::clone(input),
                         heights: bounds
                             .iter()
-                            .take(keys.len())
+                            .take(keys.len() - first)
                             .map(|bounds| bounds.size.height)
                             .collect(),
                     });
@@ -931,11 +999,9 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "ui-tests")]
-    #[gpui::test]
-    fn live_history_survives_appends_and_measures_during_tool_execution(
+    fn live_window(
         cx: &mut gpui::TestAppContext,
-    ) {
-        use work_core::{MessageBlock, RunPhase, RunProjection, ToolStatus};
+    ) -> (gpui::Entity<Shell>, &mut gpui::VisualTestContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::updates::Updates::initialize(vec![], cx);
@@ -953,6 +1019,16 @@ mod tests {
                 .read(cx)
                 .active()
         });
+        (shell, cx)
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn live_history_survives_appends_and_measures_during_tool_execution(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use work_core::{MessageBlock, RunPhase, RunProjection, ToolStatus};
+        let (shell, cx) = live_window(cx);
         let history = Arc::new((0..64).map(|i| json!({
             "entryId":format!("message-{i}"), "role":if i % 2 == 0 { "user" } else { "assistant" },
             "content": format!("第 {i} 条历史消息")
@@ -1087,6 +1163,99 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn long_history_measures_from_the_end_and_honors_a_jump_mid_load(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = live_window(cx);
+        let history = Arc::new((0..192).map(|i| json!({
+            "entryId": format!("message-{i}"), "role": if i % 2 == 0 {"user"} else {"assistant"},
+            "content": format!("第 {i} 条 **历史** 消息\n\n- 列表\n- `value`")
+        })).collect::<Vec<_>>());
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let index = shell.session.unwrap();
+                shell.apply_frame(
+                    index,
+                    SessionFrame {
+                        session_id: "dark".into(),
+                        history,
+                        message_page: Default::default(),
+                        projection: work_core::RunProjection::new("dark"),
+                        settlement: None,
+                        access: None,
+                        dialogs: vec![],
+                        pending_resume: false,
+                        event: "connection_online".into(),
+                        tool_call_id: None,
+                        thinking_boundary: None,
+                        compaction_active: None,
+                        observed_at: std::time::Instant::now(),
+                    },
+                    cx,
+                );
+                shell
+                    .transcript
+                    .reading
+                    .show_latest(&shell.transcript.scroll);
+            });
+            let draw = |window: &mut Window, cx: &mut App| {
+                window.refresh();
+                window.draw(cx).clear();
+                let t = &shell.read(cx).transcript;
+                let state = t.reading.viewport.borrow();
+                let geometry = state.geometry.as_ref().unwrap();
+                let first = state.measured_rows.as_ref().unwrap().input.first;
+                assert_eq!(geometry.rows.len(), t.rows.len() - first);
+                assert_eq!(geometry.rows[0].0, t.rows[first].key());
+                assert_eq!(
+                    geometry.rows.last().unwrap().0,
+                    t.rows.last().unwrap().key()
+                );
+                assert_eq!(t.scroll.offset().y, -t.scroll.max_offset().height);
+                first
+            };
+            let mut first = draw(window, cx);
+            assert!(first > 0);
+            while first != 0 {
+                let next = draw(window, cx);
+                assert!(next < first);
+                first = next;
+            }
+            let t = &shell.read(cx).transcript;
+            let max = t.scroll.max_offset().height;
+            t.reading.show_start(&t.scroll);
+            window.refresh();
+            window.draw(cx).clear();
+            let t = &shell.read(cx).transcript;
+            assert_eq!(t.scroll.offset().y, px(0.));
+            assert!((max - t.scroll.max_offset().height).abs() <= px(0.5));
+
+            shell.update(cx, |shell, _| {
+                let t = &mut shell.transcript;
+                t.reading = Reading::default();
+                t.scroll = ScrollHandle::new();
+                t.reading.show_latest(&t.scroll);
+            });
+            assert!(draw(window, cx) > 0);
+            let t = &shell.read(cx).transcript;
+            t.reading.jump_to_row(&t.scroll, t.rows[4].key().to_owned());
+            window.refresh();
+            window.draw(cx).clear();
+            let t = &shell.read(cx).transcript;
+            let state = t.reading.viewport.borrow();
+            assert_eq!(state.geometry.as_ref().unwrap().rows.len(), t.rows.len());
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let t = &shell.read(cx).transcript;
+            let state = t.reading.viewport.borrow();
+            let top = state.geometry.as_ref().unwrap().rows[4].2 + t.scroll.offset().y;
+            assert!((top - px(8.)).abs() <= px(0.5), "jumped to {top:?}");
+        });
+    }
+
     #[test]
     fn offscreen_rows_reuse_only_the_same_measurement_input() {
         let history = Arc::new(vec![Value::Null]);
@@ -1104,18 +1273,19 @@ mod tests {
             fork_messages: true,
             edit_messages: false,
         };
+        let view_for_user = Rc::downgrade(&view);
         let input = |history, width, view| {
             RowMeasurement::new(
                 history,
                 style(width),
                 vec![
-                    Some(StableRow::User),
+                    Some(StableRow::User(view_for_user.clone())),
                     Some(StableRow::Assistant {
                         view,
                         progress: false,
                         actions: true,
                     }),
-                    Some(StableRow::User),
+                    Some(StableRow::User(view_for_user.clone())),
                 ],
             )
         };
@@ -1169,6 +1339,24 @@ mod tests {
                 .reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0))
                 .is_empty()
         );
+        let mut earlier = input(&replaced, 400.0, Rc::downgrade(&view));
+        earlier.stable.insert(0, None);
+        let mut prefixed = keys.clone();
+        prefixed.insert(0, ("user/earlier".into(), true));
+        let reuse = |input: &RowMeasurement, keys: &[(String, bool)]| {
+            measured.reusable_heights(&geometry, input, keys, px(250.0)..px(550.0))
+        };
+        assert_eq!(
+            reuse(&earlier, &prefixed),
+            [None, Some(px(75.0)), Some(px(100.0)), None]
+        );
+        earlier.stable[1] = Some(StableRow::User(Rc::downgrade(&changed_view)));
+        assert_eq!(
+            reuse(&earlier, &prefixed),
+            [None, None, Some(px(100.0)), None]
+        );
+        prefixed.swap(1, 3);
+        assert!(reuse(&earlier, &prefixed).is_empty());
         assert!(!StableRow::CollapsedActivity(1).matches(&StableRow::CollapsedActivity(2)));
     }
 

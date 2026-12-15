@@ -333,15 +333,20 @@ impl Shell {
             .collect();
 
         let measurement = self.measure_rows(messages, window, cx);
+        let first = measurement.as_ref().map_or(0, |input| input.first);
+        if first > 0 {
+            window.request_animation_frame();
+        }
         let heights = measurement.as_ref().map_or_else(Vec::new, |input| {
             reading.reusable_row_heights(scroll, input, &row_keys)
         });
         let placeholders = heights
             .iter()
             .enumerate()
-            .filter_map(|(index, height)| height.map(|_| index))
+            .skip(first)
+            .filter_map(|(index, height)| height.map(|_| index - first))
             .collect::<Vec<_>>();
-        let virtualized = !placeholders.is_empty();
+        let virtualized = first > 0 || !placeholders.is_empty();
         let reading_layout = reading.layout(
             scroll.clone(),
             row_keys,
@@ -354,7 +359,7 @@ impl Shell {
         let mut gaps = Vec::new();
         let mut rendered_rows = Vec::new();
         let mut gap = Gap::default();
-        for (index, row) in rows.iter().chain(immediate).enumerate() {
+        for (index, row) in rows.iter().chain(immediate).enumerate().skip(first) {
             let previous = index.checked_sub(1).and_then(|index| rows.get(index));
             let spacing = px(row.spacing_before(previous, self.preferences.compact));
             if let Some(&Some(height)) = heights.get(index) {
@@ -446,8 +451,12 @@ impl Shell {
                     Row::User {
                         durable_key: true,
                         attachments,
+                        text,
+                        view,
                         ..
-                    } if attachments.is_empty() => Some(transcript::StableRow::User),
+                    } if attachments.is_empty() && !text.trim().is_empty() => {
+                        Some(transcript::StableRow::User(Rc::downgrade(view)))
+                    }
                     Row::Assistant {
                         durable_key: true,
                         streaming: false,
@@ -470,7 +479,7 @@ impl Shell {
                     _ => None,
                 })
                 .collect();
-            Rc::new(transcript::RowMeasurement::new(
+            let mut input = transcript::RowMeasurement::new(
                 history,
                 transcript::RowStyle {
                     width: reading_width,
@@ -489,7 +498,9 @@ impl Shell {
                     edit_messages,
                 },
                 stable,
-            ))
+            );
+            input.first = reading.first_row(page.scroll, &input);
+            Rc::new(input)
         })
     }
 
