@@ -19,7 +19,7 @@ impl Shell {
         messages: &Messages<'_>,
         index: usize,
         row: &Row,
-        heights: &[Option<Pixels>],
+        spacing: Pixels,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Messages {
@@ -27,11 +27,8 @@ impl Shell {
             reading_width,
             ..
         } = *messages;
-        let rows = page.rows;
-        let compact = self.preferences.compact;
         let palette = self.palette;
         let active_find_row = self.transcript.search.active_row();
-        let previous = index.checked_sub(1).and_then(|index| rows.get(index));
         let outer = div()
             .id(SharedString::from(row.key().to_owned()))
             .when(matches!(row, Row::User { .. }), |row| {
@@ -39,11 +36,7 @@ impl Shell {
             })
             .flex_none()
             .min_w_0()
-            .mt(px(row.spacing_before(previous, compact)));
-        if let Some(height) = heights.get(index).copied().flatten() {
-            row.release_markdown();
-            return outer.h(height);
-        }
+            .mt(spacing);
         let user_avatar = matches!(row, Row::User { .. })
             .then(|| self.conversation_avatar(settings::AvatarRole::User))
             .flatten();

@@ -12,9 +12,49 @@ use work_core::{RunPhase, SettlementOutcome};
 use work_plugin_api::UiSlot;
 
 use super::turn_changes::Summary;
-use gpui::{Div, ScrollHandle, Stateful};
+use gpui::{Bounds, Div, Pixels, ScrollHandle, Stateful};
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
+
+/// Consecutive measured rows share one layout element. Keep the exact offset
+/// of each message inside it, including the original inter-message spacing.
+#[derive(Default)]
+struct Gap {
+    child: usize,
+    height: Pixels,
+    rows: Vec<(Pixels, Pixels)>,
+}
+
+impl Gap {
+    fn push(&mut self, spacing: Pixels, height: Pixels) {
+        self.height += spacing;
+        self.rows.push((self.height, height));
+        self.height += height;
+    }
+
+    // Reading anchors, search and the next measurement all use logical rows.
+    fn expand(gaps: &[Self], bounds: Vec<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+        if gaps.is_empty() {
+            return bounds;
+        }
+        let extra: usize = gaps.iter().map(|gap| gap.rows.len() - 1).sum();
+        let mut rows = Vec::with_capacity(bounds.len() + extra);
+        let mut gaps = gaps.iter().peekable();
+        for (index, child) in bounds.into_iter().enumerate() {
+            if let Some(gap) = gaps.next_if(|gap| gap.child == index) {
+                for &(top, height) in &gap.rows {
+                    let mut row = child;
+                    row.origin.y += top;
+                    row.size.height = height;
+                    rows.push(row);
+                }
+            } else {
+                rows.push(child);
+            }
+        }
+        rows
+    }
+}
 
 /// One source of truth for the rows and scroll position on the current page.
 /// Queued messages are appended only to live pages, outside the durable rows.
@@ -311,13 +351,31 @@ impl Shell {
             cx.weak_entity(),
         );
         let reading_layout = self.transcript_search_layout(reading_layout, cx);
-        let visible_rows = rows.iter().chain(immediate);
-
-        let rendered_rows = visible_rows
-            .enumerate()
-            .map(|(index, row)| self.message_row(messages, index, row, &heights, cx));
+        let mut gaps = Vec::new();
+        let mut rendered_rows = Vec::new();
+        let mut gap = Gap::default();
+        for (index, row) in rows.iter().chain(immediate).enumerate() {
+            let previous = index.checked_sub(1).and_then(|index| rows.get(index));
+            let spacing = px(row.spacing_before(previous, self.preferences.compact));
+            if let Some(&Some(height)) = heights.get(index) {
+                row.release_markdown();
+                gap.push(spacing, height);
+                if !matches!(heights.get(index + 1), Some(Some(_))) {
+                    gap.child = rendered_rows.len();
+                    rendered_rows.push(div().flex_none().h(gap.height).into_any_element());
+                    gaps.push(std::mem::take(&mut gap));
+                }
+            } else {
+                rendered_rows.push(
+                    self.message_row(messages, index, row, spacing, cx)
+                        .into_any_element(),
+                );
+            }
+        }
         let column = div()
-            .on_children_prepainted(reading_layout)
+            .on_children_prepainted(move |bounds, window, cx| {
+                reading_layout(Gap::expand(&gaps, bounds), window, cx)
+            })
             .flex()
             .flex_col()
             .flex_none()

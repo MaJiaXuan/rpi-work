@@ -1023,6 +1023,15 @@ mod tests {
             assert!(heights.iter().flatten().count() > 0);
             assert_eq!(heights.last(), Some(&None));
         });
+        let original_layout = cx.update(|_, cx| {
+            let t = &shell.read(cx).transcript;
+            let state = t.reading.viewport.borrow();
+            (
+                state.geometry.as_ref().unwrap().rows.clone(),
+                state.measured_rows.as_ref().unwrap().heights.clone(),
+                t.scroll.max_offset().height,
+            )
+        });
         // Moving away from the live edge keeps both cold ends virtualized.
         for bottom in [false, true] {
             cx.update(|_, cx| {
@@ -1055,6 +1064,22 @@ mod tests {
             cx.update(|_, cx| {
                 let t = &shell.read(cx).transcript;
                 assert_eq!(t.reading.later_content(), !bottom);
+                let state = t.reading.viewport.borrow();
+                let rows = &state.geometry.as_ref().unwrap().rows;
+                let heights = &state.measured_rows.as_ref().unwrap().heights;
+                assert_eq!(rows.len(), original_layout.0.len());
+                assert_eq!(heights.len(), original_layout.1.len());
+                // At 2x GPUI snaps freshly laid-out text edges to half pixels.
+                for (index, (key, durable, top)) in rows.iter().enumerate() {
+                    let expected = &original_layout.0[index];
+                    assert_eq!((key, durable), (&expected.0, &expected.1));
+                    assert!((*top - expected.2).abs() <= px(0.5), "top at {index}");
+                    assert!(
+                        (heights[index] - original_layout.1[index]).abs() <= px(0.5),
+                        "height at {index}"
+                    );
+                }
+                assert_eq!(t.scroll.max_offset().height, original_layout.2);
                 if bottom {
                     assert_eq!(t.scroll.offset().y, -t.scroll.max_offset().height);
                 }
