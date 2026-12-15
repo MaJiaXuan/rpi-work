@@ -3,11 +3,11 @@
 use crate::LocalWorkspace;
 use crate::{
     AuthState, AuthStatus, Capabilities, ClientError, Diff, EventStream, FileContent, FileListing,
-    GitStatus, Health, History, HostResponse, MESSAGE_PAGE_SIZE, MessageIdentity, MessagePage,
-    MessagePageInfo, ModelDescriptor, Project, ProjectFolders, QueueCancellation, QueueMutation,
-    QueueSnapshot, RuntimeState, SessionBranch, SessionConnection, SessionMutation,
-    SessionPreferences, SessionSummary, Snapshot, ToolCatalog, WorkClient, snapshot_dialogs,
-    snapshot_state, unsupported,
+    GitStatus, Health, History, HostResponse, MESSAGE_PAGE_SIZE, MessagePage, MessagePageInfo,
+    ModelDescriptor, Project, ProjectFolders, QueueCancellation, QueueMutation, QueueSnapshot,
+    RuntimeState, SessionBranch, SessionConnection, SessionMutation, SessionPreferences,
+    SessionSummary, Snapshot, ToolCatalog, WorkClient, connection_snapshot, snapshot_dialogs,
+    unsupported,
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -1223,16 +1223,12 @@ impl WorkspaceClient {
         session_id: String,
         access: &crate::SessionAccess,
     ) -> Result<SessionConnection, ClientError> {
-        let (snapshot, stream) = self
+        let (mut snapshot, stream) = self
             .snapshot_stream_with_access(&session_id, access)
             .await?;
-        let (messages, projection) = snapshot_state(&snapshot)?;
-        let mut identity = MessageIdentity::default();
-        for item in &snapshot.events {
-            identity.annotate(&item.event, Some(item.seq));
-        }
         let pending_dialogs = snapshot_dialogs(&snapshot);
         let message_page_info = MessagePageInfo::from_snapshot(&snapshot);
+        let (messages, projection, identity) = connection_snapshot(&mut snapshot)?;
         let reconnecting = projection.connection != work_core::ConnectionState::Online;
         Ok(SessionConnection {
             client: self.clone(),

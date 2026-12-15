@@ -957,3 +957,45 @@ fn summary_filter_keeps_tool_and_settlement_control_events() {
         matches!(&projection.blocks[..], [work_core::MessageBlock::ToolCall { id, status: work_core::ToolStatus::Completed, .. }] if id == "call")
     );
 }
+
+#[test]
+fn settled_connection_keeps_the_original_page_allocation() {
+    let mut snapshot = fixture(
+        vec![json!({"entryId":"u","role":"user","content":"large body"})],
+        vec![
+            json!({"type":"message_end", "message":{"entryId":"u","role":"user","content":"large body"}}),
+        ],
+    );
+    let page = snapshot.messages.as_ptr();
+    let body = snapshot.messages[0]["content"].as_str().unwrap().as_ptr();
+    let (messages, projection, _) = connection_snapshot(&mut snapshot).unwrap();
+    assert_eq!(messages.as_ptr(), page);
+    assert_eq!(messages[0]["content"].as_str().unwrap().as_ptr(), body);
+    assert_eq!(projection.cursor, Some(1));
+}
+
+#[test]
+fn replay_preserves_first_matching_role_and_original_slots() {
+    let original = vec![
+        json!({"entryId":"same","role":"user","content":"question"}),
+        json!({"entryId":"same","role":"assistant","content":"first"}),
+        json!({"entryId":"same","role":"assistant","content":"second"}),
+        json!({"role":"assistant","content":"no id"}),
+    ];
+    for replay in [
+        None,
+        Some(vec![
+            json!({"entryId":"same","role":"assistant","content":"updated"}),
+            json!({"entryId":"live","role":"assistant","content":"event only"}),
+            json!({"entryId":"same","role":"assistant","content":"later"}),
+        ]),
+    ] {
+        let expected = if replay.is_some() { "updated" } else { "first" };
+        let result = snapshot_replay::restore_bodies(&mut original.clone(), replay);
+        assert_eq!(result.len(), original.len());
+        assert_eq!(result[0], original[0]);
+        assert_eq!(result[1]["content"], expected);
+        assert_eq!(result[2], result[1]);
+        assert_eq!(result[3], original[3]);
+    }
+}

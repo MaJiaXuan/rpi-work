@@ -1997,7 +1997,7 @@ impl SessionConnection {
     }
 
     async fn restore_snapshot(&mut self) -> Result<(), ClientError> {
-        let (snapshot, stream, access) = {
+        let (mut snapshot, stream, access) = {
             // A half-open HTTP request can outlive the failed event stream.
             // Bound each attempt so a stalled read cannot stop reconnecting.
             let restore = self.client.snapshot_stream(&self.session_id);
@@ -2011,7 +2011,8 @@ impl SessionConnection {
             }
         };
         let pending_dialogs = snapshot_dialogs(&snapshot);
-        let (messages, projection) = snapshot_state(&snapshot)?;
+        let message_page_info = MessagePageInfo::from_snapshot(&snapshot);
+        let (messages, projection, identity) = connection_snapshot(&mut snapshot)?;
         if projection.connection != ConnectionState::Online {
             return Err(ClientError::Protocol(
                 "Session went offline while restoring its subscription".into(),
@@ -2020,12 +2021,9 @@ impl SessionConnection {
         // Publish the new snapshot only once its subscription is ready.
         self.projection = projection;
         self.settlement = SessionSettlement::from_snapshot(&snapshot);
-        self.identity = MessageIdentity::default();
-        for item in &snapshot.events {
-            self.identity.annotate(&item.event, Some(item.seq));
-        }
+        self.identity = identity;
         self.history_len = messages.len();
-        self.message_page_info = MessagePageInfo::from_snapshot(&snapshot);
+        self.message_page_info = message_page_info;
         self.messages = Arc::new(messages);
         self.pending_dialogs = pending_dialogs;
         self.pending_resume = snapshot_pending_resume(&snapshot);
@@ -2717,10 +2715,36 @@ pub fn dialog_from_wire(wire: &WireEvent) -> Result<Option<PendingDialog>, Clien
 mod snapshot_replay;
 
 pub fn projection_from_snapshot(snapshot: &Snapshot) -> Result<RunProjection, ClientError> {
-    snapshot_state(snapshot).map(|(_, projection)| projection)
+    replay_snapshot(snapshot).map(|(_, projection, _)| projection)
 }
 
+#[cfg(test)]
 fn snapshot_state(snapshot: &Snapshot) -> Result<(Vec<Value>, RunProjection), ClientError> {
+    let (messages, projection, _) = connection_snapshot(&mut snapshot.clone())?;
+    Ok((messages, projection))
+}
+
+impl MessageHistory for std::borrow::Cow<'_, [Value]> {
+    fn entries(&self) -> &[Value] {
+        self
+    }
+    fn entries_mut(&mut self) -> &mut Vec<Value> {
+        self.to_mut()
+    }
+}
+
+// Move the page only after the caller has validated its original pagination.
+fn connection_snapshot(
+    snapshot: &mut Snapshot,
+) -> Result<(Vec<Value>, RunProjection, MessageIdentity), ClientError> {
+    let (replayed, projection, identity) = replay_snapshot(snapshot)?;
+    let messages = snapshot_replay::restore_bodies(&mut snapshot.messages, replayed);
+    Ok((messages, projection, identity))
+}
+
+fn replay_snapshot(
+    snapshot: &Snapshot,
+) -> Result<(Option<Vec<Value>>, RunProjection, MessageIdentity), ClientError> {
     let mut projection = RunProjection::new(snapshot.session_id.clone());
     if matches!(snapshot.status.as_deref(), Some("offline" | "closed")) {
         projection.connection = ConnectionState::Offline;
@@ -2743,12 +2767,12 @@ fn snapshot_state(snapshot: &Snapshot) -> Result<(Vec<Value>, RunProjection), Cl
         .map(|item| identity.annotate(&item.event, Some(item.seq)))
         .collect();
     let covered = snapshot_replay::covered_events(snapshot, &annotated);
-    // Replay needs the same owner-transfer evidence as live delivery. Keep a
-    // private copy: projection restoration must not rewrite snapshot history.
-    let mut replay_messages = snapshot.messages.clone();
+    // A settled snapshot usually has no uncovered message updates. Copy the
+    // page only if replay actually writes to its private history.
+    let mut replay_messages = std::borrow::Cow::Borrowed(snapshot.messages.as_slice());
     let mut body_sources = std::collections::HashSet::new();
     let mut replayed_settlement = false;
-    for (index, item) in snapshot.events.iter().enumerate() {
+    for (index, (item, data)) in snapshot.events.iter().zip(annotated).enumerate() {
         let mut event = WireEvent {
             id: Some(item.seq.to_string()),
             seq: Some(item.seq),
@@ -2758,7 +2782,7 @@ fn snapshot_state(snapshot: &Snapshot) -> Result<(Vec<Value>, RunProjection), Cl
                 .and_then(Value::as_str)
                 .unwrap_or("unknown")
                 .into(),
-            data: annotated[index].clone(),
+            data,
         };
         replayed_settlement |= event.event_type == "agent_settled";
         // ACP snapshots include prior process generations. Only the current
@@ -2821,24 +2845,11 @@ fn snapshot_state(snapshot: &Snapshot) -> Result<(Vec<Value>, RunProjection), Cl
         });
     }
     projection.cursor = Some(snapshot.last_seq);
-    // Publish replayed bodies for existing history owners too; otherwise
-    // canonical projection text is hidden behind a stale snapshot body. Do not
-    // append event-only rows here: their chronological slots belong to projection.
-    let messages = snapshot
-        .messages
-        .iter()
-        .map(|original| {
-            entry_id(original)
-                .and_then(|id| {
-                    replay_messages.iter().find(|item| {
-                        entry_id(item) == Some(id) && message_role(item) == message_role(original)
-                    })
-                })
-                .unwrap_or(original)
-                .clone()
-        })
-        .collect();
-    Ok((messages, projection))
+    let updates = match replay_messages {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(messages) => Some(messages),
+    };
+    Ok((updates, projection, identity))
 }
 
 #[cfg(test)]

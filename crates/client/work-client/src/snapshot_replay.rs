@@ -4,6 +4,48 @@ use super::{
 };
 use serde_json::{Value, json};
 
+// Keep persisted slots and order. Event-only rows belong to the projection.
+// Duplicate IDs must continue to use the first body with the same role.
+pub(super) fn restore_bodies(
+    originals: &mut Vec<Value>,
+    replayed: Option<Vec<Value>>,
+) -> Vec<Value> {
+    let mut messages = std::mem::take(originals);
+    let source = replayed.as_deref().unwrap_or(&messages);
+    let mut first = std::collections::HashMap::with_capacity(source.len());
+    for (index, item) in source.iter().enumerate() {
+        if let Some(id) = entry_id(item) {
+            first.entry((id, message_role(item))).or_insert(index);
+        }
+    }
+    let replacements: Vec<_> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, original)| {
+            let key = (entry_id(original)?, message_role(original));
+            let &owner = first.get(&key)?;
+            (replayed.is_some() || owner != index).then_some((index, owner))
+        })
+        .collect();
+    if let Some(mut replayed) = replayed {
+        // Move each first owner and copy only repeated references to it.
+        let mut moved = vec![None; replayed.len()];
+        for (index, owner) in replacements {
+            messages[index] = if let Some(previous) = moved[owner] {
+                Value::clone(&messages[previous])
+            } else {
+                moved[owner] = Some(index);
+                replayed[owner].take()
+            };
+        }
+    } else {
+        for (index, owner) in replacements {
+            messages[index] = messages[owner].clone();
+        }
+    }
+    messages
+}
+
 // Value equality compares the complete structure (including images, reasoning,
 // tool calls and metadata), independently of object key order. Transport timing
 // and ID aliases are excluded; authoritative IDs are checked before this fingerprint.
