@@ -23,7 +23,10 @@ pub(super) const NO_DELIVERY_RECEIPT: &str = "暂无可验证的发送回执，�
 type PromptResult = Result<Result<HostResponse<Value>, ClientError>, String>;
 
 enum Acknowledgement {
-    Accepted(Option<String>),
+    Accepted {
+        output: Option<String>,
+        native_request: Option<Value>,
+    },
     Rejected(String),
     Unknown(Option<OperationRef>),
     NoReceipt,
@@ -38,8 +41,12 @@ impl Acknowledgement {
         match result {
             Some(Ok(Ok(reply))) => {
                 let output = (kind == "execute_command").then(|| slash_output(reply.data.as_ref()));
+                let native_request = reply.id.clone();
                 match command_admission(reply, Some(kind), requires_acceptance(kind)) {
-                    Some(Ok(())) => Self::Accepted(output),
+                    Some(Ok(())) => Self::Accepted {
+                        output,
+                        native_request,
+                    },
                     Some(Err(reason)) => Self::Rejected(reason),
                     None => Self::Unknown(None),
                 }
@@ -56,10 +63,20 @@ impl Acknowledgement {
     }
 
     fn receipt(kind: &str, status: Option<OperationStatus>) -> Self {
+        // Use the native HostResponse ID, never the outer Work operation ID.
+        let native_request = match &status {
+            Some(OperationStatus::KnownResult {
+                outcome: work_core::api::realtime::OperationOutcome::Succeeded { value },
+            }) => value.get("id").cloned(),
+            _ => None,
+        };
         match status
             .and_then(|status| interpret_receipt(status, Some(kind), requires_acceptance(kind)))
         {
-            Some(Ok(())) => Self::Accepted(None),
+            Some(Ok(())) => Self::Accepted {
+                output: None,
+                native_request,
+            },
             Some(Err(reason)) => Self::Rejected(reason),
             None => Self::NoReceipt,
         }
@@ -70,9 +87,12 @@ impl Acknowledgement {
             return;
         };
         match self {
-            Self::Accepted(output) => {
+            Self::Accepted {
+                output,
+                native_request,
+            } => {
                 queue.finish_deferred(index, true);
-                draft.accept();
+                draft.accept_request(native_request);
                 draft.notice = output;
             }
             Self::Rejected(reason) => {
@@ -324,13 +344,13 @@ impl Shell {
             this.update(cx, |shell, cx| {
                 if std::env::var_os("RPI_GPUI_TRACE").is_some() {
                     let label = match &outcome {
-                        Acknowledgement::Accepted(_) => "accepted",
+                        Acknowledgement::Accepted { .. } => "accepted",
                         Acknowledgement::Rejected(_) => "rejected",
                         _ => "unknown",
                     };
                     eprintln!("prompt acknowledgement: {label}");
                 }
-                if kind == "prompt" && matches!(outcome, Acknowledgement::Accepted(_)) {
+                if kind == "prompt" && matches!(outcome, Acknowledgement::Accepted { .. }) {
                     shell.request_session_catalog_refresh();
                 }
                 outcome.apply(index, &mut shell.drafts, &mut shell.queue);
@@ -516,6 +536,48 @@ mod tests {
     }
 
     #[test]
+    fn matching_native_ack_recovers_first_long_reply_and_preserves_next_draft() {
+        use work_core::{RunPhase, RunProjection, SettlementOutcome};
+        let response = json!({"type":"response","command":"prompt","success":true,"id":"native-42","data":{"accepted":true}});
+        for ack in [
+            direct("prompt", response.clone()),
+            recovered("prompt", response),
+        ] {
+            let mut drafts = Drafts::default();
+            let mut queue = message_queue::Panel::default();
+            let key = DraftKey::Session(0);
+            let draft = drafts.edit(key);
+            draft.input.replace(None, "first");
+            draft.begin(true, "prompt", Some(12), None);
+            ack.apply(0, &mut drafts, &mut queue);
+            let draft = drafts.edit(key);
+            draft.input.replace(None, "next");
+            let mut run = RunProjection::new("session");
+            run.phase = RunPhase::Settled(SettlementOutcome::Completed);
+            run.cursor = Some(1012);
+            let mut settled = work_client::SessionSettlement {
+                seq: None,
+                run_id: None,
+                execution_id: None,
+                request_id: Some(json!("other")),
+            };
+            assert_eq!(
+                draft.observe("connection_online", &run, Some(&settled)),
+                Some((12, 1012))
+            );
+            assert!(draft.pending().awaiting_reply);
+            settled.request_id = Some(json!("native-42"));
+            assert_eq!(
+                draft.observe("connection_online", &run, Some(&settled)),
+                None
+            );
+            assert!(!draft.pending().awaiting_reply);
+            assert!(draft.can_send());
+            assert_eq!(draft.message(), "next");
+        }
+    }
+
+    #[test]
     fn shared_draft_lifecycle() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/session-interactions.json"
@@ -555,7 +617,15 @@ mod tests {
         uncertain(&mut drafts, &mut queue, "one");
         delivery.start_check(0, &drafts).unwrap();
         uncertain(&mut drafts, &mut queue, "two");
-        delivery.finish_check(0, Acknowledgement::Accepted(None), &mut drafts, &mut queue);
+        delivery.finish_check(
+            0,
+            Acknowledgement::Accepted {
+                output: None,
+                native_request: None,
+            },
+            &mut drafts,
+            &mut queue,
+        );
         assert_eq!(drafts.get(&key).unwrap().message(), "message");
         assert_eq!(
             delivery.start_check(0, &drafts).unwrap().0.operation_id,

@@ -380,6 +380,7 @@ impl Shell {
                         return Some(None);
                     }
                     shell.set_session_catalog_refresh(Refresh::Ready, cx);
+                    shell.check_selected_settlement(&listed, cx);
                     let (requests, pending) = shell.apply_session_catalog(listed, cx);
                     shell.poll_selected_queue(cx);
                     Some(

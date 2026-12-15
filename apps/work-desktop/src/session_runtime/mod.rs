@@ -8,6 +8,8 @@ use super::{composer_error, session_action, turn_changes};
 use crate::data::SessionFrame;
 use std::collections::HashMap;
 
+mod recovery;
+
 /// Observations belong to the selected subscription. In-flight actions, by
 /// contrast, must survive selection changes until their receipts are observed.
 #[derive(Default)]
@@ -16,6 +18,7 @@ pub(super) struct State {
     preview: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     watcher: Option<(gpui::Task<()>, crate::data::AbortRead)>,
     pub(super) frame: Option<SessionFrame>,
+    last_settlement_check: Option<Instant>,
     pub(super) actions: HashMap<usize, session_action::Request>,
     pub(super) next_action: u64,
     pub(super) load_error: Option<String>,
@@ -34,6 +37,7 @@ impl State {
         #[cfg(unix)]
         self.preview.take();
         self.frame = None;
+        self.last_settlement_check = None;
         self.turn_timings.rebind();
         self.tool_timings = Default::default();
         self.load_error = None;

@@ -106,13 +106,31 @@ impl Shell {
         let draft = self.drafts.edit(DraftKey::Session(index));
         if let Some((after, through)) =
             draft.observe(&frame.event, &frame.projection, frame.settlement.as_deref())
-            && let Some(node) = &self.node
         {
-            let read = node.confirm_prompt_settlement(frame.session_id.clone(), after, through);
+            self.verify_settlement(index, frame.session_id.clone(), after, through, cx);
+        }
+    }
+
+    pub(super) fn verify_settlement(
+        &mut self,
+        index: usize,
+        id: String,
+        after: u64,
+        through: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(node) = &self.node {
+            let read = node.confirm_prompt_settlement(id.clone(), after, through);
             cx.spawn(async move |this, cx| {
                 if matches!(read.await, Ok(true)) {
                     let _ = this.update(cx, |shell, cx| {
-                        if let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index)) {
+                        if shell
+                            .snapshot
+                            .sessions
+                            .get(index)
+                            .is_some_and(|session| session.id == id)
+                            && let Some(draft) = shell.drafts.get_mut(&DraftKey::Session(index))
+                        {
                             draft.confirm_settlement(Some(after));
                             if shell.session == Some(index) {
                                 shell.send_deferred_prompt(cx);

@@ -71,6 +71,7 @@ struct Submission {
     kind: &'static str,
     after: Option<u64>,
     previous_settlement: Option<Arc<SessionSettlement>>,
+    native_request: Option<Value>,
     stage: Stage,
     draft: Option<SubmittedDraft>,
     saw_activity: bool,
@@ -324,6 +325,7 @@ impl Draft {
             kind,
             after,
             previous_settlement,
+            native_request: None,
             stage: Stage::Sending,
             draft: include_draft.then(|| self.submitted()),
             saw_activity: false,
@@ -359,11 +361,17 @@ impl Draft {
         }
     }
 
+    #[cfg(test)]
     pub fn accept(&mut self) {
+        self.accept_request(None);
+    }
+
+    pub(crate) fn accept_request(&mut self, native_request: Option<Value>) {
         let Some(request) = &mut self.request else {
             return;
         };
         let submitted = request.draft.take();
+        request.native_request = native_request;
         request.stage = Stage::Accepted;
         if request.settled || request.kind == "execute_command" {
             self.request = None;
@@ -464,6 +472,18 @@ impl Draft {
                 }) {
                     Some(false) => return None,
                     Some(true) => {}
+                    // A first prompt may begin at a nonzero cursor with no prior
+                    // settlement. Its native response ID can still prove ownership
+                    // when a long turn has fallen out of the replay buffer.
+                    None if settlement.is_some_and(|current| {
+                        current.seq.is_none()
+                            && current.request_id.is_some()
+                            && current.request_id == request.native_request
+                            && request
+                                .previous_settlement
+                                .as_ref()
+                                .is_none_or(|old| old.request_id != current.request_id)
+                    }) => {}
                     // Older hosts may report identical settlements without an ID.
                     None => return gap,
                 }

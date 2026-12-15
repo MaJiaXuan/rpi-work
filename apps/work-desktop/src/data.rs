@@ -2250,26 +2250,52 @@ async fn replay_settlement(
     through: u64,
     expected: Option<&Value>,
 ) -> Result<bool, ClientError> {
-    let mut stream = client.subscribe(session, after).await?;
-    while let Some(event) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-        let event = event?;
-        if event.event_type == "resync_required" {
-            return Ok(false);
+    replay_range(after, through, expected, |cursor| {
+        client.subscribe(session, cursor)
+    })
+    .await
+}
+
+async fn replay_range<F>(
+    after: u64,
+    through: u64,
+    expected: Option<&Value>,
+    mut subscribe: impl FnMut(u64) -> F,
+) -> Result<bool, ClientError>
+where
+    F: std::future::Future<Output = Result<work_client::EventStream, ClientError>>,
+{
+    // A long reply can evict the start of this turn from the host's journal.
+    // Read the tail first so the settlement also fits a bounded WS queue. A
+    // gap alone never proves completion. Check the older range if necessary.
+    let tail = after.max(through.saturating_sub(32));
+    for (start, end) in [(tail, through), (after, tail)] {
+        if start >= end {
+            continue;
         }
-        let Some(seq) = event.seq else { continue };
-        if seq > after
-            && seq <= through
-            && event.event_type == "agent_settled"
-            && event.data.get("lane").is_none_or(|lane| lane == "main")
-            && expected.is_none_or(|value| *value == event.data)
-        {
-            return Ok(true);
-        }
-        if seq >= through {
-            return Ok(false);
+        let mut stream = subscribe(start).await?;
+        loop {
+            let event = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx))
+                .await
+                .ok_or_else(|| ClientError::Protocol("会话事件流已结束".into()))??;
+            if event.event_type == "resync_required" {
+                return Ok(false);
+            }
+            let Some(seq) = event.seq else { continue };
+            if seq > start
+                && seq <= end
+                && event.event_type == "agent_settled"
+                && event.data.get("lane").is_none_or(|lane| lane == "main")
+                && expected.is_none_or(|value| *value == event.data)
+            {
+                return Ok(true);
+            }
+            if seq >= end {
+                break;
+            }
         }
     }
-    Err(ClientError::Protocol("会话事件流已结束".into()))
+    Ok(false)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2647,6 +2673,65 @@ async fn coalesce_text_deltas(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settlement_replay_recovers_a_long_turn_without_accepting_gaps_or_other_lanes() {
+        use std::future::ready;
+        let wire = |seq, kind: &str, lane: &str| {
+            Ok(work_client::WireEvent {
+                id: None,
+                seq: Some(seq),
+                event_type: kind.into(),
+                data: json!({"type":kind,"lane":lane}),
+            })
+        };
+        let feed = |events| {
+            ready(Ok(
+                Box::pin(futures_util::stream::iter(events)) as work_client::EventStream
+            ))
+        };
+        Node::runtime().unwrap().block_on(async {
+            let mut reads = Vec::new();
+            let confirmed = replay_range(16, 700, None, |after| {
+                reads.push(after);
+                if after < 188 {
+                    feed(vec![wire(0, "resync_required", "main")])
+                } else {
+                    feed(vec![
+                        wire(699, "agent_settled", "main"),
+                        wire(700, "ready", "main"),
+                    ])
+                }
+            })
+            .await
+            .unwrap();
+            assert!(confirmed);
+            assert_eq!(reads, [668]);
+            for event in [
+                wire(51, "agent_settled", "main"),
+                wire(60, "agent_settled", "worker"),
+                wire(72, "agent_settled", "main"),
+                wire(61, "resync_required", "main"),
+                wire(61, "agent_end", "main"),
+            ] {
+                let mut events = Some(vec![event, wire(71, "ready", "main")]);
+                assert!(
+                    !replay_range(51, 71, None, |_| feed(events.take().unwrap()))
+                        .await
+                        .unwrap()
+                );
+            }
+            assert!(
+                replay_range(16, 100, None, |after| if after == 16 {
+                    feed(vec![wire(50, "agent_settled", "main")])
+                } else {
+                    feed(vec![wire(100, "ready", "main")])
+                })
+                .await
+                .unwrap()
+            );
+        });
+    }
 
     #[test]
     fn settlement_refresh_recovers_after_a_failed_read_and_yields_to_session_events() {
