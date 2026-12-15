@@ -146,7 +146,7 @@ fn open_file(path: &Path) -> Option<File> {
         ) as usize;
         if len == 0
             || len >= name.len()
-            || PathBuf::from(OsString::from_wide(&name[..len])) != path
+            || Path::new(&OsString::from_wide(&name[..len])) != path
             || GetFileInformationByHandleEx(
                 file.as_raw_handle(),
                 1,

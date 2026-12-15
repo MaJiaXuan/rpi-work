@@ -1,0 +1,20 @@
+// GitHub runners can hit Maven Central's shared-IP rate limit. Flutter's
+// included Gradle build also resolves Kotlin via the Plugin Portal, which
+// redirects those dependencies to Central before the app is configured.
+def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        google()
+        maven { url = centralMirror }
+        gradlePluginPortal()
+    }
+    settings.dependencyResolutionManagement.repositories.maven { url = centralMirror }
+}
+beforeProject { project ->
+    project.buildscript.repositories.maven { url = centralMirror }
+    project.repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+        if (repo.url?.host == 'repo.maven.apache.org') {
+            repo.url = centralMirror
+        }
+    }
+}

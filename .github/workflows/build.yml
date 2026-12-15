@@ -105,6 +105,10 @@ jobs:
       - run: cargo fmt -- --check
       - run: cargo test --locked --target ${{ matrix.target }}
       - run: cargo clippy --locked --target ${{ matrix.target }} --all-targets -- -D warnings
+      - uses: actions/setup-python@v6
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          python-version: '3.13'
       - name: Build GPUI release from source
         shell: bash
         env:
@@ -115,13 +119,13 @@ jobs:
           RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            python3 ../../scripts/ci/relay-access.py
+            python ../../scripts/ci/relay-access.py
           fi
           cargo build --locked --release --target ${{ matrix.target }}
           if [[ -n "$RPI_WORK_RELAY_PASSWORD" ]]; then
             binary="target/$GPUI_TARGET/release/work-desktop"
             if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
-            python3 ../../scripts/ci/relay-access.py --verify "$binary"
+            python ../../scripts/ci/relay-access.py --verify "$binary"
           fi
       - name: Package and verify the macOS application
         if: runner.os == 'macOS'
@@ -219,18 +223,14 @@ jobs:
           RPI_WORK_RELAY_SHA256: ${{ vars.RPI_WORK_RELAY_SHA256 }}
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            python3 scripts/ci/relay-access.py
+            python scripts/ci/relay-access.py
           fi
           cargo build --locked --release -p work-cli --bin rpi-work --target "$GPUI_TARGET"
           if [[ -n "$RPI_WORK_RELAY_PASSWORD" ]]; then
             binary="target/$GPUI_TARGET/release/rpi-work"
             if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
-            python3 scripts/ci/relay-access.py --verify "$binary"
+            python scripts/ci/relay-access.py --verify "$binary"
           fi
-      - uses: actions/setup-python@v6
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        with:
-          python-version: '3.13'
       - name: Package the rpi-work CLI
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
@@ -288,6 +288,10 @@ jobs:
           test -f /usr/include/google/protobuf/duration.proto
           test -f /usr/include/google/protobuf/timestamp.proto
           bash ./scripts/ci/build-easytier-android.sh
+      - name: Configure Maven Central mirror for Android CI
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          install -Dm644 scripts/ci/android-repositories.gradle "$init_dir/workrpi.gradle"
       - name: Build the ARM64 APK
         working-directory: apps/work-mobile
         shell: bash
