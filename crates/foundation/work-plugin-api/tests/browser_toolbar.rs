@@ -38,9 +38,7 @@ fn toolbar_requires_an_icon_and_own_panel() {
 #[test]
 fn browser_capabilities_cannot_be_remote_or_arbitrary_commands() {
     for (name, local, expected) in [
-        ("desktop.chromium", true, true),
         ("desktop.browser.observe", true, true),
-        ("desktop.chromium", false, false),
         ("desktop.browser.observe", false, false),
         ("desktop.browserEval", true, false),
     ] {
@@ -68,39 +66,4 @@ fn browser_capabilities_cannot_be_remote_or_arbitrary_commands() {
             result.err()
         );
     }
-}
-
-#[test]
-fn chromium_inspector_cannot_mix_in_script_capabilities() {
-    let component = json!({"schemaVersion":1,"id":"browser-test","version":"1.0.0",
-        "title":"Agent","description":"Dedicated Chromium surface",
-        "panels":[{"id":"agent","title":"Agent","entry":"agent.html","slot":"inspector.tabs","protocol":1}],
-        "actions":{"view":{"capability":"desktop.chromium","localOnly":true},
-                   "read":{"capability":"desktop.readSessionTrace","localOnly":true}}});
-    let mut builder = tar::Builder::new(Vec::new());
-    for (path, data) in [
-        ("plugin.json", plugin().to_string()),
-        ("panels/component.json", component.to_string()),
-        ("panels/agent.html", "<main>test</main>".to_owned()),
-    ] {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(data.len() as u64);
-        header.set_mode(0o644);
-        builder
-            .append_data(&mut header, path, data.as_bytes())
-            .unwrap();
-    }
-    assert!(Archive::parse(&builder.into_inner().unwrap(), "0.1.59").is_err());
-}
-
-#[test]
-#[ignore = "set CHROMIUM_TAR to the packaged native inspector"]
-fn verify_chromium_tar() {
-    let path = std::env::var_os("CHROMIUM_TAR").unwrap();
-    let (archive, _) = Archive::read(std::path::Path::new(&path), "0.1.59").unwrap();
-    let panel = archive.inspector_bundle().unwrap();
-    assert_eq!(panel.actions().len(), 1);
-    assert_eq!(panel.actions()["chromium"].capability, "desktop.chromium");
-    assert!(panel.actions()["chromium"].local_only);
-    assert!(panel.html("agent").is_some());
 }
