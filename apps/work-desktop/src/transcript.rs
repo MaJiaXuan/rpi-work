@@ -98,7 +98,8 @@ impl State {
         if live {
             self.session = None;
             self.rows = Vec::new();
-            self.order = TranscriptOrder::default();
+            // TranscriptOrder keeps keys monotonic across sessions. Its next
+            // update discards the old anchors without recycling element IDs.
             self.history = Arc::default();
         }
     }
