@@ -73,6 +73,201 @@ class _CountedMarks extends UnmodifiableListView<HistoryMark> {
 
 void main() {
   testWidgets(
+    'Goal ignores stale dialog confirmations and follows remote replacements',
+    (t) async {
+      final node = _GoalNode();
+      final submission = await _open(t, node, draft: '草稿');
+      await t.pumpAndSettle();
+      await t.tap(_icon('清除目标'));
+      await t.pumpAndSettle();
+      node.goal = const SessionGoal(
+        id: 'replacement',
+        title: '电脑端新目标',
+        status: GoalStatus.waiting,
+      );
+      await t.pump(const Duration(seconds: 10));
+      await t.pump();
+      await t.tap(find.widgetWithText(TextButton, '清除目标'));
+      await t.pumpAndSettle();
+      expect(node.changes, isEmpty);
+      expect(find.text('电脑端新目标'), findsOneWidget);
+      expect(_icon('继续目标'), findsOneWidget);
+      expect(submission.draft, '草稿');
+      expect(node.cancelledEntries, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Goal handles live arrival, a stale read and recovery without consuming the queue',
+    (t) async {
+      final node = _GoalNode()..goal = null;
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsNothing);
+      node.goal = const SessionGoal(
+        id: 'g',
+        title: '手机目标',
+        status: GoalStatus.active,
+      );
+      node.emit('message_end', 8, {
+        'message': {
+          'role': 'custom',
+          'entryId': 'status',
+          'content': '已启动',
+          'data': {
+            'customType': 'goal',
+            'display': true,
+            'details': {'status': 'active'},
+          },
+        },
+      });
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsOneWidget);
+      node.failRead = true;
+      await t.pump(const Duration(seconds: 10));
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsNothing);
+      expect(find.text('待核对'), findsOneWidget);
+      expect(_enabled(t, _icon('立即发送')), isTrue);
+      node.failRead = false;
+      await t.tap(_icon('刷新目标'));
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsOneWidget);
+      expect(node.cancelledEntries, isEmpty);
+      expect(node.queuedTexts, isEmpty);
+    },
+  );
+
+  for (final width in [320.0, 390.0, 800.0]) {
+    testWidgets('Goal stays below the queue and above the composer at $width', (
+      t,
+    ) async {
+      _display(t, Size(width, 800), scale: width == 320 ? 1.5 : 1);
+      final node = _GoalNode();
+      final submission = await _open(t, node, draft: '自己的草稿');
+      await t.pumpAndSettle();
+      final goal = find.text('优化手机布局');
+      final queue = find.text('后续消息');
+      expect(goal, findsOneWidget);
+      expect(t.getBottomLeft(queue).dy, lessThan(t.getTopLeft(goal).dy));
+      expect(t.getBottomLeft(goal).dy, lessThan(t.getTopLeft(_input).dy));
+      if (width >= 390) expect(find.text('14m 34s'), findsOneWidget);
+      final y = t.getCenter(goal).dy;
+      await t.tap(queue);
+      await t.pumpAndSettle();
+      expect(_icon('移除'), findsNothing);
+      expect(t.getCenter(goal).dy, y);
+      await t.tap(_icon('暂停目标'));
+      await t.pumpAndSettle();
+      expect(_icon('继续目标'), findsOneWidget);
+      expect(_icon('移除'), findsNothing);
+      await t.tap(_icon('继续目标'));
+      await t.pumpAndSettle();
+      expect(node.changes, [GoalAction.pause, GoalAction.resume]);
+      expect(node.cancelledEntries, isEmpty);
+      expect(node.prompts, isEmpty);
+      expect(node.queuedTexts, isEmpty);
+      expect(submission.draft, '自己的草稿');
+      await t.tap(queue);
+      await t.pumpAndSettle();
+      expect(_icon('立即发送'), findsOneWidget);
+      t.view.viewInsets = const FakeViewPadding(bottom: 460);
+      addTearDown(t.view.resetViewInsets);
+      await t.pumpAndSettle();
+      expect(goal.hitTestable(), findsOneWidget);
+      expect(_input.hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Goal edit and clear leave drafts and queued messages untouched',
+    (t) async {
+      final node = _GoalNode();
+      final submission = await _open(t, node, draft: '请保留我的输入');
+      await t.pumpAndSettle();
+      await t.tap(_icon('编辑并替换目标'));
+      await t.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await t.enterText(fields.first, '修复窄屏');
+      await t.enterText(fields.last, '检查键盘');
+      await t.tap(find.text('替换目标'));
+      await t.pumpAndSettle();
+      expect(node.goal?.notes, '检查键盘');
+      expect(find.text('修复窄屏'), findsOneWidget);
+      await t.tap(_icon('清除目标'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('取消'));
+      await t.pumpAndSettle();
+      expect(node.changes, [GoalAction.start]);
+      await t.tap(_icon('清除目标'));
+      await t.pumpAndSettle();
+      await t.tap(find.widgetWithText(TextButton, '清除目标'));
+      await t.pumpAndSettle();
+      expect(node.changes, [GoalAction.start, GoalAction.clear]);
+      expect(find.text('修复窄屏'), findsNothing);
+      expect(node.cancelledEntries, isEmpty);
+      expect(node.queuedTexts, isEmpty);
+      expect(node.prompts, isEmpty);
+      expect(submission.draft, '请保留我的输入');
+      await t.tap(_icon('立即发送'));
+      await t.pumpAndSettle();
+      expect(node.queuedTexts, ['还要改这个']);
+      expect(node.deliveryModes, ['steer']);
+      expect(submission.draft, '请保留我的输入');
+    },
+  );
+
+  testWidgets(
+    'Goal completion and unsupported extensions leave queue controls usable',
+    (t) async {
+      final node = _GoalNode();
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsOneWidget);
+      node.goal = null;
+      await t.pump(const Duration(seconds: 10));
+      await t.pumpAndSettle();
+      expect(_icon('暂停目标'), findsNothing);
+      final reads = node.reads;
+      await t.pump(const Duration(minutes: 1));
+      expect(node.reads, reads);
+      expect(_icon('立即发送'), findsOneWidget);
+      node.supported = false;
+      await t.tap(_icon('重新同步'));
+      await t.pumpAndSettle();
+      expect(node.reads, reads);
+      expect(_icon('立即发送'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Goal actions wait for a queue transfer and do not repeat while writing',
+    (t) async {
+      final node = _GoalNode()..writeGate = Completer<void>();
+      await _open(t, node);
+      await t.pumpAndSettle();
+      await t.tap(_icon('暂停目标'));
+      await t.pump();
+      expect(_enabled(t, _icon('暂停目标')), isFalse);
+      expect(_enabled(t, _icon('立即发送')), isFalse);
+      node.writeGate!.complete();
+      await t.pumpAndSettle();
+      node.cancelRequest = Completer<void>();
+      await t.tap(_icon('立即发送'));
+      await t.pump();
+      expect(_enabled(t, _icon('继续目标')), isFalse);
+      node.cancelRequest!.complete();
+      await t.pumpAndSettle();
+      expect(node.changes, [GoalAction.pause]);
+      expect(node.queuedTexts, ['还要改这个']);
+    },
+  );
+
+  testWidgets(
     'live Goal continuation disappears on settlement without a new message',
     (t) async {
       final node = _Node()..frame = _snapshot(messages: [_saved]);
@@ -4540,5 +4735,64 @@ class _Node extends Fake implements WorkNode {
   }) async {
     replies.add((requestId, value, cancelled));
     await replyRequest?.future;
+  }
+}
+
+class _GoalNode extends _Node {
+  _GoalNode() {
+    commands = {
+      'get_session_branch',
+      'execute_command',
+      'get_queue',
+      'cancel_queued',
+      'queue_message',
+      'prompt',
+      'abort',
+    };
+    frame = _snapshot(status: 'running');
+    queueItems = [_QueueItem('q', '还要改这个')];
+  }
+  SessionGoal? goal = const SessionGoal(
+    id: 'goal-1',
+    title: '优化手机布局',
+    status: GoalStatus.active,
+    activeMs: 874000,
+  );
+  bool supported = true;
+  bool failRead = false;
+  int reads = 0;
+  final changes = <GoalAction>[];
+  Completer<void>? writeGate;
+  @override
+  Future<bool> hasGoalCommand(String id) async => supported;
+  @override
+  Future<SessionGoal?> sessionGoal(String id) async {
+    reads++;
+    if (failRead) throw const NodeException('Goal read failed');
+    return goal;
+  }
+
+  @override
+  Future<SessionGoal?> changeGoal(
+    String id,
+    SessionGoal expected,
+    GoalAction action, {
+    required bool Function() isCurrent,
+    String? title,
+    String? notes,
+  }) async {
+    await writeGate?.future;
+    if (!isCurrent()) throw const NodeException('stale');
+    changes.add(action);
+    return goal = action == GoalAction.clear
+        ? null
+        : SessionGoal(
+            id: expected.id,
+            title: title ?? expected.title,
+            notes: notes ?? expected.notes,
+            status: action == GoalAction.pause
+                ? GoalStatus.paused
+                : GoalStatus.active,
+          );
   }
 }

@@ -30,6 +30,7 @@ part 'realtime.dart';
 part 'recovery.dart';
 part 'runtime_commands.dart';
 part 'session_branches.dart';
+part 'session_goal.dart';
 
 const _timeout = Duration(seconds: 20);
 const _invalidResponse = 'The node returned an invalid response.';
@@ -865,6 +866,71 @@ class WorkNode {
     timeout: const Duration(seconds: 8),
     decode: (value) => SessionAccess._fromJson(_object(value)),
   );
+
+  Future<bool> hasGoalCommand(String id) => _request(
+    'GET',
+    _session(id, 'slash-commands'),
+    decode: (value) => _array(
+      _object(value)['commands'],
+      _object,
+    ).any((item) => item['kind'] == 'extension' && item['name'] == 'goal'),
+  );
+
+  Future<SessionGoal?> sessionGoal(String id) =>
+      _runtimeCommand(id, 'get_session_branch', const {
+        'customTypes': ['goal-state'],
+        'order': 'newestFirst',
+        'limit': 1,
+      }, decode: (data) => SessionGoal._read(id, data));
+
+  Future<SessionGoal?> changeGoal(
+    String id,
+    SessionGoal expected,
+    GoalAction action, {
+    required bool Function() isCurrent,
+    String? title,
+    String? notes,
+  }) async {
+    const failure = NodeException('Could not confirm the goal change.');
+    final args = action == GoalAction.start
+        ? expected.replacement(title ?? '', notes ?? '')
+        : action.name;
+    if (args == null ||
+        (action != GoalAction.start &&
+            action != GoalAction.clear &&
+            action != expected.toggle) ||
+        !expected.matches(await sessionGoal(id)) ||
+        !isCurrent()) {
+      throw failure;
+    }
+    await _runtimeCommand<void>(
+      id,
+      'execute_command',
+      {'command': 'goal', 'args': args},
+      mutation: true,
+      isCurrent: isCurrent,
+      decode: (data) {
+        final text = _string(data['text']).trim();
+        if (text.isEmpty || text.startsWith('⚠')) throw failure;
+      },
+    );
+    final after = await sessionGoal(id);
+    final verified = switch (action) {
+      GoalAction.clear => after == null,
+      GoalAction.pause =>
+        after?.id == expected.id && after?.status == GoalStatus.paused,
+      GoalAction.resume =>
+        after?.active == true && after?.title == expected.title,
+      GoalAction.start =>
+        after != null &&
+            after.id != expected.id &&
+            after.title == title?.trim() &&
+            after.notes == notes?.trim() &&
+            after.tokenBudget == expected.tokenBudget,
+    };
+    if (!verified) throw failure;
+    return after;
+  }
 
   Future<RuntimeConfiguration> runtimeConfiguration(String id) => _request(
     'GET',

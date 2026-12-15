@@ -225,11 +225,13 @@ extension WorkNodeRuntimeCommands on WorkNode {
     String command,
     Json fields, {
     bool mutation = false,
+    bool Function()? isCurrent,
     required T Function(Json) decode,
   }) => _request(
     'POST',
     _session(id, 'commands'),
     mutation: mutation,
+    isCurrent: isCurrent,
     body: {'type': command, ...fields},
     decode: (value) {
       final reply = _object(value);

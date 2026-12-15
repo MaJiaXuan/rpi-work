@@ -47,6 +47,8 @@ Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeh
 
 Goal notices show Started, Continuing, Auto-continued or Status update. Tap the heading to read the objective and notes. Status updates open by default. Automatic continuation appears only during the current turn.
 
+When a session supports Goal and has an unfinished objective, the Goal bar sits between the follow-up queue and the composer. Tap the title to read the objective and notes. Pause, resume, edit or clear the goal from the bar. Editing opens a separate dialog and keeps the current draft and attachments. Replacement restarts the timer, preserves the token budget and resets turn and time limits. The queue collapses independently. Goal actions never become follow-up messages.
+
 ### Offline and reconnecting
 
 During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.

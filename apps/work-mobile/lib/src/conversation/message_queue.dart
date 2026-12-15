@@ -505,7 +505,7 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
           ),
       ],
     );
-    return Card(
+    final card = Card(
       margin: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -559,6 +559,12 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
           ],
         ),
       ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedHeight) return card;
+        return SingleChildScrollView(primary: false, child: card);
+      },
     );
   }
 }

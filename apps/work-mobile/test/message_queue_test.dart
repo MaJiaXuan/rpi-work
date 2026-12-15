@@ -15,6 +15,138 @@ const _session = 'queue-fixture';
 const _message = '  queued text\nwith formatting';
 
 void main() {
+  test(
+    'Goal commands use only the selected branch and never mutate the queue',
+    () async {
+      final calls = <Json>[];
+      Json? current = {
+        'id': 'g',
+        'title': 'Ship',
+        'status': 'active',
+        'activeMs': 840000,
+        'activeSince': 1000000,
+        'tokenBudget': 1000,
+      };
+      var filtered = true;
+      var session = _session;
+      var warning = false;
+      var ignore = false;
+      final node = await _node((input) {
+        calls.add(input);
+        switch (input['type']) {
+          case 'get_session_branch':
+            return _reply('get_session_branch', {
+              'sessionId': session,
+              'filtered': filtered,
+              'entries': [
+                {
+                  'customType': 'goal-state',
+                  'data': {
+                    'active': current,
+                    'archived': [
+                      {'title': 'old'},
+                    ],
+                  },
+                },
+              ],
+            });
+          case 'execute_command':
+            if (warning) return _reply('execute_command', {'text': '⚠ failed'});
+            if (!ignore) {
+              current = switch (input['args']) {
+                'pause' => {...current!, 'status': 'paused'},
+                'resume' => {...current!, 'status': 'active'},
+                'clear' => null,
+                'start "New" --notes "check" --tokens 1000' => {
+                  'id': 'next',
+                  'title': 'New',
+                  'notes': 'check',
+                  'status': 'active',
+                  'tokenBudget': 1000,
+                },
+                _ => throw StateError('unexpected Goal arguments'),
+              };
+            }
+            return _reply('execute_command', {'text': 'OK'});
+          default:
+            throw StateError('unexpected command');
+        }
+      });
+      expect(await node.hasGoalCommand(_session), isTrue);
+      final goal = (await node.sessionGoal(_session))!;
+      expect(calls.single, {
+        'type': 'get_session_branch',
+        'customTypes': ['goal-state'],
+        'order': 'newestFirst',
+        'limit': 1,
+      });
+      expect(goal.elapsed(1034000)?.inSeconds, 874);
+      Future<SessionGoal?> change(
+        SessionGoal value,
+        GoalAction action, {
+        bool valid = true,
+      }) => node.changeGoal(
+        _session,
+        value,
+        action,
+        isCurrent: () => valid,
+        title: 'New',
+        notes: 'check',
+      );
+      final rejected = throwsA(isA<NodeException>());
+      filtered = false;
+      await expectLater(node.sessionGoal(_session), rejected);
+      filtered = true;
+      session = 'another';
+      await expectLater(node.sessionGoal(_session), rejected);
+      session = _session;
+      await expectLater(change(goal, GoalAction.pause, valid: false), rejected);
+      current!['title'] = 'other';
+      await expectLater(change(goal, GoalAction.clear), rejected);
+      expect(calls.every((c) => c['type'] == 'get_session_branch'), isTrue);
+      current!['title'] = 'Ship';
+      warning = true;
+      await expectLater(change(goal, GoalAction.pause), rejected);
+      warning = false;
+      ignore = true;
+      await expectLater(change(goal, GoalAction.pause), rejected);
+      ignore = false;
+      final paused = (await change(goal, GoalAction.pause))!;
+      expect(paused.status, GoalStatus.paused);
+      expect(paused.elapsed(1034000)?.inSeconds, 840);
+      final resumed = (await change(paused, GoalAction.resume))!;
+      final next = (await change(resumed, GoalAction.start))!;
+      expect(next.title, 'New');
+      expect(await change(next, GoalAction.clear), isNull);
+      expect(
+        calls
+            .where((c) => c['type'] == 'execute_command')
+            .map((c) => c['command']),
+        everyElement('goal'),
+      );
+      expect(calls.where((c) => c['type'] == 'execute_command'), hasLength(6));
+    },
+  );
+
+  test(
+    'Goal replacement preserves whitespace and treats options as literal text',
+    () {
+      const goal = SessionGoal(
+        id: 'guard',
+        title: 't',
+        status: GoalStatus.active,
+        tokenBudget: 1000,
+      );
+      expect(
+        goal.replacement('ship  "a --tokens 42"', '"--notes here" --tokens 7'),
+        '''start "ship" "" '"a --tokens 42"' --notes '"--notes here"' "--tokens" "7" --tokens 1000''',
+      );
+      expect(goal.replacement('unclosed "quote', ''), isNull);
+      expect(goal.replacement('valid', 'before\n"two words"'), isNull);
+      expect(goal.replacement('', ''), isNull);
+    },
+  );
+
   test('Shared receipt rules through the mobile node client', () async {
     final fixture = jsonDecode(
       File('../../tests/fixtures/session-interactions.json').readAsStringSync(),
@@ -353,6 +485,11 @@ Future<WorkNode> _node(Json Function(Json) command) async {
     final payload = switch (request.uri.path) {
       '/api/v1/health' => {'sharingEnabled': true, 'nodeId': nodeId},
       '/api/v1/auth' || '/api/v1/auth/qr/redeem' => {'authenticated': true},
+      '/api/v1/sessions/$_session/slash-commands' => {
+        'commands': [
+          {'name': 'goal', 'kind': 'extension'},
+        ],
+      },
       '/api/v1/sessions/$_session/commands' => command(
         jsonDecode(await utf8.decoder.bind(request).join()) as Json,
       ),

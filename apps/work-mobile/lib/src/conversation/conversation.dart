@@ -39,6 +39,8 @@ import 'skill_prompt.dart';
 import 'tool_icons.dart';
 import 'transcript.dart';
 
+part 'goal_strip.dart';
+
 typedef _ConversationText = (String, String);
 typedef _ToolCardKey = (ChatMessage, ExecutionDuration?, WorkLanguage?);
 typedef _SessionShortcut = ({IconData icon, String label, VoidCallback? open});
@@ -153,6 +155,12 @@ class SessionSubmission extends ChangeNotifier {
   final _priorityQueue = <PriorityMessage>[];
   bool _savingFollowUp = false;
   bool _transferringPriority = false;
+  bool _changingGoal = false;
+  void _setChangingGoal(bool value) {
+    _changingGoal = value;
+    notifyListeners();
+  }
+
   List<LocalFollowUp> get _localFollowUps => [
     for (final entry in _priorityQueue) ?entry.local,
   ];
@@ -490,6 +498,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   final _toolRowUpdates = <String, ValueNotifier<int>>{};
   bool _scrollScheduled = false;
   final _queueUpdates = ValueNotifier(0);
+  final _goalUpdates = ValueNotifier(0);
   late final _trace = ExecutionTrace(timing: _submission._turnTiming);
   late final _scaffold = widget.scaffoldKey ?? GlobalKey<ScaffoldState>();
   late final Future<Uint8List> Function(String)? _loadProjectImage =
@@ -681,6 +690,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       updates.dispose();
     }
     _queueUpdates.dispose();
+    _goalUpdates.dispose();
     _trace.dispose();
     stopAutoRead(sessionId: _id);
     super.dispose();
@@ -1335,6 +1345,15 @@ class _ConversationScreenState extends State<ConversationScreen>
         event.type.contains('queue')) {
       _queueUpdates.value++;
     }
+    final goalNotice = switch (event.data['message']) {
+      {'data': {'customType': 'goal', 'display': true}} => true,
+      _ => false,
+    };
+    if (event.type == 'agent_start' ||
+        event.type == 'agent_settled' ||
+        (event.type == 'message_end' && goalNotice)) {
+      _goalUpdates.value++;
+    }
     if (event.type == 'message_end') {
       widget.previewChanged?.call(projection.latestPreview);
       final reply = projection.justCompletedReply;
@@ -1488,7 +1507,8 @@ class _ConversationScreenState extends State<ConversationScreen>
     submitting:
         _submission.sending ||
         _submission._savingFollowUp ||
-        _submission._transferringPriority,
+        _submission._transferringPriority ||
+        _submission._changingGoal,
     awaiting: _submission.cursor != null,
     uncertain:
         _submission.unknown ||
@@ -2453,7 +2473,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _schedulePendingWork();
   }
 
-  bool get _canAbort => _actions.abort;
+  bool get _canAbort => !_submission._changingGoal && _actions.abort;
 
   Future<void> _abort() async {
     if (!_canAbort || _submission._hasContent) return;
@@ -3185,6 +3205,41 @@ class _ConversationScreenState extends State<ConversationScreen>
     );
   }
 
+  bool get _goalAvailable =>
+      !_isAcp &&
+      _access?.commands.containsAll(const {
+            'get_session_branch',
+            'execute_command',
+          }) ==
+          true;
+
+  Widget _goalStrip() {
+    final submission = _submission;
+    final generation = _generation;
+    return _GoalStrip(
+      key: ValueKey((widget.node, _id)),
+      node: widget.node,
+      id: _id,
+      online: _caughtUp && _active && !_hidden,
+      generation: generation,
+      current: () =>
+          _current(generation) && _caughtUp && !_hidden && _goalAvailable,
+      updates: _goalUpdates,
+      canChange: () =>
+          _canMutateQueue &&
+          !_checkingPriorQueue &&
+          !_submission._runtimeBlocksSend,
+      onBusy: (busy) {
+        submission._setChangingGoal(busy);
+        if (mounted && !busy) _queueUpdates.value++;
+      },
+      onError: (error) {
+        if (_current(generation)) _link.fail(error);
+        if (error.authorizationLost) widget.authorizationLost();
+      },
+    );
+  }
+
   Widget _queuePanel(double maxListHeight) {
     final submission = _submission;
     final commands = _access?.commands ?? const <String>{};
@@ -3193,6 +3248,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     bool sameTurn() =>
         _current(generation) && submission._settlements == settled;
     return MessageQueuePanel(
+      key: ValueKey((widget.node, _id, 'queue')),
       node: widget.node,
       sessionId: _id,
       commands: commands,
@@ -3317,6 +3373,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _caughtUp &&
       !_cancelling &&
       !_submission._savingFollowUp &&
+      !_submission._changingGoal &&
       _idleForReadback &&
       !_submission.sending &&
       !_submission.queueOutcomeUnknown &&
@@ -4167,8 +4224,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                       )
                     else if (_loading && transcript != null)
                       const LinearProgressIndicator(),
-                    Expanded(
-                      child: Stack(
+                    ..._timelineWithQueue(
+                      timeline: Stack(
                         fit: StackFit.expand,
                         children: [
                           NotificationListener<ScrollMetricsNotification>(
@@ -4218,49 +4275,56 @@ class _ConversationScreenState extends State<ConversationScreen>
                             ),
                         ],
                       ),
+                      below: [
+                        if (!tight &&
+                            !_reading &&
+                            _connectionError == null &&
+                            (stopping || running && dialogs.isEmpty))
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(
+                              start: 18,
+                              bottom: 4,
+                            ),
+                            child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: _ExecutionWaiting(
+                                label: stopping ? stoppingLabel : runningLabel,
+                                stopping: stopping,
+                              ),
+                            ),
+                          ),
+                        if (!_reading &&
+                            !tight &&
+                            _submission._runtimeBlocksSend &&
+                            runtimeNotice != null)
+                          Padding(
+                            padding: const EdgeInsetsDirectional.fromSTEB(
+                              18,
+                              0,
+                              18,
+                              4,
+                            ),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                runtimeNotice,
+                                style: theme.textTheme.labelSmall,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                      ],
+                      showQueue: !_reading && !tight,
+                      queueHeight: (constraints.maxHeight * 0.22).clamp(
+                        48.0,
+                        132.0,
+                      ),
                     ),
-                    if (!tight &&
-                        !_reading &&
-                        _connectionError == null &&
-                        (stopping || running && dialogs.isEmpty))
-                      Padding(
-                        padding: const EdgeInsetsDirectional.only(
-                          start: 18,
-                          bottom: 4,
-                        ),
-                        child: Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: _ExecutionWaiting(
-                            label: stopping ? stoppingLabel : runningLabel,
-                            stopping: stopping,
-                          ),
-                        ),
-                      ),
                     if (!_reading &&
-                        !tight &&
-                        _submission._runtimeBlocksSend &&
-                        runtimeNotice != null)
-                      Padding(
-                        padding: const EdgeInsetsDirectional.fromSTEB(
-                          18,
-                          0,
-                          18,
-                          4,
-                        ),
-                        child: Semantics(
-                          liveRegion: true,
-                          child: Text(
-                            runtimeNotice,
-                            style: theme.textTheme.labelSmall,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    if (!_reading && !tight)
-                      _queuePanel(
-                        (constraints.maxHeight * 0.22).clamp(48.0, 132.0),
-                      ),
+                        _goalAvailable &&
+                        constraints.maxHeight >= 150)
+                      _goalStrip(),
                     if (!_reading)
                       _composer(
                         running,
@@ -4282,6 +4346,41 @@ class _ConversationScreenState extends State<ConversationScreen>
         ),
       ),
     );
+  }
+
+  // Give the editor and Goal their space first. With the keyboard open,
+  // a tall queue can scroll without pushing either control off screen.
+  List<Widget> _timelineWithQueue({
+    required Widget timeline,
+    required List<Widget> below,
+    required bool showQueue,
+    required double queueHeight,
+  }) {
+    final history = Expanded(child: timeline);
+    if (!_goalAvailable || !showQueue) {
+      return [history, ...below, if (showQueue) _queuePanel(queueHeight)];
+    }
+    return [
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, available) => Column(
+            children: [
+              history,
+              if (available.maxHeight >= 90) ...below,
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight:
+                      (available.maxHeight -
+                              (available.maxHeight >= 90 ? 48 : 0))
+                          .clamp(0.0, double.infinity),
+                ),
+                child: _queuePanel(queueHeight),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ];
   }
 
   Widget _sessionLayout({required Widget child}) => SafeArea(
