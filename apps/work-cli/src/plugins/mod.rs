@@ -120,7 +120,7 @@ pub(crate) async fn run(command: Command) -> Result<(), String> {
         Command::Remove(id) => {
             let store = Store::load()?;
             let record = lookup(store.records(), &id, |record| &record.manifest.id)?;
-            Store::remove(record)?;
+            Store::uninstall_retaining_extensions(record, HOST_VERSION)?;
             println!(
                 "Removed {}. Global rpi resources remain available.",
                 record.manifest.id
@@ -334,7 +334,11 @@ impl Installer {
             }
             let client = work_host::client().ok_or("Local owner is unavailable")?;
             client
-                .install_local_plugin_resources(bytes.clone(), HOST_VERSION)
+                .install_local_plugin_with_changes(
+                    bytes.clone(),
+                    HOST_VERSION,
+                    pending.extension_changes(HOST_VERSION),
+                )
                 .await
                 .map_err(|error| error.to_string())?
         } else {

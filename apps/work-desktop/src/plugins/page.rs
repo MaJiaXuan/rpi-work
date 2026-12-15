@@ -1,4 +1,6 @@
 //! Review a portable plugin before registering its UI and global resources.
+#[path = "extension_review.rs"]
+mod extension_review;
 #[path = "management.rs"]
 mod management;
 
@@ -222,6 +224,7 @@ fn save_plugin_archive(
     preview: &Preview,
     previous: Option<&Record>,
     client: Option<work_client::WorkspaceClient>,
+    reinstall: bool,
     registering: impl FnOnce(),
 ) -> Result<(Store, Vec<work_plugin_api::PluginResourceResult>), String> {
     let grants = preview
@@ -231,16 +234,23 @@ fn save_plugin_archive(
         .flat_map(|bundle| bundle.actions().values())
         .map(|action| action.capability.clone())
         .collect();
-    let pending = work_host::plugins::Store::install_with_inspector_grants(
-        &preview.archive,
-        preview.source.clone(),
-        previous,
-        grants,
-    )?;
+    let pending = if reinstall {
+        work_host::plugins::Store::reinstall_local_archive(&preview.archive, previous, grants)?
+    } else {
+        work_host::plugins::Store::install_with_inspector_grants(
+            &preview.archive,
+            preview.source.clone(),
+            previous,
+            grants,
+        )?
+    };
     let resources = match client {
-        Some(client) => {
-            Node::install_plugin_resources(client, preview.bytes.clone(), HOST_VERSION)?
-        }
+        Some(client) => Node::install_plugin_resources(
+            client,
+            preview.bytes.clone(),
+            HOST_VERSION,
+            pending.extension_changes(HOST_VERSION),
+        )?,
         None => Vec::new(),
     };
     registering();
@@ -609,8 +619,8 @@ impl Shell {
             .collect::<Vec<_>>()
             .join("\n");
         let warning = self.tr(
-            "以下官方插件可能安装或复用本机全局资源。原生扩展加载后拥有 rpi 进程的权限。",
-            "These official plugins may install or reuse local global resources. Native extensions run with the rpi process’s privileges when loaded.",
+            "以下官方插件可能安装、复用本机全局资源或升级自己的全局扩展。原生扩展加载后拥有 rpi 进程的权限。",
+            "These official plugins may install, reuse or upgrade their own global extensions. Native extensions run with the rpi process’s privileges when loaded.",
         );
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -711,7 +721,7 @@ impl Shell {
                     background
                         .spawn(async move {
                             let _registry = PLUGIN_WRITES.lock().await;
-                            save_plugin_archive(&preview, Some(&previous), client, || {})
+                            save_plugin_archive(&preview, Some(&previous), client, false, || {})
                                 .map(|(store, _)| store)
                         })
                         .await
@@ -1723,7 +1733,17 @@ impl Shell {
         offset: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        // A previous successful job does not prove the plugin is still installed.
+        let registered = self
+            .registered_plugin(preview.archive.manifest())
+            .is_some_and(|record| record.sha256 == preview.archive.sha256());
         let page = &mut self.resource_settings.plugins;
+        if !registered {
+            page.installations.retain(|job| {
+                job.preview.archive.sha256() != preview.archive.sha256()
+                    || !matches!(job.stage, InstallationStage::Finished(Ok(_)))
+            });
+        }
         page.preview = Some(preview);
         page.details_open = false;
         page.list_offset = offset;
@@ -1904,16 +1924,10 @@ impl Shell {
                 .dependencies
                 .iter()
                 .any(|dependency| dependency.kind == NativeKind::Extension);
-        let prior = self
-            .desktop_plugins
-            .archives
-            .records()
-            .iter()
-            .find(|record| {
-                (record.manifest.id == manifest.id
-                    || canonical_plugin_id(&record.manifest.id) == manifest.id)
-                    && newer_resource_version(&manifest.version, &record.manifest.version)
-            });
+        let registered = self.registered_plugin(manifest);
+        let prior =
+            registered.filter(|r| newer_resource_version(&manifest.version, &r.manifest.version));
+        let reinstall = extension_review::requires_confirmation(preview, registered, stage);
         let version = prior.filter(|_| !installed).map_or_else(
             || format!("v{}", manifest.version),
             |record| format!("v{} → v{}", record.manifest.version, manifest.version),
@@ -1921,6 +1935,7 @@ impl Shell {
         let panel = archive.inspector_bundle();
         let grants = panel.is_some_and(|panel| !panel.actions().is_empty());
         let confirm = match (prior.is_some(), grants) {
+            _ if reinstall => self.tr("核对并重装", "Review Reinstall"),
             (true, true) => self.tr("信任、授权并更新", "Trust, Grant and Update"),
             (true, false) => self.tr("信任并更新", "Trust and Update"),
             (false, true) => self.tr("信任、授权并安装", "Trust, Grant and Install"),
@@ -1964,6 +1979,12 @@ impl Shell {
         let resources = manifest.resources.iter().map(|resource| {
             let action = match resource.source {
                 Source::Global { .. } => self.tr("复用全局", "Reuse global"),
+                Source::Prebuilt { .. } if reinstall => {
+                    self.tr("核对后重装", "Review and reinstall")
+                }
+                Source::Prebuilt { .. } => {
+                    self.tr("安装或升级全局扩展", "Install or upgrade globally")
+                }
                 _ => self.tr("安装到全局", "Install globally"),
             };
             let label = format!(
@@ -2017,7 +2038,7 @@ impl Shell {
         let body = div()
             .flex().flex_col().gap_4().min_w_0()
             .child(header)
-            .when_some(error, |body, error| body.child(self.text(error.clone(), 13.0, palette.danger)))
+            .when_some(error, |body, error| body.child(self.text(self.plugin_install_error(error), 13.0, palette.danger)))
             .when(!available && !installed && !working, |body| {
                 let message = self.tr(
                     "启动本机 rpi 节点后即可安装或核验全局资源。",
@@ -2047,6 +2068,35 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap_2()
+            .when(
+                error.is_some() && native_code && self.node.as_ref().is_some_and(Node::is_local),
+                |bar| {
+                    let name = extension_review::conflicting_extension(
+                        manifest,
+                        error.map(String::as_str).unwrap_or_default(),
+                    );
+                    bar.child(
+                        self.dialog_button(
+                            "show-plugin-extension",
+                            self.tr("查看已安装扩展", "View installed extensions"),
+                            true,
+                            false,
+                        )
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.dismiss_plugin_preview(cx);
+                            shell.resource_search.clear();
+                            shell.resource_search.buffer.replace(None, &name);
+                            shell.change_catalog_view(
+                                super::ResourceTab::Extensions,
+                                false,
+                                false,
+                                cx,
+                            );
+                            shell.read_resource_catalog(cx);
+                        })),
+                    )
+                },
+            )
             .when_some(stage, |bar, stage| {
                 bar.child(self.install_feedback(
                     "plugin-install-stage",
@@ -2075,9 +2125,9 @@ impl Shell {
                                 can_install,
                             )
                             .when(can_install, |button| {
-                                button.on_click(
-                                    cx.listener(|shell, _, _, cx| shell.install_plugin(cx)),
-                                )
+                                button.on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.review_plugin_install(reinstall, window, cx)
+                                }))
                             }),
                         )
                     }),
@@ -2461,15 +2511,22 @@ impl Shell {
         cx.notify();
     }
 
-    fn install_plugin(&mut self, cx: &mut Context<Self>) {
+    fn install_plugin(
+        &mut self,
+        preview: Arc<Preview>,
+        previous: Option<Record>,
+        reinstall: bool,
+        cx: &mut Context<Self>,
+    ) {
         let page = &self.resource_settings.plugins;
-        let Some(preview) = page
-            .preview
-            .clone()
-            .filter(|preview| page.can_install(&preview.archive))
-        else {
+        if !page.can_install(&preview.archive)
+            || page
+                .preview
+                .as_ref()
+                .is_none_or(|current| !Arc::ptr_eq(current, &preview))
+        {
             return;
-        };
+        }
         let Ok(client) = plugin_resource_client(&preview, "Local node unavailable") else {
             return;
         };
@@ -2477,9 +2534,10 @@ impl Shell {
         let reused_resource = self.tr("已复用", "Reused");
         let (registering, phase) = tokio::sync::oneshot::channel();
         self.run_plugin_write(Some((preview.clone(), phase)), cx, move || {
-            let (store, resources) = save_plugin_archive(&preview, None, client, || {
-                let _ = registering.send(());
-            })?;
+            let (store, resources) =
+                save_plugin_archive(&preview, previous.as_ref(), client, reinstall, || {
+                    let _ = registering.send(());
+                })?;
             let notice = resources
                 .into_iter()
                 .map(|resource| {
@@ -2530,51 +2588,6 @@ impl Shell {
             work_host::plugins::Store::change(&id, Some(enabled), HOST_VERSION)
                 .map(|store| (Store(store), vec![message.to_owned()]))
         });
-    }
-
-    fn confirm_plugin_uninstall(
-        &mut self,
-        record: Record,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.resource_settings.plugins.pending.is_some() {
-            return;
-        }
-        let title = format!(
-            "{} {}?",
-            self.tr("卸载工作台插件", "Uninstall workbench plugin"),
-            record.manifest.name,
-        );
-        let detail = self.tr(
-            "此操作会卸载本机工作台插件。随插件安装的全局扩展、技能和 Package 可在资源目录中单独卸载。",
-            "This uninstalls the local workbench plugin. You can uninstall its global extensions, skills, and packages individually in the resource catalog.",
-        );
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &title,
-            Some(detail),
-            &[
-                PromptButton::ok(self.tr("卸载", "Uninstall")),
-                PromptButton::cancel(self.tr("取消", "Cancel")),
-            ],
-            cx,
-        );
-        let message = self.tr("已卸载工作台插件。", "Workbench plugin uninstalled.");
-        cx.spawn(async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            let _ = this.update(cx, |shell, cx| {
-                if shell.resource_settings.plugins.pending.is_none() {
-                    shell.run_plugin_write(None, cx, move || {
-                        work_host::plugins::Store::uninstall(&record)
-                            .map(|store| (Store(store), vec![message.to_owned()]))
-                    });
-                }
-            });
-        })
-        .detach();
     }
 
     fn run_plugin_write(

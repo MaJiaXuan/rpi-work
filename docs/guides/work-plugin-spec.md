@@ -33,7 +33,7 @@ rpi-work remove review-workbench
 
 Install, update and remove accept unique short names. Installing from a TAR or selected source trusts its bundled native code. Native resources or dependencies require local rpi. Exit any desktop or headless owner using that data directory before CLI installation or update. The CLI starts the local owner temporarily. Queries, removal and UI-only plugins without native dependencies work directly. Desktop reloads registration on window activation.
 
-Updates reuse the saved catalog. `update --all` skips TAR-only installations. Associate one with `update ID --source …` or install a higher-version TAR. Updates preserve enabled state. Removal keeps global resources. Resolve conflicts through the native manager.
+Updates reuse the saved catalog. `update --all` skips TAR-only installations. Associate one with `update ID --source …` or install a higher-version TAR. Updates preserve enabled state. CLI removal keeps global resources. The same plugin can upgrade its exclusive prebuilt extensions.
 
 ### Release sources and CDN
 
@@ -105,7 +105,13 @@ Registration applies across windows on this device, including remote views. Nati
 
 Native items commit individually. Earlier confirmed installations survive failure. Reimport the same archive to verify and continue. Registration waits for readback. Native libraries run with process privileges. Session configuration determines loading and execution.
 
-Higher versions preserve enabled state and failures keep the old registration. Older review IDs migrate to `review-workbench`. Check references before changing conflicting resources or choose a new name. Disabling hides UI and removing unregisters the plugin. Manage global resources separately with session reference protection. Legacy `gpui-plugins` manifests remain visible. Compare archive hashes through a trusted publisher channel.
+Higher versions preserve enabled state and failures keep the old registration. Older review IDs migrate to `review-workbench`. Desktop and CLI can upgrade a `prebuilt` extension after checking the previous TAR digest, platform build, installed version, source and content. References from other plugins (including disabled plugins), project defaults or sessions block replacement. Downgrades are blocked. Global references, skills and packages still require an exact match.
+
+Increment release versions. For locally imported TARs with rebuilt extensions, select **Review Reinstall** and check the archive hash and panel permissions before confirming. Published versions remain immutable.
+
+Removal keeps global resources by default and retains hashes identifying verified exclusive extensions for later upgrades. With the local node available, **Also Remove Exclusive Extensions** requests cleanup after unregistering. Shared or unverifiable extensions remain installed. If an older desktop already removed the registration, import the original TAR before upgrading or select **View installed extensions** to review version, origin and references before manual removal.
+
+Legacy `gpui-plugins` manifests remain visible. Compare archive hashes through a trusted publisher channel.
 
 [Contract](../../crates/foundation/work-plugin-api/src/lib.rs) · [Desktop registry](../../apps/work-desktop/src/plugins/mod.rs) · [Plugin page](../../apps/work-desktop/src/plugins/page.rs) · [Storage](../../crates/host/work-host/src/plugins/store.rs) · [Private routes](../../crates/transport/work-node-service/src/routes.rs) · [Installer](../../crates/node/work-node-runtime/src/workspace/resources/plugin_install.rs)
 

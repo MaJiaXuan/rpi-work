@@ -1278,10 +1278,65 @@ impl Node {
         client: WorkspaceClient,
         bytes: Vec<u8>,
         host_version: &str,
+        changes: work_plugin_api::ExtensionChanges,
     ) -> Result<Vec<work_plugin_api::PluginResourceResult>, String> {
         Self::runtime()?
-            .block_on(client.install_local_plugin_resources(bytes, host_version))
+            .block_on(client.install_local_plugin_with_changes(bytes, host_version, changes))
             .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn remove_plugin_extensions(
+        client: &WorkspaceClient,
+        identities: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<(String, Result<(), String>)>, String> {
+        use work_core::api::{NativeKind, NativeManagement, NativeScope};
+        if !client.is_local() {
+            return Err("Local node required".into());
+        }
+        Self::runtime()?.block_on(async {
+            let catalog = client
+                .native_global_catalog()
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut results = Vec::new();
+            for (name, expected) in identities {
+                let mut entries = catalog.resources.iter().filter(|r| {
+                    r.scope == NativeScope::Global
+                        && r.kind == NativeKind::Extension
+                        && r.name.eq_ignore_ascii_case(name)
+                });
+                let Some(entry) = entries.next() else {
+                    continue;
+                };
+                let result = if entries.next().is_some()
+                    || entry.name != *name
+                    || !work_host::plugins::Store::matches_installed_extension(
+                        &entry.facts,
+                        expected,
+                    ) {
+                    Err("Installed extension changed or belongs to a different source".into())
+                } else {
+                    let request = NativeManagement::Remove {
+                        reference: entry.reference.clone(),
+                    };
+                    match client.native_manage_at(None, request).await {
+                        Ok(receipt)
+                            if receipt.success
+                                && receipt.observation["data"]["outcome"] == "removed" =>
+                        {
+                            Ok(())
+                        }
+                        Ok(receipt) => Err(receipt.observation["error"]
+                            .as_str()
+                            .unwrap_or("Removal unconfirmed")
+                            .to_owned()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                };
+                results.push((name.clone(), result));
+            }
+            Ok(results)
+        })
     }
 
     pub(super) fn import_native_skill(

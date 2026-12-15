@@ -190,6 +190,16 @@ pub struct Store {
     format: Format,
 }
 
+#[path = "extensions.rs"]
+mod extensions;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallMode {
+    Standard,
+    Development,
+    LocalReinstall,
+}
+
 impl Store {
     pub fn load() -> Result<Self, String> {
         Self::load_at(&settings_directory()?)
@@ -294,6 +304,22 @@ impl Store {
         grants: BTreeSet<String>,
     ) -> Result<Pending, String> {
         Self::install_archive_at(&settings_directory()?, current, source, previous, grants)
+    }
+
+    /// Only for an explicitly confirmed local TAR. Published releases stay immutable.
+    pub fn reinstall_local_archive(
+        current: &Archive,
+        previous: Option<&Record>,
+        grants: BTreeSet<String>,
+    ) -> Result<Pending, String> {
+        Self::install_archive_with_mode(
+            &settings_directory()?,
+            current,
+            None,
+            previous,
+            grants,
+            InstallMode::LocalReinstall,
+        )
     }
 
     pub fn export_archive(record: &Record, destination: &Path) -> Result<(), ExportError> {
@@ -403,7 +429,7 @@ impl Store {
             Some(source.to_owned()),
             None,
             BTreeSet::new(),
-            true,
+            InstallMode::Development,
         )?
         .commit_with_archive(&bytes)
     }
@@ -448,7 +474,14 @@ impl Store {
         previous: Option<&Record>,
         grants: BTreeSet<String>,
     ) -> Result<Pending, String> {
-        Self::install_archive_with_mode(directory, current, source, previous, grants, false)
+        Self::install_archive_with_mode(
+            directory,
+            current,
+            source,
+            previous,
+            grants,
+            InstallMode::Standard,
+        )
     }
 
     fn install_archive_with_mode(
@@ -457,7 +490,7 @@ impl Store {
         source: Option<String>,
         previous: Option<&Record>,
         grants: BTreeSet<String>,
-        development: bool,
+        mode: InstallMode,
     ) -> Result<Pending, String> {
         let inspector = current.inspector_bundle();
         validate_inspector_grants(inspector, &grants)?;
@@ -466,11 +499,11 @@ impl Store {
             source,
             sha256: current.sha256().into(),
             enabled: true,
-            development,
+            development: mode == InstallMode::Development,
             inspector_grants: grants,
             inspector_bundle_sha256: inspector.map(|bundle| bundle.sha256().to_owned()),
         };
-        let mut pending = Self::install_at(directory, record, previous)?;
+        let mut pending = Self::install_at(directory, record, previous, mode)?;
         if let Some(inspector) = inspector {
             pending.inspector = Some((
                 inspector_path(directory, current.sha256())?,
@@ -484,18 +517,30 @@ impl Store {
         directory: &Path,
         mut incoming: Record,
         previous: Option<&Record>,
+        mode: InstallMode,
     ) -> Result<Pending, String> {
         let lock = lock(directory)?;
         let mut store = Self::load_at(directory)?;
         let manifest = &incoming.manifest;
         check_commands(&store, manifest, directory)?;
         let id = canonical_plugin_id(&manifest.id);
+        let id_owned = id.to_owned();
         let schema_version = manifest.schema_version;
         let installed = store
             .records
             .iter_mut()
             .find(|record| canonical_plugin_id(&record.manifest.id) == id);
         check_previous(installed.as_deref(), previous)?;
+        if mode == InstallMode::LocalReinstall
+            && (installed.is_some() != previous.is_some()
+                || installed
+                    .as_ref()
+                    .is_some_and(|record| record.source.is_some())
+                || incoming.source.is_some())
+        {
+            return Err("Reinstall requires the reviewed local TAR registration".into());
+        }
+        let prior = installed.as_deref().cloned();
         if let Some(record) = installed.as_ref() {
             if incoming.development != record.development
                 || (incoming.development && incoming.source != record.source)
@@ -525,7 +570,7 @@ impl Store {
                 std::cmp::Ordering::Less => {
                     return Err("Cannot downgrade the installed plugin".into());
                 }
-                std::cmp::Ordering::Equal if cleanup_new && !incoming.development => {
+                std::cmp::Ordering::Equal if cleanup_new && mode == InstallMode::Standard => {
                     return Err("This plugin version is already registered with a different archive SHA-256".into());
                 }
                 _ => {}
@@ -556,6 +601,9 @@ impl Store {
             bytes,
             sha256,
             inspector: None,
+            prior,
+            plugin_id: id_owned,
+            mode,
             cleanup_new,
             retired,
             _lock: lock,
@@ -680,6 +728,9 @@ pub struct InspectorAdmission {
 
 #[must_use = "commit the registration after installing its native resources"]
 pub struct Pending {
+    prior: Option<Record>,
+    plugin_id: String,
+    mode: InstallMode,
     store: Store,
     path: PathBuf,
     bytes: Vec<u8>,
@@ -722,6 +773,7 @@ impl Pending {
             }
             return Err(error);
         }
+        extensions::forget_retained(directory, &self.plugin_id);
         if let Some(retired) = &self.retired {
             retire_artifacts(directory, retired);
         }

@@ -4,7 +4,10 @@ mod panels;
 pub mod slots;
 mod ui;
 
-pub use archive::{Archive, MAX_ARCHIVE_BYTES};
+pub use archive::{
+    Archive, ExtensionChange, ExtensionChanges, MAX_ARCHIVE_BYTES, extension_identity,
+    matches_extension_source, snapshot_digest,
+};
 pub use panels::{InspectorAction, InspectorBundle};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

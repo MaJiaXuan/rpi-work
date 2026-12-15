@@ -7,7 +7,8 @@ use rpi_extcore::resources::{
     ResourceScope,
     local::{LocalResourceOperation, LocalResourceRequest},
 };
-use sha2::{Digest, Sha256};
+mod plan;
+use plan::{Action, plan_resource, verified_resource};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -16,7 +17,8 @@ use std::{
     sync::Arc,
 };
 use work_plugin_api::{
-    Archive, Manifest, NativeKind, PluginResourceResult, Resource, Source, is_digest, kind_name,
+    Archive, ExtensionChanges, Manifest, NativeKind, PluginResourceResult, Resource, is_digest,
+    kind_name,
 };
 
 impl LocalWorkspace {
@@ -25,12 +27,23 @@ impl LocalWorkspace {
         &self,
         archive: Arc<Archive>,
     ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
+        self.install_local_plugin_with_changes(archive, ExtensionChanges::new())
+            .await
+    }
+
+    /// The local control caller holds the registry lock and supplies the previous
+    /// snapshot identities. An archive cannot grant itself replacement rights.
+    pub async fn install_local_plugin_with_changes(
+        &self,
+        archive: Arc<Archive>,
+        changes: ExtensionChanges,
+    ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
         let lease = self.inner.lifecycle.clone().write_owned().await;
         let owner = self.clone();
         // Retain ownership until all native operations and readback settle.
         tokio::spawn(async move {
             let _lease = lease;
-            owner.install_global_archive(&archive).await
+            owner.install_global_archive(&archive, &changes).await
         })
         .await
         .map_err(|_| LocalError::Initialization("plugin installer worker failed".into()))?
@@ -39,6 +52,7 @@ impl LocalWorkspace {
     async fn install_global_archive(
         &self,
         archive: &Arc<Archive>,
+        changes: &ExtensionChanges,
     ) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
         let manifest = archive.manifest();
         let resources = &manifest.resources;
@@ -65,74 +79,68 @@ impl LocalWorkspace {
             .iter()
             .zip(&sources)
             .map(|(resource, source)| {
-                let existing = catalog.resources.iter().any(|entry| {
-                    entry.kind == resource.kind && entry.name.eq_ignore_ascii_case(&resource.name)
-                });
-                if existing || source.is_none() {
-                    verified_resource(&catalog, resource, source.as_deref())?;
-                    Ok(false)
-                } else {
-                    Ok(true)
+                let action = plan_resource(
+                    &catalog,
+                    resource,
+                    source.as_deref(),
+                    changes.get(&resource.name),
+                )?;
+                if let Action::Replace(entry, _) = action {
+                    self.check_resource_references(&project, entry)?;
                 }
+                Ok(action)
             })
             .collect::<Result<Vec<_>, WorkspaceError>>()?;
 
-        let changed = plan.iter().any(|install| *install);
+        let needs_readback = plan.iter().any(|action| !matches!(action, Action::Reuse));
         let mut installed = Vec::new();
-        for ((resource, source), install) in resources.iter().zip(&sources).zip(plan) {
-            if !install {
+        for ((resource, source), action) in resources.iter().zip(&sources).zip(plan) {
+            if matches!(action, Action::Reuse) {
                 continue;
             }
             let source = source
-                .as_ref()
+                .clone()
                 .ok_or_else(|| invalid("missing staged plugin source"))?;
             let request = LocalResourceRequest {
                 project_id: project.clone(),
                 scope: ResourceScope::Global,
-                operation: LocalResourceOperation::Install {
-                    kind: kind(resource.kind),
-                    name: resource.name.clone(),
-                    source: source.clone(),
-                    version: Some(resource.version.clone()),
-                },
+                operation: action.operation(resource, source),
             };
             let receipt = self
-                .run_resource_mutation(&project, NativeScope::Global, false, || {
-                    self.manage_local_resource(&service, request.clone(), Some(&catalog.profile))
-                })
+                .run_resource_mutation(
+                    &project,
+                    NativeScope::Global,
+                    matches!(action, Action::Replace(..)),
+                    || {
+                        self.manage_local_resource(
+                            &service,
+                            request.clone(),
+                            Some(&catalog.profile),
+                        )
+                    },
+                )
                 .await
                 .map_err(|error| installation_error(resource, &installed, &error.to_string()))?;
             let outcome = receipt.observation["data"]["outcome"].as_str();
-            if !receipt.success || !matches!(outcome, Some("installed" | "unchanged")) {
+            if !receipt.success || !action.accepts(outcome) {
                 let error = receipt.observation["error"]
                     .as_str()
                     .unwrap_or("native result unconfirmed");
                 return Err(installation_error(resource, &installed, error));
             }
-            if outcome == Some("installed") {
+            if outcome != Some("unchanged") {
                 installed.push(resource_label(resource));
             }
         }
-        let observed = if changed {
+        let observed = if needs_readback {
             self.catalog_for_scopes(&service, &[NativeScope::Global]).await.map_err(|error| {
                 conflict(&format!("Global readback failed after native installation. Retry the same archive. {error}"))
             })?
         } else {
             catalog
         };
-        let mut results = resources
-            .iter()
-            .zip(&sources)
-            .map(|(resource, source)| {
-                Ok(PluginResourceResult {
-                    name: resource.name.clone(),
-                    kind: resource.kind,
-                    reused: !installed.contains(&resource_label(resource)),
-                    sha256: verified_resource(&observed, resource, source.as_deref())?,
-                })
-            })
-            .collect::<Result<Vec<_>, WorkspaceError>>()?;
-        let dependencies = if changed {
+        let mut results = verified_results(resources, &sources, &observed, &installed)?;
+        let dependencies = if needs_readback {
             resolve_external_dependencies(&observed, manifest)?
         } else {
             dependencies
@@ -140,6 +148,26 @@ impl LocalWorkspace {
         results.extend(dependencies);
         Ok(results)
     }
+}
+
+fn verified_results(
+    resources: &[Resource],
+    sources: &[Option<PathBuf>],
+    observed: &NativeCatalog,
+    installed: &[String],
+) -> Result<Vec<PluginResourceResult>, WorkspaceError> {
+    resources
+        .iter()
+        .zip(sources)
+        .map(|(resource, source)| {
+            Ok(PluginResourceResult {
+                name: resource.name.clone(),
+                kind: resource.kind,
+                reused: !installed.contains(&resource_label(resource)),
+                sha256: verified_resource(observed, resource, source.as_deref())?,
+            })
+        })
+        .collect()
 }
 
 fn resolve_external_dependencies(
@@ -237,46 +265,6 @@ fn installation_error(resource: &Resource, installed: &[String], detail: &str) -
     }
 }
 
-fn verified_resource(
-    catalog: &NativeCatalog,
-    resource: &Resource,
-    source: Option<&Path>,
-) -> Result<String, WorkspaceError> {
-    let existing = catalog.resources.iter().find(|entry| {
-        entry.scope == NativeScope::Global
-            && entry.kind == resource.kind
-            && entry.name == resource.name
-    });
-    if let Some(entry) = existing {
-        let facts = &entry.facts;
-        if let Some(observed) = facts["observed"]["sha256"].as_str() {
-            let managed = facts["recordedDigest"] == observed && facts["ownership"] == "resource";
-            let matches = match &resource.source {
-                Source::Global { sha256 } => {
-                    observed == sha256 && (managed || facts["ownership"] == "legacy-native")
-                }
-                _ => {
-                    managed
-                        && source.is_some_and(|source| {
-                            facts["source"]
-                                .as_str()
-                                .is_some_and(|actual| Path::new(actual) == source)
-                        })
-                }
-            };
-            if matches && facts["installed"] == true && facts["version"] == resource.version {
-                return Ok(observed.to_owned());
-            }
-        }
-    }
-    Err(conflict(&format!(
-        "Global {} {} {} is missing, modified, or has different provenance. Use an exact global reference or a different resource name.",
-        kind_name(resource.kind),
-        resource.name,
-        resource.version
-    )))
-}
-
 fn stage_sources(root: &Path, archive: &Archive) -> Result<Vec<Option<PathBuf>>, WorkspaceError> {
     archive
         .manifest()
@@ -315,16 +303,9 @@ fn stage_sources(root: &Path, archive: &Archive) -> Result<Vec<Option<PathBuf>>,
 }
 
 fn stage_payload(root: &Path, files: &BTreeMap<String, &[u8]>) -> Result<PathBuf, WorkspaceError> {
-    let mut digest = Sha256::new();
-    for (name, bytes) in files {
-        digest.update((name.len() as u64).to_le_bytes());
-        digest.update(name.as_bytes());
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes);
-    }
     plain_directory(root, true)?;
     let root = root.canonicalize().map_err(LocalError::from)?;
-    let source = root.join(format!("{:x}", digest.finalize()));
+    let source = root.join(work_plugin_api::snapshot_digest(files));
     if !source.try_exists().map_err(LocalError::from)? {
         let stage = tempfile::tempdir_in(&root).map_err(LocalError::from)?;
         for (name, bytes) in files {

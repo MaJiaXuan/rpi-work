@@ -47,6 +47,7 @@ fn install_manifest(
             inspector_bundle_sha256: None,
         },
         previous,
+        super::InstallMode::Standard,
     )
 }
 

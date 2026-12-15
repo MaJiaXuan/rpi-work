@@ -12,6 +12,57 @@ use std::{
 pub const MAX_ARCHIVE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
 
+/// Local control metadata sent separately from the untrusted plugin TAR.
+/// A missing entry only permits installation or exact reuse.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ExtensionChange {
+    Shared,
+    Upgrade(String),
+    Reinstall(String),
+}
+
+pub type ExtensionChanges = BTreeMap<String, ExtensionChange>;
+
+/// Content-addressed directory used by the native snapshot installer.
+pub fn snapshot_digest(files: &BTreeMap<String, &[u8]>) -> String {
+    let mut digest = Sha256::new();
+    for (name, bytes) in files {
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name.as_bytes());
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+    }
+    format!("{:x}", digest.finalize())
+}
+
+/// Bind a previous version to its prebuilt snapshot, even when only the version changed.
+pub fn extension_identity(version: &str, snapshot: &str) -> String {
+    Archive::digest(format!("{version}\0{snapshot}").as_bytes())
+}
+
+/// A native receipt records the absolute path of the staged input. An equal
+/// basename or a path outside the current node's staging root is insufficient.
+pub fn matches_extension_source(facts: &serde_json::Value, root: &Path, expected: &str) -> bool {
+    let Some(source) = facts["source"].as_str().map(Path::new) else {
+        return false;
+    };
+    let Some(snapshot) = source
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let Some(version) = facts["version"].as_str() else {
+        return false;
+    };
+    let file = format!("library.{}", std::env::consts::DLL_EXTENSION);
+    crate::is_digest(snapshot)
+        && source == root.join(snapshot).join(file)
+        && extension_identity(version, snapshot) == expected
+}
+
 pub struct Archive {
     manifest: Manifest,
     sha256: String,
@@ -156,6 +207,25 @@ impl Archive {
         };
         archive.validate_contents()?;
         Ok(archive)
+    }
+
+    pub fn extension_identities(&self) -> BTreeMap<String, String> {
+        self.manifest
+            .resources
+            .iter()
+            .filter_map(|resource| {
+                if !matches!(resource.source, Source::Prebuilt { .. }) {
+                    return None;
+                }
+                let bytes = self.file(resource.local_path().ok()??)?;
+                let file = format!("library.{}", std::env::consts::DLL_EXTENSION);
+                let snapshot = snapshot_digest(&BTreeMap::from([(file, bytes)]));
+                Some((
+                    resource.name.clone(),
+                    extension_identity(&resource.version, &snapshot),
+                ))
+            })
+            .collect()
     }
 
     pub fn manifest(&self) -> &Manifest {

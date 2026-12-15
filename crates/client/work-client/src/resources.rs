@@ -11,15 +11,35 @@ impl WorkspaceClient {
         bytes: Vec<u8>,
         host_version: &str,
     ) -> Result<Vec<work_plugin_api::PluginResourceResult>, ClientError> {
+        self.install_local_plugin_with_changes(
+            bytes,
+            host_version,
+            work_plugin_api::ExtensionChanges::new(),
+        )
+        .await
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+    pub async fn install_local_plugin_with_changes(
+        &self,
+        bytes: Vec<u8>,
+        host_version: &str,
+        changes: work_plugin_api::ExtensionChanges,
+    ) -> Result<Vec<work_plugin_api::PluginResourceResult>, ClientError> {
         match self {
             Self::Remote(client) if client.is_local_control() => {
+                let changes = serde_json::to_string(&changes)
+                    .map_err(|error| ClientError::ProtocolMismatch(error.to_string()))?;
                 let response = crate::authenticated(
                     client
                         .http
                         .post(client.url("api/v1/local/plugins")?)
                         .header("x-rpi-web", "1")
                         .header(reqwest::header::CONTENT_TYPE, "application/x-tar")
-                        .query(&[("workVersion", host_version)])
+                        .query(&[
+                            ("workVersion", host_version),
+                            ("extensionChanges", changes.as_str()),
+                        ])
                         .body(bytes),
                     client.bearer_token.as_deref(),
                 )
@@ -37,7 +57,7 @@ impl WorkspaceClient {
                 .map_err(ClientError::ProtocolMismatch)?;
                 client
                     .node_owner()
-                    .install_local_plugin_resources(std::sync::Arc::new(archive))
+                    .install_local_plugin_with_changes(std::sync::Arc::new(archive), changes)
                     .await
                     .map_err(Into::into)
             }

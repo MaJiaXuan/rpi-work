@@ -430,6 +430,12 @@ async fn perform(
             .filter(|version| version.len() <= 64)
             .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "missing Work version".into()))?
             .clone();
+        let changes = query
+            .get("extensionChanges")
+            .map(|value| serde_json::from_str::<work_plugin_api::ExtensionChanges>(value))
+            .transpose()
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid extension changes".into()))?
+            .unwrap_or_default();
         let archive =
             tokio::task::spawn_blocking(move || work_plugin_api::Archive::parse(&bytes, &version))
                 .await
@@ -443,7 +449,7 @@ async fn perform(
         return Ok(Json(
             state
                 .workspace
-                .install_local_plugin_resources(Arc::new(archive))
+                .install_local_plugin_with_changes(Arc::new(archive), changes)
                 .await?,
         )
         .into_response());

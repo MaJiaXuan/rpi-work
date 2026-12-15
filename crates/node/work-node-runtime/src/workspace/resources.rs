@@ -54,7 +54,16 @@ fn resource_reference(
         facts["recordedDigest"],
         facts["path"]
     ]);
-    let identity = if facts["ownership"] == "legacy-native" {
+    let identity = if kind == NativeKind::Extension && facts["ownership"] == "resource" {
+        // A version-only upgrade can preserve the bytes. A previous removal
+        // approval must still expire when the source or version changes.
+        json!([
+            identity,
+            facts["source"],
+            facts["version"],
+            facts["observed"]["sha256"]
+        ])
+    } else if facts["ownership"] == "legacy-native" {
         json!([
             identity,
             facts["uninstallPackage"],
