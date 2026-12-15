@@ -1,5 +1,7 @@
 //! Per-user ACP installations shared by the desktop installer and its local node.
 
+mod catalog;
+pub use catalog::{BACKENDS, BackendSpec, backend};
 pub(crate) mod setup;
 use crate::runtime::AcpClient;
 use serde::{Deserialize, Serialize};
@@ -12,43 +14,6 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-
-struct Package {
-    dependencies: &'static [&'static str],
-    entry: &'static str,
-    args: &'static [&'static str],
-}
-
-fn package(id: &str) -> Option<Package> {
-    let (dependencies, entry, args): (&[&str], _, &[&str]) = match id {
-        "claude" => (
-            &["@agentclientprotocol/claude-agent-acp@0.115.1"],
-            "@agentclientprotocol/claude-agent-acp/dist/index.js",
-            &[],
-        ),
-        "codex" => (
-            &["@agentclientprotocol/codex-acp@2.13.0"],
-            "@agentclientprotocol/codex-acp/dist/index.js",
-            &[],
-        ),
-        "opencode" => (
-            &["opencode-ai@1.19.6"],
-            "opencode-ai/bin/opencode.exe",
-            &["acp"],
-        ),
-        "pi" => (
-            &["@earendil-works/pi-coding-agent@1.8.0", "pi-acp@0.0.35"],
-            "pi-acp/dist/index.js",
-            &[],
-        ),
-        _ => return None,
-    };
-    Some(Package {
-        dependencies,
-        entry,
-        args,
-    })
-}
 
 #[derive(Deserialize, Serialize)]
 struct Installed {
@@ -63,7 +28,7 @@ pub(crate) struct Launch {
 }
 
 impl Installed {
-    fn launch(&self, root: &Path, package: &Package) -> Option<Launch> {
+    fn launch(&self, root: &Path, package: &BackendSpec) -> Option<Launch> {
         let name = self.directory.strip_prefix("install-")?;
         if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return None;
@@ -104,20 +69,11 @@ fn root(settings: &Path, id: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn launch(settings: &Path, id: &str) -> Option<Launch> {
-    let package = package(id)?;
+    let package = backend(id)?;
     let root = root(settings, id)?;
     let installed: Installed =
         serde_json::from_reader(File::open(root.join("active.json")).ok()?.take(16 * 1024)).ok()?;
-    installed.launch(&root, &package)
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn adapter_entry(id: &str) -> Option<&'static str> {
-    let entry = package(id)?.entry;
-    Path::new(entry)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
-        .then_some(entry)
+    installed.launch(&root, package)
 }
 
 pub(crate) fn node_bin_dirs() -> Vec<PathBuf> {
@@ -213,7 +169,7 @@ pub enum InstallError {
 
 /// Installs a built-in Agent for the current user and publishes it after its ACP handshake.
 pub async fn install(settings: &Path, id: &str) -> Result<(), InstallError> {
-    let package = package(id).ok_or(InstallError::Unknown)?;
+    let package = backend(id).ok_or(InstallError::Unknown)?;
     let root = root(settings, id).ok_or(InstallError::Settings)?;
     fs::create_dir_all(&root)?;
     let lock = OpenOptions::new()
@@ -245,7 +201,7 @@ pub async fn install(settings: &Path, id: &str) -> Result<(), InstallError> {
         node,
     };
     let launch = installed
-        .launch(&root, &package)
+        .launch(&root, package)
         .ok_or_else(|| InstallError::Handshake("Missing Agent entry point".into()))?;
     let client = tokio::time::timeout(
         Duration::from_secs(35),
@@ -354,7 +310,7 @@ mod tests {
             let root = root(&settings, id).unwrap();
             let entry = root
                 .join("install-test/node_modules")
-                .join(package(id).unwrap().entry);
+                .join(backend(id).unwrap().entry);
             fs::create_dir_all(entry.parent().unwrap()).unwrap();
             fs::write(&entry, []).unwrap();
             assert!(launch(&settings, id).is_none());

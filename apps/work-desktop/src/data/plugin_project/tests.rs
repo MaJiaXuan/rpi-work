@@ -1,3 +1,4 @@
+use super::query::page;
 use super::*;
 use std::{fs, sync::Arc};
 
@@ -81,6 +82,25 @@ fn operations_bind_arguments_to_the_granted_capability() {
         ),
     ] {
         assert!(Operation::parse(name, args).is_err())
+    }
+}
+
+#[test]
+fn panel_only_operations_cannot_enter_desktop_queries() {
+    for name in [
+        "desktop.tasks.status",
+        "desktop.tasks.run",
+        "desktop.agent.run",
+        "desktop.files.save",
+        "desktop.network.get",
+    ] {
+        let kind = ProjectCapability::parse(name).unwrap();
+        assert!(!matches!(kind, ProjectCapability::Query(_)), "{name}");
+    }
+    assert!(Operation::parse("desktop.files.remove", json!({"path":"a"})).is_err());
+    for name in work_plugin_api::PROJECT_OPERATIONS {
+        assert!(Operation::parse(name, json!([])).is_err(), "{name}");
+        assert!(Operation::parse(name, Value::Null).is_err(), "{name}");
     }
 }
 
@@ -219,7 +239,8 @@ fn local_project_reads_edits_and_git_share_the_registered_root() {
         assert_eq!(result["id"], test["id"]);
         assert_eq!(result["status"], "passed");
         assert!(
-            Operation::Status { offset: 0 }
+            Operation::parse("desktop.git.status", json!({}))
+                .unwrap()
                 .execute(client, project.id, "foreign".into(), "archive".into())
                 .await
                 .is_err()

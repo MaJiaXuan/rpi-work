@@ -19,20 +19,9 @@ pub const BROWSER_OPERATIONS: &[&str] = &[
     "desktop.browser.download",
 ];
 
-/// These operations are restricted to the local project bound by the desktop.
-pub const PROJECT_OPERATIONS: &[&str] = &[
-    "desktop.files.list",
-    "desktop.files.read",
-    "desktop.files.search",
-    "desktop.files.save",
-    "desktop.git.status",
-    "desktop.git.diff",
-    "desktop.git.history",
-    "desktop.tasks.run",
-    "desktop.tasks.status",
-    "desktop.network.get",
-    "desktop.agent.run",
-];
+mod project;
+pub use project::{PROJECT_OPERATIONS, ProjectCapability, ProjectQuery};
+
 pub const UI_BRIDGE: &str = include_str!("../ui-host/bridge.js");
 pub fn valid_id(s: &str) -> bool {
     !s.is_empty()

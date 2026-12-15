@@ -1,24 +1,25 @@
 //! Local desktop-tools reads share project routing and pagination with the inspector.
 use super::{Action, Reply, Request, Shell, Workbench};
-use crate::data::plugin_project::Operation;
+use crate::data::plugin_project::Query;
 use gpui::{Context, Window, prelude::*};
 use serde_json::{Value, json};
 use std::time::Duration;
+use work_plugin_api::ProjectQuery;
 
 impl Action {
-    fn read_capability(self) -> Option<&'static str> {
+    fn read_capability(self) -> Option<ProjectQuery> {
         Some(match self {
-            Self::FileList => "desktop.files.list",
-            Self::FileRead => "desktop.files.read",
-            Self::FileSearch => "desktop.files.search",
-            Self::GitStatus => "desktop.git.status",
-            Self::GitDiff => "desktop.git.diff",
-            Self::GitHistory => "desktop.git.history",
+            Self::FileList => ProjectQuery::List,
+            Self::FileRead => ProjectQuery::Read,
+            Self::FileSearch => ProjectQuery::Search,
+            Self::GitStatus => ProjectQuery::Status,
+            Self::GitDiff => ProjectQuery::Diff,
+            Self::GitHistory => ProjectQuery::History,
             _ => return None,
         })
     }
 
-    pub(super) fn project_query(self, args: &Value) -> Option<Result<Operation, String>> {
+    pub(super) fn project_query(self, args: &Value) -> Option<Result<Query, String>> {
         let capability = self.read_capability()?;
         let mut args = args.clone();
         if let Some(fields) = args.as_object_mut() {
@@ -30,7 +31,7 @@ impl Action {
                 fields.entry("mode").or_insert(json!("text"));
             }
         }
-        Some(Operation::parse(capability, args))
+        Some(Query::parse(capability, args))
     }
 }
 
@@ -47,7 +48,7 @@ impl Shell {
         &self,
         session: usize,
         request: Request,
-        query: Result<Operation, String>,
+        query: Result<Query, String>,
         respond: impl FnOnce(Reply) + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -122,8 +123,15 @@ mod tests {
         );
         for (action, mut args) in cases {
             action.validate(&args).unwrap();
-            let op = action.project_query(&args).unwrap().unwrap();
-            assert!(op.review().is_none());
+            action.project_query(&args).unwrap().unwrap();
+            let name = format!("desktop.{}", action.id());
+            assert_eq!(
+                work_plugin_api::ProjectCapability::parse(&name),
+                action
+                    .read_capability()
+                    .map(work_plugin_api::ProjectCapability::Query),
+                "{name}"
+            );
             assert!(Action::resolve(action.id(), &BTreeSet::from([action.id().into()])).is_err());
             args["projectId"] = json!("foreign");
             assert!(action.validate(&args).is_err());

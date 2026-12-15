@@ -1,6 +1,6 @@
 //! Desktop launchers may not inherit the shell's pnpm and Node paths.
-use super::{BackendSpec, executable};
-use crate::managed_acp::{Launch, node_bin_dirs};
+use super::discovery::executable;
+use crate::managed_acp::{BackendSpec, Launch, node_bin_dirs};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -74,7 +74,10 @@ pub(super) fn launch(spec: &BackendSpec, found: Option<&Path>, automatic: bool) 
 #[cfg(any(windows, test))]
 fn windows_entry(home: &Path, bin: &Path, spec: &BackendSpec) -> Option<PathBuf> {
     use std::io::Read;
-    let suffix = crate::managed_acp::adapter_entry(spec.id)?;
+    let suffix = spec.entry;
+    if !Path::new(suffix).extension()?.eq_ignore_ascii_case("js") {
+        return None;
+    }
     let cmd = bin.join(format!("{}.cmd", spec.program));
     if !cmd.is_file() {
         return None;
@@ -122,14 +125,14 @@ fn windows_entry(home: &Path, bin: &Path, spec: &BackendSpec) -> Option<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::agents::ACP_BACKENDS;
+    use crate::managed_acp::backend;
     use std::fs;
 
     #[test]
     fn windows_shim_selects_only_the_matching_installed_adapter() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        let spec = &ACP_BACKENDS[0];
+        let spec = backend("claude").unwrap();
         let suffix = "@agentclientprotocol/claude-agent-acp/dist/index.js";
         for (bin, version, prefix) in [
             (home.to_owned(), "5", r"%~dp0\"),

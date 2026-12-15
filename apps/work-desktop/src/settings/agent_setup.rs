@@ -1,5 +1,5 @@
 //! Local Agent onboarding. No terminal launch or credential sharing on remote nodes.
-use super::{Check, Context, Destination, Div, Field, LOCAL_AGENTS, Section, Shell, managed_acp};
+use super::{Check, Context, Destination, Div, Field, Section, Shell, local_agents, managed_acp};
 use gpui::{Task, Window, div, prelude::*};
 use std::collections::HashMap;
 
@@ -26,7 +26,7 @@ impl Shell {
         self.open_settings(window, cx);
         if self.settings.open {
             self.settings.agent_install_guide =
-                LOCAL_AGENTS.iter().find(|p| p.0 == backend).map(|p| p.0);
+                local_agents().find(|p| p.0 == backend).map(|p| p.0);
             self.select_settings_destination(
                 Destination {
                     section: Section::Agents,

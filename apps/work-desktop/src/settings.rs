@@ -2,7 +2,7 @@
 
 #[path = "settings/agent_cli.rs"]
 mod agent_cli;
-pub(super) use agent_cli::{LOCAL_AGENTS, agent_name};
+pub(super) use agent_cli::{agent_name, local_agents};
 #[path = "settings/avatars.rs"]
 mod avatars;
 #[path = "settings/file.rs"]

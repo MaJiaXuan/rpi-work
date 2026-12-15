@@ -12,28 +12,18 @@ use managed_acp::Check;
 mod setup;
 pub(super) use setup::Setup;
 pub(in crate::shell) fn agent_name(id: &str) -> &str {
-    LOCAL_AGENTS
-        .iter()
+    local_agents()
         .find(|item| item.0 == id)
         .map_or(id, |item| item.1)
 }
 use work_host::managed_acp::{self, InstallError};
 
-pub(in crate::shell) const LOCAL_AGENTS: &[(&str, &str)] = &[
-    ("rpi", "RPI"),
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("opencode", "OpenCode"),
-    ("pi", "Pi"),
-];
-
-fn agent_install_command(agent: &str) -> Option<&'static str> {
-    match agent {
-        "claude" => Some("npm install -g @agentclientprotocol/claude-agent-acp"),
-        "codex" => Some("npm install -g @agentclientprotocol/codex-acp"),
-        "pi" => Some("npm install -g @earendil-works/pi-coding-agent pi-acp"),
-        _ => None,
-    }
+pub(in crate::shell) fn local_agents() -> impl Iterator<Item = (&'static str, &'static str)> {
+    std::iter::once(("rpi", "RPI")).chain(
+        managed_acp::BACKENDS
+            .iter()
+            .map(|spec| (spec.id, spec.name)),
+    )
 }
 
 pub(super) enum InstallStatus {
@@ -177,10 +167,8 @@ impl Shell {
         }
         self.settings.setup.status = None;
         self.settings.setup.confirming = None;
-        self.settings.agent_install_guide = LOCAL_AGENTS
-            .iter()
-            .find(|(agent, _)| *agent == id)
-            .map(|p| p.0);
+        self.settings.agent_install_guide =
+            local_agents().find(|(agent, _)| *agent == id).map(|p| p.0);
         cx.notify();
     }
 
@@ -190,8 +178,8 @@ impl Shell {
         let catalog = self.settings.agent_backends.as_deref().unwrap_or_default();
         let loading = self.settings.agent_backends_request.is_some();
         let observed = !loading && self.node.is_some() && self.settings.agent_backends.is_ok();
-        let known = |id: &str| LOCAL_AGENTS.iter().any(|&(agent, _)| agent == id);
-        let mut agents = LOCAL_AGENTS.to_vec();
+        let known = |id: &str| local_agents().any(|(agent, _)| agent == id);
+        let mut agents = local_agents().collect::<Vec<_>>();
         agents.extend(
             catalog
                 .iter()
@@ -344,9 +332,7 @@ impl Shell {
                 .border_t_1()
                 .border_color(palette.line)
                 .child(identity);
-            let local_agent = LOCAL_AGENTS
-                .iter()
-                .find_map(|&(agent, _)| (agent == id).then_some(agent));
+            let local_agent = local_agents().find_map(|(agent, _)| (agent == id).then_some(agent));
             if let Some(agent) = local_agent {
                 let can_choose = self.settings.choosing_agent_cli.is_none()
                     && (agent != "rpi" || update.can_choose_host_path());
@@ -531,13 +517,9 @@ impl Shell {
             InstallStatus::Installed => (self.tr("安装完成，ACP 握手已通过。手动配置的路径优先。", "Installed and verified via ACP. Explicitly configured paths take precedence.").to_owned(), InstallFeedback::Success),
             InstallStatus::Failed(error) => (format!("{} {error}", self.tr("安装失败", "Installation failed")), InstallFeedback::Failed),
         });
-        let command = agent_install_command(agent);
-        let executable = match agent {
-            "claude" => "claude-agent-acp",
-            "codex" => "codex-acp",
-            "pi" => "pi-acp",
-            _ => "opencode",
-        };
+        let spec = managed_acp::backend(agent);
+        let command = spec.and_then(|spec| spec.install_command);
+        let executable = spec.map_or(agent, |spec| spec.program);
         let configure = if remote {
             self.tr(
                 "把启动程序加入远程节点进程的 PATH，或按平台说明指定路径。重启节点以加载环境变量，再重新检测。",
@@ -606,7 +588,7 @@ impl Shell {
                                     .on_click(self.configured_link_action("RPI_WORK_NODEJS_PAGE_URL")),
                             )
                     })
-                    .when(command.is_none(), |actions| {
+                    .when(agent == "opencode", |actions| {
                         actions.child(
                             self.setting_choice("agent-node-download", "Node.js", false)
                                 .on_click(self.configured_link_action("RPI_WORK_NODEJS_PAGE_URL")),

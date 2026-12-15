@@ -58,6 +58,7 @@ pub async fn check_connection(settings: &Path, id: &str) -> Check {
 
 /// Absolute managed Pi CLI when available, otherwise use the Agent's own
 /// terminal command. Never run an ACP adapter or a remote-provided command.
+#[must_use]
 pub fn terminal_command(settings: &Path, id: &str, models: bool) -> Option<Vec<String>> {
     if id == "pi" && agents::managed_pi(settings) {
         let profile = launch(settings, "pi")?;
@@ -74,26 +75,19 @@ pub fn terminal_command(settings: &Path, id: &str, models: bool) -> Option<Vec<S
             entry.to_str()?.to_owned(),
         ]);
     }
-    if id == "opencode"
+    let spec = super::backend(id)?;
+    let executable = if id == "opencode"
         && let Some(launch) = launch(settings, id)
     {
-        let mut args = vec![launch.executable.to_str()?.to_owned()];
-        if !models {
-            args.extend(["auth".into(), "login".into()]);
-        }
-        return Some(args);
-    }
-    let words = match (id, models) {
-        ("pi", _) => vec!["pi"],
-        ("claude", true) => vec!["claude"],
-        ("claude", false) => vec!["claude", "auth", "login"],
-        ("codex", true) => vec!["codex"],
-        ("codex", false) => vec!["codex", "login"],
-        ("opencode", true) => vec!["opencode"],
-        ("opencode", false) => vec!["opencode", "auth", "login"],
-        _ => return None,
+        launch.executable.into_os_string().into_string().ok()?
+    } else {
+        spec.id.to_owned()
     };
-    Some(words.into_iter().map(String::from).collect())
+    let mut command = vec![executable];
+    if !models {
+        command.extend(spec.login_args.iter().map(|arg| (*arg).to_owned()));
+    }
+    Some(command)
 }
 
 fn unavailable() -> WorkspaceError {

@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use ui::{
     ToolProgressStyle, UiAction, UiCondition, UiField, UiIcon, UiMetric, UiScope, UiSlot,
 };
-pub use work_component_api::{BROWSER_OPERATIONS, PROJECT_OPERATIONS};
+pub use work_component_api::{
+    BROWSER_OPERATIONS, PROJECT_OPERATIONS, ProjectCapability, ProjectQuery,
+};
 pub use work_node_api::api::NativeKind;
 
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;

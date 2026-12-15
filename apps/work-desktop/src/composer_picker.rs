@@ -13,7 +13,7 @@ use super::{Choice, Choices, ConfigField, Menu, RuntimeState, Shell, acp, field_
 use crate::{
     data::AbortRead,
     icons::icon,
-    shell::settings::{LOCAL_AGENTS, agent_name},
+    shell::settings::{agent_name, local_agents},
 };
 
 type Options = Option<Result<Choices, String>>;
@@ -45,7 +45,7 @@ fn agent_list(catalog: Option<Vec<AgentBackendOption>>, current: &str) -> Vec<Ag
     let known = catalog.is_some();
     let mut catalog = catalog.unwrap_or_default();
     let mut agents = Vec::new();
-    for &(id, name) in LOCAL_AGENTS {
+    for (id, name) in local_agents() {
         let entry = catalog
             .iter()
             .position(|b| b.id == id)
