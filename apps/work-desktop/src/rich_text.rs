@@ -22,6 +22,9 @@ use super::{
 };
 use crate::{icons::icon, theme::Palette};
 
+#[path = "mermaid.rs"]
+mod mermaid;
+
 #[cfg(target_os = "macos")]
 pub(super) const CODE_FONT: &str = "Menlo";
 #[cfg(target_os = "windows")]
@@ -31,6 +34,7 @@ pub(super) const CODE_FONT: &str = "DejaVu Sans Mono";
 
 enum MarkdownStyle {
     Answer,
+    User,
     Preview,
     Body,
     Progress,
@@ -42,7 +46,7 @@ impl MarkdownStyle {
         match self {
             Self::Answer => ImagePolicy::Answer,
             Self::Preview => ImagePolicy::Public,
-            Self::Body | Self::Progress | Self::Reasoning => ImagePolicy::LinksOnly,
+            Self::User | Self::Body | Self::Progress | Self::Reasoning => ImagePolicy::LinksOnly,
         }
     }
 
@@ -172,6 +176,8 @@ impl Shell {
                 spacing,
                 fragments: fragments.with_link_target(link_target),
                 preview_images: style.images(),
+                diagram_locale: matches!(style, MarkdownStyle::Answer | MarkdownStyle::User)
+                    .then_some(self.preferences.locale),
                 answer,
                 code_index: &index,
             };
@@ -183,9 +189,10 @@ impl Shell {
             .id(SharedString::from(key.to_owned()))
             .min_w_0()
             .text_color(match style {
-                MarkdownStyle::Body | MarkdownStyle::Answer | MarkdownStyle::Preview => {
-                    self.palette.text
-                }
+                MarkdownStyle::Body
+                | MarkdownStyle::Answer
+                | MarkdownStyle::User
+                | MarkdownStyle::Preview => self.palette.text,
                 MarkdownStyle::Progress | MarkdownStyle::Reasoning => self.palette.muted,
             })
             .text_size(px(font_size))
@@ -209,7 +216,7 @@ impl Shell {
         self.render_markdown_with_code(
             key,
             view,
-            MarkdownStyle::Body,
+            MarkdownStyle::User,
             keyboard,
             LinkTarget::Inspector,
             None,
@@ -430,6 +437,7 @@ struct Markdown<'a> {
     keyboard: bool,
     keyboard_focus: bool,
     preview_images: ImagePolicy,
+    diagram_locale: Option<super::settings::Locale>,
     spacing: f32,
     fragments: SelectionFragments,
     answer: Option<Answer<'a>>,
@@ -529,7 +537,7 @@ impl Markdown<'_> {
             } => {
                 let index = self.code_index.get();
                 self.code_index.set(index + 1);
-                let code = self.code(code, language, tokens).into_any_element();
+                let code = self.code(code, language, tokens);
                 let content = match &self.answer {
                     Some(answer) => (answer.code_outlet)(language, index, code),
                     None => vec![code],
@@ -732,7 +740,7 @@ impl Markdown<'_> {
         }
     }
 
-    fn code(&self, code: &str, language: &str, tokens: &[CodeToken]) -> impl IntoElement {
+    fn code(&self, code: &str, language: &str, tokens: &[CodeToken]) -> AnyElement {
         let copy = SharedString::from(code.to_owned());
         let display = code.strip_suffix('\n').unwrap_or(code);
         let lines = if code.is_empty() {
@@ -763,6 +771,57 @@ impl Markdown<'_> {
             "" | "text" => "纯文本",
             language => language,
         };
+        let source = ReadingScroll {
+            id: "code-scroll",
+            keyboard: self.keyboard,
+            focus: if self.keyboard_focus {
+                self.palette.info
+            } else {
+                gpui::transparent_black()
+            },
+            viewport: div()
+                .flex()
+                .items_start()
+                .max_h(px(560.0))
+                .rounded_b(px(9.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .px(px(12.0))
+                .py(px(10.0))
+                .font_family(CODE_FONT)
+                .text_size(px(code_font_size))
+                .line_height(px(code_font_size * 1.65))
+                .whitespace_nowrap()
+                .when_some(numbers, |row, numbers| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .min_w(px(20.0))
+                            .mr(px(12.0))
+                            .text_align(TextAlign::Right)
+                            .text_color(self.palette.muted)
+                            .child(StyledText::new(numbers)),
+                    )
+                })
+                .child(div().flex_none().child(SelectableCode {
+                    text: display,
+                    block: TextBlock::Code,
+                    highlights,
+                    fragments: self.fragments.clone(),
+                })),
+        };
+        if language.eq_ignore_ascii_case("mermaid")
+            && let Some(locale) = self.diagram_locale
+        {
+            return mermaid::Diagram {
+                code: copy,
+                source,
+                keyboard: self.keyboard,
+                palette: self.palette,
+                locale,
+            }
+            .into_any_element();
+        }
         div()
             .min_w(px(0.0))
             .overflow_hidden()
@@ -801,45 +860,8 @@ impl Markdown<'_> {
                         palette: self.palette,
                     }),
             )
-            .child(ReadingScroll {
-                id: "code-scroll",
-                keyboard: self.keyboard,
-                focus: if self.keyboard_focus {
-                    self.palette.info
-                } else {
-                    gpui::transparent_black()
-                },
-                viewport: div()
-                    .flex()
-                    .items_start()
-                    .max_h(px(560.0))
-                    .rounded_b(px(9.0))
-                    .border_1()
-                    .border_color(gpui::transparent_black())
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .font_family(CODE_FONT)
-                    .text_size(px(code_font_size))
-                    .line_height(px(code_font_size * 1.65))
-                    .whitespace_nowrap()
-                    .when_some(numbers, |row, numbers| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .min_w(px(20.0))
-                                .mr(px(12.0))
-                                .text_align(TextAlign::Right)
-                                .text_color(self.palette.muted)
-                                .child(StyledText::new(numbers)),
-                        )
-                    })
-                    .child(div().flex_none().child(SelectableCode {
-                        text: display,
-                        block: TextBlock::Code,
-                        highlights,
-                        fragments: self.fragments.clone(),
-                    })),
-            })
+            .child(source)
+            .into_any_element()
     }
 
     fn inline(&self, nodes: &[Node]) -> impl IntoElement {
@@ -1509,6 +1531,7 @@ mod tests {
         assert_eq!(MarkdownStyle::Preview.images(), ImagePolicy::Public);
         assert_eq!(MarkdownStyle::Answer.images(), ImagePolicy::Answer);
         for style in [
+            MarkdownStyle::User,
             MarkdownStyle::Body,
             MarkdownStyle::Progress,
             MarkdownStyle::Reasoning,

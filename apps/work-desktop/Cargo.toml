@@ -79,6 +79,8 @@ gpui-component-assets = "0.5.1"
 html5ever = "0.27"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 markup5ever_rcdom = "0.3"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 percent-encoding = "2"
 qrcodegen = "1.8"
 quircs = "0.10"
