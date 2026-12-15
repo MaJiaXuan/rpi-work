@@ -216,7 +216,7 @@ class _Node extends Fake implements WorkNode {
     },
   );
   @override
-  Future<WorkspaceCatalog> catalog() async =>
+  Future<WorkspaceCatalog> catalog({void Function()? onProjectsLoaded}) async =>
       const WorkspaceCatalog(projects: [], sessions: [_session]);
   @override
   Future<SessionSummary> openSession(String id) async => _session;

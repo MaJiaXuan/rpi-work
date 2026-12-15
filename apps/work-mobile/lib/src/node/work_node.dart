@@ -652,7 +652,7 @@ class WorkNode {
 
   bool _confirmed = false;
 
-  Future<WorkspaceCatalog> catalog() async {
+  Future<WorkspaceCatalog> catalog({void Function()? onProjectsLoaded}) async {
     final generation = _generation;
     final deletedCount = _history?.deleted.length;
     final revision = recovery.revision;
@@ -665,6 +665,7 @@ class WorkNode {
     if (revision != recovery.revision) {
       throw const TransportFailure('The network changed.', LinkFailure.network);
     }
+    onProjectsLoaded?.call();
     final sessionData = await _request(
       'GET',
       ['sessions'],

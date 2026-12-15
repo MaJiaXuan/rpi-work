@@ -47,6 +47,8 @@ Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeh
 
 ### Offline and reconnecting
 
+During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.
+
 Startup reads cached projects and sessions and looks for nearby nodes. Switch from password to QR sign-in if needed. Recents are local and credentials use system secure storage. Open cached data from Recents and check the last sync time. Send offline drafts manually after reconnecting. A disconnect leaves tasks running. Invalid authorization or certificate failure pauses retries until you sign in or verify the certificate.
 
 - Both platforms follow network changes, including LANs without internet. Returning resumes from acknowledged events. A restart, gap or uncertain send triggers a snapshot.

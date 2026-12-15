@@ -34,7 +34,7 @@ class _Node extends Fake implements WorkNode {
   @override
   bool get keepsHistory => false;
   @override
-  Future<WorkspaceCatalog> catalog() async =>
+  Future<WorkspaceCatalog> catalog({void Function()? onProjectsLoaded}) async =>
       WorkspaceCatalog(projects: const [], sessions: const []);
   final check = Completer<void>();
   int checks = 0;

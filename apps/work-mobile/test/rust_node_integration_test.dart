@@ -131,7 +131,11 @@ void main() {
       );
       try {
         expect(node.nodeId, nodeId);
-        final catalog = await node.catalog();
+        var projectReads = 0;
+        final catalog = await node.catalog(
+          onProjectsLoaded: () => projectReads++,
+        );
+        expect(projectReads, 1);
         expect(catalog.projects.single.id, ready['projectId']);
         expect(catalog.sessions.single.id, id);
         await node.projectDirectory(catalog.projects.single.id, '');

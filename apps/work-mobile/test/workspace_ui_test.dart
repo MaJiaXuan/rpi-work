@@ -469,6 +469,10 @@ void main() {
     expect(_nodeStatus(tester, nextRow), WorkNodeConnectionStatus.connecting);
     expect(progress.hitTestable(), findsOneWidget);
     expect(
+      find.descendant(of: nextRow, matching: find.text('正在连接电脑…')),
+      findsOneWidget,
+    );
+    expect(
       find.descendant(
         of: progress,
         matching: find.byIcon(LucideIcons300.refreshCw),
@@ -721,7 +725,11 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(_drawerText('正在重连…'), findsOneWidget);
+    expect(_drawerText('正在连接电脑…'), findsOneWidget);
+    node.projectsLoaded!();
+    await tester.pump();
+    expect(_drawerText('正在更新会话列表…'), findsOneWidget);
+    expect(_drawerText('正在连接电脑…'), findsNothing);
     pending.complete(node.data);
     await tester.pumpAndSettle();
     expect(_nodeStatus(tester, _drawer), WorkNodeConnectionStatus.connected);
@@ -729,6 +737,66 @@ void main() {
     expect(draft.text, '保留草稿');
     expect(node.prompts, isEmpty);
   });
+
+  testWidgets(
+    'welcome reconnect shows only current progress and ignores quiet polling',
+    (t) async {
+      final draft = TextEditingController(text: '保留草稿');
+      addTearDown(draft.dispose);
+      final node = _Node(_catalog());
+      node.recovery.networkChanged('wifi:1');
+      await t.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) {},
+            authorizationLost: () {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final connecting = find.text('正在连接电脑…');
+      final sessions = find.text('正在更新会话列表…');
+      final quiet = Completer<WorkspaceCatalog>();
+      node.nextCatalog = () => quiet.future;
+      await t.pump(const Duration(seconds: 5));
+      final stale = node.projectsLoaded!;
+      stale();
+      await t.pump();
+      expect(connecting, findsNothing);
+      expect(sessions, findsNothing);
+      final fresh = Completer<WorkspaceCatalog>();
+      node.nextCatalog = () => fresh.future;
+      node.recovery.networkChanged('mobile:2');
+      await t.pump();
+      expect(connecting.hitTestable(), findsOneWidget);
+      stale();
+      quiet.complete(node.data);
+      await t.pump();
+      expect(connecting, findsOneWidget);
+      expect(sessions, findsNothing);
+      node.projectsLoaded!();
+      await t.pump();
+      expect(sessions.hitTestable(), findsOneWidget);
+      fresh.complete(node.data);
+      await t.pumpAndSettle();
+      expect(sessions, findsNothing);
+      final resumed = Completer<WorkspaceCatalog>();
+      node.nextCatalog = () => resumed.future;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(connecting.hitTestable(), findsOneWidget);
+      resumed.complete(node.data);
+      await t.pumpAndSettle();
+      expect(connecting, findsNothing);
+      expect(find.text('WorkrPi'), findsOneWidget);
+      expect(draft.text, '保留草稿');
+      expect(node.prompts, isEmpty);
+    },
+  );
 
   testWidgets('the welcome dropdown switches sessions and keeps the draft', (
     tester,
@@ -3607,6 +3675,7 @@ class _Node extends Fake implements WorkNode {
   }
 
   Future<WorkspaceCatalog> Function()? nextCatalog;
+  VoidCallback? projectsLoaded;
   Future<void>? projectGate;
   NodeException? nextSnapshotError;
   Future<void>? createGate;
@@ -3621,7 +3690,8 @@ class _Node extends Fake implements WorkNode {
   final preferences = <({String id, bool? pinned, bool? archived})>[];
 
   @override
-  Future<WorkspaceCatalog> catalog() async {
+  Future<WorkspaceCatalog> catalog({void Function()? onProjectsLoaded}) async {
+    projectsLoaded = onProjectsLoaded;
     catalogCalls++;
     final next = nextCatalog;
     nextCatalog = null;

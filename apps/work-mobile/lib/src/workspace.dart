@@ -365,6 +365,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool _onlyActive = false;
   bool _busy = false;
   final _connectionStatus = ValueNotifier(WorkNodeConnectionStatus.connecting);
+  bool _projectsLoaded = false;
+
+  String _connectionStep(BuildContext context) => _projectsLoaded
+      ? context.tr('正在更新会话列表…', 'Updating conversations…')
+      : context.tr('正在连接电脑…', 'Connecting to computer…');
   bool get _online =>
       _connectionStatus.value == WorkNodeConnectionStatus.connected;
   bool _checkingInput = false;
@@ -489,7 +494,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _invalidateCatalog();
     if (event == LinkEvent.retry) {
       if (!_foreground) return;
-      unawaited(_refresh());
+      unawaited(_refresh(reconnecting: true));
       return;
     }
     setState(() {
@@ -542,12 +547,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _foreground = state == AppLifecycleState.resumed;
     final link = widget.node?.recovery;
     if (_foreground) {
+      final resuming = link != null && !link.available;
       link?.resume();
       if (link?.offline == true) {
         _linkChanged(LinkEvent.offline);
       } else {
         _idleRefreshes = 0;
-        unawaited(_refresh());
+        unawaited(_refresh(reconnecting: resuming));
       }
     } else {
       _flushDrafts();
@@ -583,7 +589,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     super.dispose();
   }
 
-  Future<void> _refresh({bool manual = false}) async {
+  Future<void> _refresh({
+    bool manual = false,
+    bool reconnecting = false,
+  }) async {
     if (_busy || widget.node == null || !_foreground) return;
     final link = widget.node!.recovery;
     if (manual) {
@@ -612,8 +621,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _catalog == null &&
         _error?.authorizationLost == false &&
         !link.recovering;
-    if (clearReadError || (!_online && (manual || link.recovering))) {
+    if (clearReadError || reconnecting || !_online) {
       setState(() {
+        _projectsLoaded = false;
         if (clearReadError) _error = null;
         _connectionStatus.value = WorkNodeConnectionStatus.connecting;
       });
@@ -641,7 +651,16 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Future<void> _loadCatalog(WorkNode node, int revision) async {
     final foregroundRevision = _foregroundRevision;
     try {
-      final catalog = await node.catalog();
+      final catalog = await node.catalog(
+        onProjectsLoaded: () {
+          if (!mounted ||
+              revision != _catalogRevision ||
+              _connectionStatus.value != WorkNodeConnectionStatus.connecting) {
+            return;
+          }
+          setState(() => _projectsLoaded = true);
+        },
+      );
       if (!mounted || revision != _catalogRevision) return;
       setState(() {
         _catalog = catalog;
@@ -1859,6 +1878,22 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     listenable: _welcomeFocus,
                     builder: (context, _) {
                       final node = widget.node;
+                      if (node != null &&
+                          (_connectionStatus.value ==
+                                  WorkNodeConnectionStatus.connecting ||
+                              node.recovery.waiting)) {
+                        return Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            node.recovery.waiting
+                                ? context.tr('稍后自动重连', 'Retrying soon…')
+                                : _connectionStep(context),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall,
+                          ),
+                        );
+                      }
                       final device = node != null && _welcomeFocus.hasFocus
                           ? node.deviceName ?? node.origin.host
                           : null;
@@ -2303,8 +2338,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   ? context.tr('正在保存更改', 'Saving changes')
                   : context.tr('正在读取项目和会话', 'Loading projects and sessions'),
             ),
+          if (reconnecting &&
+              widget.node != null &&
+              !authorizationExpired &&
+              widget.welcomeDraft == null)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                _connectionStep(context),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
           if (_error case final error?
-              when !authorizationExpired &&
+              when !reconnecting &&
+                  !authorizationExpired &&
                   widget.welcomeDraft == null &&
                   (catalog == null || !widget.node!.keepsHistory)) ...[
             Padding(
@@ -2457,7 +2504,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 (authorizationExpired ||
                     (_error != null &&
                         (widget.welcomeDraft != null ||
-                            widget.node!.keepsHistory))))
+                            (!reconnecting && widget.node!.keepsHistory)))))
               WorkOfflineNotice(
                 syncedAt: _catalogSyncedAt,
                 blocked:
@@ -2473,7 +2520,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     : widget.node!.recovery.blocked == LinkFailure.certificate
                     ? context.tr('节点证书验证失败', 'Certificate verification failed')
                     : reconnecting
-                    ? context.tr('正在重连…', 'Reconnecting…')
+                    ? _connectionStep(context)
+                    : widget.node!.recovery.waiting
+                    ? context.tr('连接中断，稍后自动重连', 'Disconnected. Retrying soon…')
                     : context.tr('节点离线', 'Node offline'),
                 actionLabel: authorizationExpired
                     ? context.tr('重新登录', 'Sign in again')
@@ -2495,6 +2544,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 WorkPanelAction(
                   icon: LucideIcons300.monitor,
                   label: entry.origin.authority,
+                  description: _switchingNode == entry.key
+                      ? context.tr('正在连接电脑…', 'Connecting to computer…')
+                      : null,
                   indicators: [
                     if (_switchingNode == entry.key)
                       const WorkNodeConnectionIndicator(

@@ -1727,7 +1727,7 @@ void main() {
   testWidgets('047 initial history loading gates refresh and send', (t) async {
     final node = _Node()..snapshotRequest = Completer<SessionSnapshot>();
     await _open(t, node, draft: '保留草稿');
-    expect(find.byTooltip('正在同步…'), findsOneWidget);
+    expect(find.byTooltip('正在加载聊天记录…'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.text('此会话暂无消息'), findsNothing);
     expect(_enabled(t, _icon('重新同步')), isFalse);
@@ -2062,7 +2062,7 @@ void main() {
   ) async {
     final node = _Node()..autoSubscribe = false;
     await _open(t, node, draft: '待发送');
-    expect(find.byTooltip('正在连接…'), findsOneWidget);
+    expect(find.byTooltip('正在恢复对话…'), findsOneWidget);
     expect(find.byTooltip('实时连接中断'), findsNothing);
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();
@@ -2127,15 +2127,14 @@ void main() {
         final late = node.subscribe!;
         final obsolete = node.summary;
         node.recovery.verified();
+        final label = find.text(switch (phase) {
+          'subscription' => '正在恢复对话…',
+          'summary' => '正在查看最新进度…',
+          _ => '正在加载聊天记录…',
+        });
+        expect(label.hitTestable(), findsOneWidget);
         await t.pump(const Duration(seconds: 3));
-        expect(
-          find.text(switch (phase) {
-            'subscription' => '正在建立实时连接…',
-            'summary' => '正在核对会话状态…',
-            _ => '正在读取会话记录…',
-          }),
-          findsOneWidget,
-        );
+        expect(label.hitTestable(), findsOneWidget);
         expect(_enabled(t, _send), isFalse);
         expect(find.text('已保存的消息'), findsOneWidget);
         node
@@ -2214,7 +2213,7 @@ void main() {
   ) async {
     final node = _Node()..summarySeq = 9;
     await _open(t, node, draft: '待发送');
-    expect(find.byTooltip('正在追赶会话记录…'), findsOneWidget);
+    expect(find.byTooltip('正在补齐消息…'), findsOneWidget);
     node.emit('message_end', 8, {'message': _saved});
     await t.pump();
     expect(_enabled(t, _send), isFalse);
@@ -2246,7 +2245,7 @@ void main() {
       await t.pump();
       expect(node.afterSequences, [7, 8]);
       expect(node.snapshotLimits, [80]);
-      expect(find.text('正在同步离线期间的消息…'), findsOneWidget);
+      expect(find.text('正在补齐消息…'), findsOneWidget);
       node.emit('message_end', 9, {
         'message': {'role': 'assistant', 'content': '断线时的回复'},
       });
@@ -2338,7 +2337,7 @@ void main() {
       await t.tap(reconnect);
       await t.pump();
       expect(node.afterSequences, [7, 7]);
-      expect(find.text('正在重连…'), findsOneWidget);
+      expect(find.text('正在恢复对话…'), findsOneWidget);
       expect(t.widget<TextButton>(reconnect).onPressed, isNull);
       expect(_enabled(t, _send), isFalse);
       node.subscribe!();
@@ -2367,6 +2366,7 @@ void main() {
       await t.pump();
       lateSubscription();
       await t.pump();
+      expect(find.text('正在恢复对话…'), findsOneWidget);
       expect(find.byType(WorkReconnectIndicator), findsOneWidget);
       expect(_enabled(t, _send), isFalse);
       expect(node.recovery.recoveries, 0);
@@ -2424,7 +2424,7 @@ void main() {
     final offline = find.byType(WorkOfflineNotice);
     final reconnect = find.widgetWithText(TextButton, '重连');
     expect(
-      find.widgetWithText(WorkOfflineNotice, '连接已断开').hitTestable(),
+      find.widgetWithText(WorkOfflineNotice, '连接中断，稍后自动重连').hitTestable(),
       findsOneWidget,
     );
     expect(reconnect.hitTestable(), findsOneWidget);
@@ -2436,7 +2436,7 @@ void main() {
     await t.tap(reconnect);
     await t.pump();
     expect(
-      find.widgetWithText(WorkOfflineNotice, '正在重连…').hitTestable(),
+      find.widgetWithText(WorkOfflineNotice, '正在加载聊天记录…').hitTestable(),
       findsOneWidget,
     );
     expect(t.widget<TextButton>(reconnect).onPressed, isNull);
@@ -2445,7 +2445,7 @@ void main() {
     snapshot.complete(node.frame);
     await t.pump();
     expect(find.byType(WorkReconnectIndicator), findsOneWidget);
-    expect(find.text('正在重连…'), findsOneWidget);
+    expect(find.text('正在恢复对话…'), findsOneWidget);
     expect(offline.hitTestable(), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();
