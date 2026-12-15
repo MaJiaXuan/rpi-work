@@ -3042,6 +3042,28 @@ void main() {
     expect(submission.draft, '原消息');
     expect(find.widgetWithText(SelectableText, '原消息'), findsNothing);
     expect(_enabled(t, _send), isTrue);
+    node.promptFailure = null;
+    await t.tap(find.byTooltip('重新发送'));
+    await t.pumpAndSettle();
+    expect(node.prompts, ['原消息', '原消息']);
+    expect(submission.draft, isEmpty);
+    expect(find.byTooltip('重新发送'), findsNothing);
+  });
+
+  testWidgets('a failed receipt never offers to resend an edited draft', (
+    t,
+  ) async {
+    final node = _Node()..promptRequest = Completer<void>();
+    final submission = await _open(t, node, draft: 'first');
+    await t.tap(_send);
+    await t.pump();
+    expect(find.text('等待发送中'), findsOneWidget);
+    await t.enterText(_input, 'new draft');
+    node.promptRequest!.completeError(const NodeException('rejected'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('重新发送'), findsNothing);
+    expect(submission.draft, 'new draft');
+    expect(node.prompts, ['first']);
   });
 
   testWidgets('064 sends once and confirms a lost receipt from the snapshot', (
@@ -3091,6 +3113,33 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('retry after a missing receipt requires explicit confirmation', (
+    t,
+  ) async {
+    final node = _Node()..promptFailure = _unknown;
+    final submission = await _open(t, node, draft: 'Check receipt');
+    await t.tap(_send);
+    await t.pumpAndSettle();
+    final retry = find.byTooltip('重新发送');
+    expect(retry, findsNothing);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    await t.tap(retry);
+    await t.pumpAndSettle();
+    expect(find.text('上次发送结果未确认'), findsOneWidget);
+    await t.tap(find.text('返回核对'));
+    await t.pumpAndSettle();
+    expect(node.prompts, ['Check receipt']);
+    expect(submission.draft, 'Check receipt');
+    node.promptFailure = null;
+    await t.tap(retry);
+    await t.pumpAndSettle();
+    await t.tap(find.text('仍然发送'));
+    await t.pumpAndSettle();
+    expect(node.prompts, ['Check receipt', 'Check receipt']);
+    expect(submission.draft, isEmpty);
+  });
 
   testWidgets(
     'a live echo confirms a lost receipt while preserving later edits',

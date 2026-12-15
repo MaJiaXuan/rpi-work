@@ -123,6 +123,10 @@ class SessionSubmission extends ChangeNotifier {
 
   String draft = '';
   int draftRevision = 0;
+  // Delivery belongs to one revision. Edits immediately detach the old status.
+  int? _failedRevision;
+  int? _sendingRevision;
+  int? _defaultsRevision;
   int? _firstPromptRevision;
   RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   final _attachments = <DraftAttachment>[];
@@ -288,9 +292,15 @@ class SessionSubmission extends ChangeNotifier {
   void prepareFirstPrompt(
     String value, {
     RuntimeDefaults selection = const RuntimeDefaults(),
+    bool send = true,
   }) {
     changeDraft(value);
-    _firstPromptRevision = draftRevision;
+    _defaultsRevision = draftRevision;
+    if (send) {
+      _firstPromptRevision = draftRevision;
+    } else {
+      _failedRevision = draftRevision;
+    }
     _welcomeSelection = selection;
   }
 
@@ -317,6 +327,7 @@ class _PendingPrompt {
   final int cursor;
   bool accepted = false;
   bool steer = false;
+  int? draftRevision;
   VoidCallback? consumeDraft;
   final receipt = Completer<bool>();
 
@@ -541,7 +552,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _composerFocused = false;
   bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
-  RuntimeDefaults _welcomeSelection = const RuntimeDefaults();
   int _generation = 0;
   int _limit = 80;
   int _targetSeq = 0;
@@ -556,8 +566,6 @@ class _ConversationScreenState extends State<ConversationScreen>
     _link.listen(_linkChanged);
     _firstPromptRevision = _submission._firstPromptRevision;
     _submission._firstPromptRevision = null;
-    _welcomeSelection = _submission._welcomeSelection;
-    _submission._welcomeSelection = const RuntimeDefaults();
     _draft.addListener(_draftUpdated);
     _stopReceipt = _submission._stopReceipt;
     _cancelRequested = _submission._awaitingStop;
@@ -610,8 +618,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     // The controller already updates the editor. Only content transitions
     // affect the surrounding controls. Keep checkpointing every edit.
     _editingTextOnly =
+        _deliveryStatus == null &&
         _submission._hasContent ==
-        (text.trim().isNotEmpty || _submission._attachments.isNotEmpty);
+            (text.trim().isNotEmpty || _submission._attachments.isNotEmpty);
     try {
       _submission.changeDraft(text);
     } finally {
@@ -650,6 +659,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       readingEntry.remove();
       unawaited(_setReadingSystemUi(false));
     }
+    _interruptEntry();
     _deliveryCheck?.cancel();
     _delivery.end();
     WidgetsBinding.instance.removeObserver(this);
@@ -798,7 +808,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       _hidden = true;
-      _firstPromptRevision = null;
+      _interruptEntry();
       stopAutoRead(sessionId: _id);
       if (_delivery.held) {
         _scheduleDeliveryCheck();
@@ -835,11 +845,11 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _linkChanged(LinkEvent event) {
     if (!mounted || !_active || event == LinkEvent.verified) return;
-    _firstPromptRevision = null;
     if (event == LinkEvent.retry) {
       unawaited(_sync(resume: true));
       return;
     }
+    _interruptEntry();
     _generation++;
     _receiptTimer?.cancel();
     _cancelSyncTimers();
@@ -899,7 +909,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _sync({bool resume = false}) async {
     if (!_active) return;
     if (!_link.available || _link.waiting || _link.blocked != null) {
-      _firstPromptRevision = null;
+      _interruptEntry();
       setState(() {
         _loading = false;
         _online = false;
@@ -1062,7 +1072,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       widget.previewChanged?.call(projection.latestPreview);
       if (openError != null) {
         _cancelSyncTimers();
-        _firstPromptRevision = null;
+        _interruptEntry();
         if (widget.node.keepsHistory) {
           _liveFailed(generation, openError);
         }
@@ -1421,7 +1431,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _liveFailed(int generation, Object? error) {
     if (!_current(generation)) return;
-    _firstPromptRevision = null;
+    _interruptEntry();
     final gap =
         error is TranscriptResyncRequired ||
         (error is TransportFailure && error.reason == LinkFailure.protocol);
@@ -1891,12 +1901,71 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _sameFirstDraft(int revision) =>
       revision == _submission.draftRevision && !_submission._readingAttachments;
 
+  void _interruptEntry() {
+    final revision = _firstPromptRevision;
+    _firstPromptRevision = null;
+    if (revision != null) _submission._failedRevision = revision;
+  }
+
+  DraftDelivery? get _deliveryStatus {
+    final revision = _submission.draftRevision;
+    if (!_submission._hasContent) return null;
+    if (_firstPromptRevision == revision ||
+        _submission._sendingRevision == revision) {
+      return DraftDelivery.waiting;
+    }
+    if (_submission._failedRevision == revision && !_submission.unknown) {
+      return _submission._checkDelivery
+          ? DraftDelivery.unconfirmed
+          : DraftDelivery.failed;
+    }
+    return null;
+  }
+
+  void _retryDraft() {
+    if (_deliveryStatus == null ||
+        _deliveryStatus == DraftDelivery.waiting ||
+        _submission.sending ||
+        _submission.unknown ||
+        _submission.queueOutcomeUnknown) {
+      return;
+    }
+    if (!_caughtUp) {
+      if (_link.blocked != null || !_active) {
+        _showOfflineSend();
+        return;
+      }
+      setState(() => _firstPromptRevision = _submission.draftRevision);
+      if (_canRefresh && !_loading) unawaited(_manualSync());
+      return;
+    }
+    if (_draftAction != DraftAction.send) {
+      showWorkNotice(
+        context,
+        context.tr(
+          '当前会话暂时无法发送，请稍后重试。',
+          'This session cannot send yet. Try again later.',
+        ),
+      );
+      return;
+    }
+    _firstPromptRevision = _submission.draftRevision;
+    _finishEntry();
+  }
+
   void _finishEntry() {
     if (!_caughtUp) return;
     final revision = _firstPromptRevision;
+    if (revision == null) return;
     _firstPromptRevision = null;
-    if (revision != null && _sameFirstDraft(revision) && _canSend) {
+    if (!_sameFirstDraft(revision) || _draftAction != DraftAction.send) {
+      _submission._failedRevision = revision;
+      return;
+    }
+    if (_submission._defaultsRevision == revision) {
       unawaited(_sendFirstPrompt(revision));
+    } else {
+      unawaited(_send());
     }
   }
 
@@ -1925,11 +1994,14 @@ class _ConversationScreenState extends State<ConversationScreen>
     final node = widget.node;
     bool current() =>
         _current(generation) && _sameFirstDraft(revision) && _canChangeRuntime;
+    final selection = submission._welcomeSelection;
+    submission._sendingRevision = revision;
+    submission._runtimeNotice = null;
     submission._writingRuntimeChoice = true;
     submission.refresh();
     try {
       final saved = await RuntimeDefaults.load(node);
-      final defaults = saved.overlay(_welcomeSelection);
+      final defaults = saved.overlay(selection);
       if (!_current(generation)) return;
       if (!defaults.isEmpty) {
         _runtimeRevision++;
@@ -1938,16 +2010,11 @@ class _ConversationScreenState extends State<ConversationScreen>
           _id,
           _access?.commands ?? const {},
           current,
-          selection: _welcomeSelection,
+          selection: selection,
         );
         if (!current()) return;
         _runtimeSummary = summary;
-        await _syncConfirmedDefaults(
-          node,
-          summary,
-          _welcomeSelection,
-          saved: saved,
-        );
+        await _syncConfirmedDefaults(node, summary, selection, saved: saved);
       }
     } on Exception catch (error) {
       submission._runtimeNotice = (
@@ -1961,10 +2028,15 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       return;
     } finally {
+      submission._sendingRevision = null;
+      // Keep the retry available if verification stopped before dispatch.
+      submission._failedRevision = revision;
       submission._writingRuntimeChoice = false;
       submission.refresh();
     }
     if (_current(generation) && _sameFirstDraft(revision) && _canSend) {
+      submission._defaultsRevision = null;
+      submission._welcomeSelection = const RuntimeDefaults();
       await _send();
     }
   }
@@ -2031,7 +2103,12 @@ class _ConversationScreenState extends State<ConversationScreen>
     final images = files.where((file) => file.mime != null);
     final revision = submission.draftRevision;
     final generation = _generation;
+    if (!continueRun) {
+      submission._failedRevision = null;
+      submission._sendingRevision = revision;
+    }
     final pending = _showSentPrompt(text, images)
+      ..draftRevision = revision
       ..consumeDraft = () => submission._consume(revision, files);
     try {
       if (!continueRun && submission._writer != null) {
@@ -2058,6 +2135,12 @@ class _ConversationScreenState extends State<ConversationScreen>
         _actionFailed(error);
       }
     } finally {
+      if (!continueRun) {
+        submission._sendingRevision = null;
+        if (!pending.accepted && !submission.unknown) {
+          submission._failedRevision = revision;
+        }
+      }
       _submissionFinished(submission);
     }
   }
@@ -2286,6 +2369,10 @@ class _ConversationScreenState extends State<ConversationScreen>
         final pending = _submission._activePrompt;
         if (_submission.unknown && pending != null && !pending.accepted) {
           _submission._localPrompts.remove(pending);
+          if (pending.consumeDraft != null &&
+              pending.draftRevision == _submission.draftRevision) {
+            _submission._failedRevision = pending.draftRevision;
+          }
           pending.finishWithoutConfirmation();
           _actionError = (
             '会话记录中未找到这条消息，草稿已保留。',
@@ -3229,6 +3316,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!_canChooseRuntime || !choice.picker.supportedBy(_access?.commands)) {
       return;
     }
+    // A setting chosen in the session supersedes the failed welcome preset.
+    _submission._defaultsRevision = null;
+    _submission._welcomeSelection = const RuntimeDefaults();
     final choices = _submission._runtimeChoices;
     final modelPending =
         choice is ThinkingChoice && choices.containsKey(RuntimePicker.model);
@@ -4727,8 +4817,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         !running &&
         !_submission.hasDraft &&
         (_pendingResume || _canContinueRun);
+    final delivery = _deliveryStatus;
     final VoidCallback? action =
-        offline && _submission.hasDraft && !_submission.sending
+        delivery == DraftDelivery.failed &&
+            !running &&
+            !_cancelling &&
+            (_draftAction == DraftAction.send || !_caughtUp)
+        ? _retryDraft
+        : offline && _submission.hasDraft && !_submission.sending
         ? _showOfflineSend
         : showQueue
         ? (_canQueue ? _enqueue : null)
@@ -4783,6 +4879,14 @@ class _ConversationScreenState extends State<ConversationScreen>
       focused: _composerFocused,
       availableHeight: availableHeight,
       inline: inline,
+      delivery: switch (delivery) {
+        final status? => WorkDraftStatus(
+          status,
+          inline: inline,
+          retry: _retryDraft,
+        ),
+        null => null,
+      },
       attach: attach,
       attachments: [
         if (!compact)

@@ -20,6 +20,8 @@ Mobile uses HTTPS on App TLS port `13033` by default. If the system cannot verif
 
 Open the top-left sidebar, filter sessions by project or search titles. Create projects and sessions here. Focus the welcome composer and tap the RPI icon or model name. Search by agent, provider, model ID or name. Browse agents on the left, check the selected model on the right and tap or drag the slider below to adjust reasoning. The panel stays open between changes. Tap outside to dismiss it and keep your last selection. Model and reasoning selections stay with the node and project draft. First send creates a session and verifies model then reasoning. A failed check preserves the draft.
 
+The composer shows “Waiting to send” while the app creates or syncs a conversation and submits the message. Tap the red exclamation mark to retry a failed send in the same session if it already exists. If the outcome is uncertain, check the session list or conversation before trying again.
+
 RPI is the default. To use another agent offered by the node, tap its icon and confirm a new conversation. The app verifies the binding and keeps your draft unsent. Existing sessions keep their agent. Other agents provide models and reasoning levels after connection. Changes to those options apply only to that session.
 
 In RPI sessions, manual changes also update the node default. Existing sessions keep their selections. Choose whether new sessions follow the node or use a local override per node.

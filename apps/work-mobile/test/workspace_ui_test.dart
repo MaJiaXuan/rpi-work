@@ -787,6 +787,133 @@ void main() {
     expect(node.prompts, [('new', 'Review the project')]);
   });
 
+  Future<TextEditingController> showWelcomeSend(
+    WidgetTester t,
+    _Node node,
+  ) async {
+    _setViewport(t, const Size(360, 800));
+    final draft = TextEditingController(text: 'First message');
+    addTearDown(draft.dispose);
+    await t.pumpWidget(
+      WorkMobileApp(
+        home: WorkspaceScreen(
+          node: node,
+          welcomeDraft: draft,
+          draftStore: _Drafts(),
+          disconnect: (_) => fail('Unexpected disconnect'),
+          authorizationLost: () => fail('Unexpected authorization loss'),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    return draft;
+  }
+
+  testWidgets(
+    'welcome send bypasses a stalled catalog and prevents repeated creation',
+    (t) async {
+      final gate = Completer<void>();
+      final node = _Node(_catalog())
+        ..commands = {'prompt'}
+        ..createGate = gate.future;
+      final draft = await showWelcomeSend(t, node);
+      final catalog = Completer<WorkspaceCatalog>();
+      node.nextCatalog = () => catalog.future;
+      await t.pump(const Duration(seconds: 5));
+      expect(node.catalogCalls, 2);
+      final send = find.byTooltip('发送消息');
+      final attach = find.byTooltip('添加附件');
+      final attachX = t.getCenter(attach).dx;
+      await t.tap(send);
+      await t.tap(send);
+      await t.pump();
+      await t.pump();
+      expect(find.text('等待发送中'), findsOneWidget);
+      expect(t.getCenter(attach).dx, attachX);
+      expect(node.sessionProjects, ['alpha']);
+      expect(draft.text, 'First message');
+      expect(node.prompts, isEmpty);
+      gate.complete();
+      await t.pumpAndSettle();
+      expect(node.prompts, [('new', 'First message')]);
+      expect(find.byType(WorkDraftStatus), findsNothing);
+      catalog.complete(node.data);
+      await t.pumpAndSettle();
+      expect(node.sessionProjects, ['alpha']);
+    },
+  );
+
+  for (final uncertain in [false, true]) {
+    testWidgets(
+      'welcome creation failure keeps a retry control, uncertain=$uncertain',
+      (t) async {
+        final gate = Completer<void>();
+        final node = _Node(_catalog())
+          ..commands = {'prompt'}
+          ..createGate = gate.future;
+        final draft = await showWelcomeSend(t, node);
+        await t.tap(find.byTooltip('发送消息'));
+        await t.pump();
+        await t.pump();
+        gate.completeError(NodeException('failed', outcomeUnknown: uncertain));
+        await t.pumpAndSettle();
+        expect(draft.text, 'First message');
+        expect(node.prompts, isEmpty);
+        final retry = find.byTooltip('重新发送');
+        expect(retry.hitTestable(), findsOneWidget);
+        final alert = find.descendant(
+          of: retry,
+          matching: find.byIcon(LucideIcons300.circleAlert),
+        );
+        expect(
+          t.widget<Icon>(alert).color,
+          Theme.of(t.element(alert)).colorScheme.error,
+        );
+        node.createGate = null;
+        await t.tap(alert);
+        await t.pumpAndSettle();
+        if (uncertain) {
+          expect(node.sessionProjects, ['alpha']);
+          await t.tap(find.text('返回核对'));
+          await t.pumpAndSettle();
+          expect(node.prompts, isEmpty);
+          await t.tap(retry);
+          await t.pumpAndSettle();
+          await t.tap(find.text('仍然创建'));
+          await t.pumpAndSettle();
+        }
+        expect(node.sessionProjects, ['alpha', 'alpha']);
+        expect(node.prompts, [('new', 'First message')]);
+        expect(retry, findsNothing);
+      },
+    );
+  }
+
+  testWidgets(
+    'welcome waits for first sync and prompt acknowledgement in the created session',
+    (t) async {
+      final gate = Completer<void>();
+      final node = _DelayedPromptNode(_catalog(), () {})
+        ..commands = {'prompt'}
+        ..snapshotGate = gate.future;
+      await showWelcomeSend(t, node);
+      await t.tap(find.byTooltip('发送消息'));
+      await t.pump();
+      await t.pump();
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      expect(find.text('等待发送中'), findsOneWidget);
+      expect(node.prompts, isEmpty);
+      gate.complete();
+      await t.pump();
+      await t.pump();
+      expect(find.text('等待发送中'), findsOneWidget);
+      expect(node.prompts, [('new', 'First message')]);
+      node.receipt.complete();
+      await t.pumpAndSettle();
+      expect(find.byType(WorkDraftStatus), findsNothing);
+    },
+  );
+
   for (final interrupted in [false, true]) {
     testWidgets(
       interrupted
@@ -830,6 +957,11 @@ void main() {
           expect(node.prompts, isEmpty);
           final field = tester.widget<TextField>(find.byType(TextField));
           expect(field.controller!.text, 'First message');
+          await tester.tap(find.byTooltip('重新发送'));
+          await tester.pumpAndSettle();
+          expect(node.sessionProjects, ['alpha']);
+          expect(node.prompts, [('new', 'First message')]);
+          expect(find.byType(WorkDraftStatus), findsNothing);
         } else {
           expect(node.prompts, [('new', 'First message')]);
           final firstMessage = find.text('First message');
@@ -3477,6 +3609,8 @@ class _Node extends Fake implements WorkNode {
   Future<WorkspaceCatalog> Function()? nextCatalog;
   Future<void>? projectGate;
   NodeException? nextSnapshotError;
+  Future<void>? createGate;
+  Future<void>? snapshotGate;
   int catalogCalls = 0;
   final createdProjects = <String>[];
   final sessionProjects = <String>[];
@@ -3509,6 +3643,7 @@ class _Node extends Fake implements WorkNode {
   @override
   Future<String> createSession(String projectId) async {
     sessionProjects.add(projectId);
+    if (createGate != null) await createGate;
     final session = _session('new', 'New conversation', project: projectId);
     data = WorkspaceCatalog(
       projects: data.projects,
@@ -3580,6 +3715,7 @@ class _Node extends Fake implements WorkNode {
 
   @override
   Future<SessionSnapshot> snapshot(String id, {int? limit}) async {
+    if (snapshotGate != null) await snapshotGate;
     if (nextSnapshotError case final error?) {
       nextSnapshotError = null;
       throw error;

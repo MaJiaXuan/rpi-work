@@ -332,6 +332,7 @@ class WorkComposerLayout extends StatelessWidget {
     required this.editor,
     required this.actions,
     this.attachments = const [],
+    this.delivery,
     this.runtime,
   });
 
@@ -342,6 +343,7 @@ class WorkComposerLayout extends StatelessWidget {
   final Widget editor;
   final List<Widget> actions;
   final List<Widget> attachments;
+  final WorkDraftStatus? delivery;
   final Widget? runtime;
 
   @override
@@ -388,7 +390,17 @@ class WorkComposerLayout extends StatelessWidget {
                   if (!inline) ...[
                     attach,
                     Expanded(child: runtime ?? const SizedBox.shrink()),
-                  ],
+                    if (delivery != null)
+                      Expanded(
+                        flex: 2,
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          heightFactor: 1,
+                          child: delivery,
+                        ),
+                      ),
+                  ] else
+                    ?delivery,
                   ...actions,
                 ],
               ),
@@ -422,6 +434,71 @@ class WorkComposerFrame extends StatelessWidget {
         ),
       ),
       child: child,
+    );
+  }
+}
+
+enum DraftDelivery { waiting, failed, unconfirmed }
+
+/// Keep delivery feedback beside the editable draft, including image-only sends.
+class WorkDraftStatus extends StatelessWidget {
+  const WorkDraftStatus(
+    this.delivery, {
+    super.key,
+    required this.retry,
+    required this.inline,
+  });
+
+  final DraftDelivery delivery;
+  final VoidCallback? retry;
+  final bool inline;
+
+  @override
+  Widget build(BuildContext context) {
+    final waiting = delivery == DraftDelivery.waiting;
+    final label = switch (delivery) {
+      DraftDelivery.waiting => context.tr('等待发送中', 'Waiting to send'),
+      DraftDelivery.failed => context.tr('发送失败，点击重发', 'Failed. Tap to retry'),
+      DraftDelivery.unconfirmed => context.tr('结果未确认，点击核对', 'Check delivery'),
+    };
+    final colors = Theme.of(context).colorScheme;
+    final color = waiting ? colors.onSurfaceVariant : colors.error;
+    final icon = Icon(
+      waiting ? LucideIcons300.clock : LucideIcons300.circleAlert,
+      color: color,
+      size: 18,
+    );
+    final tooltip = waiting ? label : context.tr('重新发送', 'Retry send');
+    return Semantics(
+      liveRegion: true,
+      child: Tooltip(
+        message: tooltip,
+        child: TextButton(
+          onPressed: waiting ? null : retry,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              icon,
+              if (!inline) ...[
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium
+                        ?.copyWith(color: color),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

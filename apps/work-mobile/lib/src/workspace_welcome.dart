@@ -74,8 +74,10 @@ class WorkspaceWelcome extends StatelessWidget {
     this.options,
     this.selection = const RuntimeDefaults(),
     required this.onSend,
+    this.delivery,
   });
 
+  final DraftDelivery? delivery;
   final TextEditingController draft;
   final FocusNode focus;
   final bool keyboardOpen;
@@ -173,6 +175,13 @@ class WorkspaceWelcome extends StatelessWidget {
           focused: focused,
           availableHeight: availableHeight,
           inline: inline,
+          delivery: delivery == null
+              ? null
+              : WorkDraftStatus(
+                  delivery!,
+                  inline: inline,
+                  retry: busy ? null : onSend,
+                ),
           attach: TextFieldTapRegion(
             child: IconButton(
               tooltip: context.tr('添加附件', 'Add attachment'),
@@ -195,7 +204,7 @@ class WorkspaceWelcome extends StatelessWidget {
               controller: draft,
               focusNode: focus,
               canRequestFocus: online,
-              readOnly: !online,
+              readOnly: !online || delivery == DraftDelivery.waiting,
               minLines: 1,
               maxLines: availableHeight < 180 ? 1 : (compact ? 2 : 4),
               textInputAction: TextInputAction.newline,

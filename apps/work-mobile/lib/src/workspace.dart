@@ -188,7 +188,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   void _welcomeChanged() {
     if (!_restoringWelcome) {
-      _welcomeWriter?.update(_welcomeSnapshot);
+      final snapshot = _welcomeSnapshot;
+      if (_attemptedDraft != null && !_attemptedDraft!.matches(snapshot)) {
+        setState(() {
+          _welcomeDelivery = null;
+          _attemptedDraft = null;
+        });
+      }
+      _welcomeWriter?.update(snapshot);
     }
   }
 
@@ -209,6 +216,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _missingWelcomeFiles = false;
     unawaited(_welcomeWriter?.flush());
     _boundProject = project;
+    _attemptedDraft = null;
+    _welcomeDelivery = null;
     _restoringWelcome = true;
     controller.clear();
     if (project == null) {
@@ -359,6 +368,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   bool get _online =>
       _connectionStatus.value == WorkNodeConnectionStatus.connected;
   bool _checkingInput = false;
+  DraftDelivery? _welcomeDelivery;
+  DraftSnapshot? _attemptedDraft;
+  String? _attemptedProject;
   int _catalogRevision = 0;
 
   @override
@@ -385,6 +397,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       _taskAlerts.reset();
       _welcomeOptions = null;
       _welcomeSelections.clear();
+      _welcomeDelivery = null;
+      _attemptedDraft = null;
       _foregroundRevision++;
     }
     if (widget.node != oldWidget.node) {
@@ -700,9 +714,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     }
   }
 
-  Future<bool> _ensureWelcomeConnection({bool refresh = false}) async {
+  Future<bool> _ensureWelcomeConnection() async {
     if (_checkingInput || _busy) return false;
-    if (widget.node != null && (!_online || refresh)) {
+    if (widget.node != null && !_online) {
       setState(() => _checkingInput = true);
       try {
         final pending = _loading;
@@ -827,18 +841,93 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   }
 
   Future<void> _startWelcomeConversation({String? backend}) async {
-    if (_restoringWelcome || _configuringWelcome || _pickingWelcome) return;
+    if (_restoringWelcome ||
+        _configuringWelcome ||
+        _pickingWelcome ||
+        _busy ||
+        _checkingInput ||
+        _welcomeDelivery == DraftDelivery.waiting) {
+      return;
+    }
     final draft = widget.welcomeDraft!;
     if (backend == null && draft.text.trim().isEmpty && _welcomeFiles.isEmpty) {
       await _focusWelcome();
       return;
     }
     final visibleProjectId = _welcomeProject?.id;
+    if (backend != null || widget.node == null || visibleProjectId == null) {
+      await _createWelcomeSession(backend: backend);
+      return;
+    }
+    final snapshot = _welcomeSnapshot;
+    final node = widget.node;
+    if (_welcomeDelivery == DraftDelivery.unconfirmed &&
+        _attemptedProject == visibleProjectId) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            context.tr('上次创建会话的结果未确认', 'Session creation unconfirmed'),
+          ),
+          content: Text(
+            context.tr(
+              '请先核对会话列表，避免重复创建。消息仍在草稿中。',
+              'Check the session list to avoid creating a duplicate. Your draft is still here.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.tr('返回核对', 'Go back')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(context.tr('仍然创建', 'Create anyway')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          confirmed != true ||
+          node != widget.node ||
+          visibleProjectId != _welcomeProject?.id ||
+          !snapshot.matches(_welcomeSnapshot) ||
+          _selected != null ||
+          _busy) {
+        return;
+      }
+    }
+    setState(() {
+      _attemptedDraft = snapshot;
+      _attemptedProject = visibleProjectId;
+      _welcomeDelivery = DraftDelivery.waiting;
+    });
+    _welcomeFocus.unfocus();
+    try {
+      await _createWelcomeSession(attempt: snapshot);
+    } finally {
+      if (mounted &&
+          identical(_attemptedDraft, snapshot) &&
+          _welcomeDelivery == DraftDelivery.waiting) {
+        setState(() => _welcomeDelivery = DraftDelivery.failed);
+      }
+    }
+  }
+
+  Future<void> _createWelcomeSession({
+    String? backend,
+    DraftSnapshot? attempt,
+  }) async {
+    final draft = widget.welcomeDraft!;
+    final visibleProjectId = _welcomeProject?.id;
     final selection =
         _welcomeSelections[visibleProjectId] ?? const RuntimeDefaults();
     final sourceNode = widget.node;
     final sourceWriter = _welcomeWriter;
-    if (!await _ensureWelcomeConnection(refresh: true) || !mounted) return;
+    // A connected node already has a project list. A background catalog read
+    // must not block creation. The node validates the project on POST.
+    if (!await _ensureWelcomeConnection() || !mounted) return;
+    if (attempt != null && !identical(attempt, _attemptedDraft)) return;
     final node = widget.node!;
     _welcomeFocus.unfocus();
     final projects = _catalog!.projects;
@@ -858,14 +947,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     final projectId = visibleProjectId ?? _welcomeProject!.id;
-    final snapshot = _welcomeSnapshot;
+    final snapshot = attempt ?? _welcomeSnapshot;
     bool sameDestination() =>
         widget.node == sourceNode &&
         sourceWriter == _welcomeWriter &&
         !_restoringWelcome &&
         _selected == null &&
         projectId == _welcomeProject?.id;
-    final text = draft.text;
+    final text = snapshot.text;
     if (!sameDestination() ||
         _busy ||
         (backend == null && text.trim().isEmpty && snapshot.files.isEmpty)) {
@@ -881,10 +970,26 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
     }
     await _mutate(() async {
-      final id = backend == null
-          ? await node.createSession(projectId)
-          : await node.createAgentSession(projectId, backend);
-      if (!mounted || widget.node != node) return;
+      final String id;
+      try {
+        id = backend == null
+            ? await node.createSession(projectId)
+            : await node.createAgentSession(projectId, backend);
+      } on NodeException catch (error) {
+        if (mounted && attempt != null && identical(attempt, _attemptedDraft)) {
+          setState(
+            () => _welcomeDelivery = error.outcomeUnknown
+                ? DraftDelivery.unconfirmed
+                : DraftDelivery.failed,
+          );
+        }
+        rethrow;
+      }
+      if (!mounted ||
+          !sameDestination() ||
+          !snapshot.matches(_welcomeSnapshot)) {
+        return;
+      }
       final submission = _submission(projectId, id, created: true);
       submission.importWelcomeDraft(snapshot);
       // Publish the destination before removing the original project draft.
@@ -894,6 +999,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           !snapshot.matches(_welcomeSnapshot)) {
         return;
       }
+      _attemptedDraft = null;
+      _welcomeDelivery = null;
       if (moved) {
         _welcomeSelections.remove(visibleProjectId);
         _welcomeFiles = const [];
@@ -905,6 +1012,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         if (backend == null) {
           submission.prepareFirstPrompt(text, selection: selection);
         }
+      } else if (backend == null) {
+        submission.prepareFirstPrompt(text, selection: selection, send: false);
       }
       _openConversation(
         SessionSummary(
@@ -1711,7 +1820,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final project = _welcomeProject;
     final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final busy =
-        _busy || _checkingInput || _restoringWelcome || _pickingWelcome;
+        _busy ||
+        _checkingInput ||
+        _restoringWelcome ||
+        _pickingWelcome ||
+        _welcomeDelivery == DraftDelivery.waiting;
     final scaled = MediaQuery.textScalerOf(context).scale(14) > 19;
     return Scaffold(
       key: _workspaceKey,
@@ -1813,6 +1926,9 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             selection:
                 _welcomeSelections[project?.id] ?? const RuntimeDefaults(),
             onConfigure: _configureWelcome,
+            delivery: _attemptedProject == project?.id
+                ? _welcomeDelivery
+                : null,
             onSend: _startWelcomeConversation,
           ),
         ),
