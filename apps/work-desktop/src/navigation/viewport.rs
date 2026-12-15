@@ -1,5 +1,5 @@
 //! Keep one scroll handle across mixed-height headers, projects and sessions.
-//! Rows outside the viewport have no event handlers, focus state or tooltips.
+//! Keep keyboard entry points and neighbours mounted across offscreen gaps.
 use super::*;
 use std::{cell::RefCell, collections::HashMap};
 
@@ -55,12 +55,12 @@ pub(super) type Visible = Vec<(Option<ElementId>, AnyElement)>;
 pub(super) fn visible(
     shell: &Shell,
     rows: Vec<(ElementId, Item)>,
+    focused: Option<usize>,
     window: &Window,
     cx: &Context<Shell>,
 ) -> (Visible, Measurements) {
     let panel = &shell.navigation;
-    // Keep the complete tab order while keyboard navigation is inside the sidebar.
-    let virtualize = rows.len() > 48 && !panel.scope.contains_focused(window, cx);
+    let virtualize = rows.len() > 48;
     let scroll = &panel.scroll;
     let top = -scroll.offset().y;
     let height = scroll
@@ -81,9 +81,12 @@ pub(super) fn visible(
             *gap = px(0.);
         }
     };
-    for (id, row) in rows {
+    let mut rows = rows.into_iter().enumerate().peekable();
+    let mut first_in_group = true;
+    while let Some((logical, (id, row))) = rows.next() {
         let element = match row {
             Item::Fixed(element) => {
+                first_in_group = true;
                 flush(&mut visible, &mut measurements, &mut gap);
                 y += heights.get(&id).copied().unwrap_or(px(34.));
                 measurements.fixed.push((visible.len(), id.clone()));
@@ -98,8 +101,16 @@ pub(super) fn visible(
                 attention,
             } => {
                 let extent = super::super::sidebar::session_extent(attention);
-                let skip =
-                    virtualize && (y + extent < top - overscan || y > top + height + overscan);
+                // Keep both entry points for Tab/Shift-Tab, plus the focused
+                // row and its neighbours. GPUI refreshes on each focus change,
+                // so the next step exists even across a long offscreen gap.
+                let last = !matches!(rows.peek(), Some((_, (_, Item::Session { .. }))));
+                let keep =
+                    first_in_group || last || focused.is_some_and(|at| at.abs_diff(logical) <= 1);
+                first_in_group = false;
+                let skip = virtualize
+                    && !keep
+                    && (y + extent < top - overscan || y > top + height + overscan);
                 y += extent;
                 if skip {
                     gap += extent;

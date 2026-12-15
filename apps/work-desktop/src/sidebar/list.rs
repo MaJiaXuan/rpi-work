@@ -172,6 +172,53 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(positions(cx), initial));
 
+    // Move focus beyond the overscan in both directions. The list must never
+    // switch to materializing the whole tree to satisfy keyboard traversal.
+    cx.update(|window, cx| shell.read(cx).navigation.first.focus(window));
+    cx.run_until_parked();
+    let mut visited = Vec::new();
+    for _ in 0..95 {
+        cx.update(|window, _| window.focus_next());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_windowed(cx);
+            let panel = &shell.read(cx).navigation;
+            if let Some(id) = panel.focused_row(window, cx) {
+                visited.push(id.clone());
+            }
+        });
+    }
+    assert!(visited.len() > 80);
+    let fixture_len = crate::data::Snapshot::fixture().sessions.len();
+    let mut recent = visited
+        .iter()
+        .filter_map(|id| {
+            (fixture_len..fixture_len + 600)
+                .find(|&i| id == &gpui::ElementId::from(("session-row", i)))
+        })
+        .collect::<Vec<_>>();
+    recent.dedup();
+    assert!(recent.len() > 70);
+    assert!(
+        recent.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{recent:?}"
+    );
+    visited.pop();
+    for _ in 0..65 {
+        cx.update(|window, _| window.focus_prev());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_windowed(cx);
+            assert_eq!(
+                shell.read(cx).navigation.focused_row(window, cx).cloned(),
+                visited.pop()
+            );
+        });
+    }
+    cx.update(|window, cx| shell.read(cx).focus_composer(window));
+    cx.run_until_parked();
+    cx.simulate_event(wheel(30000.));
+    cx.run_until_parked();
     let next = target + point(px(0.), px(34.));
     cx.simulate_mouse_move(next, None, Default::default());
     cx.run_until_parked();

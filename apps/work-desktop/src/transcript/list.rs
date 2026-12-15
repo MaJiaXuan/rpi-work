@@ -296,12 +296,17 @@ impl Shell {
         let heights = measurement.as_ref().map_or_else(Vec::new, |input| {
             reading.reusable_row_heights(scroll, input, &row_keys)
         });
-        let last_placeholder = heights.iter().rposition(Option::is_some);
+        let placeholders = heights
+            .iter()
+            .enumerate()
+            .filter_map(|(index, height)| height.map(|_| index))
+            .collect::<Vec<_>>();
+        let virtualized = !placeholders.is_empty();
         let reading_layout = reading.layout(
             scroll.clone(),
             row_keys,
             measurement,
-            last_placeholder,
+            placeholders,
             rail_visible,
             cx.weak_entity(),
         );
@@ -321,7 +326,7 @@ impl Shell {
             .children(rendered_rows);
         let column = self.transcript_status(column, messages, has_messages, cx);
         let mut transcript = self
-            .scroll_region(messages, has_messages, last_placeholder, cx)
+            .scroll_region(messages, has_messages, virtualized, cx)
             .pl(px(left_inset))
             .pr(px(inset))
             .pt(px(if self.preferences.compact { 24.0 } else { 36.0 }))
@@ -371,7 +376,7 @@ impl Shell {
             ))
         .then(|| {
             // Tool output may still resize a card. During execution only reuse
-            // stable user and assistant rows above the interactive viewport.
+            // stable user and assistant rows outside the interactive viewport.
             let collapsed_activity = *phase == RunPhase::Text
                 && !self.preferences.expand_tool_activity
                 && !reading.any_open_activity(self.session);
@@ -476,7 +481,7 @@ impl Shell {
         &self,
         messages: &Messages<'_>,
         has_messages: bool,
-        last_placeholder: Option<usize>,
+        virtualized: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Page {
@@ -507,10 +512,11 @@ impl Shell {
             .when(!browsing && has_messages, |region| {
                 region.on_scroll_wheel(cx.listener(
                     move |shell, event: &gpui::ScrollWheelEvent, window, cx| {
-                        if event.delta.pixel_delta(window.line_height()).y > px(0.0) {
-                            if last_placeholder.is_some() {
-                                cx.notify();
-                            }
+                        let delta = event.delta.pixel_delta(window.line_height()).y;
+                        if virtualized && delta != px(0.) {
+                            shell.repaint_transcript(cx);
+                        }
+                        if delta > px(0.) {
                             shell.load_earlier_near_top(shell.transcript.scroll.offset().y, cx);
                         }
                     },

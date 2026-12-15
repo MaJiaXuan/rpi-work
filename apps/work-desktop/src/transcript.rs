@@ -436,7 +436,7 @@ impl MeasuredRows {
         geometry: &Geometry,
         input: &RowMeasurement,
         keys: &[(String, bool)],
-        cutoff: Pixels,
+        visible: std::ops::Range<Pixels>,
     ) -> Vec<Option<Pixels>> {
         if !WeakHistory::ptr_eq(&self.input.history, &input.history)
             || self.input.style != input.style
@@ -451,7 +451,7 @@ impl MeasuredRows {
                 let height = *self.heights.get(index)?;
                 let previous_row = self.input.stable.get(index)?.as_ref()?;
                 (previous_key == key
-                    && *top + height <= cutoff
+                    && (*top + height <= visible.start || *top >= visible.end)
                     && row.as_ref()?.matches(previous_row))
                 .then_some(height)
             })
@@ -715,12 +715,18 @@ impl Reading {
         let offset = scroll.offset().y;
         let height = scroll.bounds().size.height;
         if let (Some(geometry), Some(measured)) = (&state.geometry, &state.measured_rows)
-            && state.restore.is_none()
-            && !geometry.has_later_content(offset)
+            && (state.restore.is_none()
+                || (state.restore == Some(Position::Bottom) && !geometry.has_later_content(offset)))
             && height > px(0.0)
         {
-            // Keep one viewport of fully interactive rows above the visible area.
-            return measured.reusable_heights(geometry, input, keys, -offset - height);
+            // Keep one interactive viewport beyond each edge while scrolling.
+            // Restoring an arbitrary anchor still requires a full measurement.
+            return measured.reusable_heights(
+                geometry,
+                input,
+                keys,
+                -offset - height..-offset + height * 2.0,
+            );
         }
         Vec::new()
     }
@@ -730,7 +736,7 @@ impl Reading {
         scroll: ScrollHandle,
         keys: Vec<(String, bool)>,
         measurement: Option<Rc<RowMeasurement>>,
-        last_placeholder: Option<usize>,
+        placeholders: Vec<usize>,
         track_user: bool,
         view: WeakEntity<Shell>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
@@ -763,9 +769,14 @@ impl Reading {
             }
             let mut state = viewport.borrow_mut();
             let current = scroll.offset().y;
-            let placeholder_visible = last_placeholder
-                .and_then(|index| bounds.get(index))
-                .is_some_and(|row| row.bottom() > scroll.bounds().top());
+            // Scroll jumps and dynamic row sizes can move a placeholder into
+            // the viewport during prepaint. Invalidate before reusing it again.
+            let visible = scroll.bounds();
+            let placeholder_visible = placeholders.iter().any(|&index| {
+                bounds
+                    .get(index)
+                    .is_some_and(|row| row.bottom() > visible.top() && row.top() < visible.bottom())
+            });
             // GPUI reports child bounds with the scroll offset applied.
             let content_top = scroll.bounds().top() + current;
             let geometry = Geometry {
@@ -1012,6 +1023,43 @@ mod tests {
             assert!(heights.iter().flatten().count() > 0);
             assert_eq!(heights.last(), Some(&None));
         });
+        // Moving away from the live edge keeps both cold ends virtualized.
+        for bottom in [false, true] {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    let t = &shell.transcript;
+                    if bottom {
+                        t.reading.show_latest(&t.scroll);
+                    } else {
+                        t.reading
+                            .scroll_to(&t.scroll, -t.scroll.max_offset().height / 2.);
+                    }
+                    let state = t.reading.viewport.borrow();
+                    let measured = state.measured_rows.as_ref().unwrap();
+                    let keys: Vec<_> = t
+                        .rows
+                        .iter()
+                        .map(|row| (row.key().to_owned(), row.has_durable_key()))
+                        .collect();
+                    let heights = t
+                        .reading
+                        .reusable_row_heights(&t.scroll, &measured.input, &keys);
+                    assert!(heights.iter().flatten().count() > 0);
+                    if !bottom {
+                        assert!(heights[48..].iter().any(Option::is_some));
+                    }
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let t = &shell.read(cx).transcript;
+                assert_eq!(t.reading.later_content(), !bottom);
+                if bottom {
+                    assert_eq!(t.scroll.offset().y, -t.scroll.max_offset().height);
+                }
+            });
+        }
     }
 
     #[test]
@@ -1065,13 +1113,13 @@ mod tests {
             .collect();
         let fresh = input(&history, 400.0, Rc::downgrade(&view));
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)),
+            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0)),
             [Some(px(75.0)), Some(px(100.0)), None]
         );
 
         let changed_keys = vec![keys[1].clone(), keys[0].clone(), keys[2].clone()];
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &changed_keys, px(250.0)),
+            measured.reusable_heights(&geometry, &fresh, &changed_keys, px(250.0)..px(550.0)),
             [None, None, None]
         );
 
@@ -1079,21 +1127,21 @@ mod tests {
             MessageMarkdown::new(work_viewmodel::conversation::markdown::present("changed"));
         let fresh = input(&history, 400.0, Rc::downgrade(&changed_view));
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)),
+            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0)),
             [Some(px(75.0)), None, None]
         );
 
         let resized = input(&history, 500.0, Rc::downgrade(&view));
         assert!(
             measured
-                .reusable_heights(&geometry, &resized, &keys, px(250.0))
+                .reusable_heights(&geometry, &resized, &keys, px(250.0)..px(550.0))
                 .is_empty()
         );
         let replaced = Arc::new(history.as_ref().clone());
         let fresh = input(&replaced, 400.0, Rc::downgrade(&view));
         assert!(
             measured
-                .reusable_heights(&geometry, &fresh, &keys, px(250.0))
+                .reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0))
                 .is_empty()
         );
         assert!(!StableRow::CollapsedActivity(1).matches(&StableRow::CollapsedActivity(2)));

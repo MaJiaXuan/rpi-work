@@ -105,6 +105,7 @@ pub(super) struct Panel {
     pub(super) scroll: ScrollHandle,
     heights: viewport::Heights,
     last_focus: Option<FocusHandle>,
+    mounted: Vec<(ElementId, FocusHandle)>,
     revealed: Rc<Cell<Option<(ElementId, usize, Pixels)>>>,
     open_projects: BTreeSet<String>,
     full_project_sessions: BTreeSet<String>,
@@ -248,6 +249,7 @@ impl Panel {
             scroll: ScrollHandle::new(),
             heights: Default::default(),
             last_focus: None,
+            mounted: Vec::new(),
             revealed: Rc::default(),
             open_projects: initial_project.into_iter().map(str::to_owned).collect(),
             full_project_sessions: BTreeSet::new(),
@@ -274,6 +276,16 @@ impl Panel {
         self.project_preview_timer = None;
         self.project_preview_target = None;
         self.project_preview.take().is_some()
+    }
+
+    pub(super) fn focused_row(&self, window: &Window, cx: &App) -> Option<&ElementId> {
+        if !self.scope.contains_focused(window, cx) {
+            return None;
+        }
+        self.mounted
+            .iter()
+            .find(|(_, handle)| handle.contains_focused(window, cx))
+            .map(|(id, _)| id)
     }
 
     pub(super) fn tab(&self, backwards: bool, window: &mut Window, cx: &App) {
@@ -811,7 +823,13 @@ impl Shell {
                     .position(|(key, _)| *key == id)
                     .map(|index| (id, index))
             });
-        let (rows, measurements) = viewport::visible(self, rows, window, cx);
+        // Resolve focus against the previous frame before recycling its rows.
+        let focused_row = self
+            .navigation
+            .focused_row(window, cx)
+            .and_then(|id| rows.iter().position(|(key, _)| key == id));
+        let (rows, measurements) = viewport::visible(self, rows, focused_row, window, cx);
+        self.navigation.mounted.clear();
         let heights = self.navigation.heights.clone();
         let list = self.sidebar_cache.id();
         let selected_project = selected
@@ -827,6 +845,7 @@ impl Shell {
                     };
                     let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
                     let focus = focus.read(cx);
+                    self.navigation.mounted.push((id.clone(), focus.clone()));
                     if focus_changed
                         && current_focus
                             .as_ref()
