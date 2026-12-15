@@ -33,6 +33,8 @@ mod session_preview;
 mod session_trace;
 use resource_skill_files::read_skill_import;
 
+type ExtensionRemovalResults = Vec<(String, Result<(), String>)>;
+
 type PortalInstallResult = (
     Result<Option<PortalInstallReceipt>, ClientError>,
     Option<NativeCatalog>,
@@ -1288,7 +1290,7 @@ impl Node {
     pub(super) fn remove_plugin_extensions(
         client: &WorkspaceClient,
         identities: &std::collections::BTreeMap<String, String>,
-    ) -> Result<Vec<(String, Result<(), String>)>, String> {
+    ) -> Result<ExtensionRemovalResults, String> {
         use work_core::api::{NativeKind, NativeManagement, NativeScope};
         if !client.is_local() {
             return Err("Local node required".into());
