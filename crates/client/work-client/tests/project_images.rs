@@ -4,7 +4,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use work_client::{ClientError, PROJECT_IMAGE_MAX_BYTES, WorkClient};
 
@@ -13,7 +13,24 @@ async fn fetch(headers: &str, body: Vec<u8>) -> Result<work_client::ProjectImage
     let address = listener.local_addr().unwrap();
     let headers = headers.to_owned();
     let worker = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        // A client-side validation error can return without making a request.
+        // Bound accept as well as reads so joining this worker cannot hang CI.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "no project image request received"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("image fixture accept failed: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();

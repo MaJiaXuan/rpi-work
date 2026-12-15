@@ -845,7 +845,8 @@ impl WorkClient {
         path: &str,
         operation: &str,
     ) -> Result<Url, ClientError> {
-        if project_id.is_empty() || project_id.contains('/') || matches!(project_id, "." | "..") {
+        // Project IDs are opaque. push() encodes embedded slashes as %2F.
+        if project_id.is_empty() || matches!(project_id, "." | "..") {
             return Err(ClientError::Protocol("invalid project ID".into()));
         }
         let mut url = self.url("api/v1/projects/")?;
