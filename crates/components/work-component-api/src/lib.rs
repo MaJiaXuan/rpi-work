@@ -167,6 +167,7 @@ impl Bundle {
                 && !matches!(
                     action.capability.as_str(),
                     "desktop.insertDraft"
+                        | "desktop.chromium"
                         | "desktop.notify"
                         | "desktop.observeTools"
                         | "desktop.setComposerCompletions"
@@ -203,13 +204,21 @@ impl Bundle {
         }) {
             return Err("Project capabilities require localOnly".into());
         }
+        if self.manifest.actions.values().any(|a| {
+            (a.capability == "desktop.chromium"
+                || BROWSER_OPERATIONS.contains(&a.capability.as_str()))
+                && !a.local_only
+        }) {
+            return Err("Browser capabilities require localOnly".into());
+        }
         if self
             .manifest
             .actions
             .values()
-            .any(|a| BROWSER_OPERATIONS.contains(&a.capability.as_str()) && !a.local_only)
+            .any(|a| a.capability == "desktop.chromium")
+            && (self.manifest.actions.len() != 1 || self.manifest.panels.len() != 1)
         {
-            return Err("Browser capabilities require localOnly".into());
+            return Err("Chromium requires a dedicated native inspector".into());
         }
         self.validate_for_slot("inspector.tabs")
     }

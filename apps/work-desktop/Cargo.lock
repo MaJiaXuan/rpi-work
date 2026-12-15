@@ -10242,6 +10242,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "command-fds",
  "desktop-tools-protocol",
  "embed-resource",
  "futures-util",

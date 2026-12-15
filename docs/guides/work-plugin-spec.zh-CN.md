@@ -191,7 +191,7 @@ COPYFILE_DISABLE=1 tar --format=ustar -cf review-workbench-ui.tar \
 | `markdown.code.after` | 聊天 Markdown 代码块下方 | 可用 `tool` 精确匹配代码块语言 |
 | `nested.components` | 在子槽位中复用的组件 | 一个组件 ID 可参与多项槽位贡献 |
 
-浏览器插件可通过 `browser.toolbar` 和 `browser.menu` 将交互面板绑定到可见网页。详见[侧栏浏览器自动化](browser-automation.zh-CN.md)。
+浏览器插件可通过 `browser.toolbar` 和 `browser.menu` 将交互面板绑定到可见网页。详见[侧栏浏览器自动化](browser-automation.zh-CN.md)。独立 Chromium 渲染及会话授权见 [Chromium 原生右栏](chromium-inspector.zh-CN.md)。
 
 - `ui` 贡献项必填 `id`、`slot` 和 `title`。`scope` 默认为 `device`，可设为 `project`、`sessionMaybe` 或 `session`。`sessionMaybe` 允许没有项目或会话。空绑定获得首个会话时保留当前实例。随后切换会话或回到空会话时会重新挂载同一项目内的面板。`order` 默认为 `0`，越小越靠前。插件页可隐藏单项并调整排序值。
 - `text` 是宿主渲染的纯文本。`metric` 可选 `inputTokens`、`outputTokens`、`contextPercent`。指标缺失时仅在有其他内容可显示时挂载。

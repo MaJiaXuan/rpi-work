@@ -1,4 +1,6 @@
 //! GPUI outlets and host actions for registered desktop plugins.
+#[cfg(unix)]
+mod chromium;
 mod interactive;
 mod project_entries;
 use std::{
@@ -245,6 +247,8 @@ struct InspectorDocument {
     navigation: u64,
     request: Arc<()>,
     result: Option<Result<Option<Document>, String>>,
+    #[cfg(unix)]
+    chromium: Option<gpui::Entity<chromium::View>>,
     _load: Task<()>,
 }
 
@@ -1049,6 +1053,15 @@ impl Shell {
 
     // Keep the original native page visible beside a panel opened from that page only.
     pub(in crate::shell) fn plugin_browser_tab(&self) -> Option<u64> {
+        #[cfg(unix)]
+        if self
+            .plugin_ui
+            .inspector_document
+            .as_ref()
+            .is_some_and(|d| d.chromium.is_some())
+        {
+            return None;
+        }
         let target = self.plugin_ui.browser_target.as_ref()?;
         let doc = self.plugin_ui.inspector_document.as_ref()?;
         if !matches!(&doc.result, Some(Ok(Some(Document::Interactive(panel)))) if panel.uses_browser_tab())
@@ -1687,6 +1700,43 @@ impl Shell {
         }
     }
 
+    #[cfg(unix)]
+    pub(in crate::shell) fn chromium_request(
+        &self,
+        op: &str,
+        args: Value,
+        session: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<impl Future<Output = desktop_tools_protocol::Reply> + use<>, String> {
+        let doc = self
+            .plugin_ui
+            .inspector_document
+            .as_ref()
+            .ok_or("请先打开右栏 Chromium。")?;
+        if !self.live_inspector(&doc.request, window)
+            || doc.surface.binding.session.as_deref() != Some(session)
+            || !self.node.as_ref().is_some_and(crate::data::Node::is_local)
+        {
+            return Err("Chromium 面板未绑定当前本机会话。".into());
+        }
+        let view = doc.chromium.as_ref().ok_or("当前面板不是 Chromium。")?;
+        let valid = view
+            .read(cx)
+            .ticket(cx)
+            .ok_or("请先在右栏选择一个已启动的 Chromium 账号。")?;
+        let response = view.update(cx, |v, cx| v.agent(op, args, cx))?;
+        Ok(async move {
+            let reply = response
+                .await
+                .map_err(|_| "Chromium 已停止，操作结果未知。")?;
+            if !valid() {
+                return Err("已接管或切换目标，操作结果未知。".into());
+            }
+            reply
+        })
+    }
+
     pub(crate) fn suspend_plugin_inspector(&mut self) {
         self.plugin_ui.suspend_inspector();
     }
@@ -1699,6 +1749,10 @@ impl Shell {
     ) {
         if let Some(document) = &mut self.plugin_ui.inspector_document {
             document.sync_mount(active);
+            #[cfg(unix)]
+            if !active && let Some(view) = &document.chromium {
+                view.update(cx, |v, cx| v.suspend(cx));
+            }
         }
         let target = self
             .plugin_ui
@@ -1745,6 +1799,17 @@ impl Shell {
             let Some(html) = bundle.html(&contribution) else {
                 return Ok(None);
             };
+            if bundle
+                .actions()
+                .values()
+                .any(|a| a.capability == "desktop.chromium")
+            {
+                // This capability is a native surface declaration. No HTML/JS bridge is mounted.
+                if !record.inspector_grants.contains("desktop.chromium") {
+                    return Err("Chromium inspector not authorized".to_string());
+                }
+                return Ok(Some(interactive::Loaded::Chromium(record.sha256)));
+            }
             if !bundle.is_interactive(&contribution) {
                 Ok(static_html::present_inspector(html).map(interactive::Loaded::Static))
             } else if cfg!(any(
@@ -1767,7 +1832,24 @@ impl Shell {
                 if let Some(document) = &mut shell.plugin_ui.inspector_document
                     && Arc::ptr_eq(&document.request, &response)
                 {
-                    document.result = Some(result.map(|loaded| loaded.map(Document::from)));
+                    if let Ok(Some(interactive::Loaded::Chromium(digest))) = result {
+                        #[cfg(unix)]
+                        if let Some(session) = document.surface.binding.session.clone()
+                            && document.surface.binding.scope == UiScope::Session
+                            && shell.node.as_ref().is_some_and(crate::data::Node::is_local)
+                        {
+                            let plugin = document.surface.key.plugin.clone();
+                            let palette = shell.palette;
+                            document.chromium = Some(cx.new(|cx| {
+                                chromium::View::new(palette, revision, plugin, digest, session, cx)
+                            }));
+                        }
+                        #[cfg(not(unix))]
+                        let _ = digest;
+                        document.result = Some(Ok(None));
+                    } else {
+                        document.result = Some(result.map(|loaded| loaded.map(Document::from)));
+                    }
                     cx.notify();
                 }
             });
@@ -1778,6 +1860,8 @@ impl Shell {
             navigation,
             request,
             result: None,
+            #[cfg(unix)]
+            chromium: None,
             _load: load,
         });
     }
@@ -1788,6 +1872,23 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let surface = self.plugin_ui.inspector.as_ref()?;
+        #[cfg(unix)]
+        if let Some(view) = self
+            .plugin_ui
+            .inspector_document
+            .as_ref()
+            .and_then(|d| d.chromium.as_ref())
+        {
+            return Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(view.clone())
+                    .into_any_element(),
+            );
+        }
         if self.plugin_panel_visible(window)
             && let Some(document) = &self.plugin_ui.inspector_document
             && let Some(Ok(Some(Document::Interactive(panel)))) = &document.result

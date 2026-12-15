@@ -23,6 +23,7 @@ const READ_SESSION_TRACE: &str = "desktop.readSessionTrace";
 const READ_LANGFUSE_TRACE: &str = "desktop.readLangfuseTrace";
 
 pub(super) enum Loaded {
+    Chromium(String),
     Static(MarkdownView),
     Interactive {
         html: String,
@@ -34,6 +35,7 @@ pub(super) enum Loaded {
 impl From<Loaded> for Document {
     fn from(loaded: Loaded) -> Self {
         match loaded {
+            Loaded::Chromium(_) => unreachable!("native Chromium panel is mounted separately"),
             Loaded::Static(view) => Self::Static(view),
             Loaded::Interactive {
                 html,
