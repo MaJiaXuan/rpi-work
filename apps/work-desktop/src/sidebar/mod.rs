@@ -10,6 +10,10 @@ use work_plugin_api::UiSlot;
 
 pub(super) mod list;
 
+pub(super) fn session_extent(location: bool) -> gpui::Pixels {
+    px(if location { 48. } else { 34. })
+}
+
 struct SessionEntry<'a> {
     row: navigation::SessionRow<'a>,
     nested: bool,
@@ -540,7 +544,7 @@ impl Shell {
             .items_center()
             .min_w_0()
             .w_full()
-            .h(px(if show_location { 44.0 } else { 30.0 }))
+            .h(session_extent(show_location) - px(4.0))
             .mb(px(4.0))
             .pr(px(4.0))
             .relative()
@@ -605,10 +609,10 @@ impl Shell {
             let current = &mut shell.navigation.hovered_session_row;
             if *hovered && *current != Some(row_key) {
                 *current = Some(row_key);
-                cx.notify();
+                gpui::App::notify(cx, shell.sidebar_cache.id());
             } else if !*hovered && *current == Some(row_key) {
                 *current = None;
-                cx.notify();
+                gpui::App::notify(cx, shell.sidebar_cache.id());
             }
         }))
         .on_mouse_down(

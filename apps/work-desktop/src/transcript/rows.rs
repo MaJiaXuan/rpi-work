@@ -12,6 +12,39 @@ use work_viewmodel::conversation::{markdown, transcript_view};
 use work_viewmodel::session_controls::PendingRequests;
 use work_viewmodel::transcript::TranscriptOrder;
 
+/// Keep search and copy independent of the heavier parsed tree. Only measured
+/// offscreen, non-streaming rows can discard it. Source stays with the row.
+pub(super) struct MessageMarkdown {
+    pub(super) copy_text: String,
+    short: bool,
+    body: std::cell::RefCell<Option<markdown::MarkdownView>>,
+}
+
+impl MessageMarkdown {
+    pub(super) fn new(mut view: markdown::MarkdownView) -> Rc<Self> {
+        Rc::new(Self {
+            copy_text: std::mem::take(&mut view.copy_text),
+            short: matches!(
+                view.nodes.as_slice(),
+                [markdown::Node::Element {
+                    tag: markdown::Element::P,
+                    ..
+                }]
+            ),
+            body: std::cell::RefCell::new(Some(view)),
+        })
+    }
+
+    pub(super) fn body(&self, source: &str) -> std::cell::Ref<'_, markdown::MarkdownView> {
+        if self.body.borrow().is_none() {
+            let mut view = markdown::present(source);
+            view.copy_text = String::new();
+            self.body.replace(Some(view));
+        }
+        std::cell::Ref::map(self.body.borrow(), |body| body.as_ref().unwrap())
+    }
+}
+
 pub(super) enum Row {
     User {
         key: String,
@@ -19,7 +52,7 @@ pub(super) enum Row {
         entry_id: Option<String>,
         sent_time: Option<SharedString>,
         text: String,
-        view: Rc<markdown::MarkdownView>,
+        view: Rc<MessageMarkdown>,
         attachments: Vec<message_attachments::UserAttachment>,
     },
     Notice {
@@ -40,7 +73,7 @@ pub(super) enum Row {
         durable_key: bool,
         source: String,
         streaming: bool,
-        view: Rc<markdown::MarkdownView>,
+        view: Rc<MessageMarkdown>,
         attachments: Vec<ContentRef>,
         reply: Option<ReplyActions>,
     },
@@ -59,7 +92,7 @@ pub(super) enum Row {
 
 pub(super) struct ReplyActions {
     pub(super) entry_id: Option<String>,
-    pub(super) parts: Vec<Rc<markdown::MarkdownView>>,
+    pub(super) parts: Vec<Rc<MessageMarkdown>>,
 }
 
 impl ReplyActions {
@@ -71,6 +104,20 @@ impl ReplyActions {
 }
 
 impl Row {
+    pub(super) fn release_markdown(&self) {
+        match self {
+            Self::User { view, .. }
+            | Self::Assistant {
+                view,
+                streaming: false,
+                ..
+            } => {
+                view.body.take();
+            }
+            _ => {}
+        }
+    }
+
     // A projected text block has one copy target and no history-owned attachments.
     // Leave tagged reasoning, corrections and changes to sibling blocks to the
     // full conversation presenter. Reparse the whole answer since later Markdown
@@ -119,7 +166,7 @@ impl Row {
         }
         if text.len() != old.len() {
             source.push_str(&text[old.len()..]);
-            *view = Rc::new(markdown::present_streaming(source));
+            *view = MessageMarkdown::new(markdown::present_streaming(source));
             reply.parts[0] = Rc::clone(view);
         }
         true
@@ -187,7 +234,7 @@ impl Row {
 
     fn is_short_reply(&self) -> bool {
         matches!(self, Self::Assistant { view, attachments, .. } if attachments.is_empty()
-            && matches!(view.nodes.as_slice(), [markdown::Node::Element { tag: markdown::Element::P, .. }]))
+            && view.short)
     }
 
     pub(super) fn spacing_before(&self, previous: Option<&Self>, compact: bool) -> f32 {
@@ -298,14 +345,14 @@ fn live_prompt_index(parts: &[Part], projection: Option<&RunProjection>) -> Opti
 struct PreviousMessage<'a> {
     source: &'a str,
     streaming: bool,
-    view: &'a Rc<markdown::MarkdownView>,
+    view: &'a Rc<MessageMarkdown>,
 }
 
 /// Per-update data only. Reuse unchanged Markdown and join replies split by tool calls.
 struct RowBuilder<'a> {
     previous: HashMap<&'a str, PreviousMessage<'a>>,
     streaming_key: Option<String>,
-    reply_parts: HashMap<String, Vec<Rc<markdown::MarkdownView>>>,
+    reply_parts: HashMap<String, Vec<Rc<MessageMarkdown>>>,
 }
 
 impl<'a> RowBuilder<'a> {
@@ -347,19 +394,14 @@ impl<'a> RowBuilder<'a> {
         }
     }
 
-    fn markdown(
-        &self,
-        key: &str,
-        text: &str,
-        streaming: Option<bool>,
-    ) -> Rc<markdown::MarkdownView> {
+    fn markdown(&self, key: &str, text: &str, streaming: Option<bool>) -> Rc<MessageMarkdown> {
         if let Some(previous) = self.previous.get(key)
             && previous.source == text
             && streaming.is_none_or(|mode| mode == previous.streaming)
         {
             return Rc::clone(previous.view);
         }
-        Rc::new(if streaming == Some(true) {
+        MessageMarkdown::new(if streaming == Some(true) {
             markdown::present_streaming(text)
         } else {
             markdown::present(text)
@@ -370,7 +412,7 @@ impl<'a> RowBuilder<'a> {
         &mut self,
         fork_entry_id: Option<String>,
         final_reply_entry_id: Option<String>,
-        view: &Rc<markdown::MarkdownView>,
+        view: &Rc<MessageMarkdown>,
     ) -> Option<ReplyActions> {
         match fork_entry_id {
             Some(entry) => {
@@ -587,7 +629,7 @@ mod activity_tests {
     #[test]
     fn streaming_markdown_is_reused_only_until_the_answer_settles() {
         let source = "**partial";
-        let view = Rc::new(markdown::present_streaming(source));
+        let view = MessageMarkdown::new(markdown::present_streaming(source));
         let previous = [Row::Assistant {
             key: "k".into(),
             durable_key: true,
@@ -897,34 +939,46 @@ mod activity_tests {
         else {
             panic!("expected a user message");
         };
-        let [
-            markdown::Node::Element {
-                tag: markdown::Element::P,
-                children,
-                ..
-            },
-            markdown::Node::Element {
-                tag: markdown::Element::Ul,
-                ..
-            },
-        ] = view.nodes.as_slice()
-        else {
-            panic!("expected a paragraph and list");
-        };
-        assert!(
-            children
-                .iter()
-                .any(|node| matches!(node, markdown::Node::Text { text } if text == "\n"))
-        );
-        assert!(children.iter().any(|node| matches!(
-            node,
-            markdown::Node::Element {
-                tag: markdown::Element::Strong,
-                ..
-            }
-        )));
+        {
+            let rendered = view.body(text);
+            let [
+                markdown::Node::Element {
+                    tag: markdown::Element::P,
+                    children,
+                    ..
+                },
+                markdown::Node::Element {
+                    tag: markdown::Element::Ul,
+                    ..
+                },
+            ] = rendered.nodes.as_slice()
+            else {
+                panic!("expected a paragraph and list");
+            };
+            assert!(
+                children
+                    .iter()
+                    .any(|node| matches!(node, markdown::Node::Text { text } if text == "\n"))
+            );
+            assert!(children.iter().any(|node| matches!(
+                node,
+                markdown::Node::Element {
+                    tag: markdown::Element::Strong,
+                    ..
+                }
+            )));
+        }
         assert_eq!(text, source);
         assert!(Rc::ptr_eq(view, next));
+        let copy = view.copy_text.clone();
+        let before = serde_json::to_value(&view.body(text).nodes).unwrap();
+        rows[0].release_markdown();
+        assert!(view.body.borrow().is_none());
+        assert_eq!(view.copy_text, copy);
+        assert_eq!(
+            serde_json::to_value(&next.body(text).nodes).unwrap(),
+            before
+        );
     }
 
     #[test]

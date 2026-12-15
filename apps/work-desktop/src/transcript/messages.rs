@@ -53,7 +53,7 @@ impl Shell {
     fn copy_reply_button(
         &self,
         key: &str,
-        parts: Vec<Rc<markdown::MarkdownView>>,
+        parts: Vec<Rc<super::transcript_rows::MessageMarkdown>>,
         progress: bool,
     ) -> gpui::Stateful<Div> {
         let palette = self.palette;

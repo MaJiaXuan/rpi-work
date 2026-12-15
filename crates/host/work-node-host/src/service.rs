@@ -69,18 +69,11 @@ pub async fn run(collaboration: bool, options: LaunchOverrides) -> Result<(), St
     let line = node.ready_line().map_err(|error| error.to_string());
     let result = match line {
         Ok(line) => {
+            // After the one-shot handoff this pipe only carries supervisor EOF.
+            // Reuse the headless shutdown reader so an idle node has no timer.
             let wait = async {
-                loop {
-                    match input
-                        .poll_line()
-                        .map_err(|_| "Work node control pipe failed")?
-                    {
-                        InputLine::Eof => return Ok(()),
-                        InputLine::Pending | InputLine::Line(_) => {
-                            tokio::time::sleep(Duration::from_millis(25)).await;
-                        }
-                    }
-                }
+                let input = crate::headless::stdin_shutdown(true)?;
+                crate::headless::wait_stdin(input).await
             };
             tokio::pin!(wait);
             crate::ready_output::publish_and_wait(line.as_bytes(), wait.as_mut()).await

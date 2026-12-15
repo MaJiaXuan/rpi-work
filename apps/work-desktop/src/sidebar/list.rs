@@ -33,6 +33,10 @@ impl Cache {
         }
     }
 
+    pub(in crate::shell) fn id(&self) -> gpui::EntityId {
+        self.view.entity_id()
+    }
+
     pub(super) fn spinner_slot(&self, color: gpui::Hsla) -> impl IntoElement + use<> {
         self.indicators.slot(Mark::SessionSpinner, color)
     }
@@ -84,7 +88,7 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
         let view = cx.new(|cx| {
             let mut snapshot = crate::data::Snapshot::fixture();
             snapshot.blocks.clear();
-            for index in 0..40 {
+            for index in 0..600 {
                 let mut session = snapshot.sessions[1].clone();
                 session.id = format!("session-{index}");
                 snapshot.sessions.push(session);
@@ -110,8 +114,14 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
         )
     });
     assert!(!initial.is_empty());
+    let assert_windowed = |cx: &gpui::App| {
+        let panel = &shell.read(cx).navigation;
+        assert!(panel.scroll.max_offset().height > px(19000.));
+        assert!(panel.scroll.bounds_for_item(60).is_none());
+    };
+    cx.update(|_, cx| assert_windowed(cx));
     for _ in 0..3 {
-        executor.advance_clock(Duration::from_millis(70));
+        executor.advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
     }
     cx.update(|_, cx| {
@@ -139,10 +149,26 @@ fn running_rows_reuse_layout_and_follow_scroll(cx: &mut gpui::TestAppContext) {
     cx.simulate_event(wheel(-20.));
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(positions(cx)[0].y, initial[0].y - px(20.)));
-    cx.simulate_event(wheel(-2000.));
+    cx.simulate_event(wheel(-30000.));
     cx.run_until_parked();
-    cx.update(|_, cx| assert!(positions(cx).is_empty()));
-    cx.simulate_event(wheel(2000.));
+    cx.update(|_, cx| {
+        assert!(positions(cx).is_empty());
+        assert_windowed(cx);
+        let panel = &shell.read(cx).navigation;
+        assert!(panel.scroll.offset().y < px(-19000.));
+    });
+    cx.simulate_mouse_move(target + point(px(1.), px(0.)), None, Default::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            shell
+                .read(cx)
+                .navigation
+                .hovered_session_row
+                .is_some_and(|(id, _)| id > 500)
+        )
+    });
+    cx.simulate_event(wheel(30000.));
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(positions(cx), initial));
 

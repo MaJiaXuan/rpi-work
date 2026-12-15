@@ -233,6 +233,7 @@ fn prepare_node_view(
                 return;
             }
             shell.update_window_activity(window);
+            shell.refresh_activity_clock(cx);
             cx.notify();
             if window.is_window_active() {
                 shell.request_changes_refresh();

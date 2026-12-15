@@ -83,6 +83,16 @@ fn window_handle(window: &Window) -> Option<HWND> {
     Some(HWND(handle.hwnd.get() as *mut _))
 }
 
+pub(crate) fn can_animate(window: &Window) -> bool {
+    window_handle(window).is_none_or(|hwnd| {
+        // SAFETY: The window handle is borrowed for these synchronous queries.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+        }
+    })
+}
+
 pub(crate) fn enter_background(window: &Window) -> bool {
     hide_window(window, true)
 }

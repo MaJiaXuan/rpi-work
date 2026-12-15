@@ -31,9 +31,25 @@ struct Entry {
 // Keep a few recently displayed images when the virtual list recycles its rows.
 // The cache belongs to one workbench and never writes signed URLs to disk.
 #[derive(Default)]
-pub(super) struct Cache(RefCell<VecDeque<Entry>>);
+pub(in crate::shell) struct Cache(RefCell<VecDeque<Entry>>);
 
 impl Cache {
+    pub(in crate::shell) fn clear(&self, cx: &mut App) {
+        let entries = self.0.take();
+        if entries.is_empty() {
+            return;
+        }
+        // Release atlas entries after the window update, when the current
+        // window is accessible again. Visible cards retain their own handles.
+        cx.defer(move |cx| {
+            for entry in entries {
+                if let Some(Some(picture)) = entry.load.peek() {
+                    cx.drop_image(picture.image.clone(), None);
+                }
+            }
+        });
+    }
+
     fn get(&self, url: &str, node: &crate::data::Node, allow_local_share: bool, cx: &App) -> Load {
         // Never reuse a local agent's LAN preview for a document or a different node.
         let allow_local = allow_local_share && node.is_local();

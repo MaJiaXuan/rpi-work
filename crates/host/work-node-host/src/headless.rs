@@ -144,7 +144,7 @@ async fn serve_until_shutdown(
 
 type StdinShutdown = tokio::sync::oneshot::Receiver<Result<(), String>>;
 
-fn stdin_shutdown(enabled: bool) -> Result<Option<StdinShutdown>, String> {
+pub(super) fn stdin_shutdown(enabled: bool) -> Result<Option<StdinShutdown>, String> {
     if !enabled {
         return Ok(None);
     }
@@ -174,7 +174,7 @@ fn read_until_eof(mut input: impl Read) -> Result<(), String> {
     }
 }
 
-async fn wait_stdin(input: Option<StdinShutdown>) -> Result<(), String> {
+pub(super) async fn wait_stdin(input: Option<StdinShutdown>) -> Result<(), String> {
     match input {
         Some(input) => input.await.map_err(|_| "Stdin shutdown monitor exited")?,
         None => std::future::pending().await,

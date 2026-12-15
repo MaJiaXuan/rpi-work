@@ -58,8 +58,11 @@ pub(super) enum SearchScope {
 
 #[derive(Default)]
 pub(super) struct History {
-    earlier: Vec<Value>,
-    merged: Option<(SharedHistory, SharedHistory)>,
+    // Older messages occupy the prefix of the same Arc the transcript renders.
+    // Retain only the boundary, not a second deep copy of every page.
+    loaded: Arc<Vec<Value>>,
+    prefix: usize,
+    source: Option<SharedHistory>,
     boundary: Option<String>,
     has_more: bool,
     request: Option<(Task<()>, AbortRead)>,
@@ -105,7 +108,9 @@ impl History {
     fn cursor<'a>(&'a self, frame: &'a SessionFrame) -> Option<&'a str> {
         if self.boundary.is_some() {
             return if self.has_more {
-                self.earlier.first().and_then(canonical_entry_id)
+                self.loaded[..self.prefix]
+                    .first()
+                    .and_then(canonical_entry_id)
             } else {
                 None
             };
@@ -135,36 +140,45 @@ impl History {
                 .iter()
                 .position(|entry| canonical_entry_id(entry) == Some(first))
             {
-                self.earlier = previous[..index].to_vec();
-                self.boundary = (!self.earlier.is_empty()).then(|| first.to_owned());
+                self.loaded = Arc::new(previous[..index].to_vec());
+                self.prefix = index;
+                self.source = None;
+                self.boundary = (index != 0).then(|| first.to_owned());
             } else {
                 *self = Self::default();
             }
         }
-        if self.earlier.is_empty() {
+        if self.prefix == 0 {
             return Arc::clone(&frame.history);
         }
-        if let Some((source, merged)) = &self.merged
-            && std::ptr::eq(source.as_ptr(), Arc::as_ptr(&frame.history))
-            && let Some(merged) = merged.upgrade()
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|source| std::ptr::eq(source.as_ptr(), Arc::as_ptr(&frame.history)))
         {
-            return merged;
+            return Arc::clone(&self.loaded);
         }
         let seen: HashSet<_> = frame
             .history
             .iter()
             .filter_map(canonical_entry_id)
             .collect();
-        let merged = Arc::new(
-            self.earlier
-                .iter()
-                .filter(|entry| canonical_entry_id(entry).is_none_or(|id| !seen.contains(id)))
-                .chain(frame.history.iter())
-                .cloned()
-                .collect(),
-        );
-        self.merged = Some((Arc::downgrade(&frame.history), Arc::downgrade(&merged)));
-        merged
+        let merged = self.prefix_mut();
+        merged.retain(|entry| canonical_entry_id(entry).is_none_or(|id| !seen.contains(id)));
+        let prefix = merged.len();
+        merged.extend(frame.history.iter().cloned());
+        self.prefix = prefix;
+        self.source = Some(Arc::downgrade(&frame.history));
+        Arc::clone(&self.loaded)
+    }
+
+    fn prefix_mut(&mut self) -> &mut Vec<Value> {
+        if Arc::strong_count(&self.loaded) != 1 {
+            self.loaded = Arc::new(self.loaded[..self.prefix].to_vec());
+        }
+        let prefix = Arc::make_mut(&mut self.loaded);
+        prefix.truncate(self.prefix);
+        prefix
     }
 
     fn prepend(&mut self, frame: &SessionFrame, loaded: &[Value], page: MessagePage) -> bool {
@@ -182,8 +196,10 @@ impl History {
         }
         self.has_more = page.has_more;
         self.boundary = Some(boundary.into());
-        self.earlier.splice(..0, page.messages);
-        self.merged = None;
+        let count = page.messages.len();
+        self.prefix_mut().splice(..0, page.messages);
+        self.prefix += count;
+        self.source = None;
         true
     }
 }
@@ -574,7 +590,7 @@ mod tests {
             assert!(history.scan.is_none());
             assert_eq!(history.next_cursor(&live), Some("d"));
             assert!(history.has_more(&live));
-            assert_eq!(ids(&history.earlier), ["d"]);
+            assert_eq!(ids(&history.loaded[..history.prefix]), ["d"]);
         }
     }
 
@@ -607,6 +623,8 @@ mod tests {
         let mut live = frame(&["c", "d"]);
         assert!(history.prepend(&live, &live.history, page("b", "c", true)));
         let first = history.merge(&live, &live.history);
+        assert!(Arc::ptr_eq(&first, &history.loaded));
+        assert_eq!(history.prefix, 1);
         assert!(Arc::ptr_eq(&first, &history.merge(&live, &first)));
 
         assert!(history.prepend(&live, &first, page("a", "b", false)));

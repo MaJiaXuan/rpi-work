@@ -28,7 +28,7 @@ struct TurnClock {
 }
 
 impl Render for TurnClock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(owner) = self.shell.upgrade() else {
             return div().into_any_element();
         };
@@ -44,7 +44,7 @@ impl Render for TurnClock {
         let metric = shell
             .composer_metric("footer-turn-time", "timer", elapsed, tooltip)
             .into_any_element();
-        if let Some(running) = running {
+        if let Some(running) = running.filter(|_| crate::background::can_animate(window)) {
             if self
                 .tick
                 .as_ref()
@@ -54,7 +54,11 @@ impl Render for TurnClock {
             }
             let timer = cx
                 .background_executor()
-                .timer(session_context::next_turn_tick(running));
+                .timer(if window.is_window_active() {
+                    session_context::next_turn_tick(running)
+                } else {
+                    std::time::Duration::from_millis(1000 - u64::from(running.subsec_millis()))
+                });
             self.tick = Some((
                 shell.session,
                 cx.spawn(async move |clock, cx| {

@@ -227,10 +227,10 @@ impl Shell {
             .running_duration()
     }
 
-    pub(super) fn refresh_activity_clock(&mut self, cx: &Context<Self>) {
+    pub(crate) fn refresh_activity_clock(&mut self, cx: &Context<Self>) {
         let Some(elapsed) = self
             .running_turn_duration()
-            .filter(|_| self.session_context.open)
+            .filter(|_| self.session_context.open && self.window_active)
         else {
             self.session_context.clock = None;
             return;

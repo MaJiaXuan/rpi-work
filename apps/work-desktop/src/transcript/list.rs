@@ -365,7 +365,10 @@ impl Shell {
             && !self.transcript.search.open
             && !self.transcript.focus.contains_focused(window, cx)
             && !self.desktop_plugins.has_transcript_outlets()
-            && matches!(phase, RunPhase::Text | RunPhase::Tool))
+            && matches!(
+                phase,
+                RunPhase::Text | RunPhase::Tool | RunPhase::Ready | RunPhase::Settled(_)
+            ))
         .then(|| {
             // Tool output may still resize a card. During execution only reuse
             // stable user and assistant rows above the interactive viewport.

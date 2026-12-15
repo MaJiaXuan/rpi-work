@@ -464,6 +464,14 @@ impl<Source: Clone + Send + 'static> ImageLoad<Source> {
         load: impl FnOnce(Source) -> Option<Arc<RenderImage>> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Decoded thumbnails are unique to this keyed row. GPUI's atlas
+        // otherwise keeps their texture after the last element is released.
+        cx.on_release(|state, cx| {
+            if let Some(Some(image)) = state.result.take() {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+        })
+        .detach();
         let input = source.clone();
         let decode = cx.background_spawn(async move { load(input) });
         let task = cx.spawn(async move |this, cx| {

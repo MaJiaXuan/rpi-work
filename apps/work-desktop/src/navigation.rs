@@ -32,6 +32,8 @@ use crate::{
 
 #[path = "navigation/display.rs"]
 mod display;
+#[path = "navigation/viewport.rs"]
+mod viewport;
 pub(super) use display::{Layout, SessionOrder};
 #[path = "navigation/icons.rs"]
 mod icons;
@@ -47,7 +49,7 @@ const PROJECT_PREVIEW_ROW_HEIGHT: Pixels = px(30.0);
 // rows suppress their corresponding Recent shortcut.
 #[derive(Default)]
 struct ProjectRows {
-    rows: Vec<(ElementId, AnyElement)>,
+    rows: Vec<(ElementId, viewport::Item)>,
     suppress_recent: HashSet<(Option<gpui::EntityId>, usize)>,
 }
 
@@ -100,7 +102,8 @@ pub(super) struct Panel {
     display_trigger: FocusHandle,
     display_menu: Option<display::Menu>,
     icon_menu: Option<icons::IconMenu>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
+    heights: viewport::Heights,
     last_focus: Option<FocusHandle>,
     revealed: Rc<Cell<Option<(ElementId, usize, Pixels)>>>,
     open_projects: BTreeSet<String>,
@@ -243,6 +246,7 @@ impl Panel {
             display_menu: None,
             icon_menu: None,
             scroll: ScrollHandle::new(),
+            heights: Default::default(),
             last_focus: None,
             revealed: Rc::default(),
             open_projects: initial_project.into_iter().map(str::to_owned).collect(),
@@ -796,20 +800,31 @@ impl Shell {
         let scroll = self.navigation.scroll.clone();
         let revealed = self.navigation.revealed.clone();
         let rows = self.navigation_rows(window, cx);
-        let selected_project =
-            self.project
-                .filter(|_| self.session.is_none())
-                .and_then(|project| {
-                    let id = ElementId::from(("project-row", project));
-                    rows.iter()
-                        .position(|(row_id, _)| *row_id == id)
-                        .map(|index| (id, index))
-                });
+        // Keep reveal identity in logical coordinates. Moving a gap above the
+        // project must not snap the scroll handle back to the selected row.
+        let selected = self
+            .project
+            .filter(|_| self.session.is_none())
+            .and_then(|project| {
+                let id = ElementId::from(("project-row", project));
+                rows.iter()
+                    .position(|(key, _)| *key == id)
+                    .map(|index| (id, index))
+            });
+        let (rows, measurements) = viewport::visible(self, rows, window, cx);
+        let heights = self.navigation.heights.clone();
+        let list = self.sidebar_cache.id();
+        let selected_project = selected
+            .as_ref()
+            .and_then(|(id, _)| rows.iter().position(|(key, _)| key.as_ref() == Some(id)));
         let mut focus_index = None;
         let children: Vec<_> = window.with_id("navigation-row-focus", |window| {
             rows.into_iter()
                 .enumerate()
                 .map(|(index, (id, row))| {
+                    let Some(id) = id else {
+                        return row;
+                    };
                     let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
                     let focus = focus.read(cx);
                     if focus_changed
@@ -826,6 +841,7 @@ impl Shell {
                         .tab_stop(false)
                         .flex_none()
                         .child(row)
+                        .into_any_element()
                 })
                 .collect()
         });
@@ -836,12 +852,15 @@ impl Shell {
             .on_children_prepainted({
                 let scroll = scroll.clone();
                 move |_, window, cx| {
-                    let target = selected_project
+                    if measurements.update(&scroll, &heights) {
+                        window.defer(cx, move |_, cx| App::notify(cx, list));
+                    }
+                    let target = selected
                         .as_ref()
                         .map(|(id, index)| (id.clone(), *index, scroll.bounds().size.height));
                     let active_changed = revealed.take() != target;
                     revealed.set(target);
-                    if let Some((_, index)) = selected_project
+                    if let Some(index) = selected_project
                         .as_ref()
                         .filter(|_| active_changed && focus_index.is_none())
                     {
@@ -915,7 +934,11 @@ impl Shell {
             })
     }
 
-    fn navigation_rows(&self, window: &Window, cx: &Context<Self>) -> Vec<(ElementId, AnyElement)> {
+    fn navigation_rows(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Vec<(ElementId, viewport::Item)> {
         let workbench = Workbench::from_window(window, cx);
         let node_views = workbench
             .as_ref()
@@ -1014,7 +1037,8 @@ impl Shell {
         tree.rows.push((
             "projects-heading".into(),
             self.navigation_heading(Section::Projects, 0, cx)
-                .into_any_element(),
+                .into_any_element()
+                .into(),
         ));
         if show_projects {
             if navigation.layout == Layout::Nodes
@@ -1096,7 +1120,7 @@ impl Shell {
                 });
                 tree.rows.push((
                     "node-heading".into(),
-                    self.sidebar_node_menu(row, cx.entity(), self, cx),
+                    self.sidebar_node_menu(row, cx.entity(), self, cx).into(),
                 ));
             }
             if tree_open {
@@ -1110,7 +1134,8 @@ impl Shell {
                     tree.rows.push((
                         ("project-row", index).into(),
                         self.project_navigation_row(index, &node, depth, sessions.is_some(), cx)
-                            .into_any_element(),
+                            .into_any_element()
+                            .into(),
                     ));
                     if let Some(sessions) = sessions {
                         self.project_session_rows(
@@ -1149,7 +1174,7 @@ impl Shell {
                 1,
                 (
                     "current-node-actions".into(),
-                    self.sidebar_node_menu(row, cx.entity(), self, cx),
+                    self.sidebar_node_menu(row, cx.entity(), self, cx).into(),
                 ),
             );
         }
@@ -1169,7 +1194,7 @@ impl Shell {
                     let key = SharedString::from(format!("disconnected-node:{address}"));
                     (
                         key.into(),
-                        self.saved_node_row(address, id, tree_inset(1), cx),
+                        self.saved_node_row(address, id, tree_inset(1), cx).into(),
                     )
                 }));
         }
@@ -1204,7 +1229,8 @@ impl Shell {
                 section.key().into(),
                 self.navigation_heading(section, sessions.len(), cx)
                     .mt_2()
-                    .into_any_element(),
+                    .into_any_element()
+                    .into(),
             ));
             if section == Section::Recent
                 && !collapsed(section)
@@ -1220,7 +1246,8 @@ impl Shell {
                     )
                     .pl(tree_inset(1))
                     .py_1()
-                    .into_any_element(),
+                    .into_any_element()
+                    .into(),
                 ));
             }
             if !collapsed(section) {
@@ -1237,12 +1264,22 @@ impl Shell {
                         },
                     );
                     let selected = row.inactive.is_none() && shortcut_selection == Some(row.index);
-                    (id, self.session_row(row, 1, false, selected, cx))
+                    (
+                        id,
+                        viewport::Item::Session {
+                            index: row.index,
+                            inactive: row.inactive.cloned(),
+                            depth: 1,
+                            nested: false,
+                            selected,
+                            attention: section == Section::Attention,
+                        },
+                    )
                 }));
             }
         }
         if let Some(notice) = self.session_filter_notice(has_matches) {
-            rows.push(("filter-notice".into(), notice.into_any_element()));
+            rows.push(("filter-notice".into(), notice.into_any_element().into()));
         }
         rows
     }
@@ -1349,7 +1386,7 @@ impl Shell {
             );
             tree.rows.push((
                 ("inactive-node", view.entity_id()).into(),
-                self.sidebar_node_menu(row, view.clone(), target, cx),
+                self.sidebar_node_menu(row, view.clone(), target, cx).into(),
             ));
         }
         if layout == Layout::Merged || (grouped && !open) {
@@ -1420,7 +1457,8 @@ impl Shell {
             let row = div()
                 .child(self.navigation_tooltip(button, format!("{} · {status}", project.name)));
             let row = self.project_menu_controls(row, view, index, &project.name, cx);
-            tree.rows.push((row_id.into(), row.into_any_element()));
+            tree.rows
+                .push((row_id.into(), row.into_any_element().into()));
             if opened {
                 let mut sessions = by_project.remove(project.id.as_str()).unwrap_or_default();
                 sessions.sort_by_key(|(_, session)| Reverse(navigation.order.timestamp(session)));
@@ -1485,7 +1523,7 @@ impl Shell {
                             cx.notify();
                         }
                     }));
-                tree.rows.push((key, button.into_any_element()));
+                tree.rows.push((key, button.into_any_element().into()));
             }
         }
         if sessions.is_empty() {
@@ -1502,7 +1540,8 @@ impl Shell {
                 self.text(label, 12.0, self.palette.muted)
                     .pl(tree_inset(depth + 1))
                     .py_1()
-                    .into_any_element(),
+                    .into_any_element()
+                    .into(),
             ));
             return;
         }
@@ -1518,17 +1557,14 @@ impl Shell {
                     tree.suppress_recent
                         .insert((view.map(|view| view.entity_id()), index));
                 }
-                let row = self.session_row(
-                    SessionRow {
-                        index,
-                        session,
-                        inactive: view,
-                    },
+                let row = viewport::Item::Session {
+                    index,
+                    inactive: view.cloned(),
                     depth,
-                    true,
-                    selected == Some(index),
-                    cx,
-                );
+                    nested: true,
+                    selected: selected == Some(index),
+                    attention: false,
+                };
                 tree.rows.push((row_id("project-session-row", index), row));
             }
         }
@@ -1568,7 +1604,8 @@ impl Shell {
                             toggle_preview(shell, cx);
                         }
                     }))
-                    .into_any_element(),
+                    .into_any_element()
+                    .into(),
             ));
         }
     }

@@ -101,6 +101,8 @@ impl Shell {
             }
             self.close_session_filter_menu();
             self.clear_attachment_preview();
+            self.attachment_panel.images.clear(cx);
+            self.runtime.turn_changes = Default::default();
             self.project = project;
             self.layout.auto_hide_empty_changes = true;
             self.reset_resource_catalog();
@@ -189,6 +191,8 @@ impl Shell {
                 self.show_project_tab(project_files::Tab::Files, cx);
             }
             self.clear_attachment_preview();
+            self.attachment_panel.images.clear(cx);
+            self.runtime.turn_changes = Default::default();
             self.navigation.selected_in_project = false;
             self.transcript.reset_search();
             self.plugin_ui.close_message_menu();

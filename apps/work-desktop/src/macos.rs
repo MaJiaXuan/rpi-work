@@ -19,6 +19,7 @@ pub(crate) fn install_app_menu(cx: &mut App) {
     unsafe {
         work_mac_guard_termination(request_quit);
         work_mac_install_notifications();
+        work_mac_observe_visibility(refresh_visibility);
     }
     cx.on_action(|_: &Quit, cx| crate::shell::exit_guard::quit(cx));
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
@@ -50,12 +51,33 @@ unsafe extern "C" {
     fn work_mac_hide_window(view: *mut c_void) -> bool;
     fn work_mac_double_click_interval() -> f64;
     fn work_mac_install_notifications();
+    fn work_mac_observe_visibility(refresh: extern "C" fn());
+    fn work_mac_can_animate(view: *mut c_void) -> bool;
     fn work_mac_notify(
         bytes: *const u8,
         length: usize,
         context: *mut c_void,
         report: extern "C" fn(*mut c_void, bool, bool),
     ) -> bool;
+}
+
+extern "C" fn refresh_visibility() {
+    APP.with(|app| {
+        if let Some(app) = app.get() {
+            let _ = app.update(App::refresh_windows);
+        }
+    });
+}
+
+pub(crate) fn can_animate(window: &Window) -> bool {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return true;
+    };
+    let RawWindowHandle::AppKit(host) = handle.as_raw() else {
+        return true;
+    };
+    // SAFETY: GPUI is painting a live NSView on the AppKit main thread.
+    unsafe { work_mac_can_animate(host.ns_view.as_ptr()) }
 }
 
 extern "C" fn request_quit() {

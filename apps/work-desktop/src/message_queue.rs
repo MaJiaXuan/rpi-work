@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::{Arc, Weak};
 #[path = "queue_background.rs"]
 mod background;
@@ -497,7 +496,7 @@ impl ImmediateMessage {
                 durable_key: false,
                 entry_id: None,
                 sent_time: None,
-                view: Rc::new(markdown::present(&text)),
+                view: super::transcript_rows::MessageMarkdown::new(markdown::present(&text)),
                 text,
                 attachments,
             },

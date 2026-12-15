@@ -31,6 +31,21 @@ pub(crate) fn hide_on_close(window: &gpui::Window, last_window: bool) -> bool {
     enter(window)
 }
 
+pub(crate) fn can_animate(window: &gpui::Window) -> bool {
+    // GPUI test windows have no platform window handle.
+    if cfg!(test) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    return crate::macos::can_animate(window);
+    #[cfg(target_os = "windows")]
+    return crate::windows_tray::can_animate(window);
+    // GPUI does not expose an X11/Wayland minimized flag. A focus or pointer
+    // transition repaints the surface and re-arms its animation clock.
+    #[cfg(target_os = "linux")]
+    return window.is_window_active() || window.is_window_hovered();
+}
+
 pub(crate) fn open_panel(cx: &mut App) {
     let target = cx.windows().into_iter().find_map(|window| {
         let root = window.downcast::<gpui_component::Root>()?;

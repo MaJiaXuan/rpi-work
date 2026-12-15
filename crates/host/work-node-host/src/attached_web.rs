@@ -127,7 +127,16 @@ fn supervise(
     let mut process: Option<Process> = None;
     let mut revision = 0;
     loop {
-        match requests.recv_timeout(POLL) {
+        // Configuration changes wake recv immediately in every state. Only
+        // startup needs a fast ready probe. No process means no polling.
+        let request = match &process {
+            None => requests
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some(child) if child.ready.is_some() => requests.recv_timeout(POLL),
+            Some(_) => requests.recv_timeout(Duration::from_secs(1)),
+        };
+        match request {
             Ok((mut next_revision, mut desired)) => {
                 // Close the old child's stdin and reap it before reusing its port.
                 process = None;

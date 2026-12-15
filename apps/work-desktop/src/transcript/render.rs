@@ -41,6 +41,7 @@ impl Shell {
             .min_w_0()
             .mt(px(row.spacing_before(previous, compact)));
         if let Some(height) = heights.get(index).copied().flatten() {
+            row.release_markdown();
             return outer.h(height);
         }
         let user_avatar = matches!(row, Row::User { .. })
@@ -137,7 +138,7 @@ impl Shell {
                 .group(MESSAGE_ACTION_GROUP)
                 .items_end()
                 .when(!text.trim().is_empty(), |row| {
-                    row.child(self.user_bubble(key, view, keyboard, prompt_width))
+                    row.child(self.user_bubble(key, &view.body(text), keyboard, prompt_width))
                 })
                 .when(!attachments.is_empty(), |row| {
                     row.child(self.user_attachment_cards(
@@ -178,12 +179,13 @@ impl Shell {
                 .into_any_element(),
             Row::Assistant {
                 key,
+                source,
                 view,
                 attachments,
                 ..
             } => {
                 let body = self
-                    .assistant_body(key, view, cx)
+                    .assistant_body(key, &view.body(source), cx)
                     .when(!attachments.is_empty(), |row| {
                         row.child(self.attachment_cards(history, attachments, message_width))
                     });

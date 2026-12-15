@@ -133,6 +133,35 @@ bool work_mac_notify(const char *bytes, size_t length, void *context,
     return true;
 }
 
+// Display links may keep ticking for a window that was visible at lock time.
+static bool sessionLocked;
+void work_mac_observe_visibility(void (*refresh)(void)) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSDistributedNotificationCenter *center = NSDistributedNotificationCenter.defaultCenter;
+        for (NSString *name in @[@"com.apple.screenIsLocked", @"com.apple.screenIsUnlocked"]) {
+            [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *note) {
+                    sessionLocked = [note.name isEqualToString:@"com.apple.screenIsLocked"];
+                    dispatch_async(dispatch_get_main_queue(), ^{ refresh(); });
+                }];
+        }
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidChangeOcclusionStateNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                NSWindow *window = note.object;
+                if (window.occlusionState & NSWindowOcclusionStateVisible) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ refresh(); });
+                }
+            }];
+    });
+}
+
+bool work_mac_can_animate(void *view) {
+    NSWindow *window = ((__bridge NSView *)view).window;
+    return !sessionLocked && !NSApp.hidden && window.visible && !window.miniaturized
+        && (window.occlusionState & NSWindowOcclusionStateVisible);
+}
+
 double work_mac_double_click_interval(void) {
     return NSEvent.doubleClickInterval;
 }

@@ -156,7 +156,9 @@ mod tests {
             durable_key: true,
             source: String::new(),
             streaming: false,
-            view: std::rc::Rc::new(work_viewmodel::conversation::markdown::present("")),
+            view: crate::shell::transcript_rows::MessageMarkdown::new(
+                work_viewmodel::conversation::markdown::present(""),
+            ),
             attachments: vec![],
             reply: Some(ReplyActions {
                 entry_id: Some(id.into()),
@@ -196,7 +198,9 @@ mod tests {
             entry_id: Some("next-user".into()),
             sent_time: None,
             text: String::new(),
-            view: std::rc::Rc::new(work_viewmodel::conversation::markdown::present("")),
+            view: crate::shell::transcript_rows::MessageMarkdown::new(
+                work_viewmodel::conversation::markdown::present(""),
+            ),
             attachments: vec![],
         };
         let rows = [reply("previous"), user, reply("latest")];

@@ -2332,18 +2332,23 @@ pub struct SessionFrame {
     pub observed_at: Instant,
 }
 
+// Pace projection copies as well as paints. A backed-up consumer gets fewer
+// intermediate frames, never fewer events. Control events end the batch early.
+fn stream_interval(blocks: &[MessageBlock], queued: bool) -> Duration {
+    let large =
+        matches!(blocks.last(), Some(MessageBlock::Text { text, .. }) if text.len() >= 32 * 1024);
+    Duration::from_millis(if large {
+        100
+    } else if queued {
+        66
+    } else {
+        33
+    })
+}
+
 impl SessionFrame {
     pub(super) fn stream_frame_interval(&self) -> Duration {
-        // A growing paragraph is reshaped by GPUI each time its text changes.
-        // Give large replies more time between draws while retaining the regular
-        // cadence for short replies and all control frames.
-        const LARGE_REPLY_BYTES: usize = 32 * 1024;
-        match self.projection.blocks.last() {
-            Some(MessageBlock::Text { text, .. }) if text.len() >= LARGE_REPLY_BYTES => {
-                Duration::from_millis(100)
-            }
-            _ => Duration::from_millis(33),
-        }
+        stream_interval(&self.projection.blocks, false)
     }
 
     // Connection has already applied every event. Consecutive text snapshots can
@@ -2418,7 +2423,6 @@ async fn watch_session(
     {
         return Ok(());
     }
-    const TEXT_SNAPSHOT_INTERVAL: Duration = Duration::from_millis(16);
     let mut next_text_snapshot = tokio::time::Instant::now();
     loop {
         if access.refreshed_before(connection.wait_for_event()).await {
@@ -2473,7 +2477,13 @@ async fn watch_session(
             return Err(error);
         }
         if streaming {
-            next_text_snapshot = tokio::time::Instant::now() + TEXT_SNAPSHOT_INTERVAL;
+            next_text_snapshot = tokio::time::Instant::now()
+                + stream_interval(
+                    &connection.projection().blocks,
+                    output.capacity() + 1 < output.max_capacity(),
+                );
+        } else {
+            next_text_snapshot = tokio::time::Instant::now();
         }
     }
     Err(ClientError::Protocol("会话事件流已结束".into()))
@@ -2855,6 +2865,10 @@ mod tests {
             text: "short".into(),
         });
         assert_eq!(frame.stream_frame_interval(), Duration::from_millis(33));
+        assert_eq!(
+            stream_interval(&frame.projection.blocks, true),
+            Duration::from_millis(66)
+        );
         let Some(MessageBlock::Text { text, .. }) = frame.projection.blocks.last_mut() else {
             panic!("missing streaming block");
         };

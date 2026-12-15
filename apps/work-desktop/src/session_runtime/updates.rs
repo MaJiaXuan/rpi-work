@@ -323,6 +323,7 @@ impl Shell {
         }
         self.send_deferred_prompt(cx);
         if text_only {
+            self.status_clock.update(cx, |clock, _| clock.text_update());
             self.repaint_transcript(cx);
         } else {
             cx.notify();

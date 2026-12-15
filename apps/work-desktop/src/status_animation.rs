@@ -17,9 +17,28 @@ use std::time::{Duration, Instant};
 pub(super) struct Clock {
     tick: Option<Task<()>>,
     transcript: Option<EntityId>,
+    stream_until: Option<Instant>,
+}
+
+fn interval(active: bool, streaming: bool) -> Duration {
+    if !active {
+        Duration::from_millis(100)
+    } else if streaming {
+        Duration::from_millis(60)
+    } else {
+        Duration::from_secs(1) / 30
+    }
 }
 
 impl Clock {
+    // The next text paint advances all visible marks. Cancel the old deadline
+    // and let paint re-arm it once, even if several deltas arrive in one frame.
+    pub(super) fn text_update(&mut self) {
+        self.tick = None;
+        self.transcript = None;
+        self.stream_until = Some(Instant::now() + Duration::from_millis(120));
+    }
+
     pub(super) fn request(
         &mut self,
         transcript: Option<EntityId>,
@@ -32,8 +51,16 @@ impl Clock {
         }
         // Limit only animation-driven draws. Input and streaming updates can
         // still paint at any time and use the actual elapsed animation phase.
-        let fps = if window.is_window_active() { 30 } else { 15 };
-        let timer = cx.background_executor().timer(Duration::from_secs(1) / fps);
+        if !crate::background::can_animate(window) {
+            self.transcript = None;
+            return;
+        }
+        let streaming = self
+            .stream_until
+            .is_some_and(|until| Instant::now() < until);
+        let timer = cx
+            .background_executor()
+            .timer(interval(window.is_window_active(), streaming));
         self.tick = Some(cx.spawn(async move |clock, cx| {
             timer.await;
             let _ = clock.update(cx, |clock, cx| {
@@ -203,7 +230,7 @@ fn sidebar_ticks_leave_the_transcript_cached(cx: &mut gpui::TestAppContext) {
         view
     });
     for expected in 1..=3 {
-        executor.advance_clock(Duration::from_millis(70));
+        executor.advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
         assert_eq!(ticks.get(), expected);
         assert_eq!(invalidations.get(), 0);
@@ -220,7 +247,7 @@ fn sidebar_ticks_leave_the_transcript_cached(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(invalidations.get() > 0);
     // Allow the last already scheduled wakeup to drain.
-    executor.advance_clock(Duration::from_millis(70));
+    executor.advance_clock(Duration::from_millis(105));
     cx.run_until_parked();
     cx.update(|_, cx| assert!(view.read(cx).status_clock.read(cx).tick.is_none()));
 }
@@ -320,7 +347,7 @@ fn tool_ticks_reuse_the_transcript(cx: &mut gpui::TestAppContext) {
         cx.run_until_parked();
         // Allow the new card height and scroll anchor to settle before counting
         // animation-only frames.
-        executor.advance_clock(Duration::from_millis(70));
+        executor.advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
         let before = cx.update(|_, cx| renders(cx));
         assert!(before > 0);
@@ -329,7 +356,7 @@ fn tool_ticks_reuse_the_transcript(cx: &mut gpui::TestAppContext) {
         assert_eq!(positions.len(), 1, "expanded={expanded}");
         let paints = layer.paints.get();
         for _ in 0..3 {
-            executor.advance_clock(Duration::from_millis(70));
+            executor.advance_clock(Duration::from_millis(105));
             cx.run_until_parked();
         }
         assert!(layer.paints.get() >= paints + 3);
@@ -369,4 +396,12 @@ fn tool_ticks_reuse_the_transcript(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(layer.centers().is_empty());
     cx.update(|_, cx| assert!(!timer(cx)));
+}
+
+#[test]
+fn streamed_text_can_drive_status_paints_without_an_intermediate_tick() {
+    assert_eq!(interval(true, false), Duration::from_secs(1) / 30);
+    assert!(interval(true, true) > Duration::from_millis(33));
+    assert_eq!(interval(false, true), interval(false, false));
+    assert!(interval(false, false) >= Duration::from_millis(100));
 }

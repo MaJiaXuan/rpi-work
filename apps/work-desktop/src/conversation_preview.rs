@@ -362,12 +362,19 @@ impl Shell {
                     .children(preview.history.iter().flat_map(|history| {
                         history.rows.iter().filter_map(move |row| {
                             let attachment_width = (width - 24.0).max(0.0);
+                            let cached;
                             let (label, view, cards) = match row {
                                 Row::User {
-                                    view, attachments, ..
+                                    text,
+                                    view,
+                                    attachments,
+                                    ..
                                 } => (
                                     self.tr("你", "You"),
-                                    view.as_ref(),
+                                    {
+                                        cached = view.body(text);
+                                        &*cached
+                                    },
                                     (!attachments.is_empty()).then(|| {
                                         self.user_attachment_cards(
                                             &history.messages,
@@ -378,10 +385,16 @@ impl Shell {
                                     }),
                                 ),
                                 Row::Assistant {
-                                    view, attachments, ..
+                                    source,
+                                    view,
+                                    attachments,
+                                    ..
                                 } => (
                                     self.tr("助手", "Assistant"),
-                                    view.as_ref(),
+                                    {
+                                        cached = view.body(source);
+                                        &*cached
+                                    },
                                     (!attachments.is_empty()).then(|| {
                                         self.preview_attachment_cards(
                                             &history.messages,

@@ -9,13 +9,13 @@ use std::{
     time::Duration,
 };
 
+use super::transcript_rows::MessageMarkdown;
 use gpui::{
     App, AsyncApp, BackgroundExecutor, Bounds, Context, Div, IntoElement, Pixels, Point, Render,
     ScrollHandle, Size, Task, WeakEntity, Window, div, point, prelude::*, px,
 };
 use gpui_component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarShow};
 use serde_json::{Value, json};
-use work_viewmodel::conversation::markdown::MarkdownView;
 
 use super::{Shell, session_storage};
 
@@ -97,7 +97,8 @@ impl State {
         self.scroll = ScrollHandle::new();
         if live {
             self.session = None;
-            self.rows.clear();
+            self.rows = Vec::new();
+            self.order = TranscriptOrder::default();
             self.history = Arc::default();
         }
     }
@@ -369,7 +370,7 @@ pub(super) enum StableRow {
     User,
     CollapsedActivity(usize),
     Assistant {
-        view: Weak<MarkdownView>,
+        view: Weak<MessageMarkdown>,
         progress: bool,
         actions: bool,
     },
@@ -1015,7 +1016,7 @@ mod tests {
     #[test]
     fn offscreen_rows_reuse_only_the_same_measurement_input() {
         let history = Arc::new(vec![Value::Null]);
-        let view = Rc::new(work_viewmodel::conversation::markdown::present("stable"));
+        let view = MessageMarkdown::new(work_viewmodel::conversation::markdown::present("stable"));
         let style = |width| RowStyle {
             width,
             font_size: 14.0,
@@ -1073,7 +1074,8 @@ mod tests {
             [None, None, None]
         );
 
-        let changed_view = Rc::new(work_viewmodel::conversation::markdown::present("changed"));
+        let changed_view =
+            MessageMarkdown::new(work_viewmodel::conversation::markdown::present("changed"));
         let fresh = input(&history, 400.0, Rc::downgrade(&changed_view));
         assert_eq!(
             measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)),

@@ -255,7 +255,10 @@ impl Shell {
         let owner = cx.weak_entity();
         Some(label.on_children_prepainted(move |bounds, window, cx| {
             let clip = window.content_mask().bounds;
-            if !clip.is_empty() && bounds.iter().any(|child| child.intersects(&clip)) {
+            if crate::background::can_animate(window)
+                && !clip.is_empty()
+                && bounds.iter().any(|child| child.intersects(&clip))
+            {
                 let _ = owner.update(cx, |shell, cx| {
                     shell.runtime.tool_timings.schedule_tick(due, cx);
                 });
