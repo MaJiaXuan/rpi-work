@@ -744,6 +744,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
     } on NodeException catch (error) {
       if (current() &&
+          !_link.tolerateReadFailure(error) &&
           (error is TransportFailure ||
               error is NodeCertificateException ||
               error.authorizationLost)) {

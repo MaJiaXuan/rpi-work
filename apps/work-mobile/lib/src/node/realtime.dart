@@ -39,19 +39,46 @@ Stream<WireEvent> _events(
     },
   );
   if (revision != node.recovery.revision) throw _realtimeDisconnected;
-  final socket = await _upgradeRealtime(node);
+  final (socket, responded) = await _upgradeRealtime(node);
   if (node._closed || revision != node.recovery.revision) {
     unawaited(_closeSocket(socket));
     throw _realtimeDisconnected;
   }
-  node._sockets.add(socket);
+  final heartbeat = responded == null
+      ? null
+      : P2pHeartbeat((id) {
+          if (socket.readyState == WebSocket.open) {
+            socket.add(
+              jsonEncode({
+                'type': 'ping',
+                'version': _realtimeVersion,
+                'requestId': id,
+              }),
+            );
+          }
+        });
+  node._sockets[socket] = heartbeat;
   try {
-    socket.pingInterval = node.recovery.heartbeat;
+    if (heartbeat == null) socket.pingInterval = node.recovery.heartbeat;
     const requestId = 'subscribe';
     const subscriptionId = 'session-events';
     var phase = _SubscriptionPhase.hello;
     var cursor = afterSeq;
-    yield* socket
+    final messages = heartbeat == null
+        ? socket
+        : socket.timeout(
+            p2pSilence,
+            onTimeout: (sink) {
+              sink.addError(
+                const TransportFailure(
+                  'The node did not respond in time.',
+                  LinkFailure.timeout,
+                ),
+              );
+              sink.close();
+            },
+          );
+    yield* messages
         .timeout(
           const Duration(seconds: 6),
           onTimeout: (sink) {
@@ -116,6 +143,13 @@ Stream<WireEvent> _events(
                   phase = _SubscriptionPhase.confirmation;
                   return;
                 }
+                if (phase == _SubscriptionPhase.events &&
+                    type == 'pong' &&
+                    heartbeat != null &&
+                    heartbeat.accept(frame['requestId'])) {
+                  responded?.call();
+                  return;
+                }
                 if (frame['sessionId'] != sessionId ||
                     frame['subscriptionId'] != subscriptionId) {
                   throw const FormatException();
@@ -125,6 +159,8 @@ Stream<WireEvent> _events(
                     throw const FormatException();
                   }
                   phase = _SubscriptionPhase.events;
+                  responded?.call();
+                  heartbeat?.start(node.recovery.heartbeat);
                   node.recovery.ownerEpoch = discovery.ownerEpoch;
                   onSubscribed?.call();
                   return;
@@ -151,6 +187,7 @@ Stream<WireEvent> _events(
                   }
                   events.add(event);
                 }
+                responded?.call();
                 for (final event in events) {
                   sink.add(event);
                 }
@@ -198,7 +235,7 @@ Stream<WireEvent> _events(
           ),
         );
   } finally {
-    node._sockets.remove(socket);
+    node._sockets.remove(socket)?.stop();
     await _closeSocket(socket);
   }
 }
@@ -269,7 +306,7 @@ WebSocket _finishUpgrade(
   );
 }
 
-Future<WebSocket> _upgradeRealtime(
+Future<(WebSocket, void Function()?)> _upgradeRealtime(
   WorkNode node, {
   bool recoverCookie = true,
 }) async {
@@ -297,6 +334,7 @@ Future<WebSocket> _upgradeRealtime(
       }
       throw _httpError(response.statusCode);
     }
+    final responded = node.recovery.p2p.responder(response.connectionInfo);
     final raw = await response.detachSocket().timeout(deadline);
     detached = raw;
     final socket = _finishUpgrade(
@@ -306,7 +344,7 @@ Future<WebSocket> _upgradeRealtime(
       protocol: _realtimeProtocol,
     );
     detached = null;
-    return socket;
+    return (socket, responded);
   } on NodeException {
     rethrow;
   } on TimeoutException {

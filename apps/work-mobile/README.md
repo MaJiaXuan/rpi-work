@@ -49,6 +49,7 @@ Startup reads cached projects and sessions and looks for nearby nodes. Switch fr
 
 - Both platforms follow network changes, including LANs without internet. Returning resumes from acknowledged events. A restart, gap or uncertain send triggers a snapshot.
 - Backgrounding pauses list polling. Offline or without pending background work, heartbeats and retries pause. Foreground heartbeats run roughly every 5 seconds during work, 10 when reading and 20 when idle. Idle refresh slows to 30 seconds. Retries back off.
+- An established P2P connection sends a probe every 5 seconds during work and every 10 seconds while reading or idle. The live stream times out after 30 consecutive seconds without a pong or session event. A transient catalog read failure leaves a responsive tunnel open. Network loss, path changes, authorization loss and certificate errors still take effect immediately.
 - Paired Android devices try the last successful route and start an alternative after about half a second if needed. Both verify the same certificate. Stable Wi-Fi may restore direct access. Diagnostics show timings, handshakes, recoveries and failures.
 
 Eligible Android ARM64 installations can check, download and install stable releases in app updates. `com.pirust.rpiwork.mobile` can coexist with the earlier Android client.

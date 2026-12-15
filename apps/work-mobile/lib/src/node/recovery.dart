@@ -29,7 +29,8 @@ class NodeRecovery {
       .receiveBroadcastStream();
   final _listeners = <void Function(LinkEvent)>{};
   StreamSubscription<dynamic>? _monitor;
-  void Function()? _reset;
+  final p2p = P2pPath();
+  void Function({required bool resetRelay})? _reset;
   void Function(Duration)? _ping;
   void Function()? _preferDirect;
   String? _path;
@@ -71,6 +72,16 @@ class NodeRecovery {
         : 20,
   );
 
+  bool tolerateReadFailure(NodeException error) =>
+      available &&
+      blocked == null &&
+      !recovering &&
+      p2p.responsive &&
+      error is TransportFailure &&
+      !error.outcomeUnknown &&
+      (error.reason == LinkFailure.network ||
+          error.reason == LinkFailure.timeout);
+
   void listen(void Function(LinkEvent) listener) {
     _listeners.add(listener);
     if (_listeners.length == 1 &&
@@ -106,10 +117,12 @@ class NodeRecovery {
     _switchBack = null;
   }
 
-  void _invalidate() {
+  void _invalidate({bool preserveP2p = false}) {
     revision++;
     _cancelTimers();
-    _reset?.call();
+    final retain = preserveP2p && p2p.responsive;
+    if (!retain) p2p.clear();
+    _reset?.call(resetRelay: !retain);
   }
 
   void networkChanged(String value) {
@@ -196,7 +209,12 @@ class NodeRecovery {
     }
     if (waiting || blocked != null) return;
     _interrupt(reason);
-    _invalidate();
+    _invalidate(
+      preserveP2p:
+          reason == LinkFailure.network ||
+          reason == LinkFailure.timeout ||
+          reason == LinkFailure.stream,
+    );
     const delays = [500, 1000, 2000, 4000, 8000, 15000];
     final delay = delays[min(_failures++, delays.length - 1)];
     // A live session must not wait a minute when the same route recovers.
@@ -288,6 +306,7 @@ class NodeRecovery {
 
   void _close() {
     _closed = true;
+    p2p.clear();
     _cancelTimers();
     _monitor?.cancel().ignore();
     _listeners.clear();

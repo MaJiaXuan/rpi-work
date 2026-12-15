@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:rpi_node/rpi_node.dart';
 
 import 'easytier_link.dart';
+import 'p2p.dart';
 import 'relay_access.dart';
 
 part 'bridge.dart';
@@ -67,7 +68,7 @@ class WorkNode {
   bool get usesAppTls => _certificatePin != null;
   Cookie? _cookie;
   DateTime? _cookieExpiresAt;
-  final _sockets = <WebSocket>{};
+  final _sockets = <WebSocket, P2pHeartbeat?>{};
   NodeDialGroup _dials = NodeDialGroup();
   int _transport = 0;
   bool _preferForward = false;
@@ -75,12 +76,23 @@ class WorkNode {
   int _writes = 0;
 
   void _updateHeartbeat(Duration interval) {
-    for (final socket in _sockets) {
-      if (socket.readyState == WebSocket.open &&
-          socket.pingInterval != interval) {
+    for (final entry in _sockets.entries) {
+      final socket = entry.key;
+      if (socket.readyState != WebSocket.open) continue;
+      if (entry.value case final heartbeat?) {
+        heartbeat.updateInterval(interval);
+      } else if (socket.pingInterval != interval) {
         socket.pingInterval = interval;
       }
     }
+  }
+
+  void _closeSockets() {
+    for (final entry in _sockets.entries) {
+      entry.value?.stop();
+      unawaited(_closeSocket(entry.key));
+    }
+    _sockets.clear();
   }
 
   void _resetTransport({bool resetRelay = true}) {
@@ -93,10 +105,7 @@ class WorkNode {
     _directProbe = null;
     _dials.close();
     _dials = NodeDialGroup();
-    for (final socket in _sockets.toList()) {
-      unawaited(_closeSocket(socket));
-    }
-    _sockets.clear();
+    _closeSockets();
     _http.close(force: true);
     _forward?.close();
     final relay = _relay;
@@ -170,7 +179,8 @@ class WorkNode {
               pin,
               routes: forward != null || (Platform.isAndroid && _relay != null)
                   ? () => [
-                      if (Platform.isAndroid) ...?_relay?.routes(),
+                      if (Platform.isAndroid && _relay != null)
+                        ...recovery.p2p.routes(_relay!.routes()),
                       ?forward?.route,
                     ]
                   : null,
@@ -268,10 +278,7 @@ class WorkNode {
     if (device != _device ||
         _certificatePin != authorized._certificatePin ||
         !_sameRelay(_relay?.profile, easyTier)) {
-      for (final socket in _sockets) {
-        unawaited(_closeSocket(socket));
-      }
-      _sockets.clear();
+      _closeSockets();
       _certificatePin = authorized._certificatePin;
       _device = device;
       _bridge = device?.bridge;
@@ -287,6 +294,7 @@ class WorkNode {
   }
 
   void _setRelay(EasyTierProfile? profile) {
+    recovery.p2p.clear();
     _bindingSaved = false;
     _relay?.close();
     _relay = profile == null ? null : EasyTierLink(profile);
@@ -1189,10 +1197,7 @@ class WorkNode {
     _pendingPrefetch = null;
     _cookie = null;
     _cookieExpiresAt = null;
-    for (final socket in _sockets) {
-      unawaited(_closeSocket(socket));
-    }
-    _sockets.clear();
+    _closeSockets();
     _http.close(force: true);
     _forward?.close();
     _device = null;
@@ -1396,6 +1401,7 @@ class WorkNode {
       sent = true;
       final response = await request.close().timeout(timeout);
       _requireTransport(transport, unknown: mutation);
+      final responded = recovery.p2p.responder(response.connectionInfo);
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
         unawaited(response.drain<void>().catchError((Object _) {}));
@@ -1432,6 +1438,7 @@ class WorkNode {
       );
       _requireTransport(transport, unknown: mutation);
       final result = decode(data);
+      responded?.call();
       if (captureCookie) _captureCookie(response);
       if (method == 'GET' && path.length == 1 && path.single == 'auth') {
         if (data is Json &&

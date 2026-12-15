@@ -672,6 +672,10 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       }
     } on NodeException catch (error) {
       if (!mounted || revision != _catalogRevision) return;
+      if (_online && node.recovery.tolerateReadFailure(error)) {
+        _idleRefreshes = 0;
+        return;
+      }
       if (error.authorizationLost ||
           error is NodeCertificateException ||
           error is TransportFailure ||
