@@ -84,6 +84,10 @@ class _QuestionHistory extends StatefulWidget {
 class _QuestionHistoryState extends State<_QuestionHistory> {
   final _questionCursors = <String?>[null];
   QuestionSummaryPage? _questions;
+  late final _goalIds = {
+    for (final message in widget.messages)
+      if (message.isGoal) message.id,
+  };
   String? _leaf;
   List<int>? _loadedQuestions;
   int _loadedPage = 0;
@@ -171,7 +175,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
               pendingDialogs: const [],
               hasMore: page.nextBeforeId != null,
             ),
-          ).messages;
+          ).messages.where((m) => !m.isAutoGoal).toList();
           final index = _rows.indexWhere(
             (row) => anchor != null && row.role == 'user' && row.id == anchor,
           );
@@ -237,8 +241,13 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       _reading = true;
       _loadedStart = start;
       _loadedEnd = end;
-      _anchorIndex = anchor == null ? null : anchor - start;
-      _rows = widget.messages.sublist(start, end);
+      _rows = widget.messages
+          .sublist(start, end)
+          .where((m) => !m.isAutoGoal)
+          .toList();
+      _anchorIndex = anchor == null
+          ? null
+          : _rows.indexOf(widget.messages[anchor]);
     });
   }
 
@@ -435,7 +444,9 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
 
   Widget _buildQuestions() {
     final loaded = _loadedQuestions;
-    final native = _questions?.questions;
+    final native = _questions?.questions
+        .where((q) => !_goalIds.contains(q.entryId))
+        .toList();
     final start = _loadedPage * _questionPageSize;
     final count = loaded == null
         ? native?.length ?? 0

@@ -45,6 +45,8 @@ The computer processes accepted messages independently. The phone refreshes the 
 
 Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. External Markdown images show alternative text. HTTP(S) links open in the system browser.
 
+Goal notices show Started, Continuing, Auto-continued or Status update. Tap the heading to read the objective and notes. Status updates open by default. Automatic continuation appears only during the current turn.
+
 ### Offline and reconnecting
 
 During reconnection, the welcome screen shows when the app is connecting to your computer or updating conversations. An open conversation shows when the app is loading messages or catching up on missed messages. The notice clears when the conversation is ready.

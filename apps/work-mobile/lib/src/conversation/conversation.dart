@@ -362,7 +362,7 @@ class _PendingPrompt {
 
   void rememberFollowing(Transcript? transcript) {
     if (_following != null || transcript == null) return;
-    final rows = transcript.displayRows;
+    final rows = transcript.timelineRows;
     final before = anchor == null
         ? -1
         : rows.lastIndexWhere((row) => isAnchor(row.message));
@@ -2662,8 +2662,13 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _searchMessages() async {
     final transcript = _transcript;
     if (transcript == null) return;
+    final liveGoal = _visibleGoal(transcript);
     final messages = transcript.messages.reversed
-        .where((message) => !message.isTool)
+        .where(
+          (message) =>
+              !message.isTool &&
+              (!message.isAutoGoal || identical(message, liveGoal)),
+        )
         .toList();
     String query = '';
     String matchedQuery = '';
@@ -2754,9 +2759,11 @@ class _ConversationScreenState extends State<ConversationScreen>
                   WorkPanelAction(
                     icon: LucideIcons300.messageSquare,
                     label: excerpt,
-                    description: message.role == 'user'
-                        ? context.tr('你', 'You')
-                        : context.tr('回复', 'Reply'),
+                    description: switch (message.role) {
+                      'goal' => 'Goal',
+                      'user' => context.tr('你', 'You'),
+                      _ => context.tr('回复', 'Reply'),
+                    },
                     onPressed: () {
                       FocusScope.of(context).unfocus();
                       setPanelState(() => selected = message);
@@ -3112,7 +3119,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     nativeHistory: _hasNativeHistory,
     initialQuestion: initialQuestion,
     onReturnToLatest: initialQuestion == null ? null : _returnToLatest,
-    messages: List.of(_transcript?.messages ?? const []),
+    messages: _transcript?.messages ?? const [],
     authorizationLost: widget.authorizationLost,
     openProjectLink: widget.openProjectLink,
     forkFromQuestion: _canForkQuestion ? widget.forkFromQuestion : null,
@@ -4306,6 +4313,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     return _toolRowUpdates.putIfAbsent(id, () => ValueNotifier(0));
   }
 
+  ChatMessage? _visibleGoal(Transcript transcript) =>
+      _caughtUp && !_cancelling && _submission._activePrompt == null
+      ? transcript.liveGoal
+      : null;
+
   _TimelineItems _timelineItems(
     Transcript transcript,
     List<PendingDialog> dialogs, {
@@ -4314,10 +4326,12 @@ class _ConversationScreenState extends State<ConversationScreen>
   }) {
     // Local echoes can move as receipts arrive. Build transient layouts fresh.
     final streamingReply = transcript.streamingReply;
+    final liveGoal = _visibleGoal(transcript);
     final key = _submission._localPrompts.isEmpty && dialogs.isEmpty
         ? (
             transcript,
             transcript.messageRevision,
+            liveGoal,
             streamingReply,
             widget.aggregateTools,
             _submission._activityRevision,
@@ -4328,7 +4342,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final cached = _cachedTimeline;
     if (cached != null && cached.key == key) return cached.layout;
 
-    final rows = transcript.displayRows;
+    final rows = transcript.timelineRows;
     for (final pending in _submission._localPrompts.reversed) {
       final position = pending.positionIn(
         rows,
@@ -4345,6 +4359,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final layout = _TimelineItems();
     void addRow(TranscriptRow row, {bool nested = false}) {
       final message = row.message;
+      if (message.isAutoGoal && !identical(message, liveGoal)) return;
       final key = ValueKey((
         message.role,
         message.role == 'compaction' ? message : message.id ?? message,
@@ -4538,7 +4553,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         ? questions
         : [
             for (final question in _olderQuestions)
-              if (!loadedIds.contains(question.entryId))
+              if (!loadedIds.contains(question.entryId) &&
+                  !transcript.isGoalEntry(question.entryId))
                 (
                   id: question.entryId,
                   preview: (BuildContext context) => question.preview.isEmpty

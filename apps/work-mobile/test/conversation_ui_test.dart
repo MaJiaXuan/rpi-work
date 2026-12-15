@@ -72,6 +72,90 @@ class _CountedMarks extends UnmodifiableListView<HistoryMark> {
 }
 
 void main() {
+  testWidgets(
+    'live Goal continuation disappears on settlement without a new message',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      final submission = await _open(t, node, draft: '保留草稿');
+      const entry = {
+        'role': 'custom',
+        'content': 'Internal instructions',
+        'data': {
+          'customType': 'goal',
+          'display': true,
+          'details': {'iteration': 2, 'title': '检查界面'},
+        },
+      };
+      node.emit('agent_start', 8);
+      node.emit('message_start', 9, {'messageId': 'auto', 'message': entry});
+      await t.pumpAndSettle();
+      final header = find.text('Goal · 自动继续');
+      expect(header, findsOneWidget);
+      await t.tap(header);
+      await t.pumpAndSettle();
+      node.emit('message_end', 10, {'messageId': 'auto', 'message': entry});
+      await t.pumpAndSettle();
+      expect(header, findsOneWidget);
+      expect(find.text('检查界面', findRichText: true), findsOneWidget);
+      expect(
+        find.textContaining('Internal instructions', findRichText: true),
+        findsNothing,
+      );
+      node.emit('agent_settled', 11, {'outcome': 'completed'});
+      await t.pumpAndSettle();
+      expect(header, findsNothing);
+      expect(find.text('检查界面', findRichText: true), findsNothing);
+      expect(submission.draft, '保留草稿');
+      expect(node.prompts, isEmpty);
+      node.emit('agent_start', 12);
+      await t.pump();
+      expect(header, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Goal status and start survive a refresh while old continuations stay hidden',
+    (t) async {
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (final n in [1, 2])
+              {
+                'role': 'custom',
+                'entryId': 'goal-$n',
+                'data': {
+                  'customType': 'goal',
+                  'display': true,
+                  'details': {'iteration': n, 'title': '目标内容'},
+                },
+              },
+            {
+              'role': 'custom',
+              'entryId': 'status',
+              'content': '**目标已暂停**',
+              'data': {
+                'customType': 'goal',
+                'display': true,
+                'details': {'status': 'paused', 'iteration': 2},
+              },
+            },
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      expect(find.text('Goal · 开始执行'), findsOneWidget);
+      expect(find.text('Goal · 自动继续'), findsNothing);
+      expect(find.text('Goal · 状态更新'), findsOneWidget);
+      expect(find.text('目标已暂停', findRichText: true), findsOneWidget);
+      await t.tap(find.text('Goal · 开始执行'));
+      await t.pumpAndSettle();
+      await t.tap(_icon('重新同步'));
+      await t.pumpAndSettle();
+      expect(find.text('目标内容', findRichText: true), findsOneWidget);
+      expect(find.text('Goal · 自动继续'), findsNothing);
+    },
+  );
+
   testWidgets('model search picks up refreshed entries and callbacks', (
     tester,
   ) async {

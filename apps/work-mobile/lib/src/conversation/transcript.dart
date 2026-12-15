@@ -27,6 +27,7 @@ import 'runtime_usage.dart';
 import 'skill_prompt.dart';
 import 'tool_icons.dart';
 
+part 'message_goal.dart';
 part 'message_reading.dart';
 part 'message_thinking.dart';
 part 'structured_tools.dart';
@@ -88,6 +89,19 @@ class Transcript {
       if (seq != null) replayCursor = seq;
     }
     _mergeHistory(snapshot.messages);
+    _liveGoal = null;
+    if (_running &&
+        snapshot.status != 'stopping' &&
+        snapshot.status != 'cancelling') {
+      for (final message in _messages.reversed) {
+        if (message._goal != null ||
+            message.role == 'user' ||
+            !message._successful) {
+          if (message.isAutoGoal) _liveGoal = message;
+          break;
+        }
+      }
+    }
     final last = snapshot.latestSettlement;
     if (last?['outcome'] == 'compacted' &&
         !_messages.any((message) => message.role == 'compaction')) {
@@ -136,7 +150,7 @@ class Transcript {
 
   String? get latestReplyEntry {
     for (final message in _messages.reversed) {
-      if (message.role == 'user' || message.role == 'compaction') break;
+      if (message.startsTurn || message.role == 'compaction') break;
       if (message.role == 'assistant' &&
           message._complete &&
           message._blocks.hasText &&
@@ -185,14 +199,32 @@ class Transcript {
     }
   }
 
-  ChatMessage? get lastDisplayMessage => _projectedRows.lastOrNull?.message;
+  ChatMessage? _liveGoal;
+  bool isGoalEntry(String id) => _messagePositions.containsKey(('goal', id));
+  ChatMessage? get liveGoal => _running ? _liveGoal : null;
+
+  bool _visible(ChatMessage message) =>
+      !message.isAutoGoal || identical(message, liveGoal);
+
+  ChatMessage? get lastDisplayMessage {
+    for (final row in _projectedRows.reversed) {
+      if (_visible(row.message)) return row.message;
+    }
+    return null;
+  }
 
   List<ChatMessage> get displayMessages => [
-    for (final row in _projectedRows) row.message,
+    for (final row in _projectedRows)
+      if (_visible(row.message)) row.message,
   ];
 
-  // The timeline may insert local prompts into its own copy.
-  List<TranscriptRow> get displayRows => List.of(_projectedRows);
+  List<TranscriptRow> get displayRows => [
+    for (final row in _projectedRows)
+      if (_visible(row.message)) row,
+  ];
+
+  // Retain hidden turn boundaries while grouping tools and placing local echoes.
+  List<TranscriptRow> get timelineRows => List.of(_projectedRows);
 
   // One row can cover multiple completed todos and skip tool-only messages.
   // Store the last source index of each row so a late correction can rewind
@@ -279,6 +311,7 @@ class Transcript {
     for (final message in _messages.reversed) {
       if (message.isTool ||
           message.role == 'compaction' ||
+          message._goal != null ||
           !message._complete) {
         continue;
       }
@@ -353,10 +386,11 @@ class Transcript {
         );
       } else if (role == 'compaction' || role == 'compactionSummary') {
         _addCompaction(data);
-      } else if (role == 'user' || role == 'assistant') {
-        _applyMessage({'message': data}, 'message_end');
-        final message = _messages.last;
-        if (message.id == null && message._timestamp is num) {
+      } else if (role == 'user' || role == 'assistant' || role == 'custom') {
+        final message = _applyMessage({'message': data}, 'message_end');
+        if (message == null) continue;
+        if ((message.id == null || message.isGoal) &&
+            message._timestamp is num) {
           anonymous.update(
             message._historyKey,
             (count) => count + 1,
@@ -422,6 +456,7 @@ class Transcript {
       case 'agent_end':
         _running = true;
       case 'agent_settled':
+        _liveGoal = null;
         _running = false;
         _activeAssistant = null;
         if (!history) {
@@ -433,7 +468,11 @@ class Transcript {
       case 'message_start':
       case 'message_update':
       case 'message_end':
-        if (event.type == 'message_update') _running = true;
+        final message = data['message'];
+        if (event.type == 'message_update' &&
+            !(message is Json && _role(message) == 'custom')) {
+          _running = true;
+        }
         _applyMessage(data, event.type, seq: event.seq);
       case 'tool_execution_start':
       case 'tool_execution_update':
@@ -463,7 +502,7 @@ class Transcript {
     );
   }
 
-  void _applyMessage(Json data, String type, {int? seq}) {
+  ChatMessage? _applyMessage(Json data, String type, {int? seq}) {
     final update = data['assistantMessageEvent'];
     final delta = update is Json ? update : const <String, Object?>{};
     final kind = data['eventType'] ?? delta['type'];
@@ -477,7 +516,13 @@ class Transcript {
         ? partial
         : const <String, Object?>{};
     final role = _role(message) ?? 'assistant';
-    if (role != 'user' && role != 'assistant') return;
+    if (role == 'custom' || role == 'user') {
+      final notice = _goalNotice(message, role);
+      if (notice != null) {
+        return _applyGoal(message, data, notice, type);
+      }
+    }
+    if (role != 'user' && role != 'assistant') return null;
     final content = message['content'] ?? message['blocks'] ?? message['text'];
     // Some bridges provide only a cumulative partial for a text update.
     // Treat it as a snapshot instead of appending an empty delta.
@@ -493,7 +538,7 @@ class Transcript {
         !isDelta &&
         !thinkingUpdate &&
         (message.isEmpty || type == 'message_update')) {
-      return;
+      return null;
     }
 
     final id = _messageId(message) ?? _messageId(data);
@@ -594,6 +639,7 @@ class Transcript {
       _replaceMessage(position, projected);
     }
     if (role == 'user') _hasUserMessages = true;
+    if (role == 'user' || !projected._successful) _liveGoal = null;
     final projectedId = projected.id;
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;
     if (role == 'assistant') {
@@ -611,6 +657,46 @@ class Transcript {
         _activeAssistant = null;
       }
     }
+    return projected;
+  }
+
+  ChatMessage? _applyGoal(
+    Json message,
+    Json data,
+    _GoalNotice notice,
+    String type,
+  ) {
+    final timestamp = message['timestamp'];
+    final id =
+        _messageId(message) ??
+        _string(data['messageId']) ??
+        _string(data['entryId']);
+    // An anonymous start has no reliable identity until its final frame.
+    if (id == null && type != 'message_end') return null;
+    final position = id == null ? null : _messagePositions[('goal', id)];
+    final projected = ChatMessage._(
+      role: 'goal',
+      id: id,
+      entryId: _string(message['entryId']) ?? _string(data['entryId']),
+      sessionId: _sessionId,
+      goal: notice.phase,
+      timestamp: timestamp,
+      displayIdentity: id,
+      blocks: _MessageBlocks({0: notice.text}),
+      complete: type == 'message_end',
+    );
+    if (position == null) {
+      if (id != null) {
+        _messagePositions[('goal', id)] = _messages.length;
+      }
+      _messages.add(projected);
+    } else {
+      _replaceMessage(position, projected);
+    }
+    if (position == null || _liveGoal?.id == id) {
+      _liveGoal = projected.isAutoGoal ? projected : null;
+    }
+    return projected;
   }
 
   void _applyTool(
@@ -775,6 +861,7 @@ class ChatMessage {
     this._successful = true,
     this._usage,
     this._thinking,
+    this._goal,
     Object? displayIdentity,
   }) : _displayIdentity = displayIdentity ?? Object();
 
@@ -814,6 +901,11 @@ class ChatMessage {
   final bool _successful;
   final Json? _usage;
   final Object _displayIdentity;
+  final _GoalPhase? _goal;
+  bool get isGoal => _goal != null;
+  bool get isAutoGoal => _goal == _GoalPhase.continued;
+  bool get startsTurn =>
+      role == 'user' || (isGoal && _goal != _GoalPhase.status);
   final _Thinking? _thinking;
   late final String _thinkingText = [
     if (_thinking?.text case final String text when text.isNotEmpty) text,
@@ -826,7 +918,8 @@ class ChatMessage {
       role == 'assistant' &&
       (_thinking?.blocks.hasText == true ||
           (_blocks.hasText && _tagged?.$1.isNotEmpty == true));
-  (String, String, Object?) get _historyKey => (role, text, _timestamp);
+  (String, String, Object?) get _historyKey =>
+      (_goal?.name ?? role, text, _timestamp);
   final String? toolName;
   final String? toolStatus;
   final String? toolArguments;
@@ -1073,6 +1166,7 @@ class ChatMessageTile extends StatelessWidget {
               ),
       );
     }
+    if (message.isGoal) return _GoalSection(message, onToolExpansionChanged);
     if (message.isTool) return _toolTile(context, theme);
     final text = message.textFor(context: context);
     final thinking = message._hasThinking

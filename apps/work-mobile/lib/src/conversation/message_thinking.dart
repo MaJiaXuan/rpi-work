@@ -138,21 +138,7 @@ class _ThinkingSection extends StatelessWidget {
         collapsedShape: const RoundedRectangleBorder(
           borderRadius: workControlRadius,
         ),
-        trailing: Builder(
-          builder: (context) {
-            final controller = ExpansibleController.of(context);
-            return ListenableBuilder(
-              listenable: controller,
-              builder: (_, _) => Icon(
-                controller.isExpanded
-                    ? LucideIcons300.chevronDown
-                    : LucideIcons300.chevronRight,
-                size: 15,
-                color: muted,
-              ),
-            );
-          },
-        ),
+        trailing: const _NoticeChevron(),
         leading: Icon(LucideIcons300.listChecks, size: 16, color: muted),
         title: Text(
           context.tr('思考过程', 'Reasoning'),
@@ -167,7 +153,7 @@ class _ThinkingSection extends StatelessWidget {
                 start: BorderSide(color: theme.colorScheme.outlineVariant),
               ),
             ),
-            child: _ThinkingMarkdown(message),
+            child: _NoticeMarkdown(message),
           ),
         ],
       ),
@@ -175,18 +161,37 @@ class _ThinkingSection extends StatelessWidget {
   }
 }
 
+class _NoticeChevron extends StatelessWidget {
+  const _NoticeChevron();
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = ExpansibleController.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (_, _) => Icon(
+        controller.isExpanded
+            ? LucideIcons300.chevronDown
+            : LucideIcons300.chevronRight,
+        size: 15,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
 // Build only when expanded. Use the chat code and inert image builders without
 // fetching project files or including this section in the reply's copy action.
-class _ThinkingMarkdown extends StatefulWidget {
-  const _ThinkingMarkdown(this.message);
+class _NoticeMarkdown extends StatefulWidget {
+  const _NoticeMarkdown(this.message);
 
   final ChatMessage message;
 
   @override
-  State<_ThinkingMarkdown> createState() => _ThinkingMarkdownState();
+  State<_NoticeMarkdown> createState() => _NoticeMarkdownState();
 }
 
-class _ThinkingMarkdownState extends State<_ThinkingMarkdown> {
+class _NoticeMarkdownState extends State<_NoticeMarkdown> {
   late MarkdownStyleSheet _style;
 
   @override
@@ -220,10 +225,12 @@ class _ThinkingMarkdownState extends State<_ThinkingMarkdown> {
 
   @override
   Widget build(BuildContext context) => SelectionArea(
-    key: const PageStorageKey('thinking-body'),
+    key: PageStorageKey(widget.message.isGoal ? 'goal-body' : 'thinking-body'),
     contextMenuBuilder: workReadOnlyMenu,
     child: _ReplyMarkdown(
-      text: widget.message._thinkingText,
+      text: widget.message.isGoal
+          ? widget.message.text
+          : widget.message._thinkingText,
       styleSheet: _style,
       preferences: WorkPreferences.of(context),
       openProjectLink: null,
