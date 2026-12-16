@@ -16,7 +16,7 @@ pub use local_node::active_remote_access;
 pub mod setup;
 mod terminal;
 pub use terminal::open_project_terminal;
-pub use work_downloads::GITHUB_PREFIX_PRESETS;
+pub use work_downloads::{GITHUB_PREFIX_PRESETS, tls as download_tls};
 pub use work_node_runtime::managed_acp;
 
 /// Connect to the supervised node, or to an owner started by a library caller.

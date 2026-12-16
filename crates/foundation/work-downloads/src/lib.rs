@@ -9,7 +9,7 @@ pub mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 pub use network::{
     DESKTOP_SETTINGS_ENV, GITHUB_PREFIX_PRESETS, NetworkField, NetworkSettings, OFFICIAL_ASSET_CDN,
-    official_cdn_asset,
+    official_cdn_asset, tls,
 };
 
 const DEFAULTS: &str = include_str!("../../../../config/downloads.json");

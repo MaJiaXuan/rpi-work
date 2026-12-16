@@ -14,6 +14,8 @@ mod host_path;
 #[path = "settings/integrations.rs"]
 mod integrations;
 pub(super) use integrations::Integration;
+#[path = "settings/download_security.rs"]
+mod download_security;
 #[path = "settings/theme_files.rs"]
 mod theme_files;
 #[path = "settings/desktop_tools.rs"]
@@ -392,6 +394,8 @@ impl Preferences {
             "automaticUpdates": self.automatic_updates,
             "showUpdateNotices": self.show_update_notices,
             "updateNetwork": {
+                "strictSecurityMode": self.update_network.strict_security_mode(),
+                "caBundleFile": self.update_network.ca_bundle_file(),
                 "proxy": self.update_network.proxy().unwrap_or_default(),
                 "cdn": self.update_network.cdn().unwrap_or_default(),
                 "githubPrefix": self.update_network.github_prefix().unwrap_or_default(),
@@ -877,6 +881,16 @@ settings_fields! {
         terms: "外网发现 跨网配对 自动重连 异地发现 绑定设备 远程连接 EasyTier Android iOS bind device",
         control: "remote-discovery",
     },
+    StrictSecurityMode {
+        section: Collaboration,
+        labels: ("严格安全模式", "Strict Security Mode"),
+        description: (
+            "本机下载只信任指定 CA。证书校验失败时拒绝连接。",
+            "Local downloads trust only the selected CA. Certificate failures block the connection.",
+        ),
+        terms: "证书 CA PEM TLS HTTPS 拦截 中间人 certificate interception",
+        control: "strict-security-mode",
+    },
     SharingSecurity {
         section: Collaboration,
         labels: ("登录与安全", "Sign-in and Security"),
@@ -1169,6 +1183,7 @@ pub(super) struct Panel {
     agent_install: Option<(&'static str, agent_cli::InstallStatus)>,
     agent_cli_error: Option<String>,
     setup: agent_cli::Setup,
+    download_security: download_security::Controls,
     pub(super) update_network_form: Option<version_controls::NetworkForm>,
     file: SettingsFile,
     _file_watcher: Option<Task<()>>,
@@ -1260,6 +1275,7 @@ impl Panel {
             agent_install: None,
             agent_cli_error: None,
             setup: Default::default(),
+            download_security: Default::default(),
             update_network_form: None,
             file,
             _file_watcher: watcher,
@@ -1885,6 +1901,7 @@ impl Shell {
         self.settings.target = None;
         self.settings.reveal = false;
         self.settings.update_network_form = None;
+        self.settings.download_security = Default::default();
         self.close_settings_json();
         self.settings.file_open_error = None;
         if matches!(
@@ -3763,6 +3780,12 @@ impl Shell {
         let page = self.collaboration_page();
         let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
         let locale = self.preferences.locale;
+        if page == Page::Home {
+            rows.push(self.settings_row(
+                Field::StrictSecurityMode,
+                self.download_security_controls(cx),
+            ));
+        }
         let mut add = |field, body: Div| rows.push(SettingsRow(field, body.into_any_element()));
         if page != Page::Home {
             add(None, self.collaboration_subheading(cx));
@@ -4805,6 +4828,63 @@ mod tests {
         assert!(!cx.simulate_close());
         assert_eq!((hides.get(), notifications.get()), (1, 1));
         cx.run_until_parked();
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn strict_security_switch_in_collaboration_saves_on_and_off(cx: &mut gpui::TestAppContext) {
+        assert_eq!(work_host::download_tls::environment_exclusive(), Ok(false));
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(
+            &path,
+            br#"{"updateNetwork":{"proxy":"http://127.0.0.1:7890"}}"#,
+        )
+        .unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(1000.)));
+        cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.open_collaboration_settings(window, cx)
+            });
+        });
+        cx.run_until_parked();
+        for enabled in [true, false] {
+            let toggle = cx.debug_bounds("strict-security-mode").unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            cx.run_until_parked();
+            let settings = NetworkSettings::read_desktop(&path);
+            assert_eq!(
+                settings.strict_security_mode(),
+                enabled,
+                "clicked {toggle:?}"
+            );
+            assert_eq!(settings.proxy(), Some("http://127.0.0.1:7890/"));
+            if enabled {
+                assert!(cx.debug_bounds("choose-download-ca").is_some());
+            }
+        }
     }
 
     #[test]

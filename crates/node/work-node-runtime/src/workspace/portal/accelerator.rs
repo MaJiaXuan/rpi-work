@@ -1,7 +1,10 @@
 //! Older rpi builds ignore `RPI_GITHUB_DOWNLOAD_PREFIX`. Give those installers
 //! publisher-authenticated metadata on loopback and redirect only its ZIPs.
 //! The native installer still selects the target and checks size and SHA-256.
-use super::{NetworkSettings, Url, Value, client, fetch};
+use super::{
+    NetworkSettings, Url, Value, WorkspaceError, client, failure, fetch, request_failure,
+    unavailable,
+};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
 use tokio::{
@@ -12,16 +15,29 @@ use tokio::{
 
 const MANIFEST_LIMIT: usize = 64 * 1024;
 
-async fn read_manifest(http: &reqwest::Client, url: Url) -> Option<Vec<u8>> {
-    let mut response = http.get(url).send().await.ok()?.error_for_status().ok()?;
+async fn read_manifest(
+    http: &reqwest::Client,
+    url: Url,
+    network: Option<&NetworkSettings>,
+) -> Result<Vec<u8>, WorkspaceError> {
+    let mut response = http
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| request_failure(&error, network))?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| request_failure(&error, network))?
+    {
         if chunk.len() + bytes.len() > MANIFEST_LIMIT {
-            return None;
+            return Err(unavailable(failure::INVALID_RELEASE));
         }
         bytes.extend_from_slice(&chunk);
     }
-    Some(bytes)
+    Ok(bytes)
 }
 
 // An accelerator must never be the authority for both the checksum and the archive.
@@ -39,7 +55,7 @@ async fn publisher_manifest(
         .timeout(Duration::from_secs(6))
         .build()
         .ok()?;
-    if let Some(bytes) = read_manifest(&http, origin.clone()).await {
+    if let Ok(bytes) = read_manifest(&http, origin.clone(), Some(network)).await {
         return Some(bytes);
     }
     let parts: Vec<_> = origin.path_segments()?.collect();
@@ -47,12 +63,16 @@ async fn publisher_manifest(
         return None;
     };
     let api = format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}");
-    let metadata: Value = fetch(client(Some(network)).ok()?.get(api)).await.ok()?;
+    let metadata: Value = fetch(client(Some(network)).ok()?.get(api), Some(network))
+        .await
+        .ok()?;
     let asset = metadata["assets"]
         .as_array()?
         .iter()
         .find(|asset| asset["name"] == *name)?;
-    let bytes = read_manifest(&http, accelerated).await?;
+    let bytes = read_manifest(&http, accelerated, Some(network))
+        .await
+        .ok()?;
     authenticated(bytes, asset["digest"].as_str()?)
 }
 
@@ -147,37 +167,42 @@ impl Relay {
     }
 
     // Older hosts hard-limit ZIP transfer to 45 seconds. Only retry slow
-    // official downloads here, within the node's existing download lease.
+    // official downloads here, or prefetch both files under exclusive TLS.
     pub(super) async fn buffered(
         origin: &Url,
         network: Option<&NetworkSettings>,
         request: &super::PortalInstall,
         download: Option<&super::Lease<'_>>,
-    ) -> Option<Self> {
-        let http = client(network).ok()?;
-        let manifest = read_manifest(&http, origin.clone()).await?;
-        let data: Value = serde_json::from_slice(&manifest).ok()?;
+    ) -> Result<Self, WorkspaceError> {
+        let http = client(network)?;
+        let invalid = || unavailable(failure::INVALID_RELEASE);
+        let manifest = read_manifest(&http, origin.clone(), network).await?;
+        let data: Value = serde_json::from_slice(&manifest).map_err(|_| invalid())?;
         if data["name"] != request.name || data["version"] != request.version {
-            return None;
+            return Err(invalid());
         }
-        let (name, size, hash) = archive_metadata(&data)?;
+        let (name, size, hash) = archive_metadata(&data).ok_or_else(invalid)?;
         let mut response = http
-            .get(origin.join(name).ok()?)
+            .get(origin.join(name).map_err(|_| invalid())?)
             .timeout(Duration::from_secs(240))
             .send()
             .await
-            .ok()?;
+            .map_err(|error| request_failure(&error, network))?;
         if response.status() != reqwest::StatusCode::OK
             || response
                 .content_length()
                 .is_some_and(|length| length != size)
         {
-            return None;
+            return Err(unavailable(failure::INTEGRITY));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| request_failure(&error, network))?
+        {
             if (bytes.len() + chunk.len()) as u64 > size {
-                return None;
+                return Err(unavailable(failure::INTEGRITY));
             }
             bytes.extend_from_slice(&chunk);
             if let Some(job) = download {
@@ -188,10 +213,12 @@ impl Relay {
             }
         }
         if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != hash {
-            return None;
+            return Err(unavailable(failure::INTEGRITY));
         }
         let path = format!("/{name}");
-        Self::listen(manifest, HashMap::new(), Some((path, bytes))).await
+        Self::listen(manifest, HashMap::new(), Some((path, bytes)))
+            .await
+            .ok_or_else(|| unavailable(failure::NETWORK))
     }
 
     async fn listen(
@@ -378,8 +405,8 @@ mod tests {
                 () = source.serve() => panic!("test server stopped"),
                 result = Relay::buffered(&source.url,None,&request,Some(&job)) => result,
             };
-            assert_eq!(copy.is_some(), success);
-            if let Some(copy) = copy {
+            assert_eq!(copy.is_ok(), success);
+            if let Ok(copy) = copy {
                 assert_eq!(copy.cached.unwrap().1, bytes);
                 assert_eq!(
                     downloads.progress(&id, "local").unwrap(),

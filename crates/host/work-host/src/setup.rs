@@ -883,6 +883,7 @@ async fn install_extension(
     network: &NetworkSettings,
     package: &'static str,
 ) -> Result<(), String> {
+    work_downloads::tls::allow_external_download(Some(network))?;
     let install = |cdn: Option<&str>| {
         let mut command = Command::new(path);
         command.args(["install", package, "--github", "pi-rust/rpi-extension"]);

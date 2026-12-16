@@ -141,6 +141,18 @@ pub async fn desktop_index_with_network(
     let publisher = network
         .url("RPI_WORK_PLUGIN_INDEX_URL")?
         .unwrap_or_else(|| github.clone());
+    if work_downloads::tls::exclusive(Some(network))? {
+        // Keep discovery and archive acquisition on one authenticated source.
+        let index =
+            if publisher == github && network.url_override("RPI_WORK_PLUGIN_INDEX_URL").is_none() {
+                super::cdn_index(network)?.unwrap_or(publisher)
+            } else {
+                publisher
+            };
+        return Catalog::fetch(client, &index)
+            .await
+            .map(|catalog| (index, catalog));
+    }
     let cdn = cdn_indexes(network)?;
     if (publisher != github || network.url_override("RPI_WORK_PLUGIN_INDEX_URL").is_some())
         && let Ok(catalog) = Catalog::fetch(client, &publisher).await
@@ -282,7 +294,11 @@ pub async fn desktop_portal_page(
     let root = network
         .url("RPI_PORTAL_URL")?
         .unwrap_or_else(|| bundled.clone());
+    let exclusive = work_downloads::tls::exclusive(Some(network))?;
     tokio::time::timeout(Duration::from_secs(12), async {
+        if exclusive {
+            return portal_page(client, root, query, page, lang).await;
+        }
         if root != bundled
             && let Ok(Ok(result)) = tokio::time::timeout(
                 Duration::from_secs(6),

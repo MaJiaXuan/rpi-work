@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::{Url, parse_url};
 
-mod tls;
+pub mod tls;
 
 pub const OFFICIAL_ASSET_CDN: &str = "https://assets.bigfisharc.cn";
 
@@ -63,6 +63,8 @@ impl Default for NetworkSettings {
 impl NetworkSettings {
     pub fn direct() -> Self {
         Self {
+            strict_security_mode: false,
+            ca_bundle_file: String::new(),
             proxy: None,
             cdn: None,
             github_prefix: None,
@@ -98,6 +100,18 @@ impl NetworkSettings {
                 }
             }
         })?;
+        if let Some(enabled) = object.get("strictSecurityMode") {
+            settings.strict_security_mode = enabled
+                .as_bool()
+                .ok_or("updateNetwork.strictSecurityMode 必须是布尔值。")?;
+        }
+        let path = address("caBundleFile", "")?;
+        if !path.is_empty()
+            && (!Path::new(path).is_absolute() || path.chars().any(char::is_control))
+        {
+            return Err("updateNetwork.caBundleFile 必须是绝对路径。".into());
+        }
+        settings.ca_bundle_file = path.to_owned();
         if let Some(urls) = object.get("urls") {
             for (key, value) in urls
                 .as_object()
@@ -115,18 +129,27 @@ impl NetworkSettings {
     }
 
     pub fn read_desktop(path: &Path) -> Self {
-        let Ok(file) = File::open(path) else {
-            return Self::default();
+        // A damaged preferences file must not silently restore system trust.
+        let blocked = || Self {
+            strict_security_mode: true,
+            ..Self::default()
+        };
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(_) => return blocked(),
         };
         let mut bytes = Vec::new();
         if file.take(1024 * 1024 + 1).read_to_end(&mut bytes).is_err() || bytes.len() > 1024 * 1024
         {
-            return Self::default();
+            return blocked();
         }
-        serde_json::from_slice::<Value>(&bytes)
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        serde_json::from_slice::<Value>(bytes)
             .ok()
+            .filter(Value::is_object)
             .and_then(|document| Self::from_json(document.get("updateNetwork")).ok())
-            .unwrap_or_default()
+            .unwrap_or_else(blocked)
     }
 
     pub fn for_node() -> Option<Self> {
@@ -136,6 +159,8 @@ impl NetworkSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkSettings {
+    strict_security_mode: bool,
+    ca_bundle_file: String,
     proxy: Option<Url>,
     cdn: Option<Url>,
     github_prefix: Option<Url>,
@@ -154,6 +179,8 @@ impl NetworkSettings {
         let proxy = proxy.trim();
         let cdn = cdn.trim();
         Ok(Self {
+            strict_security_mode: false,
+            ca_bundle_file: String::new(),
             urls: BTreeMap::new(),
             proxy: if proxy.is_empty() {
                 None
@@ -187,8 +214,23 @@ impl NetworkSettings {
         github_prefix: &str,
     ) -> Result<Self, NetworkField> {
         let mut settings = Self::parse(proxy, cdn, github_prefix)?;
+        settings.strict_security_mode = self.strict_security_mode;
+        settings.ca_bundle_file.clone_from(&self.ca_bundle_file);
         settings.urls.clone_from(&self.urls);
         Ok(settings)
+    }
+
+    pub fn strict_security_mode(&self) -> bool {
+        self.strict_security_mode
+    }
+
+    pub fn ca_bundle_file(&self) -> &str {
+        &self.ca_bundle_file
+    }
+
+    pub fn set_security(&mut self, enabled: bool, ca_bundle_file: &str) {
+        self.strict_security_mode = enabled;
+        ca_bundle_file.clone_into(&mut self.ca_bundle_file);
     }
 
     /// An empty field restores the process or bundled default.
@@ -259,6 +301,10 @@ impl NetworkSettings {
     }
 
     pub fn mirror_asset(&self, url: &Url) -> Option<Url> {
+        // An accelerator changes the TLS peer, even for a verified archive.
+        if tls::exclusive(Some(self)) != Ok(false) {
+            return None;
+        }
         let prefix = self.github_prefix()?;
         (url.scheme() == "https"
             && url.host_str() == Some("github.com")
@@ -294,7 +340,7 @@ impl NetworkSettings {
         settings: Option<&Self>,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, &'static str> {
-        let builder = tls::configure(builder)?;
+        let builder = tls::configure(settings, builder)?;
         let Some(proxy) = settings.and_then(Self::proxy) else {
             return Ok(builder);
         };
@@ -346,6 +392,24 @@ fn proxy_url(value: &str) -> Option<Url> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parsing_connection_edits_keeps_strict_security_policy() {
+        let path = std::env::temp_dir().join("my-ca.pem");
+        let saved = NetworkSettings::from_json(Some(&json!({
+            "strictSecurityMode": true, "caBundleFile": path
+        })))
+        .unwrap();
+        let edited = saved.with_connection("", "", "").unwrap();
+        assert!(edited.strict_security_mode());
+        assert_eq!(Path::new(edited.ca_bundle_file()), path);
+        for invalid in [
+            json!({"strictSecurityMode":"true"}),
+            json!({"caBundleFile":"relative.pem"}),
+        ] {
+            assert!(NetworkSettings::from_json(Some(&invalid)).is_err());
+        }
+    }
 
     #[test]
     fn preserves_legacy_mirror_and_persists_explicit_direct() {

@@ -96,6 +96,7 @@ async fn release_metadata(
         work_downloads::bundled_url("RPI_CDN_BASE_URL")?,
         &["rpi", "releases", "latest.json"],
     );
+    let exclusive = work_downloads::tls::exclusive(Some(network))?;
     let mut seen = std::collections::HashSet::new();
     let configured = network
         .url_override("RPI_WORK_RUNTIME_METADATA_URL")
@@ -128,6 +129,7 @@ async fn release_metadata(
         .await;
         match attempt {
             Ok(value) => return Ok(value),
+            Err(error) if exclusive => return Err(error),
             Err(error) => failure = error,
         }
     }
@@ -203,6 +205,9 @@ pub struct RuntimeInstallError {
 
 impl RuntimeInstallError {
     fn http(context: &str, error: reqwest::Error) -> Self {
+        if work_downloads::tls::certificate_rejected(&error) {
+            return work_downloads::tls::REJECTED.into();
+        }
         let mut details = Vec::new();
         let mut source = std::error::Error::source(&error);
         while let Some(cause) = source {
@@ -378,6 +383,7 @@ async fn prepare_archive(
     let tag = format!("v{}", release.version);
     let official_archive =
         append_path(official.clone(), &["download", &tag, &release.archive_name]);
+    let exclusive = work_downloads::tls::exclusive(Some(network))?;
     let urls = |primary: Url, fallback: Url| {
         if primary.scheme() != "https" {
             return vec![primary];
@@ -388,6 +394,9 @@ async fn prepare_archive(
         }
         candidates.extend(network.release_mirrors(&fallback));
         candidates.push(fallback);
+        if exclusive {
+            candidates.truncate(1);
+        }
         candidates
     };
     let mut last_error = "没有可用的 rpi 宿主下载地址".into();

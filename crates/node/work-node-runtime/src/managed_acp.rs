@@ -235,6 +235,8 @@ async fn install_npm_dependencies(
     dependencies: &[&str],
 ) -> Result<tempfile::TempDir, InstallError> {
     let network = work_downloads::NetworkSettings::read_desktop(settings);
+    work_downloads::tls::allow_external_download(Some(&network))
+        .map_err(|reason| InstallError::Registry(reason.into()))?;
     let configured = network
         .url("RPI_WORK_NPM_REGISTRY_URL")
         .map_err(InstallError::Registry)?;

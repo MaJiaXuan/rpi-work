@@ -21,7 +21,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url};
+use work_downloads::{NetworkSettings, Url, append_path, official_cdn_asset, optional_url, tls};
 use work_node_api::api::{
     NativeKind, NativeManagement, NativeReceipt, NativeResource, NativeScope, PortalApi,
     PortalCatalog, PortalDownloadCancel, PortalInstall, PortalInstallReceipt, PortalOrigin,
@@ -200,27 +200,16 @@ fn catalog_query(query: &PortalQuery) -> Result<Vec<(&'static str, String)>, Wor
 const CERTIFICATE_ERROR: &str = "portal TLS certificate verification failed";
 const TLS_ERROR: &str = "portal TLS handshake failed";
 
-// Never forward a formatted error chain. It can contain proxy credentials,
-// private endpoints, search terms and certificate details.
-fn request_failure(error: &reqwest::Error) -> WorkspaceError {
-    let mut cause: &(dyn std::error::Error + 'static) = error;
-    loop {
-        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
-            return unavailable(match tls {
-                rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
-                    CERTIFICATE_ERROR
-                }
-                _ => TLS_ERROR,
-            });
-        }
-        // io::Error::source skips the wrapped error itself.
-        let next = cause
-            .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::get_ref)
-            .map(|inner| inner as &dyn std::error::Error)
-            .or_else(|| cause.source());
-        let Some(next) = next else { break };
-        cause = next;
+fn request_failure(error: &reqwest::Error, network: Option<&NetworkSettings>) -> WorkspaceError {
+    if tls::certificate_rejected(error) {
+        return unavailable(if tls::exclusive(network) == Ok(true) {
+            tls::REJECTED
+        } else {
+            CERTIFICATE_ERROR
+        });
+    }
+    if tls::failure(error).is_some() {
+        return unavailable(TLS_ERROR);
     }
     unavailable("portal unavailable")
 }
@@ -255,6 +244,7 @@ async fn fetch_portal<T: DeserializeOwned>(
     let general = resolve("RPI_PORTAL_URL")?;
     let bundled = work_downloads::bundled_url("RPI_PORTAL_URL").map_err(|error| invalid(&error))?;
     let client = client(network)?;
+    let exclusive = tls::exclusive(network).map_err(unavailable)?;
     let mut seen = std::collections::HashSet::new();
     let mut failure = unavailable("portal unavailable");
     let mut tls_failure = None;
@@ -274,12 +264,17 @@ async fn fetch_portal<T: DeserializeOwned>(
         if !seen.insert(base.clone()) {
             continue;
         }
+        if exclusive && base.scheme() != "https" {
+            return Err(unavailable("Exclusive TLS trust requires HTTPS"));
+        }
         let endpoint = match name {
             Some(name) => append_path(base, &["api", "packages", name]),
             None => append_path(base, &["api", "packages"]),
         };
-        match fetch(client.get(endpoint).query(filters)).await {
+        match fetch(client.get(endpoint).query(filters), network).await {
             Ok(value) => return Ok(value),
+            // Never retry a rejected endpoint via a mirror in exclusive mode.
+            Err(error) if exclusive => return Err(error),
             // Preserve a TLS diagnosis if a later fallback also fails.
             Err(
                 error @ WorkspaceError::Local(LocalError::PortalUnavailable(
@@ -312,11 +307,14 @@ fn extension_cdn(
     url("RPI_CDN_BASE_URL").map_err(|error| invalid(&error))
 }
 
-async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, WorkspaceError> {
+async fn fetch<T: DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    network: Option<&NetworkSettings>,
+) -> Result<T, WorkspaceError> {
     let response = request
         .send()
         .await
-        .map_err(|error| request_failure(&error))?;
+        .map_err(|error| request_failure(&error, network))?;
     if response.status().is_server_error() {
         return Err(unavailable(
             if response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR {
@@ -477,6 +475,15 @@ fn installer(
     network: Option<&NetworkSettings>,
 ) -> Result<tokio::process::Command, WorkspaceError> {
     validate_request(request)?;
+    let exclusive = tls::exclusive(network).map_err(unavailable)?;
+    // The exclusive acquisition path only hands off a preverified in-memory ZIP
+    // through our loopback relay. Native extension installers fetch their own URLs.
+    if exclusive
+        && !manifest
+            .is_some_and(|url| url.scheme() == "http" && url.host_str() == Some("127.0.0.1"))
+    {
+        return Err(unavailable(tls::EXTERNAL_DOWNLOAD));
+    }
     let mut command = rpi_extcore::process::background_command(executable);
     command.env_clear();
     // OS loader and explicitly configured outbound-network settings only; never
@@ -498,11 +505,18 @@ fn installer(
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
     ] {
+        if exclusive && !matches!(key, "PATH" | "SystemRoot" | "WINDIR" | "SYSTEMROOT") {
+            continue;
+        }
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
     }
-    if let Some(network) = network {
+    if exclusive {
+        command
+            .env("RPI_GITHUB_DOWNLOAD_PREFIX", "")
+            .env("RPI_DISABLE_UPDATE_CHECK", "1");
+    } else if let Some(network) = network {
         command.envs(network.command_env());
     } else if let Some(prefix) = std::env::var_os("RPI_GITHUB_DOWNLOAD_PREFIX") {
         command.env("RPI_GITHUB_DOWNLOAD_PREFIX", prefix);
@@ -1053,7 +1067,10 @@ impl LocalWorkspace {
         let catalog = match kind {
             NativeKind::Package => "package",
             NativeKind::Skill => "skill",
-            NativeKind::Extension => "extension",
+            NativeKind::Extension => {
+                tls::allow_external_download(network).map_err(unavailable)?;
+                "extension"
+            }
         };
         let slot = self
             .inner
@@ -1200,6 +1217,17 @@ impl LocalWorkspace {
         .then(|| package_manifest_url(primary, request));
         let domestic =
             official_cdn_asset(&fallback).filter(|candidate| cdn.as_ref() != Some(candidate));
+        if tls::exclusive(network).map_err(unavailable)? {
+            let origin = configured.or(cdn).unwrap_or(fallback);
+            let relay = tokio::select! {
+                biased;
+                () = cancelled(download) => return Ok(None),
+                relay = accelerator::Relay::buffered(&origin, network, request, download) => relay?,
+            };
+            return self
+                .acquire_accelerated(request, network, download, &origin, &relay)
+                .await;
+        }
         let mut missing = false;
         let mut attempted = Vec::new();
         for candidate in configured.into_iter().chain(cdn).chain(domestic) {
@@ -1223,7 +1251,7 @@ impl LocalWorkspace {
                         () = cancelled(download) => return Ok(None),
                         relay = accelerator::Relay::buffered(&candidate, network, request, download) => relay,
                     };
-                    if let Some(relay) = relay
+                    if let Ok(relay) = relay
                         && let Ok(result) = self
                             .acquire_accelerated(request, network, download, &candidate, &relay)
                             .await
@@ -1263,6 +1291,7 @@ impl LocalWorkspace {
         if matches!(request.kind, Some(NativeKind::Package | NativeKind::Skill)) {
             return Box::pin(self.acquire_portal_package(request, network, download)).await;
         }
+        tls::allow_external_download(network).map_err(unavailable)?;
         let cdn = extension_cdn(request, network)?;
         let domestic =
             work_downloads::bundled_url("RPI_CDN_BASE_URL").map_err(|error| invalid(&error))?;

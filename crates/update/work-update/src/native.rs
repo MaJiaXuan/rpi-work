@@ -96,7 +96,7 @@ async fn fetch_archive(
     let mut response = request
         .send()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(crate::request_error)?
         .error_for_status()
         .map_err(|e| e.to_string())?;
     if response

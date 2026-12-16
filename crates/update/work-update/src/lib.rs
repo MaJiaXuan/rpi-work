@@ -192,7 +192,16 @@ pub fn target() -> &'static str {
 }
 
 pub fn http_client() -> Result<reqwest::Client, String> {
-    http_client_builder().build().map_err(|e| e.to_string())
+    let builder = http_client_builder();
+    #[cfg(not(target_arch = "wasm32"))]
+    let settings = work_downloads::NetworkSettings::for_node();
+    #[cfg(not(target_arch = "wasm32"))]
+    let builder = if work_downloads::tls::exclusive(settings.as_ref())? {
+        work_downloads::NetworkSettings::configure_optional(settings.as_ref(), builder)?
+    } else {
+        builder
+    };
+    builder.build().map_err(|e| e.to_string())
 }
 
 pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
@@ -231,6 +240,14 @@ async fn latest_metadata(
     read_release_metadata(client, url, mirror.is_none()).await
 }
 
+fn request_error(error: reqwest::Error) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if work_downloads::tls::certificate_rejected(&error) {
+        return work_downloads::tls::REJECTED.to_owned();
+    }
+    error.without_url().to_string()
+}
+
 async fn read_release_metadata(
     client: &reqwest::Client,
     url: Url,
@@ -240,7 +257,7 @@ async fn read_release_metadata(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("无法连接更新服务：{e}"))?;
+        .map_err(|e| format!("无法连接更新服务：{}", request_error(e)))?;
     if allow_missing && response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -342,7 +359,7 @@ async fn verified_release_manifest(
     version: &str,
 ) -> Result<Manifest, String> {
     let manifest = bounded(
-        client.get(url).send().await.map_err(|e| e.to_string())?,
+        client.get(url).send().await.map_err(request_error)?,
         MAX_MANIFEST,
     )
     .await?;
@@ -351,7 +368,7 @@ async fn verified_release_manifest(
             .get(signature_url)
             .send()
             .await
-            .map_err(|e| e.to_string())?,
+            .map_err(request_error)?,
         256,
     )
     .await?;

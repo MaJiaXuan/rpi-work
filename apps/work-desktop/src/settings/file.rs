@@ -31,8 +31,13 @@ impl SettingsFile {
             contents: None,
             baseline: preferences.value(),
         };
-        if let Some(path) = &file.path {
-            file.reload(Self::read(path), &mut preferences);
+        if let Some(path) = file.path.clone() {
+            file.reload(Self::read(&path), &mut preferences);
+            if file.problem.is_some() {
+                // Match the node even when a different preference fails validation.
+                preferences.update_network = NetworkSettings::read_desktop(&path);
+                file.baseline = preferences.value();
+            }
         }
         (file, preferences)
     }

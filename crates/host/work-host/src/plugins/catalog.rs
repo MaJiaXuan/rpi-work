@@ -192,6 +192,11 @@ impl Catalog {
             .desktop_release_tag
             .as_deref()
             .or(self.release_tag.as_deref());
+        if work_downloads::tls::exclusive(Some(network))? {
+            return self
+                .archive_with_network(client, index, entry, host_version, network)
+                .await;
+        }
         let github = source(Some("github"), None)?;
         if let Some(configured) = network.url(INDEX_URL)?.filter(|url| url != &github)
             && let Ok(result) = self
@@ -284,11 +289,13 @@ fn archive_url(index: &Url, release_tag: Option<&str>, filename: &str) -> Result
 }
 
 async fn download(client: &Client, url: Url, max: usize, label: &str) -> Result<Vec<u8>, String> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| format!("Could not download {label}"))?;
+    let mut response = client.get(url).send().await.map_err(|error| {
+        if work_downloads::tls::certificate_rejected(&error) {
+            work_downloads::tls::REJECTED.to_owned()
+        } else {
+            format!("Could not download {label}")
+        }
+    })?;
     if !response.status().is_success() {
         return Err(format!(
             "Could not download {label} (HTTP {})",

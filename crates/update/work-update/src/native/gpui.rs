@@ -203,6 +203,10 @@ fn update_sources(network: &NetworkSettings) -> Result<(Vec<Url>, Vec<Url>), Str
     ]);
     stable_unique(&mut metadata);
     stable_unique(&mut releases);
+    if work_downloads::tls::exclusive(Some(network))? {
+        metadata.truncate(1);
+        releases.truncate(1);
+    }
     Ok((metadata, releases))
 }
 
