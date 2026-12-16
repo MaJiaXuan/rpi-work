@@ -4,9 +4,9 @@ use std::{ops::Range, time::Duration};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
-    IntoElement, RenderOnce, ScrollHandle, SharedString, StrikethroughStyle, StyledText, Task,
-    TextAlign, TextRun, TextStyle, UnderlineStyle, Window, combine_highlights, div, prelude::*, px,
-    relative,
+    IntoElement, MouseButton, RenderOnce, ScrollHandle, SharedString, StrikethroughStyle,
+    StyledText, Task, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, combine_highlights,
+    div, prelude::*, px, relative,
 };
 use work_viewmodel::conversation::{
     code_tokens,
@@ -282,11 +282,8 @@ impl Shell {
         ReadingScroll {
             id,
             keyboard: self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
-            focus: if self.transcript.reading_keyboard_focus {
-                palette.info
-            } else {
-                gpui::transparent_black()
-            },
+            click_to_scroll: true,
+            focus: palette.info,
             viewport: div()
                 .flex()
                 .items_start()
@@ -736,6 +733,7 @@ impl Markdown<'_> {
             id: "table",
             viewport,
             keyboard: self.keyboard,
+            click_to_scroll: false,
             focus,
         }
     }
@@ -774,6 +772,7 @@ impl Markdown<'_> {
         let source = ReadingScroll {
             id: "code-scroll",
             keyboard: self.keyboard,
+            click_to_scroll: false,
             focus: if self.keyboard_focus {
                 self.palette.info
             } else {
@@ -1072,20 +1071,47 @@ pub(super) struct ReadingScroll {
     pub(super) id: &'static str,
     pub(super) viewport: Div,
     pub(super) keyboard: bool,
+    pub(super) click_to_scroll: bool,
     pub(super) focus: gpui::Hsla,
+}
+
+#[derive(Default)]
+struct ReadingScrollState {
+    scroll: ScrollHandle,
+    active: bool,
 }
 
 impl RenderOnce for ReadingScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, _| ScrollHandle::new());
-        let scroll = state.read(cx).clone();
+        let state = window.use_keyed_state(self.id, cx, |_, _| ReadingScrollState::default());
+        let scroll = state.read(cx).scroll.clone();
         self.viewport
             .id(self.id)
             .overflow_hidden()
             .track_scroll(&scroll)
+            .when(self.click_to_scroll, |viewport| {
+                if state.read(cx).active {
+                    let state = state.clone();
+                    viewport
+                        .border_color(self.focus)
+                        .on_mouse_down_out(move |_, window, cx| {
+                            state.update(cx, |state, _| state.active = false);
+                            window.refresh();
+                        })
+                } else {
+                    let state = state.clone();
+                    viewport.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        state.update(cx, |state, _| state.active = true);
+                        window.refresh();
+                    })
+                }
+            })
             .on_scroll_wheel({
                 let scroll = scroll.clone();
                 move |event, window, cx| {
+                    if self.click_to_scroll && !state.read(cx).active {
+                        return;
+                    }
                     let mut delta = event.delta.pixel_delta(window.line_height());
                     if delta.x.abs() > delta.y.abs() {
                         delta.y = px(0.0);
@@ -1544,6 +1570,83 @@ mod tests {
             cx.debug_bounds("markdown-details").unwrap().size.height,
             collapsed
         );
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn tool_output_scrolls_after_click_and_releases_the_wheel(cx: &mut gpui::TestAppContext) {
+        struct Conversation(ScrollHandle);
+        impl gpui::Render for Conversation {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let palette =
+                    Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+                div()
+                    .id("conversation")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().flex_none().h(px(64.0)))
+                    .child(ReadingScroll {
+                        id: "tool-output",
+                        keyboard: true,
+                        click_to_scroll: true,
+                        focus: palette.info,
+                        viewport: div()
+                            .debug_selector(|| "tool-viewport".into())
+                            .flex_none()
+                            .h(px(100.0))
+                            .line_height(px(20.0))
+                            .child(
+                                div()
+                                    .debug_selector(|| "tool-content".into())
+                                    .h(px(400.0))
+                                    .child(selectable_plain("Tool output", palette)),
+                            ),
+                    })
+                    .child(div().flex_none().h(px(600.0)))
+            }
+        }
+
+        let transcript = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| Conversation(transcript.clone()));
+        cx.simulate_resize(gpui::size(px(400.0), px(300.0)));
+        cx.run_until_parked();
+        let wheel = |cx: &mut gpui::VisualTestContext, y| {
+            let position = cx.debug_bounds("tool-viewport").unwrap().center();
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(y))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let inner_offset = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("tool-content").unwrap().top()
+                - cx.debug_bounds("tool-viewport").unwrap().top()
+        };
+
+        wheel(cx, -20.0);
+        assert_eq!(transcript.offset().y, px(-20.0));
+        assert_eq!(inner_offset(cx), px(0.0));
+
+        let text = cx.debug_bounds("tool-content").unwrap().origin + gpui::point(px(8.0), px(8.0));
+        cx.simulate_click(text, Default::default());
+        wheel(cx, -20.0);
+        assert_eq!(transcript.offset().y, px(-20.0));
+        assert_eq!(inner_offset(cx), px(-20.0));
+
+        wheel(cx, 20.0);
+        wheel(cx, 20.0);
+        assert_eq!(transcript.offset().y, px(0.0));
+        assert_eq!(inner_offset(cx), px(0.0));
+
+        cx.simulate_click(gpui::point(px(8.0), px(8.0)), Default::default());
+        wheel(cx, -20.0);
+        assert_eq!(transcript.offset().y, px(-20.0));
+        assert_eq!(inner_offset(cx), px(0.0));
     }
 
     #[test]

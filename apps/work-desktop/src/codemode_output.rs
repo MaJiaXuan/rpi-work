@@ -220,6 +220,7 @@ impl Shell {
                             .child(ReadingScroll {
                                 id,
                                 keyboard,
+                                click_to_scroll: true,
                                 focus: palette.info,
                                 viewport: section_frame()
                                     .max_h(px(150.0))

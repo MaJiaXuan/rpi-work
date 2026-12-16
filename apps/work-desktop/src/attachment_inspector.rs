@@ -402,7 +402,7 @@ impl Shell {
                                 .mb_1(),
                             )
                         })
-                        .child(self.tool_diff_preview(diff))
+                        .child(self.tool_diff_preview(diff, false))
                 }))
                 .when(*incomplete, |body| {
                     let message = if diffs.is_empty() {

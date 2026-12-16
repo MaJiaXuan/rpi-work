@@ -196,7 +196,7 @@ impl Shell {
                 result
                     .diff
                     .as_ref()
-                    .map(|diff| self.tool_diff_preview(diff)),
+                    .map(|diff| self.tool_diff_preview(diff, true)),
             )
             .map(|panel| {
                 self.tool_result_files(panel, detail, live_images, structured.is_none(), cx)

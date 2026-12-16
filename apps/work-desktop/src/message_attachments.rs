@@ -24,6 +24,7 @@ use super::{
     Shell,
     attachments::{Attachment, project_attachment, steer_files},
     file_format::FileFormat,
+    rich_text::ReadingScroll,
     tool_preview::ToolDiff,
 };
 use crate::{icons::icon, theme::Palette};
@@ -1395,12 +1396,14 @@ impl BlockCard {
             .child(tile)
             .when_some(text.filter(|_| self.inline_text), |card, text| {
                 let (body, truncated) = text_preview_excerpt(text);
-                card.child(
-                    div()
-                        .id("inline-read-file")
+                card.child(ReadingScroll {
+                    id: "inline-read-file",
+                    keyboard: self.keyboard,
+                    click_to_scroll: true,
+                    focus: palette.info,
+                    viewport: div()
                         .min_w_0()
                         .max_h(px(260.0))
-                        .overflow_scroll()
                         .rounded(px(5.0))
                         .border_1()
                         .border_color(palette.line)
@@ -1412,7 +1415,7 @@ impl BlockCard {
                         .text_color(palette.text)
                         .whitespace_nowrap()
                         .child(if body.is_empty() { "空文件" } else { body }.to_owned()),
-                )
+                })
                 .when(truncated, |card| {
                     card.child(
                         div()

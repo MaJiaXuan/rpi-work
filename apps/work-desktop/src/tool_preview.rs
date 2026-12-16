@@ -176,7 +176,7 @@ impl Shell {
             .child(self.text(format!("−{removed}"), 11.0, self.palette.danger))
     }
 
-    pub(super) fn tool_diff_preview(&self, diff: &ToolDiff) -> Div {
+    pub(super) fn tool_diff_preview(&self, diff: &ToolDiff, click_to_scroll: bool) -> Div {
         let palette = self.palette;
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
         let gutter = px((diff.digits as f32 * 7.0 + 8.0).max(24.0));
@@ -269,12 +269,16 @@ impl Shell {
             .child(ReadingScroll {
                 id: "tool-diff-scroll",
                 keyboard,
+                click_to_scroll,
                 focus: palette.info,
                 viewport: div()
                     .flex()
                     .items_start()
                     .min_w_0()
                     .max_h(px(280.0))
+                    .when(click_to_scroll, |viewport| {
+                        viewport.border_1().border_color(gpui::transparent_black())
+                    })
                     .font_family(CODE_FONT)
                     .text_size(px(12.0))
                     .line_height(px(20.0))

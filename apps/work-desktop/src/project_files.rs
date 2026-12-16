@@ -2258,6 +2258,7 @@ impl Shell {
                 id: "project-source-scroll",
                 viewport: viewport.border_1().border_color(gpui::transparent_black()),
                 keyboard: self.project_keyboard_enabled(),
+                click_to_scroll: false,
                 focus: self.palette.muted,
             }
             .into_any_element()

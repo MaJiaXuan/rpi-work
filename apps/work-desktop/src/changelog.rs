@@ -182,6 +182,7 @@ impl Shell {
                         .child(ReadingScroll {
                             id: "changelog-body",
                             keyboard: true,
+                            click_to_scroll: false,
                             focus: palette.strong_line,
                             viewport: div()
                                 .track_focus(&dialog.reading)
