@@ -1278,6 +1278,72 @@ void main() {
     },
   );
 
+  test('brief suspension reuses the pinned live transport and drains missed events', () async {
+    final fixture = await _Fixture.start(reply: _cacheReply);
+    final node = await fixture.connect();
+    final link = node.recovery
+      ..networkChanged('wifi:1')
+      ..liveActivity(_sessionId, running: true);
+    final subscribed = Completer<void>();
+    final events = <WireEvent>[];
+    final live = node
+        .events(_sessionId, afterSeq: 1, onSubscribed: subscribed.complete)
+        .listen(events.add);
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 5));
+      final start = fixture.requests.length;
+      for (final seq in [2, 3]) {
+        link.suspend();
+        live.pause();
+        expect(link.available, isFalse);
+        expect(link.livePaused, isTrue);
+        _sendEvents(fixture.sockets.single, fixture.subscription!, [
+          _event('agent_start', seq: seq),
+        ]);
+        expect(events.length, seq - 2);
+        link.resume();
+        expect(link.probeLive('other'), isNull);
+        final probe = link.probeLive(_sessionId)!;
+        expect(link.probeLive(_sessionId), isNull);
+        live.resume();
+        expect(await probe, isTrue);
+        expect(events.last.seq, seq);
+      }
+      expect(fixture.requests, hasLength(start));
+      expect(fixture.sockets, hasLength(1));
+      link.suspend();
+      live.pause();
+      link.networkChanged('mobile:2');
+      link.resume();
+      expect(link.probeLive(_sessionId), isNull);
+      expect(link.livePaused, isFalse);
+    } finally {
+      await live.cancel();
+    }
+  });
+
+  test('a socket with no matching resume pong cannot enable sends', () async {
+    final fixture = await _Fixture.start()
+      ..ignoreProbe = true;
+    final node = await fixture.connect();
+    final link = node.recovery..liveActivity(_sessionId, running: false);
+    final subscribed = Completer<void>();
+    final live = node
+        .events(_sessionId, afterSeq: 1, onSubscribed: subscribed.complete)
+        .listen((_) {});
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 5));
+      link.suspend();
+      live.pause();
+      link.resume();
+      final probe = link.probeLive(_sessionId)!;
+      live.resume();
+      expect(await probe, isFalse);
+    } finally {
+      await live.cancel();
+    }
+  });
+
   test(
     'uses authenticated discovery and subscribes from the snapshot cursor',
     () async {
@@ -1520,6 +1586,7 @@ class _Fixture {
       >[];
   final sockets = <WebSocket>[];
   final socketClosed = Completer<void>();
+  bool ignoreProbe = false;
   Json? subscription;
   List<int>? speechAudio;
 
@@ -1583,6 +1650,17 @@ class _Fixture {
       );
       socket.listen((message) {
         final frame = jsonDecode(message as String) as Json;
+        if (frame['type'] == 'ping') {
+          if (ignoreProbe) return;
+          socket.add(
+            jsonEncode({
+              'type': 'pong',
+              'version': 1,
+              'requestId': frame['requestId'],
+            }),
+          );
+          return;
+        }
         subscription = frame;
         socket.add(
           jsonEncode({

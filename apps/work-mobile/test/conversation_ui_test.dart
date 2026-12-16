@@ -3770,6 +3770,33 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a confirmed running prompt can replay the missed reply without a second snapshot',
+    (t) async {
+      final window = _DeliveryHost(t);
+      final node = _Node()..recovery.ownerEpoch = 'owner';
+      await _open(t, node, draft: 'only once');
+      await t.tap(_send);
+      await t.pump();
+      node.emit('agent_start', 8);
+      await t.pump();
+      window.lock();
+      node.frame = _snapshot(seq: 10);
+      window.unlock();
+      await t.pump();
+      expect(node.snapshotLimits, [80]);
+      expect(node.afterSequences, [7, 8]);
+      expect(find.text('正在补齐消息…'), findsOneWidget);
+      node.emit('message_end', 9, {
+        'message': {'role': 'assistant', 'content': '后台完成的回复'},
+      });
+      node.emit('agent_settled', 10);
+      await t.pumpAndSettle();
+      expect(find.text('后台完成的回复'), findsOneWidget);
+      expect(node.prompts, ['only once']);
+    },
+  );
+
   testWidgets('a draft alone never starts background work on lock', (t) async {
     final window = _DeliveryHost(t);
     final node = _Node()..frame = _snapshot(status: 'running');

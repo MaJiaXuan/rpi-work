@@ -590,6 +590,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didUpdateWidget(covariant ConversationScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.authorizationRevision != oldWidget.authorizationRevision) {
+      _epoch = null;
+      _cancelLive();
+    }
     if (widget.node != oldWidget.node) {
       oldWidget.node.recovery.remove(_linkChanged);
       _link.listen(_linkChanged);
@@ -839,7 +843,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     _generation++;
     _cancelSyncTimers();
     _receiptTimer?.cancel();
-    _cancelLive();
+    if (_link.livePaused && _caughtUp && _canReplay) {
+      _live?.pause();
+    } else {
+      _cancelLive();
+    }
     setState(() => _online = false);
   }
 
@@ -918,10 +926,24 @@ class _ConversationScreenState extends State<ConversationScreen>
     await _sync(manual: true);
   }
 
+  // Unconfirmed writes still need the canonical history for receipt checks.
+  bool get _canReplay =>
+      _epoch != null &&
+      _transcript != null &&
+      _opened &&
+      !_submission.sending &&
+      !_submission.unknown &&
+      !_submission.queueOutcomeUnknown &&
+      (_submission.cursor == null ||
+          (_submission._activePrompt?.accepted == true &&
+              _transcript!.running)) &&
+      !_submission._awaitingStop;
+
   Future<void> _sync({bool resume = false, bool manual = false}) async {
     if (!_active) return;
     if (!_link.available || _link.waiting || _link.blocked != null) {
       _interruptEntry();
+      _cancelLive();
       setState(() {
         _loading = false;
         _online = false;
@@ -932,8 +954,15 @@ class _ConversationScreenState extends State<ConversationScreen>
     final generation = ++_generation;
     _receiptTimer?.cancel();
     _cancelSyncTimers();
-    _showSyncProgress = manual || resume;
-    _syncStep = ('正在打开对话…', 'Opening conversation…');
+    _incremental = resume && _canReplay;
+    final probe =
+        _incremental && _live?.isPaused == true && _epoch == _link.ownerEpoch
+        ? _link.probeLive(_id)
+        : null;
+    _showSyncProgress = manual || (resume && probe == null);
+    _syncStep = probe != null
+        ? ('正在查看最新进度…', 'Checking for updates…')
+        : ('正在打开对话…', 'Opening conversation…');
     _expectSyncProgress(generation, const Duration(seconds: 35));
     _retryUnlock = Timer(const Duration(seconds: 3), () {
       if (!_current(generation) || _caughtUp) return;
@@ -947,27 +976,24 @@ class _ConversationScreenState extends State<ConversationScreen>
       });
     });
     _readbackGeneration = _submission.sending ? null : generation;
-    _cancelLive();
     final current = _transcript;
-    // A pending write needs the canonical message history for receipt checks.
-    _incremental =
-        resume &&
-        _epoch != null &&
-        current != null &&
-        _opened &&
-        !_submission.sending &&
-        !_waitingForReceipt &&
-        !_submission._awaitingStop;
-    _link.liveActivity(_id, running: current?.running == true);
+    if (probe == null) {
+      _cancelLive();
+      _link.liveActivity(_id, running: current?.running == true);
+    }
     setState(() {
       _loading = true;
       _online = false;
-      if (resume && current != null) {
+      if (resume && current != null && probe == null) {
         _connectionError ??= ('正在重连…', 'Reconnecting…');
       }
       if (!_incremental) _nodeSupportsFork = false;
     });
     try {
+      if (probe != null) {
+        await _resumeLive(generation, current!, probe);
+        return;
+      }
       NodeException? openError;
       if (!_opened) {
         try {
@@ -1108,12 +1134,52 @@ class _ConversationScreenState extends State<ConversationScreen>
           afterSeq: cursor,
           onSubscribed: () => unawaited(_subscriptionReady(generation, cursor)),
         )
-        .listen(
-          (event) => _onEvent(generation, projection, event),
-          onError: (Object error) => _liveFailed(generation, error),
-          onDone: () => _liveFailed(generation, null),
-          cancelOnError: true,
-        );
+        .listen(null, cancelOnError: true);
+    _listenLive(generation, projection);
+  }
+
+  void _listenLive(int generation, Transcript projection) {
+    _live!
+      ..onData((event) => _onEvent(generation, projection, event))
+      ..onError((Object error) => _liveFailed(generation, error))
+      ..onDone(() => _liveFailed(generation, null));
+  }
+
+  Future<void> _resumeLive(
+    int generation,
+    Transcript projection,
+    Future<bool> probe,
+  ) async {
+    final cursor = projection.cursor;
+    // Check access before draining buffered events. Keep actions disabled until
+    // this socket answers the new ping and the transcript reaches the summary.
+    late SessionAccess access;
+    late SessionSummary summary;
+    await Future.wait<void>([
+      widget.node.access(_id).then((value) => access = value),
+      widget.node.getSession(_id).then((value) => summary = value),
+    ], eagerError: true);
+    if (!_current(generation)) return;
+    if (_epoch != _link.ownerEpoch ||
+        summary.lastSeq < cursor ||
+        const {'offline', 'closed'}.contains(summary.status)) {
+      _freshSnapshot(reopen: true);
+      return;
+    }
+    _access = access;
+    _targetSeq = summary.lastSeq;
+    _listenLive(generation, projection);
+    _live!.resume();
+    final connected = await probe;
+    if (!_current(generation)) return;
+    if (!connected) {
+      // The HTTP path works, but the old socket is stale. Subscribe from the
+      // last applied event without discarding the verified node connection.
+      await _sync(resume: true);
+      return;
+    }
+    _link.liveActivity(_id, running: projection.running);
+    _applySummary(generation, cursor, summary);
   }
 
   void _freshSnapshot({bool reopen = false}) {
@@ -1408,47 +1474,49 @@ class _ConversationScreenState extends State<ConversationScreen>
     try {
       final summary = await widget.node.getSession(_id);
       if (!_current(generation) || _live == null) return;
-      if (_incremental &&
-          (summary.lastSeq < cursor ||
-              (summary.lastSeq == cursor &&
-                  _transcript!.running !=
-                      (activeSessionStatusLabel(
-                            catalogSessionStatus(summary),
-                          ) !=
-                          null)))) {
-        _freshSnapshot();
-        return;
-      }
-      _epoch = _link.ownerEpoch;
-      final restored = _connectionError != null;
-      setState(() {
-        if (summary.lastSeq > _targetSeq) _targetSeq = summary.lastSeq;
-        if (summary.lastSeq >= (_transcript?.cursor ?? 0)) {
-          _pendingResume = summary.pendingResume;
-          _runtimeStatus = summary.status;
-          if (summary.latestSettlement != null &&
-              _transcript?.running != true) {
-            _setSettlement(summary.latestSettlement);
-          }
-        }
-        _loading = false;
-        _online = true;
-        _connectionError = null;
-      });
-      unawaited(_readTurnTiming(generation));
-      // A node can consume a queued text while our stream is suspended.
-      if (restored) {
-        _queueUpdates.value++;
-        _reportSessionStatus();
-      }
-      if (_incremental) unawaited(_refreshRuntimeSummary());
-      if (!_caughtUp) _expectReplay(generation);
-      _caughtUpNow();
-      _checkReadback();
-      _schedulePendingWork();
+      _applySummary(generation, cursor, summary);
     } on NodeException catch (error) {
       _liveFailed(generation, error);
     }
+  }
+
+  void _applySummary(int generation, int cursor, SessionSummary summary) {
+    if (_incremental &&
+        (summary.lastSeq < cursor ||
+            (summary.lastSeq == cursor &&
+                _transcript!.cursor == cursor &&
+                _transcript!.running !=
+                    (activeSessionStatusLabel(catalogSessionStatus(summary)) !=
+                        null)))) {
+      _freshSnapshot();
+      return;
+    }
+    _epoch = _link.ownerEpoch;
+    final restored = _connectionError != null || _incremental;
+    setState(() {
+      if (summary.lastSeq > _targetSeq) _targetSeq = summary.lastSeq;
+      if (summary.lastSeq >= (_transcript?.cursor ?? 0)) {
+        _pendingResume = summary.pendingResume;
+        _runtimeStatus = summary.status;
+        if (summary.latestSettlement != null && _transcript?.running != true) {
+          _setSettlement(summary.latestSettlement);
+        }
+      }
+      _loading = false;
+      _online = true;
+      _connectionError = null;
+    });
+    unawaited(_readTurnTiming(generation));
+    // A node can consume a queued text while our stream is suspended.
+    if (restored) {
+      _queueUpdates.value++;
+      _reportSessionStatus();
+    }
+    if (_incremental) unawaited(_refreshRuntimeSummary());
+    if (!_caughtUp) _expectReplay(generation);
+    _caughtUpNow();
+    _checkReadback();
+    _schedulePendingWork();
   }
 
   void _liveFailed(int generation, Object? error) {

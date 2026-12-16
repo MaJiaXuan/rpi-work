@@ -1380,8 +1380,11 @@ class WorkNode {
     }
   }
 
-  void _requireTransport(int transport, {bool unknown = false}) {
-    if (_closed || !recovery.available || transport != _transport) {
+  void _requireTransport(int transport, {bool unknown = false, int? revision}) {
+    if (_closed ||
+        !recovery.available ||
+        transport != _transport ||
+        (revision != null && revision != recovery.revision)) {
       throw TransportFailure(
         'The network changed.',
         LinkFailure.network,
@@ -1482,7 +1485,9 @@ class WorkNode {
         timeout: timeout,
       );
       pending = request;
-      if (transport != _transport || isCurrent?.call() == false) {
+      if (transport != _transport ||
+          revision != recovery.revision ||
+          isCurrent?.call() == false) {
         request.abort();
         throw const NodeException('Request cancelled.');
       }
@@ -1510,7 +1515,8 @@ class WorkNode {
       }
       sent = true;
       final response = await request.close().timeout(timeout);
-      _requireTransport(transport, unknown: mutation);
+      if (revision != recovery.revision) await response.listen(null).cancel();
+      _requireTransport(transport, unknown: mutation, revision: revision);
       final responded = recovery.p2p.responder(response.connectionInfo);
       final status = response.statusCode;
       final folderListing =
@@ -1555,7 +1561,7 @@ class WorkNode {
             ? utf8.decode(await _readProjectBody(response, 4 * 1024 * 1024))
             : await utf8.decoder.bind(response).join().timeout(timeout),
       );
-      _requireTransport(transport, unknown: mutation);
+      _requireTransport(transport, unknown: mutation, revision: revision);
       final result = decode(data);
       responded?.call();
       if (captureCookie) _captureCookie(response);

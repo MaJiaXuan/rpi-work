@@ -240,6 +240,30 @@ void main() {
         } finally {
           await live.cancel();
         }
+        final subscribed = Completer<void>();
+        final retained = node
+            .events(
+              id,
+              afterSeq: transcript.cursor,
+              onSubscribed: subscribed.complete,
+            )
+            .listen((_) {});
+        try {
+          await subscribed.future.timeout(const Duration(seconds: 5));
+          node.recovery
+            ..liveActivity(id, running: false)
+            ..suspend();
+          retained.pause();
+          expect(node.recovery.livePaused, isTrue);
+          node.recovery.resume();
+          final probe = node.recovery.probeLive(id)!;
+          await node.access(id);
+          retained.resume();
+          expect(await probe, isTrue);
+        } finally {
+          node.recovery.liveActivity(id, running: false, viewing: false);
+          await retained.cancel();
+        }
         final epoch = node.recovery.ownerEpoch;
         expect(epoch, isNotNull);
         node.recovery.networkChanged('offline');

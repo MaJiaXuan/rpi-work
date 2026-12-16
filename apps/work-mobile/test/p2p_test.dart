@@ -33,6 +33,10 @@ void main() {
     heartbeat.updateInterval(const Duration(seconds: 20));
     await t.pump(const Duration(seconds: 21));
     expect(probes.length, 5);
+    heartbeat.pause();
+    await t.pump(const Duration(seconds: 20));
+    expect(probes.length, 5);
+    expect(heartbeat.accept('ping-4'), isTrue);
     heartbeat.stop();
     await t.pump(const Duration(minutes: 1));
     expect(probes.length, 5);

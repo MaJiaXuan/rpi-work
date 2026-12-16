@@ -103,9 +103,14 @@ class P2pHeartbeat {
 
   bool accept(Object? id) => _pending.remove(id);
 
-  void stop() {
+  // An outstanding pong can already be buffered when the app goes away.
+  void pause() {
     _timer?.cancel();
     _interval = null;
+  }
+
+  void stop() {
+    pause();
     _pending.clear();
   }
 }

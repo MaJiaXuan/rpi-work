@@ -38,6 +38,34 @@ class NodeRecovery {
   String? route;
   String? ownerEpoch;
   bool _suspended = false;
+  static const _standbyLimit = Duration(seconds: 30);
+  _LiveProbe? _liveProbe;
+  Timer? _standbyTimer;
+  Stopwatch? _standby;
+
+  bool get livePaused => _standby != null && _liveProbe != null;
+
+  Future<bool>? probeLive(String session) {
+    final probe = _liveProbe;
+    if (!available ||
+        blocked != null ||
+        probe == null ||
+        probe.session != session ||
+        _standby == null) {
+      return null;
+    }
+    _standby = null;
+    return probe.check();
+  }
+
+  void _discardStandby() {
+    _standbyTimer?.cancel();
+    _standbyTimer = null;
+    _standby = null;
+    _liveProbe?.finish(false);
+    _liveProbe = null;
+  }
+
   bool _closed = false;
   bool _running = false;
   bool _viewing = false;
@@ -118,6 +146,7 @@ class NodeRecovery {
   }
 
   void _invalidate({bool preserveP2p = false}) {
+    _discardStandby();
     revision++;
     _cancelTimers();
     final retain = preserveP2p && p2p.responsive;
@@ -140,7 +169,11 @@ class NodeRecovery {
     _offlineProbe = false;
     final previous = _path;
     _path = value;
-    if (_suspended || (previous == null && !offline && !recovering)) return;
+    if (_suspended) {
+      if (_standby != null) _invalidate();
+      return;
+    }
+    if (previous == null && !offline && !recovering) return;
     if (value == 'unknown' && previous != 'offline') return;
     if (blocked == null) _interrupt(LinkFailure.network);
     _invalidate();
@@ -156,14 +189,39 @@ class NodeRecovery {
 
   void suspend() {
     if (_suspended || _closed) return;
+    final probe = _liveProbe;
+    final retain =
+        available &&
+        !recovering &&
+        !waiting &&
+        blocked == null &&
+        probe != null &&
+        probe.session == _liveSession &&
+        probe.pause();
     _suspended = true;
     _offlineProbe = false;
-    _invalidate();
     _interruption?.stop();
+    if (!retain) {
+      _invalidate();
+      return;
+    }
+    // Stop polling and invalidate old reads, but keep the verified transport
+    // for a brief app switch. The conversation pauses its event subscription.
+    revision++;
+    _cancelTimers();
+    _standby = Stopwatch()..start();
+    _standbyTimer = Timer(_standbyLimit, _invalidate);
   }
 
   void resume() {
     if (!_suspended) return;
+    _standbyTimer?.cancel();
+    _standbyTimer = null;
+    // Mobile OSes may freeze timers until after the resumed callback.
+    if (_standby != null &&
+        (_standby!.elapsed >= _standbyLimit || _liveProbe == null)) {
+      _invalidate();
+    }
     _suspended = false;
     _failures = 0;
     if (!offline) _interruption?.start();
@@ -306,6 +364,7 @@ class NodeRecovery {
 
   void _close() {
     _closed = true;
+    _discardStandby();
     p2p.clear();
     _cancelTimers();
     _monitor?.cancel().ignore();

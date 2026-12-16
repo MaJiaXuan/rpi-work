@@ -13,6 +13,77 @@ const _realtimeDisconnected = NodeException(
   'The live connection to the node ended.',
 );
 
+// Only an acknowledged subscription on the same authenticated transport can
+// be resumed. A fresh protocol pong distinguishes it from a half-open socket.
+class _LiveProbe {
+  _LiveProbe(this.node, this.session, this.socket, this.heartbeat);
+  final WorkNode node;
+  final String session;
+  final WebSocket socket;
+  final P2pHeartbeat? heartbeat;
+  Completer<bool>? _reply;
+  int _serial = 0;
+  String get _id => 'resume-$_serial';
+
+  bool pause() {
+    if (!node.usesAppTls ||
+        node._closed ||
+        !node._sockets.containsKey(socket) ||
+        !node._confirmed ||
+        node._writes != 0 ||
+        node._reconnecting != null ||
+        socket.readyState != WebSocket.open ||
+        _reply != null) {
+      return false;
+    }
+    socket.pingInterval = null;
+    heartbeat?.pause();
+    return true;
+  }
+
+  Future<bool> check() async {
+    if (socket.readyState != WebSocket.open) return false;
+    final reply = _reply = Completer<bool>();
+    _serial++;
+    try {
+      socket.add(
+        jsonEncode({
+          'type': 'ping',
+          'version': _realtimeVersion,
+          'requestId': _id,
+        }),
+      );
+      return await reply.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => false,
+      );
+    } on StateError {
+      return false;
+    } on IOException {
+      return false;
+    } finally {
+      _reply = null;
+    }
+  }
+
+  bool accept(Object? id) {
+    if (_reply == null || id != _id) return false;
+    final interval = node.recovery.heartbeat;
+    if (heartbeat == null) {
+      socket.pingInterval = interval;
+    } else {
+      heartbeat!.start(interval);
+    }
+    finish(true);
+    return true;
+  }
+
+  void finish(bool ok) {
+    final reply = _reply;
+    if (reply != null && !reply.isCompleted) reply.complete(ok);
+  }
+}
+
 enum _SubscriptionPhase { hello, confirmation, events }
 
 Stream<WireEvent> _events(
@@ -57,6 +128,8 @@ Stream<WireEvent> _events(
             );
           }
         });
+  final probe = _LiveProbe(node, sessionId, socket, heartbeat);
+  final transport = node._transport;
   node._sockets[socket] = heartbeat;
   try {
     if (heartbeat == null) socket.pingInterval = node.recovery.heartbeat;
@@ -96,7 +169,9 @@ Stream<WireEvent> _events(
         .transform(
           StreamTransformer<dynamic, WireEvent>.fromHandlers(
             handleData: (message, sink) {
-              if (revision != node.recovery.revision) {
+              if (transport != node._transport ||
+                  (revision != node.recovery.revision &&
+                      node.recovery._liveProbe != probe)) {
                 sink.addError(_realtimeDisconnected);
                 sink.close();
                 return;
@@ -145,8 +220,8 @@ Stream<WireEvent> _events(
                 }
                 if (phase == _SubscriptionPhase.events &&
                     type == 'pong' &&
-                    heartbeat != null &&
-                    heartbeat.accept(frame['requestId'])) {
+                    (probe.accept(frame['requestId']) ||
+                        heartbeat?.accept(frame['requestId']) == true)) {
                   responded?.call();
                   return;
                 }
@@ -162,6 +237,7 @@ Stream<WireEvent> _events(
                   responded?.call();
                   heartbeat?.start(node.recovery.heartbeat);
                   node.recovery.ownerEpoch = discovery.ownerEpoch;
+                  node.recovery._liveProbe = probe;
                   onSubscribed?.call();
                   return;
                 }
@@ -235,6 +311,8 @@ Stream<WireEvent> _events(
           ),
         );
   } finally {
+    if (node.recovery._liveProbe == probe) node.recovery._liveProbe = null;
+    probe.finish(false);
     node._sockets.remove(socket)?.stop();
     await _closeSocket(socket);
   }
