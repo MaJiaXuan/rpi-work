@@ -425,6 +425,13 @@ pub enum SessionActivity {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+pub struct SavedConversation {
+    pub id: String,
+    pub title: String,
+    pub modified: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 pub struct SessionSummary {
     #[serde(
         default,

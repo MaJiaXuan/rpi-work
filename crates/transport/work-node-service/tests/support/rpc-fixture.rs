@@ -64,7 +64,14 @@ fn main() {
         .next()
         .is_some_and(|name| name.contains("creation-native-queries-fixture"));
     let forked = hosted_creation && std::env::args().any(|arg| arg == "--fork");
-    let session_id = if forked {
+    let session_id = if let Ok(id) = std::fs::read_to_string("test-saved-session") {
+        let args: Vec<_> = std::env::args().collect();
+        assert!(
+            args.windows(2)
+                .any(|a| a[0] == "--session" && a[1].ends_with(&format!("_{id}.jsonl")))
+        );
+        id
+    } else if forked {
         format!("fixture-fork-{}", std::process::id())
     } else {
         "fixture-session".into()

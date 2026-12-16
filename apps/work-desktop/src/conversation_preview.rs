@@ -23,6 +23,7 @@ pub(super) struct Panel {
 struct Preview {
     source: WeakEntity<Shell>,
     session: String,
+    saved_project: Option<String>,
     title: String,
     project: Option<Arc<Path>>,
     history: Option<History>,
@@ -122,9 +123,35 @@ impl Shell {
         self.conversation_preview.request += 1;
         self.conversation_preview.preview = Some(Preview {
             source: source.downgrade(),
+            saved_project: None,
             session: session_id.to_owned(),
             title,
             project,
+            history: None,
+            scroll: ScrollHandle::new(),
+            pending: None,
+            failed: false,
+        });
+        self.show_project_tab(Tab::ConversationPreview, cx);
+        self.reveal_inspector(window);
+        self.read_conversation_preview(false, cx);
+    }
+
+    pub(super) fn preview_saved_text(
+        &mut self,
+        project: String,
+        id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.conversation_preview.request += 1;
+        self.conversation_preview.preview = Some(Preview {
+            source: cx.weak_entity(),
+            session: id,
+            title,
+            saved_project: Some(project),
+            project: None,
             history: None,
             scroll: ScrollHandle::new(),
             pending: None,
@@ -161,6 +188,16 @@ impl Shell {
                 source.read(cx)
             };
             let node = owner.node.as_ref()?;
+            if let Some(project) = &preview.saved_project {
+                return (node.is_local()
+                    && owner
+                        .snapshot
+                        .registered_projects()
+                        .any(|(_, p)| p.id == *project))
+                .then(|| {
+                    node.preview_saved_conversation(project.clone(), preview.session.clone())
+                });
+            }
             owner
                 .snapshot
                 .sessions
@@ -350,6 +387,20 @@ impl Shell {
                         ),
                     ),
             )
+            .when(preview.saved_project.is_some(), |body| {
+                body.child(
+                    self.text(
+                        self.tr(
+                            "只读 · 最近 40 条已保存的文本消息，点击刷新查看更新。",
+                            "Read only · Refresh to see up to 40 recent saved text messages.",
+                        ),
+                        12.,
+                        palette.muted,
+                    )
+                    .px_3()
+                    .py_2(),
+                )
+            })
             .children(status.map(|text| self.text(text, 13.0, palette.muted).px_3().py_2()))
             .child(
                 div()
@@ -509,6 +560,7 @@ mod tests {
                 .active();
             view.update(cx, |shell, cx| {
                 shell.conversation_preview.preview = Some(Preview {
+                    saved_project: None,
                     source: cx.weak_entity(),
                     session: "test".into(),
                     title: "test".into(),

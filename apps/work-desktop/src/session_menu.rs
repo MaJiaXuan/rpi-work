@@ -26,6 +26,7 @@ pub(super) enum Action {
     Manage,
     Usage,
     Stop,
+    CloseAgent,
     Approval,
     Resources,
     Archive,
@@ -58,11 +59,12 @@ impl Action {
         Self::Delete,
     ];
 
-    const MANAGEMENT: [Self; 5] = [
+    const MANAGEMENT: [Self; 6] = [
         Self::CopyId,
         Self::CopyLink,
         Self::Usage,
         Self::Stop,
+        Self::CloseAgent,
         Self::Approval,
     ];
 
@@ -124,6 +126,7 @@ impl Action {
                 "",
             ),
             Self::Usage => ("gauge", locale.text("查看用量", "View Usage"), ""),
+            Self::CloseAgent => ("x", locale.text("关闭 Agent", "Close Agent"), ""),
             Self::Stop => ("square", locale.text("停止运行", "Stop Run"), ""),
             Self::Approval => ("list-checks", locale.text("查看审批", "View Approval"), ""),
             Self::Manage => (
@@ -232,6 +235,14 @@ impl Shell {
             .get(index)
             .and_then(|session| self.live_session_activity(index).or(session.activity));
         match action {
+            Action::CloseAgent => {
+                self.node.as_ref().is_some_and(|n| n.is_local())
+                    && self
+                        .snapshot
+                        .sessions
+                        .get(index)
+                        .is_some_and(|item| uuid::Uuid::parse_str(&item.id).is_ok())
+            }
             Action::Stop => matches!(
                 activity,
                 Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
@@ -243,6 +254,7 @@ impl Shell {
 
     fn session_menu_enabled(&self, index: usize, action: Action) -> bool {
         match action {
+            Action::CloseAgent => self.can_close_agent(index),
             Action::Rename => self.can_rename_from_menu(index),
             Action::Pin => self.quick_session_edit_available(index, false),
             Action::Archive => self.quick_session_edit_available(index, true),
@@ -324,7 +336,7 @@ impl Shell {
         }
         if matches!(
             action,
-            Action::Fork | Action::Stop | Action::Usage | Action::Approval
+            Action::Fork | Action::Stop | Action::CloseAgent | Action::Usage | Action::Approval
         ) && let Some(owner) = self.session_column(session_id, cx)
         {
             let id = session_id.to_owned();
@@ -377,6 +389,7 @@ impl Shell {
                     self.approvals_focus.focus(window);
                 }
             }
+            Action::CloseAgent => self.close_agent(index, session_id, cx),
             Action::CopyLink => self.copy_sidebar_session_link(session_id, cx),
             Action::CopyId => {
                 cx.write_to_clipboard(ClipboardItem::new_string(session_id.to_owned()))

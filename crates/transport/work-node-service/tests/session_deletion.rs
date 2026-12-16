@@ -269,3 +269,33 @@ async fn interrupted_delete_keeps_resource_apply_and_authoring_out_of_the_writer
     assert_eq!(owner.get_session(&other).await.unwrap().status, "ready");
     owner.shutdown().await;
 }
+
+#[tokio::test]
+async fn releasing_agent_refuses_busy_and_blocks_background_reacquisition() {
+    for busy in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (owner, id, _, history) = session_fixture(&temp).await;
+        owner.open_session(&id).await.unwrap();
+        if busy {
+            owner
+                .prompt(&id, "headless-owner-hold-fixture")
+                .await
+                .unwrap();
+        }
+        let result = owner.close_idle_session(&id).await;
+        assert!(history.exists());
+        if busy {
+            assert!(result.is_err());
+            assert_eq!(owner.get_session(&id).await.unwrap().status, "running");
+        } else {
+            result.unwrap();
+            assert!(owner.session_access(&id).await.is_err());
+            assert!(owner.subscribe(&id, 0).await.is_err());
+            assert!(owner.runtime_state(&id).await.is_err());
+            assert_eq!(owner.get_session(&id).await.unwrap().status, "offline");
+            owner.open_session(&id).await.unwrap();
+            owner.session_access(&id).await.unwrap();
+        }
+        owner.shutdown().await;
+    }
+}

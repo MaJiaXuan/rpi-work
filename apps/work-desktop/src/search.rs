@@ -283,7 +283,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_workbench_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workbench_search.open = false;
         self.composer.inputs.end_drag();
         self.search.clear();

@@ -595,7 +595,30 @@ async fn perform(
         return Ok(Json(value).into_response());
     }
     let path_query = query.get("path").map_or("", String::as_str);
+    // Local history can include CLI-only conversations outside the shared registry.
+    // The browser observer also uses a control token, but lacks desktop authority.
+    let desktop = state.security.is_control()
+        && matches!(state.project_file_access, ProjectFileAccess::Local);
     let value = match (method.as_str(), parts.as_slice()) {
+        ("POST", ["local", "saved-conversations"]) if desktop => {
+            json!(w.saved_conversations(text(&body, "project")?).await?)
+        }
+        ("POST", ["local", "saved-conversations", "preview"]) if desktop => {
+            json!(
+                w.preview_saved_conversation(text(&body, "project")?, text(&body, "id")?)
+                    .await?
+            )
+        }
+        ("POST", ["local", "saved-conversations", "open"]) if desktop => {
+            json!(
+                w.continue_saved_conversation(text(&body, "project")?, text(&body, "id")?)
+                    .await?
+            )
+        }
+        ("POST", ["local", "close-agent"]) if desktop => {
+            w.close_idle_session(text(&body, "id")?).await?;
+            Value::Null
+        }
         ("POST", ["local", "restricted-session"]) if state.security.is_control() => {
             #[derive(serde::Deserialize)]
             #[serde(deny_unknown_fields)]

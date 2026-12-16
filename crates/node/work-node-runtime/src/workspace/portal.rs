@@ -6,6 +6,8 @@ use super::{LocalError, LocalWorkspace, Path, PathBuf, WorkspaceError};
 use futures_util::StreamExt;
 mod accelerator;
 mod download;
+#[cfg(test)]
+mod tls_tests;
 pub(super) use download::Downloads;
 use download::{Lease, cancelled};
 use rpi_extcore::resources::{
@@ -194,15 +196,38 @@ fn catalog_query(query: &PortalQuery) -> Result<Vec<(&'static str, String)>, Wor
         ("perPage", query.per_page.to_string()),
     ])
 }
+
+const CERTIFICATE_ERROR: &str = "portal TLS certificate verification failed";
+const TLS_ERROR: &str = "portal TLS handshake failed";
+
+// Never forward a formatted error chain. It can contain proxy credentials,
+// private endpoints, search terms and certificate details.
+fn request_failure(error: &reqwest::Error) -> WorkspaceError {
+    let mut cause: &(dyn std::error::Error + 'static) = error;
+    loop {
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            return unavailable(match tls {
+                rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+                    CERTIFICATE_ERROR
+                }
+                _ => TLS_ERROR,
+            });
+        }
+        // io::Error::source skips the wrapped error itself.
+        let next = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .map(|inner| inner as &dyn std::error::Error)
+            .or_else(|| cause.source());
+        let Some(next) = next else { break };
+        cause = next;
+    }
+    unavailable("portal unavailable")
+}
+
 fn client(network: Option<&NetworkSettings>) -> Result<reqwest::Client, WorkspaceError> {
-    let builder = reqwest::Client::builder();
-    let builder = match network {
-        Some(network) => network
-            .configure(builder)
-            .map_err(|_| unavailable("portal download proxy unavailable"))?,
-        None => builder,
-    };
-    builder
+    NetworkSettings::configure_optional(network, reqwest::Client::builder())
+        .map_err(unavailable)?
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("rpi-work/", env!("CARGO_PKG_VERSION")))
@@ -232,6 +257,7 @@ async fn fetch_portal<T: DeserializeOwned>(
     let client = client(network)?;
     let mut seen = std::collections::HashSet::new();
     let mut failure = unavailable("portal unavailable");
+    let mut tls_failure = None;
     let specific = network
         .and_then(|settings| settings.url_override(setting?))
         .cloned();
@@ -254,10 +280,16 @@ async fn fetch_portal<T: DeserializeOwned>(
         };
         match fetch(client.get(endpoint).query(filters)).await {
             Ok(value) => return Ok(value),
+            // Preserve a TLS diagnosis if a later fallback also fails.
+            Err(
+                error @ WorkspaceError::Local(LocalError::PortalUnavailable(
+                    CERTIFICATE_ERROR | TLS_ERROR,
+                )),
+            ) => tls_failure = Some(error),
             Err(error) => failure = error,
         }
     }
-    Err(failure)
+    Err(tls_failure.unwrap_or(failure))
 }
 
 fn extension_cdn(
@@ -284,7 +316,7 @@ async fn fetch<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<
     let response = request
         .send()
         .await
-        .map_err(|_| unavailable("portal unavailable"))?;
+        .map_err(|error| request_failure(&error))?;
     if response.status().is_server_error() {
         return Err(unavailable(
             if response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR {

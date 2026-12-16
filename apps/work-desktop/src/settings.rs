@@ -1876,6 +1876,7 @@ impl Shell {
         self.mcp_settings.leave(cx);
         self.plugin_ui.settings = None;
         self.settings.open = false;
+        self.agent_navigation = None;
         self.settings.install_for = None;
         self.settings.git_draft = Default::default();
         self.settings.selected_desktop_actions.clear();
@@ -1965,6 +1966,24 @@ impl Shell {
             .collect()
     }
 
+    pub(super) fn settings_page_label(&self) -> &'static str {
+        self.settings.section.label(self.preferences.locale)
+    }
+
+    pub(super) fn settings_edit_in_progress(&self) -> bool {
+        self.provider_settings.editing()
+            || self.settings.git_draft.instructions.is_some()
+            || self.resource_catalog_form_open()
+            || self.settings_form_open()
+            || self.active_settings_modal_focus().is_some()
+            || self.mcp_editor_visible()
+            || self
+                .settings
+                .update_network_form
+                .as_ref()
+                .is_some_and(|form| form.changed(self.download_network()))
+    }
+
     pub(super) fn desktop_settings_section(
         &mut self,
         id: &str,
@@ -1982,17 +2001,7 @@ impl Shell {
             .flat_map(|(_, links)| links.iter())
             .find(|link| link.id == id)
             .ok_or("Unknown settings section")?;
-        if self.provider_settings.editing()
-            || self.resource_catalog_form_open()
-            || self.settings_form_open()
-            || self.active_settings_modal_focus().is_some()
-            || self.mcp_editor_visible()
-            || self
-                .settings
-                .update_network_form
-                .as_ref()
-                .is_some_and(|form| form.changed(self.download_network()))
-        {
+        if self.settings_edit_in_progress() {
             return Err("Finish the current settings form first".into());
         }
         if !self.settings.open {

@@ -120,6 +120,7 @@ impl Shell {
             || self.project_form.open
             || self.project_form.removal.is_some()
             || self.question.is_some()
+            || self.saved_conversations.is_some()
             || self.session_management.open()
             || self.layout.overlay.is_some()
             || self.layout.inspector_fullscreen
@@ -301,7 +302,14 @@ impl Shell {
             .when_some(self.navigation_icon_menu(cx), |body, menu| {
                 body.child(gpui::deferred(menu).with_priority(5))
             });
-        self.workbench_dialogs(workbench, &geometry, window, cx)
+        let workbench = self.workbench_dialogs(workbench, &geometry, window, cx);
+        workbench.when_some(self.agent_navigation_notice(cx), |body, notice| {
+            body.capture_key_down(cx.listener(|shell, _, _, cx| {
+                shell.agent_navigation = None;
+                cx.notify();
+            }))
+            .child(gpui::deferred(notice).with_priority(115))
+        })
     }
 
     fn workbench_key_down(
@@ -744,6 +752,9 @@ impl Shell {
             })
             .when_some(self.changelog_dialog(height, cx), |body, dialog| {
                 body.child(gpui::deferred(dialog).with_priority(140))
+            })
+            .when_some(self.saved_conversations_dialog(cx), |body, dialog| {
+                body.child(gpui::deferred(dialog).with_priority(100))
             })
             .when_some(self.session_management_dialog(cx), |body, dialog| {
                 body.child(

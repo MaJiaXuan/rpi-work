@@ -96,6 +96,8 @@ mod review;
 mod rich_text;
 #[path = "rpi_hosts.rs"]
 mod rpi_hosts;
+#[path = "saved_conversations.rs"]
+mod saved_conversations;
 #[path = "session_action.rs"]
 pub(crate) mod session_action;
 #[path = "session_context.rs"]
@@ -244,6 +246,7 @@ pub struct Shell {
     startup: Option<startup::Setup>,
     local_recovery: Option<startup::LocalRecovery>,
     desktop_tools: Option<gpui::Task<()>>,
+    agent_navigation: Option<desktop_tools::AgentNavigation>,
     delivery: prompt_delivery::Delivery,
     palette: Palette,
     preferences: settings::Preferences,
@@ -279,6 +282,8 @@ pub struct Shell {
     question: Option<question::Question>,
     settled_question_focus: Option<(usize, FocusHandle)>,
     question_drafts: question::QuestionDrafts,
+    saved_conversations: Option<saved_conversations::Panel>,
+    closing_agent: Option<String>,
     session_management: session_management::Panel,
     session_filter: session_filter::Panel,
     session_tabs: session_tabs::Tabs,
@@ -343,6 +348,7 @@ impl Shell {
             startup: None,
             local_recovery: None,
             desktop_tools: None,
+            agent_navigation: None,
             delivery: prompt_delivery::Delivery::default(),
             palette: Palette::from_theme(
                 preferences.theme_definition(),
@@ -382,6 +388,8 @@ impl Shell {
             question: None,
             settled_question_focus: None,
             question_drafts: Default::default(),
+            saved_conversations: None,
+            closing_agent: None,
             session_management: session_management::Panel::default(),
             session_filter: session_filter::Panel::new(cx),
             session_tabs: session_tabs::Tabs::default(),

@@ -4,6 +4,8 @@ use serde_json::Value;
 
 use crate::{Url, parse_url};
 
+mod tls;
+
 pub const OFFICIAL_ASSET_CDN: &str = "https://assets.bigfisharc.cn";
 
 /// The release namespace differs between WorkrPi and the native resource mirrors.
@@ -283,11 +285,21 @@ impl NetworkSettings {
         &self,
         builder: reqwest::ClientBuilder,
     ) -> Result<reqwest::ClientBuilder, String> {
-        let Some(proxy) = &self.proxy else {
+        Self::configure_optional(Some(self), builder).map_err(str::to_owned)
+    }
+
+    /// Apply process trust settings even when a node has no desktop settings.
+    /// Errors are fixed messages safe to return over the node API.
+    pub fn configure_optional(
+        settings: Option<&Self>,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<reqwest::ClientBuilder, &'static str> {
+        let builder = tls::configure(builder)?;
+        let Some(proxy) = settings.and_then(Self::proxy) else {
             return Ok(builder);
         };
-        let proxy = reqwest::Proxy::all(proxy.as_str())
-            .map_err(|error| error.without_url().to_string())?
+        let proxy = reqwest::Proxy::all(proxy)
+            .map_err(|_| "download proxy configuration failed")?
             .no_proxy(reqwest::NoProxy::from_env());
         Ok(builder.proxy(proxy))
     }

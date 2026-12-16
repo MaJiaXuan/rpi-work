@@ -1461,6 +1461,47 @@ impl Node {
         self.client.is_local()
     }
 
+    pub(super) fn close_agent(&self, id: String) -> JoinHandle<Result<(), ClientError>> {
+        let client = self.client.clone();
+        self.runtime
+            .spawn(async move { client.close_idle_session(&id).await })
+    }
+    pub(super) fn saved_conversations(
+        &self,
+        project: String,
+    ) -> JoinHandle<Result<Vec<work_core::api::SavedConversation>, ClientError>> {
+        let client = self.client.clone();
+        self.runtime
+            .spawn(async move { client.saved_conversations(&project).await })
+    }
+    pub(super) fn continue_saved_conversation(
+        &self,
+        project: String,
+        id: String,
+    ) -> JoinHandle<Result<SessionItem, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            client
+                .continue_saved_conversation(&project, &id)
+                .await
+                .map(Into::into)
+        })
+    }
+    pub(super) fn preview_saved_conversation(
+        &self,
+        project: String,
+        id: String,
+    ) -> JoinHandle<Result<ConversationPreviewPage, ClientError>> {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let messages = client.preview_saved_conversation(&project, &id).await?;
+            Ok(ConversationPreviewPage {
+                messages,
+                before: None,
+            })
+        })
+    }
+
     pub(super) fn sessions(&self) -> JoinHandle<Result<Vec<SessionItem>, ClientError>> {
         let client = self.client.clone();
         self.runtime.spawn(async move {
@@ -2498,10 +2539,14 @@ async fn watch_session(
     output: &mpsc::Sender<Result<SessionFrame, ClientError>>,
 ) -> Result<(), ClientError> {
     use work_viewmodel::config_requests::bounded;
-    let initial_access = bounded("读取会话能力", client.session_access(id)).await?;
-    let mut connection = client
-        .connect_session_with_access(id, &initial_access)
-        .await?;
+    let mut connection = if client.is_local() {
+        // Explicit open precedes capability reads for an agent released to the CLI.
+        client.connect_session(id).await?
+    } else {
+        let access = bounded("读取会话能力", client.session_access(id)).await?;
+        client.connect_session_with_access(id, &access).await?
+    };
+    let initial_access = connection.subscription_access().clone();
     let mut access = AccessObservation {
         current: Some(initial_access),
         refresh: None,

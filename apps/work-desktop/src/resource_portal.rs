@@ -30,6 +30,10 @@ fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String
     match reason {
         failure::CATALOG_INTERNAL => "资源目录服务异常（HTTP 500），请稍后刷新目录。",
         failure::CATALOG_UNAVAILABLE => "资源目录服务暂时不可用，请稍后刷新目录。",
+        "portal TLS certificate verification failed" => {
+            "资源目录证书校验失败。请检查节点系统信任的根证书或配置 RPI_CA_BUNDLE_FILE。"
+        }
+        "portal TLS handshake failed" => "与资源目录的 TLS 握手失败。请检查节点网络和代理设置。",
         "portal unavailable" => "无法连接资源目录，请检查节点网络后重试。",
         "portal returned an unsuccessful status; refresh the catalog" => {
             "资源目录请求失败，请稍后刷新目录。"

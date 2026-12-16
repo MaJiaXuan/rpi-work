@@ -113,7 +113,9 @@ impl Shell {
                             .as_str()
                             .and_then(FileReference::parse)
                             .ok_or("Invalid file location")?;
-                        shell.open_file_reference(&id, &file, window, cx);
+                        shell.with_agent_navigation(|shell| {
+                            shell.open_file_reference(&id, &file, window, cx);
+                        });
                         result["status"] = json!("open_requested");
                     }
                     Ok(result)

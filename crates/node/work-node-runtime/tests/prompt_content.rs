@@ -69,6 +69,7 @@ fn main() {
     let id = "prompt-test".to_owned();
     registry
         .upsert(rpi_extcore::registry::RegistryEntry {
+            title_source: None,
             session_id: id.clone(),
             project_id: Some(project.id),
             title: None,

@@ -6463,23 +6463,7 @@ dependencies = [
  "base64 0.22.1",
  "fs2",
  "futures-util",
- "rpi-mcp-core 0.1.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rpi-extcore"
-version = "0.2.16"
-source = "git+https://github.com/pi-rust/rpi-extension?rev=b26b7d2ac216fece915229d19145ac7ef8675426#b26b7d2ac216fece915229d19145ac7ef8675426"
-dependencies = [
- "base64 0.22.1",
- "fs2",
- "futures-util",
- "rpi-mcp-core 0.1.1 (git+https://github.com/pi-rust/rpi-extension?rev=b26b7d2ac216fece915229d19145ac7ef8675426)",
+ "rpi-mcp-core 0.1.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6496,12 +6480,31 @@ dependencies = [
  "fs2",
  "futures-util",
  "nix 0.29.0",
- "rpi-mcp-core 0.1.6",
+ "rpi-mcp-core 0.1.6 (git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead)",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "rpi-extcore"
+version = "0.2.27"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=d76d2051c3f304298e5740fcc1de7a1288500b4c#d76d2051c3f304298e5740fcc1de7a1288500b4c"
+dependencies = [
+ "base64 0.22.1",
+ "fs2",
+ "futures-util",
+ "nix 0.29.0",
+ "rpi-mcp-core 0.1.6 (git+https://github.com/pi-rust/rpi-extension?rev=d76d2051c3f304298e5740fcc1de7a1288500b4c)",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -6539,22 +6542,24 @@ dependencies = [
 
 [[package]]
 name = "rpi-mcp-core"
-version = "0.1.1"
-source = "git+https://github.com/pi-rust/rpi-extension?rev=b26b7d2ac216fece915229d19145ac7ef8675426#b26b7d2ac216fece915229d19145ac7ef8675426"
+version = "0.1.6"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
 dependencies = [
- "libc",
+ "fs2",
+ "glob",
+ "nix 0.29.0",
  "reqwest",
+ "rpi-plugin-sdk",
  "serde",
  "serde_json",
  "tokio",
  "url",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rpi-mcp-core"
 version = "0.1.6"
-source = "git+https://github.com/pi-rust/rpi-extension?rev=080d87aa6df7129f01fac334de8c2f23fbc55ead#080d87aa6df7129f01fac334de8c2f23fbc55ead"
+source = "git+https://github.com/pi-rust/rpi-extension?rev=d76d2051c3f304298e5740fcc1de7a1288500b4c#d76d2051c3f304298e5740fcc1de7a1288500b4c"
 dependencies = [
  "fs2",
  "glob",
@@ -10265,7 +10270,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "resvg",
- "rpi-extcore 0.2.16",
+ "rpi-extcore 0.2.27",
  "rpi-mess",
  "serde",
  "serde_json",
@@ -10306,6 +10311,8 @@ name = "work-downloads"
 version = "0.1.0"
 dependencies = [
  "reqwest",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
  "url",
 ]
@@ -10412,8 +10419,9 @@ dependencies = [
  "getrandom 0.3.4",
  "libc",
  "reqwest",
- "rpi-extcore 0.2.16",
- "rpi-mcp-core 0.1.1 (git+https://github.com/pi-rust/rpi-extension?rev=b26b7d2ac216fece915229d19145ac7ef8675426)",
+ "rpi-extcore 0.2.27",
+ "rpi-mcp-core 0.1.6 (git+https://github.com/pi-rust/rpi-extension?rev=d76d2051c3f304298e5740fcc1de7a1288500b4c)",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

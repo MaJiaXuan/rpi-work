@@ -18,6 +18,10 @@ use work_host::setup::DesktopSetup;
 #[path = "desktop_project_queries.rs"]
 mod project_queries;
 
+#[path = "desktop_tools/navigation.rs"]
+mod navigation;
+pub(super) use navigation::AgentNavigation;
+
 macro_rules! actions {
     ($( $(#[$attr:meta])* $case:ident => ($name:literal, $args:literal, $help:literal, $english:literal) ),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq)]
@@ -498,8 +502,12 @@ impl Shell {
                 }
                 Err(error) => respond(Err(error)),
             }
-        } else {
+        } else if panel.is_some() {
             respond(self.desktop_action(session, action, &request, panel, window, cx));
+        } else {
+            respond(self.with_agent_navigation(|shell| {
+                shell.desktop_action(session, action, &request, None, window, cx)
+            }));
         }
     }
 
@@ -543,6 +551,29 @@ impl Shell {
             .project
             .and_then(|i| self.snapshot.projects.get(i))
             .filter(|p| !p.removed);
+        if matches!(
+            action,
+            Settings
+                | Resources
+                | Search
+                | Refresh
+                | Install
+                | ResourceChange
+                | Providers
+                | ProviderAdd
+                | ProviderEdit
+                | NodeConnect
+                | SessionResources
+        ) {
+            self.check_agent_settings_navigation()?;
+        }
+        if matches!(
+            action,
+            AddProject | ProjectRename | SessionStatus | SessionRename
+        ) && !self.navigation_keyboard_enabled()
+        {
+            return Err("Finish the current dialog first".into());
+        }
         let result = match action {
             Capabilities => {
                 json!({"actions":Action::catalog(&self.preferences.disabled_desktop_actions),"commands":search::COMMANDS.iter().map(|c|json!({"id":c.id,"name":c.label.0,"available":c.available(self,window)})).collect::<Vec<_>>(),"settings":Self::desktop_settings_sections()})
@@ -567,7 +598,21 @@ impl Shell {
                     .iter()
                     .find(|c| c.id == id && c.available(self, window))
                     .ok_or("Workbench command unavailable")?;
-                (command.execute)(self, window, cx);
+                match id {
+                    "workbench.settings.open"
+                    | "workbench.settings.edit-file"
+                    | "workbench.collaboration.open" => self.check_agent_settings_navigation()?,
+                    _ if !self.navigation_keyboard_enabled() => {
+                        return Err("Finish the current dialog first".into());
+                    }
+                    _ => {}
+                }
+                // Only keyboard activation needs to wait for the key release.
+                if id == "workbench.context.open" {
+                    self.open_session_context(window, cx);
+                } else {
+                    (command.execute)(self, window, cx);
+                }
                 json!({"status":"dispatched","id":id})
             }
             ReadPrefs => return self.desktop_preferences(None, window, cx),
@@ -583,7 +628,9 @@ impl Shell {
                 json!({"status":"opened"})
             }
             CloseSettings => {
-                self.close_settings(window, cx);
+                if self.settings.open && self.check_agent_settings_navigation().is_ok() {
+                    self.close_settings(window, cx);
+                }
                 json!({"status":if self.settings.open{"still_open"}else{"closed"}})
             }
             Projects => {

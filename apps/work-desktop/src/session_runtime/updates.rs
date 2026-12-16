@@ -371,6 +371,12 @@ impl Shell {
             }
             self.composer.config.pending(index, &mut pending);
             self.queue.pending(index, &mut pending);
+            pending.submitting |= self.closing_agent.as_ref().is_some_and(|id| {
+                self.snapshot
+                    .sessions
+                    .get(index)
+                    .is_some_and(|s| s.id == *id)
+            });
         }
         pending
     }

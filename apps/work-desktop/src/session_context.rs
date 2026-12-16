@@ -615,7 +615,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn close_session_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_session_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session_context.open = false;
         self.refresh_activity_clock(cx);
         self.session_context.prefix_read = None;

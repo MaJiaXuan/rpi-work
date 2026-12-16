@@ -48,7 +48,7 @@ flowchart TB
 
 `work-core::api` 重导出 `work-node-api` 契约；权威实现位于 `work-node-runtime`。`NodeApi` 是进程内 object-safe 应用端口，future/事件流不强制 `Send`；它不是网络协议或授权凭据。HTTP handler 适配已有 owner，不能因此假定所有操作均通过 trait 动态分发。
 
-当前 `rpi-extcore` 锁定 Git revision `b26b7d2ac216fece915229d19145ac7ef8675426`，manifest 版本为 `=0.2.16`。该 revision 的内容不能用 crates.io 同版本号替换；构建不依赖相邻仓库或本机路径覆盖。依赖细节见[资源与源码服务](resources.md)。
+当前 `rpi-extcore` 锁定 Git revision `d76d2051c3f304298e5740fcc1de7a1288500b4c`，manifest 版本为 `=0.2.27`。该 revision 的内容不能用 crates.io 同版本号替换；构建不依赖相邻仓库或本机路径覆盖。依赖细节见[资源与源码服务](resources.md)。
 
 ## 启动与生命周期
 

@@ -51,6 +51,7 @@ mod project_git;
 mod project_search;
 pub(crate) mod providers;
 mod resources;
+mod saved_sessions;
 mod session_selection;
 mod slash;
 mod usage;
@@ -506,6 +507,8 @@ impl LocalWorkspace {
                 .clone(),
             session_dir: self.inner.session_dir.clone(),
             registry,
+            auto_names: false,
+            title_generator: None,
         };
         let service =
             Service::new(config).map_err(|e| LocalError::Initialization(e.to_string()))?;
@@ -1349,9 +1352,21 @@ impl LocalWorkspace {
     }
 
     pub async fn delete_session(&self, session_id: &str) -> Result<(), WorkspaceError> {
+        self.retire_session(session_id, true).await
+    }
+
+    /// Release the native writer without archiving or deleting the session.
+    pub async fn close_idle_session(&self, session_id: &str) -> Result<(), WorkspaceError> {
+        self.retire_session(session_id, false).await
+    }
+
+    async fn retire_session(&self, session_id: &str, delete: bool) -> Result<(), WorkspaceError> {
         let lease = self.inner.lifecycle.clone().read_owned().await;
         local(self.lock().map(|_| ()))?;
         if self.contains_agent_session(session_id)? {
+            if !delete {
+                return Err(unsupported("close_idle_session", "acp"));
+            }
             return self.inner.agents.delete(session_id).await;
         }
         let service = self.session_service(session_id)?;
@@ -1370,10 +1385,14 @@ impl LocalWorkspace {
         let id = session_id.to_owned();
         tokio::spawn(async move {
             let (_lease, _exclusive) = (lease, exclusive);
-            owner.delete_native_session(&service, &id).await
+            if delete {
+                owner.delete_native_session(&service, &id).await
+            } else {
+                owner.release_native_session(&service, &id).await
+            }
         })
         .await
-        .map_err(|_| LocalError::Initialization("native session deletion worker failed".into()))?
+        .map_err(|_| LocalError::Initialization("native session retirement worker failed".into()))?
     }
     pub async fn open_session(&self, session_id: &str) -> Result<SessionSummary, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
@@ -1383,7 +1402,9 @@ impl LocalWorkspace {
             return self.inner.agents.summary(session_id);
         }
         let service = self.session_service(session_id)?;
-        let (summary, _, _) = self.open_native_session(&service, session_id).await?;
+        let summary = self
+            .explicit_native_open(&service, session_id, None)
+            .await?;
         self.enrich_summary(&service, summary)
     }
     pub async fn snapshot(&self, session_id: &str) -> Result<Snapshot, WorkspaceError> {
@@ -1406,6 +1427,7 @@ impl LocalWorkspace {
         }
         let service = self.session_service(session)?;
         let query = service::RunTimingsQuery {
+            all: false,
             entry_ids: query.entry_ids,
             cursor: query.cursor,
         };
@@ -1543,6 +1565,7 @@ impl LocalWorkspace {
                 service::SnapshotOptions {
                     limit,
                     include_history: Some(false),
+                    include_parent_ids: false,
                 },
             )
             .await,

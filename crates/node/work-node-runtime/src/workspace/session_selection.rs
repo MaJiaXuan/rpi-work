@@ -32,6 +32,7 @@ pub(super) struct Selections(Mutex<HashMap<String, Arc<tokio::sync::Mutex<LiveSe
 #[derive(Default)]
 pub(super) struct LiveSelection {
     host: Weak<HostSession>,
+    released: bool,
     restore_error: Option<&'static str>,
 }
 
@@ -59,7 +60,9 @@ impl Selections {
                 // Keep live hosts and any operation holding or waiting for its lock.
                 states.retain(|_, state| {
                     Arc::strong_count(state) > 1
-                        || state.try_lock().map_or(true, |s| s.host.strong_count() > 0)
+                        || state
+                            .try_lock()
+                            .map_or(true, |s| s.released || s.host.strong_count() > 0)
                 });
                 states.entry(id.to_owned()).or_default().clone()
             }
@@ -92,13 +95,72 @@ impl LocalWorkspace {
         service: &Service,
         id: &str,
     ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
-        let selection = self.inner.session_selections.lock(id).await?;
+        self.admit_native_host(service, id, false, None).await
+    }
+
+    pub(super) async fn release_native_session(
+        &self,
+        service: &Service,
+        id: &str,
+    ) -> Result<(), WorkspaceError> {
+        let mut selection = self.inner.session_selections.lock(id).await?;
+        let _: Value = decode(service::close_idle_session(service, id.into()).await)?;
+        // A read, subscription retry or stale command must not reacquire the writer.
+        selection.released = true;
+        Ok(())
+    }
+
+    pub(super) async fn explicit_native_open(
+        &self,
+        service: &Service,
+        id: &str,
+        project: Option<String>,
+    ) -> Result<SessionSummary, WorkspaceError> {
+        let (summary, host, mut selection) =
+            self.admit_native_host(service, id, true, project).await?;
+        selection.restore(&host, &selection_path(service, id)).await;
+        Ok(summary)
+    }
+
+    async fn admit_native_host(
+        &self,
+        service: &Service,
+        id: &str,
+        explicit: bool,
+        project: Option<String>,
+    ) -> Result<(SessionSummary, Arc<HostSession>, SelectionGuard), WorkspaceError> {
+        let mut selection = self.inner.session_selections.lock(id).await?;
+        if selection.released && !explicit {
+            return Err(LocalError::Service {
+                kind: ReplyKind::Conflict,
+                message: "Agent closed. Open the conversation to continue.".into(),
+            }
+            .into());
+        }
+        if project.is_some() {
+            match self.session_service(id) {
+                Ok(existing) if !std::ptr::eq(existing.as_ref(), service) => {
+                    return Err(LocalError::InvalidInput(
+                        "Session belongs to another project".into(),
+                    )
+                    .into());
+                }
+                Err(WorkspaceError::Local(LocalError::NotFound(_))) | Ok(_) => (),
+                Err(error) => return Err(error),
+            }
+        }
         let service = service.clone();
         let id = id.to_owned();
         // A cancelled caller must not drop the session lock while core's retained
         // open task is still able to publish a replacement host.
         tokio::spawn(async move {
-            let summary = decode(service::open_session(&service, id.clone()).await)?;
+            let summary = decode(match project {
+                Some(project) => {
+                    service::open_saved_session(&service, id.clone(), Some(&project)).await
+                }
+                None => service::open_session(&service, id.clone()).await,
+            })?;
+            selection.released = false;
             let host = service
                 .live_session(&id)
                 .await

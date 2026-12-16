@@ -6,7 +6,7 @@ use crate::{icons::icon, shell::provider_settings::configured_model_options};
 
 #[derive(Default)]
 pub(super) struct Controls {
-    instructions: Option<Entity<InputState>>,
+    pub(super) instructions: Option<Entity<InputState>>,
     invalid_instructions: bool,
     models: Option<ModelList>,
 }

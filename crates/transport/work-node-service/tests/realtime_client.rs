@@ -325,7 +325,15 @@ async fn supervised_local_client_uses_ipc_for_requests_and_realtime() {
     );
     let local = WorkClient::local_control_ipc(&endpoint, capability).unwrap();
     let facade = work_client::WorkspaceClient::Remote(local.clone());
-    let project = &local.projects().await.unwrap()[0].id;
+    let projects = local.projects().await.unwrap();
+    let project = &projects[0].id;
+    // Exercise the same idle proof as the session retirement fixture.
+    std::fs::write(
+        PathBuf::from(&projects[0].path).join("test-session-deletion"),
+        [],
+    )
+    .unwrap();
+    check_desktop_history_access(&f, &facade, project).await;
     assert!(
         facade
             .create_restricted_session(project, &["bash"])
@@ -374,8 +382,38 @@ async fn supervised_local_client_uses_ipc_for_requests_and_realtime() {
             .success
     );
     verify_private_session_with_history(&f, &local).await;
+    facade.close_idle_session(&f.sessions[0]).await.unwrap();
+    assert_eq!(
+        f.owner.get_session(&f.sessions[0]).await.unwrap().status,
+        "offline"
+    );
     private.drain().await.unwrap();
     f.finish().await;
+}
+
+async fn check_desktop_history_access(
+    f: &Fixture,
+    facade: &work_client::WorkspaceClient,
+    project: &str,
+) {
+    assert_eq!(facade.saved_conversations(project).await.unwrap(), vec![]);
+    for path in [
+        "saved-conversations",
+        "saved-conversations/open",
+        "saved-conversations/preview",
+        "close-agent",
+    ] {
+        let status = reqwest::Client::new()
+            .post(format!("http://{}/api/v1/local/{path}", f.server.address()))
+            .header("cookie", &f.cookie)
+            .header("x-rpi-web", "1")
+            .json(&json!({"project":project,"id":f.sessions[0]}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, 404, "{path}");
+    }
 }
 
 async fn verify_private_session_with_history(f: &Fixture, local: &WorkClient) {

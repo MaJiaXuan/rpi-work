@@ -34,6 +34,91 @@ impl From<WorkClient> for WorkspaceClient {
 }
 
 impl WorkspaceClient {
+    pub async fn saved_conversations(
+        &self,
+        project: &str,
+    ) -> Result<Vec<work_core::api::SavedConversation>, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/saved-conversations",
+                        serde_json::json!({"project":project}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("saved_conversations", "http-sse")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .saved_conversations(project)
+                .await
+                .map_err(Into::into),
+        }
+    }
+    pub async fn preview_saved_conversation(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<Vec<Value>, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/saved-conversations/preview",
+                        serde_json::json!({"project":project,"id":id}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("preview_saved_conversation", "http-sse")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .preview_saved_conversation(project, id)
+                .await
+                .map_err(Into::into),
+        }
+    }
+    pub async fn continue_saved_conversation(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<SessionSummary, ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post(
+                        "api/v1/local/saved-conversations/open",
+                        serde_json::json!({"project":project,"id":id}),
+                    )
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("continue_saved_conversation", "http-sse")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .continue_saved_conversation(project, id)
+                .await
+                .map_err(Into::into),
+        }
+    }
+    pub async fn close_idle_session(&self, id: &str) -> Result<(), ClientError> {
+        match self {
+            Self::Remote(client) if client.is_local_control() => {
+                client
+                    .post("api/v1/local/close-agent", serde_json::json!({"id":id}))
+                    .await
+            }
+            Self::Remote(_) => Err(unsupported("close_idle_session", "http-sse")),
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            Self::Local(client) => client
+                .node_owner()
+                .close_idle_session(id)
+                .await
+                .map_err(Into::into),
+        }
+    }
+
     pub async fn agent_backends(&self) -> Result<Vec<crate::AgentBackendOption>, ClientError> {
         match self {
             Self::Remote(client) => client.agent_backends().await,

@@ -361,6 +361,7 @@ enum ProjectAction {
     SwitchNode,
     Open,
     NewConversation,
+    SavedConversations,
     Plugin(super::desktop_plugins::ProjectDestination),
     ResourceConfiguration,
     Rename,
@@ -382,6 +383,10 @@ impl ProjectAction {
             ),
             Self::Open => ("folder", locale.text("打开此项目", "Open This Project")),
             Self::Plugin(destination) => ("plus", &destination.title),
+            Self::SavedConversations => (
+                "message-circle",
+                locale.text("打开 rpi 历史会话", "Open Saved rpi Conversations"),
+            ),
             Self::NewConversation => ("compose", locale.text("新建对话", "New Conversation")),
             Self::ResourceConfiguration => (
                 "blocks",
@@ -712,7 +717,8 @@ impl Shell {
     }
 
     pub(super) fn navigation_keyboard_enabled(&self) -> bool {
-        self.changelog.is_none()
+        self.saved_conversations.is_none()
+            && self.changelog.is_none()
             && !self.runtime_dialog_open()
             && !self.settings.open
             && !self.workbench_search.open
@@ -2072,6 +2078,7 @@ impl Shell {
             (ProjectAction::SwitchNode, inactive && target.node.is_some()),
             (ProjectAction::Open, inactive),
             (ProjectAction::NewConversation, true),
+            (ProjectAction::SavedConversations, local),
             (ProjectAction::ResourceConfiguration, target.node.is_some()),
             (ProjectAction::Rename, target.node.is_some()),
             (ProjectAction::Icon, true),
@@ -2358,6 +2365,7 @@ impl Shell {
                     self.open_project_welcome(index, window, cx);
                 }
             }
+            ProjectAction::SavedConversations => self.open_saved_conversations(index, window, cx),
             ProjectAction::NewConversation => {
                 self.create_project_session(index, super::SessionCreation::New, window, cx);
             }
