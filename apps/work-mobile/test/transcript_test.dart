@@ -377,6 +377,119 @@ void main() {
     },
   );
 
+  test(
+    'one user turn stays one row across anonymous start and persisted end',
+    () {
+      const start = WireEvent(
+        type: 'message_start',
+        seq: 1,
+        data: {
+          'id': 'event-1',
+          'message': {'kind': 'user', 'timestamp': 42, 'content': '继续开发'},
+        },
+      );
+      const end = WireEvent(
+        type: 'message_end',
+        seq: 2,
+        data: {
+          'id': 'event-2',
+          'messageId': 'saved',
+          'message': {'kind': 'user', 'timestamp': 43, 'content': '继续开发'},
+        },
+      );
+      final transcript = _snapshot(events: [start, end]);
+      expect(transcript.messages.single.id, 'saved');
+      expect(transcript.messages.single.text, '继续开发');
+      final restored = _snapshot(
+        events: [start, end],
+        messages: [
+          {
+            'entryId': 'saved',
+            'role': 'user',
+            'timestamp': 43,
+            'content': '继续开发',
+          },
+        ],
+      );
+      expect(restored.displayMessages.single.id, 'saved');
+    },
+  );
+
+  test('user replay matches a timestamped history row once even when only history has an ID', () {
+    const message = {'role': 'user', 'content': '继续开发', 'timestamp': 42};
+    const start = WireEvent(
+      type: 'message_start',
+      seq: 1,
+      data: {'message': message},
+    );
+    const end = WireEvent(
+      type: 'message_end',
+      seq: 2,
+      data: {'message': message},
+    );
+    final saved = {...message, 'entryId': 'canonical'};
+    final restored = _snapshot(events: [start, end], messages: [saved]);
+    expect(restored.messages.single.id, 'canonical');
+    final mid = _snapshot(events: [start], messages: [saved]);
+    expect(mid.messages.single.id, 'canonical');
+    mid.apply(
+      const WireEvent(type: 'message_end', seq: 5, data: {'message': message}),
+    );
+    expect(mid.messages.single.id, 'canonical');
+    final repeated = _snapshot(
+      events: [
+        end,
+        const WireEvent(
+          type: 'message_end',
+          seq: 3,
+          data: {'message': message},
+        ),
+      ],
+      messages: [saved],
+    );
+    expect(repeated.messages, hasLength(2));
+  });
+
+  test('open user echo survives a snapshot boundary without consuming a later identical turn', () {
+    const message = {'kind': 'user', 'content': '继续开发'};
+    final restored = _snapshot(
+      messages: [
+        {'role': 'assistant', 'content': '前一条'},
+      ],
+      events: [
+        const WireEvent(
+          type: 'message_start',
+          seq: 3,
+          data: {'message': message},
+        ),
+      ],
+    );
+    expect(restored.displayMessages.last.text, '继续开发');
+    restored.apply(
+      const WireEvent(
+        type: 'message_end',
+        seq: 5,
+        data: {
+          'message': {'entryId': 'saved', 'content': '继续开发'},
+        },
+      ),
+    );
+    expect(restored.messages.last.role, 'user');
+    expect(restored.messages.last.id, 'saved');
+    expect(restored.messages, hasLength(2));
+    restored.apply(
+      const WireEvent(
+        type: 'message_start',
+        seq: 6,
+        data: {'message': message},
+      ),
+    );
+    restored.apply(
+      const WireEvent(type: 'message_end', seq: 7, data: {'message': message}),
+    );
+    expect(restored.messages.where((m) => m.role == 'user'), hasLength(2));
+  });
+
   test('same text in different persisted messages keeps both identities', () {
     final transcript = _snapshot(
       messages: const [

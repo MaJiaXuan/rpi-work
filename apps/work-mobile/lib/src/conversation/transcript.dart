@@ -339,11 +339,14 @@ class Transcript {
   int _settlementCount = 0;
   int get settlementCount => _settlementCount;
   int? _activeAssistant;
+  int? _activeUser;
 
   void _mergeHistory(List<Json> history) {
     if (history.isEmpty) return;
     final replay = _messages.toList();
     final active = _activeAssistant == null ? null : replay[_activeAssistant!];
+    final openUser = _activeUser == null ? null : replay[_activeUser!];
+    _activeUser = null;
     final replayTools = _toolPositions.map(
       (id, index) => MapEntry(id, replay[index]),
     );
@@ -374,6 +377,16 @@ class Transcript {
     _activeAssistant = null;
 
     final anonymous = <(String, String, Object?), int>{};
+    // A snapshot may include both a persisted entry and its anonymous live
+    // echo. Match each timestamped user entry at most once, reserving exact IDs.
+    final replayUserIds = <String>{};
+    final replayUserKeys = <(String, String, Object?)>{};
+    for (final message in replay) {
+      if (message.role != 'user') continue;
+      if (message.id case final id?) replayUserIds.add(id);
+      if (message._timestamp is num) replayUserKeys.add(message._historyKey);
+    }
+    final userHistory = <(String, String, Object?), List<int>>{};
     for (final data in history) {
       final role = _role(data);
       if (role == 'tool' || role == 'toolResult' || role == 'tool_result') {
@@ -389,7 +402,17 @@ class Transcript {
       } else if (role == 'user' || role == 'assistant' || role == 'custom') {
         final message = _applyMessage({'message': data}, 'message_end');
         if (message == null) continue;
-        if ((message.id == null || message.isGoal) &&
+        if (message.role == 'user') {
+          if (replayUserKeys.isNotEmpty &&
+              message._timestamp is num &&
+              !replayUserIds.contains(message.id) &&
+              replayUserKeys.contains(message._historyKey)) {
+            final index = message.id == null
+                ? _messages.length - 1
+                : _messagePositions[('user', message.id)]!;
+            (userHistory[message._historyKey] ??= []).add(index);
+          }
+        } else if ((message.id == null || message.isGoal) &&
             message._timestamp is num) {
           anonymous.update(
             message._historyKey,
@@ -407,9 +430,30 @@ class Transcript {
           : _messagePositions[(message.role, id)];
       if (position != null) {
         if (identical(message, active)) _activeAssistant = position;
+        if (identical(message, openUser)) _activeUser = position;
         continue;
       }
-      if (id == null && message._complete && anonymous.isNotEmpty) {
+      if (message.role == 'user' && message._timestamp is num) {
+        final candidates = userHistory[message._historyKey];
+        final match =
+            candidates?.lastIndexWhere(
+              (i) =>
+                  (id == null || _messages[i].id == null) &&
+                  message._hasImage == _messages[i]._hasImage &&
+                  (!message._hasImage ||
+                      (id == null && _messages[i].id == null)),
+            ) ??
+            -1;
+        if (match >= 0) {
+          final index = candidates!.removeAt(match);
+          if (id != null) {
+            _messages[index] = message;
+            _messagePositions[('user', id)] = index;
+          }
+          if (identical(message, openUser)) _activeUser = index;
+          continue;
+        }
+      } else if (id == null && message._complete && anonymous.isNotEmpty) {
         final key = message._historyKey;
         if ((anonymous[key] ?? 0) > 0) {
           anonymous.update(key, (count) => count - 1);
@@ -427,6 +471,7 @@ class Transcript {
         }
       }
       if (identical(message, active)) _activeAssistant = index;
+      if (identical(message, openUser)) _activeUser = index;
     }
   }
 
@@ -448,6 +493,14 @@ class Transcript {
 
   void _project(WireEvent event, {bool history = false}) {
     final data = event.data;
+    if (const {
+      'agent_start',
+      'operation_accepted',
+      'agent_end',
+      'agent_settled',
+    }.contains(event.type)) {
+      _activeUser = null;
+    }
     switch (event.type) {
       case 'operation_accepted':
       case 'agent_start':
@@ -515,10 +568,18 @@ class Transcript {
               _role(partial) == 'assistant'
         ? partial
         : const <String, Object?>{};
-    final role = _role(message) ?? 'assistant';
+    // A compact update with no message is assistant-only. A roleless end
+    // can finish the user segment, even if its durable ID only arrives now.
+    final role =
+        _role(message) ??
+        (_activeUser != null && raw is Json && type == 'message_end'
+            ? 'user'
+            : 'assistant');
+    if (type == 'message_start' || role != 'user') _activeUser = null;
     if (role == 'custom' || role == 'user') {
       final notice = _goalNotice(message, role);
       if (notice != null) {
+        _activeUser = null;
         return _applyGoal(message, data, notice, type);
       }
     }
@@ -541,9 +602,18 @@ class Transcript {
       return null;
     }
 
-    final id = _messageId(message) ?? _messageId(data);
+    final id = role == 'user'
+        ? _string(data['messageId']) ??
+              _string(data['entryId']) ??
+              _messageId(message)
+        : _messageId(message) ?? _messageId(data);
     final active = role == 'assistant' ? _activeAssistant : null;
     var position = id == null ? null : _messagePositions[(role, id)];
+    final index = _activeUser;
+    if (position == null && index != null) {
+      final prior = _messages[index].id;
+      if (prior == null || id == null) position = index;
+    }
     if (position == null && active != null && type != 'message_start') {
       final activeId = _messages[active].id;
       final sessionId = _string(data['sessionId']);
@@ -638,7 +708,10 @@ class Transcript {
     } else {
       _replaceMessage(position, projected);
     }
-    if (role == 'user') _hasUserMessages = true;
+    if (role == 'user') {
+      _hasUserMessages = true;
+      _activeUser = type == 'message_end' ? null : position;
+    }
     if (role == 'user' || !projected._successful) _liveGoal = null;
     final projectedId = projected.id;
     if (projectedId != null) _messagePositions[(role, projectedId)] = position;

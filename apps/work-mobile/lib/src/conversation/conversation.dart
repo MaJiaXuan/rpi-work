@@ -405,7 +405,11 @@ class _PendingPrompt {
         : null;
   }
 
-  bool takeEcho(Transcript transcript, Set<ChatMessage> claimed) {
+  bool takeEcho(
+    Transcript transcript,
+    Set<ChatMessage> claimed, {
+    bool preview = false,
+  }) {
     final messages = transcript.messages;
     final after = anchor == null ? -1 : messages.lastIndexWhere(isAnchor);
     var anonymous = 0;
@@ -414,10 +418,12 @@ class _PendingPrompt {
       final id = entry.id;
       final unseen = id == null
           ? ++anonymous > _seenAnonymous
+          : preview
+          ? !_seenIds.contains(id)
           : _seenIds.add(id);
       if (unseen && index > after && !claimed.contains(entry)) echo = entry;
     }
-    if (anonymous > _seenAnonymous) _seenAnonymous = anonymous;
+    if (!preview && anonymous > _seenAnonymous) _seenAnonymous = anonymous;
     return echo != null && claimed.add(echo);
   }
 }
@@ -540,6 +546,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _readingQueueReceipt = false;
   int? _readbackGeneration;
   Transcript? _transcript;
+  bool _showingCache = false;
   SessionAccess? _access;
   String? _runtimeStatus;
   bool _pendingResume = false;
@@ -613,6 +620,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final projection = Transcript.fromSnapshot(snapshot);
     setState(() {
       _transcript = projection;
+      _showingCache = true;
       _lastSync = snapshot.syncedAt;
     });
     _trace.replace(snapshot, messages: projection.messages, cached: true);
@@ -1068,6 +1076,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _rememberPromptPosition();
       setState(() {
         _transcript = projection;
+        _showingCache = false;
         _lastSync = snapshot.syncedAt ?? DateTime.now();
         _reconcilePrompts(projection);
         _runtimeStatus = snapshot.status;
@@ -4510,7 +4519,15 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (cached != null && cached.key == key) return cached.layout;
 
     final rows = transcript.timelineRows;
+    // A cached echo may hide the local bubble, but cannot acknowledge a write,
+    // consume the draft or claim the echo before a live snapshot confirms it.
+    final cachedEchoes = _showingCache ? <ChatMessage>{} : null;
     for (final pending in _submission._localPrompts.reversed) {
+      if (cachedEchoes != null &&
+          transcript.cursor > pending.cursor &&
+          pending.takeEcho(transcript, cachedEchoes, preview: true)) {
+        continue;
+      }
       final position = pending.positionIn(
         rows,
         hasMore: transcript.hasMore,

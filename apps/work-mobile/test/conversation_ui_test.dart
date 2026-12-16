@@ -2873,6 +2873,36 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('waiting for a reply shows only one user bubble for one send', (
+    t,
+  ) async {
+    const text = '继续开发';
+    final node = _Node()..promptRequest = Completer<void>();
+    final submission = await _open(t, node, draft: text);
+    await t.tap(_send);
+    await t.pump();
+    final bubbles = find.widgetWithText(SelectableText, text);
+    expect(bubbles, findsOneWidget);
+    const message = {'kind': 'user', 'content': text};
+    node.emit('agent_start', 8);
+    node.emit('message_start', 9, {'message': message});
+    await t.pump();
+    expect(bubbles, findsOneWidget);
+    await t.enterText(_input, '下一条');
+    node.emit('message_end', 10, {
+      'messageId': 'persisted',
+      'message': message,
+    });
+    node.promptRequest!.complete();
+    await t.pump();
+    expect(bubbles, findsOneWidget);
+    expect(node.prompts, [text]);
+    expect(submission.draft, '下一条');
+    node.recovery.networkChanged('offline');
+    await t.pump();
+    expect(bubbles, findsOneWidget);
+  });
+
   testWidgets('sent messages survive settlement when a node omits the echo', (
     t,
   ) async {
