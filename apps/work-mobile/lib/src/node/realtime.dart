@@ -25,6 +25,13 @@ class _LiveProbe {
   int _serial = 0;
   String get _id => 'resume-$_serial';
 
+  // Pausing the socket subscription would also stop Dart replying to the
+  // server's WebSocket pings. Hold only validated conversation events instead.
+  List<WireEvent>? _buffer;
+  int _bufferBytes = 0;
+  bool _verified = false;
+  bool get parked => _buffer != null;
+
   bool pause() {
     if (!node.usesAppTls ||
         node._closed ||
@@ -33,12 +40,33 @@ class _LiveProbe {
         node._writes != 0 ||
         node._reconnecting != null ||
         socket.readyState != WebSocket.open ||
+        parked ||
         _reply != null) {
       return false;
     }
+    _verified = false;
+    _buffer = [];
+    _bufferBytes = 0;
     socket.pingInterval = null;
     heartbeat?.pause();
     return true;
+  }
+
+  void hold(List<WireEvent> events, int bytes) {
+    _bufferBytes += bytes;
+    if (_bufferBytes > 2 * _maxRealtimeBytes ||
+        _buffer!.length + events.length > 1024) {
+      // Let a fresh subscription replay from the last applied cursor.
+      throw _resyncRequired;
+    }
+    _buffer!.addAll(events);
+  }
+
+  List<WireEvent>? drain() {
+    if (!_verified || socket.readyState != WebSocket.open) return null;
+    final events = _buffer;
+    _buffer = null;
+    return events;
   }
 
   Future<bool> check() async {
@@ -67,7 +95,8 @@ class _LiveProbe {
   }
 
   bool accept(Object? id) {
-    if (_reply == null || id != _id) return false;
+    if (_reply == null || _reply!.isCompleted || id != _id) return false;
+    _verified = true;
     final interval = node.recovery.heartbeat;
     if (heartbeat == null) {
       socket.pingInterval = interval;
@@ -142,6 +171,9 @@ Stream<WireEvent> _events(
         : socket.timeout(
             p2pSilence,
             onTimeout: (sink) {
+              // Client protocol heartbeats are off while parked. The server
+              // still checks its own WebSocket control pings independently.
+              if (probe.parked) return;
               sink.addError(
                 const TransportFailure(
                   'The node did not respond in time.',
@@ -177,8 +209,9 @@ Stream<WireEvent> _events(
                 return;
               }
               try {
-                if (message is! String ||
-                    utf8.encode(message).length > _maxRealtimeBytes) {
+                if (message is! String) throw const FormatException();
+                final bytes = utf8.encode(message).length;
+                if (bytes > _maxRealtimeBytes) {
                   throw const FormatException();
                 }
                 final frame = _object(jsonDecode(message));
@@ -264,6 +297,10 @@ Stream<WireEvent> _events(
                   events.add(event);
                 }
                 responded?.call();
+                if (probe.parked) {
+                  probe.hold(events, bytes);
+                  return;
+                }
                 for (final event in events) {
                   sink.add(event);
                 }

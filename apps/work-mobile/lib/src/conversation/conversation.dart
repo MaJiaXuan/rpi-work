@@ -851,11 +851,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _generation++;
     _cancelSyncTimers();
     _receiptTimer?.cancel();
-    if (_link.livePaused && _caughtUp && _canReplay) {
-      _live?.pause();
-    } else {
-      _cancelLive();
-    }
+    if (!_link.livePaused || !_caughtUp || !_canReplay) _cancelLive();
     setState(() => _online = false);
   }
 
@@ -963,8 +959,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _receiptTimer?.cancel();
     _cancelSyncTimers();
     _incremental = resume && _canReplay;
-    final probe =
-        _incremental && _live?.isPaused == true && _epoch == _link.ownerEpoch
+    final probe = _incremental && _live != null && _epoch == _link.ownerEpoch
         ? _link.probeLive(_id)
         : null;
     _showSyncProgress = manual || (resume && probe == null);
@@ -1175,17 +1170,21 @@ class _ConversationScreenState extends State<ConversationScreen>
       _freshSnapshot(reopen: true);
       return;
     }
-    _access = access;
-    _targetSeq = summary.lastSeq;
-    _listenLive(generation, projection);
-    _live!.resume();
     final connected = await probe;
     if (!_current(generation)) return;
-    if (!connected) {
-      // The HTTP path works, but the old socket is stale. Subscribe from the
-      // last applied event without discarding the verified node connection.
-      await _sync(resume: true);
+    _access = access;
+    _targetSeq = summary.lastSeq;
+    final events = connected ? _link.takeStandbyEvents(_id) : null;
+    if (events == null) {
+      // Access was just confirmed. Only replace the stale subscription.
+      _cancelLive();
+      _subscribe(generation, projection);
       return;
+    }
+    _listenLive(generation, projection);
+    for (final event in events) {
+      _onEvent(generation, projection, event);
+      if (!_current(generation)) return;
     }
     _link.liveActivity(_id, running: projection.running);
     _applySummary(generation, cursor, summary);

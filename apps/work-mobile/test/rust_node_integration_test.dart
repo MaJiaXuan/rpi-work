@@ -253,13 +253,13 @@ void main() {
           node.recovery
             ..liveActivity(id, running: false)
             ..suspend();
-          retained.pause();
+          // Keep reading protocol control frames during standby.
           expect(node.recovery.livePaused, isTrue);
           node.recovery.resume();
           final probe = node.recovery.probeLive(id)!;
           await node.access(id);
-          retained.resume();
           expect(await probe, isTrue);
+          expect(node.recovery.takeStandbyEvents(id), isNotNull);
         } finally {
           node.recovery.liveActivity(id, running: false, viewing: false);
           await retained.cancel();

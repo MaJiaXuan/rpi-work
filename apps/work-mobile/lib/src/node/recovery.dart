@@ -38,7 +38,7 @@ class NodeRecovery {
   String? route;
   String? ownerEpoch;
   bool _suspended = false;
-  static const _standbyLimit = Duration(seconds: 30);
+  static const _standbyLimit = Duration(minutes: 5);
   _LiveProbe? _liveProbe;
   Timer? _standbyTimer;
   Stopwatch? _standby;
@@ -56,6 +56,18 @@ class NodeRecovery {
     }
     _standby = null;
     return probe.check();
+  }
+
+  List<WireEvent>? takeStandbyEvents(String session) {
+    final probe = _liveProbe;
+    if (!available ||
+        blocked != null ||
+        probe == null ||
+        probe.session != session ||
+        _standby != null) {
+      return null;
+    }
+    return probe.drain();
   }
 
   void _discardStandby() {
@@ -205,8 +217,8 @@ class NodeRecovery {
       _invalidate();
       return;
     }
-    // Stop polling and invalidate old reads, but keep the verified transport
-    // for a brief app switch. The conversation pauses its event subscription.
+    // Invalidate old reads and stop client timers. The live socket can still
+    // answer server pings while the OS allows the process to run.
     revision++;
     _cancelTimers();
     _standby = Stopwatch()..start();
@@ -218,9 +230,12 @@ class NodeRecovery {
     _standbyTimer?.cancel();
     _standbyTimer = null;
     // Mobile OSes may freeze timers until after the resumed callback.
-    if (_standby != null &&
-        (_standby!.elapsed >= _standbyLimit || _liveProbe == null)) {
+    if (_standby != null && _standby!.elapsed >= _standbyLimit) {
       _invalidate();
+    } else if (_liveProbe == null) {
+      // A closed event socket alone doesn't revoke the pinned HTTP session.
+      // The next subscription still requires authenticated access and discovery.
+      _standby = null;
     }
     _suspended = false;
     _failures = 0;

@@ -1294,7 +1294,6 @@ void main() {
       final start = fixture.requests.length;
       for (final seq in [2, 3]) {
         link.suspend();
-        live.pause();
         expect(link.available, isFalse);
         expect(link.livePaused, isTrue);
         _sendEvents(fixture.sockets.single, fixture.subscription!, [
@@ -1305,18 +1304,97 @@ void main() {
         expect(link.probeLive('other'), isNull);
         final probe = link.probeLive(_sessionId)!;
         expect(link.probeLive(_sessionId), isNull);
-        live.resume();
         expect(await probe, isTrue);
+        expect(events.length, seq - 2);
+        expect(link.takeStandbyEvents('other'), isNull);
+        events.addAll(link.takeStandbyEvents(_sessionId)!);
+        expect(link.takeStandbyEvents(_sessionId), isNull);
         expect(events.last.seq, seq);
       }
       expect(fixture.requests, hasLength(start));
       expect(fixture.sockets, hasLength(1));
       link.suspend();
-      live.pause();
       link.networkChanged('mobile:2');
       link.resume();
       expect(link.probeLive(_sessionId), isNull);
       expect(link.livePaused, isFalse);
+    } finally {
+      await live.cancel();
+    }
+  });
+
+  test('server control pings stay live but hidden events wait for foreground verification', () async {
+    final fixture = await _Fixture.start();
+    final node = await fixture.connect();
+    final link = node.recovery..liveActivity(_sessionId, running: false);
+    final subscribed = Completer<void>();
+    final events = <WireEvent>[];
+    final live = node
+        .events(_sessionId, afterSeq: 1, onSubscribed: subscribed.complete)
+        .listen(events.add);
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 5));
+      final socket = fixture.sockets.single;
+      socket.pingInterval = const Duration(milliseconds: 450);
+      link.suspend();
+      _sendEvents(socket, fixture.subscription!, [
+        _event('agent_start', seq: 2),
+      ]);
+      await Future<void>.delayed(const Duration(milliseconds: 1400));
+      expect(socket.readyState, WebSocket.open);
+      expect(events, isEmpty);
+      link.resume();
+      expect(link.takeStandbyEvents(_sessionId), isNull);
+      final probe = link.probeLive(_sessionId)!;
+      expect(link.takeStandbyEvents(_sessionId), isNull);
+      expect(await probe, isTrue);
+      expect(link.takeStandbyEvents(_sessionId)!.single.seq, 2);
+      _sendEvents(socket, fixture.subscription!, [
+        _event('agent_settled', seq: 3),
+      ]);
+      for (var i = 0; i < 50 && events.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(events.single.seq, 3);
+      expect(fixture.sockets, hasLength(1));
+    } finally {
+      await live.cancel();
+    }
+  });
+
+  test('excess standby events are discarded for cursor replay without resetting the node', () async {
+    final fixture = await _Fixture.start(reply: _cacheReply);
+    final node = await fixture.connect();
+    final link = node.recovery..liveActivity(_sessionId, running: true);
+    final subscribed = Completer<void>();
+    final failed = Completer<Object>();
+    final live = node
+        .events(_sessionId, afterSeq: 0, onSubscribed: subscribed.complete)
+        .listen(
+          (_) => fail('hidden event escaped'),
+          onError: failed.complete,
+          cancelOnError: true,
+        );
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 5));
+      link.suspend();
+      final revision = link.revision;
+      for (var page = 0; page < 5; page++) {
+        _sendEvents(fixture.sockets.single, fixture.subscription!, [
+          for (var i = 1; i <= 256; i++)
+            _event('message_update', seq: page * 256 + i),
+        ]);
+      }
+      expect(
+        await failed.future.timeout(const Duration(seconds: 5)),
+        isA<TransportFailure>(),
+      );
+      await fixture.socketClosed.future.timeout(const Duration(seconds: 5));
+      link.resume();
+      expect(link.revision, revision);
+      expect(link.probeLive(_sessionId), isNull);
+      expect(link.takeStandbyEvents(_sessionId), isNull);
+      expect((await node.getSession(_sessionId)).id, _sessionId);
     } finally {
       await live.cancel();
     }
@@ -1334,11 +1412,10 @@ void main() {
     try {
       await subscribed.future.timeout(const Duration(seconds: 5));
       link.suspend();
-      live.pause();
       link.resume();
       final probe = link.probeLive(_sessionId)!;
-      live.resume();
       expect(await probe, isFalse);
+      expect(link.takeStandbyEvents(_sessionId), isNull);
     } finally {
       await live.cancel();
     }
