@@ -298,6 +298,7 @@ class _ReplyMarkdown extends StatefulWidget {
     required WorkPreferences preferences,
     required this.openProjectLink,
     required this.loadProjectImage,
+    this.allowLanImages = false,
   }) : showLineNumbers = preferences.showCodeLineNumbers,
        super(
          key: ValueKey((
@@ -306,6 +307,7 @@ class _ReplyMarkdown extends StatefulWidget {
            preferences.codeFontSize,
            openProjectLink != null,
            loadProjectImage,
+           allowLanImages,
          )),
        );
 
@@ -314,6 +316,7 @@ class _ReplyMarkdown extends StatefulWidget {
   final bool showLineNumbers;
   final bool Function(String?)? openProjectLink;
   final Future<Uint8List> Function(String)? loadProjectImage;
+  final bool allowLanImages;
 
   @override
   State<_ReplyMarkdown> createState() => _ReplyMarkdownState();
@@ -326,6 +329,7 @@ class _ReplyMarkdownState extends State<_ReplyMarkdown> {
     showLineNumbers: widget.showLineNumbers,
     openProjectLink: widget.openProjectLink == null ? null : _openProjectLink,
     loadProjectImage: widget.loadProjectImage,
+    allowLanImages: widget.allowLanImages,
   );
   MarkdownBody? _body;
 

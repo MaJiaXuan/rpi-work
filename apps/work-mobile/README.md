@@ -43,7 +43,7 @@ During a run the composer shows Send when it contains text or attachments and St
 
 The computer processes accepted messages independently. The phone refreshes the queue on unlock. Android requests a foreground service when queuing a follow-up in the active session, for up to 30 minutes. Notifications omit message content. iOS controls background time. While locked, pending local and priority messages trigger a status check. If the app missed the end of a turn, it resyncs before sending. Delivery ends when the queue finishes or you leave the session. After suspension, reopen the session to resync. Drafts, paused items and unconfirmed writes are never sent automatically.
 
-Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. External Markdown images show alternative text. HTTP(S) links open in the system browser.
+Tap PNG/JPEG thumbnails to zoom. Missing, hidden or damaged images show a placeholder. Text attachments and references remain in the message. Tap **Load local network image** in an assistant reply to fetch the image directly from the displayed address, then tap to zoom. This supports HTTP(S) raster images on literal private IPv4 addresses with ports of 1024 or higher. Redirects are disabled. Other external images show alternative text. HTTP(S) links open in the system browser.
 
 Goal notices show Started, Continuing, Auto-continued or Status update. Tap the heading to read the objective and notes. Status updates open by default. Automatic continuation appears only during the current turn.
 

@@ -635,6 +635,26 @@ void main() {
     },
   );
 
+  testWidgets(
+    'assistant LAN QR is an explicit load action with a visible origin',
+    (tester) async {
+      await _render(
+        tester,
+        _snapshot(
+          messages: [
+            _assistant(
+              '## EasyTier 下载二维码\n\n![EasyTier 下载二维码](http://192.168.3.136:18794/qr.png)',
+            ),
+          ],
+        ),
+      );
+      expect(find.text('加载内网图片：EasyTier 下载二维码'), findsOneWidget);
+      expect(find.text('http://192.168.3.136:18794'), findsOneWidget);
+      expect(find.byType(RawImage), findsNothing);
+      expect(find.textContaining('图片（未加载）', findRichText: true), findsNothing);
+    },
+  );
+
   testWidgets('077 linked assistant image alt itself is inert', (tester) async {
     final launches = _captureLaunches(tester);
     const alt = '图片（未加载）：预览';

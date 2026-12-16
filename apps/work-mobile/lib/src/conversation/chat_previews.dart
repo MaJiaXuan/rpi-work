@@ -13,6 +13,8 @@ import '../work_language.dart';
 import '../work_content_actions.dart';
 import '../work_controls.dart' show workReadOnlyMenu;
 import '../work_preferences.dart';
+import 'lan_image.dart';
+import 'message_images.dart';
 
 /// Local transcript previews for a Markdown widget scoped to the project.
 ///
@@ -21,11 +23,12 @@ import '../work_preferences.dart';
 /// receives a decoded path to pass to the authenticated WorkNode image method.
 Map<String, MarkdownElementBuilder> chatPreviewBuilders({
   bool showLineNumbers = false,
+  bool allowLanImages = false,
   bool Function(String?)? openProjectLink,
   Future<Uint8List> Function(String)? loadProjectImage,
 }) => {
   'code': _ChatCodeBuilder(openProjectLink, showLineNumbers),
-  'img': _ChatImageBuilder(loadProjectImage),
+  'img': _ChatImageBuilder(loadProjectImage, allowLanImages),
 };
 
 final _inlineFile = RegExp(
@@ -301,7 +304,8 @@ String? _projectRaster(String? source) {
 }
 
 class _ChatImageBuilder extends MarkdownElementBuilder {
-  _ChatImageBuilder(this.load);
+  _ChatImageBuilder(this.load, this.allowLanImages);
+  final bool allowLanImages;
 
   final Future<Uint8List> Function(String)? load;
 
@@ -313,14 +317,25 @@ class _ChatImageBuilder extends MarkdownElementBuilder {
     TextStyle? parentStyle,
   ) {
     final alt = element.attributes['alt'] ?? '';
-    final path = _projectRaster(element.attributes['src']);
+    final source = element.attributes['src'];
+    final path = _projectRaster(source);
     final loader = load;
     if (path != null && loader != null) {
-      return _ProjectRasterPreview(
+      return _RasterPreview(
         key: ValueKey(path),
         path: path,
         alt: alt,
         load: loader,
+      );
+    }
+    final uri = allowLanImages ? lanImageUri(source) : null;
+    if (uri != null) {
+      return _RasterPreview(
+        key: ValueKey(uri),
+        path: uri.toString(),
+        alt: alt,
+        origin: uri.origin,
+        load: loadLanImage,
       );
     }
     return Text.rich(
@@ -334,35 +349,39 @@ class _ChatImageBuilder extends MarkdownElementBuilder {
   }
 }
 
-class _ProjectRasterPreview extends StatefulWidget {
-  const _ProjectRasterPreview({
+class _RasterPreview extends StatefulWidget {
+  const _RasterPreview({
     super.key,
     required this.path,
     required this.alt,
+    this.origin,
     required this.load,
   });
 
   final String path;
   final String alt;
+  final String? origin;
   final Future<Uint8List> Function(String) load;
 
   @override
-  State<_ProjectRasterPreview> createState() => _ProjectRasterPreviewState();
+  State<_RasterPreview> createState() => _RasterPreviewState();
 }
 
-class _ProjectRasterPreviewState extends State<_ProjectRasterPreview> {
+class _RasterPreviewState extends State<_RasterPreview> {
   ui.Image? _image;
+  Uint8List? _lanBytes;
   bool _loading = false;
   bool _failed = false;
   int _request = 0;
 
   @override
-  void didUpdateWidget(covariant _ProjectRasterPreview oldWidget) {
+  void didUpdateWidget(covariant _RasterPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.path != oldWidget.path || widget.load != oldWidget.load) {
       _request++;
       _image?.dispose();
       _image = null;
+      _lanBytes = null;
       _loading = false;
       _failed = false;
     }
@@ -391,6 +410,7 @@ class _ProjectRasterPreviewState extends State<_ProjectRasterPreview> {
       }
       setState(() {
         _image = image;
+        if (widget.origin != null) _lanBytes = bytes;
         _loading = false;
       });
     } on Exception {
@@ -404,27 +424,57 @@ class _ProjectRasterPreviewState extends State<_ProjectRasterPreview> {
 
   @override
   Widget build(BuildContext context) {
-    final label = widget.alt.isEmpty ? widget.path : widget.alt;
+    final origin = widget.origin;
+    final label = widget.alt.isEmpty ? (origin ?? widget.path) : widget.alt;
     final image = _image;
     if (image != null) {
+      final preview = ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 320),
+        child: RawImage(image: image, fit: BoxFit.contain),
+      );
+      final bytes = _lanBytes;
       return Semantics(
         image: true,
         label: label,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480, maxHeight: 320),
-          child: RawImage(image: image, fit: BoxFit.contain),
-        ),
+        child: bytes == null
+            ? preview
+            : GestureDetector(
+                onTap: () => MessageImage.showPreview(context, bytes),
+                child: preview,
+              ),
       );
     }
     final action = _loading
         ? context.tr('正在加载图片：$label', 'Loading image: $label')
         : _failed
         ? context.tr('图片加载失败，重试：$label', 'Retry loading image: $label')
+        : origin != null
+        ? context.tr('加载内网图片：$label', 'Load local network image: $label')
         : context.tr('加载项目图片：$label', 'Load project image: $label');
     return TextButton.icon(
       onPressed: _loading ? null : _load,
       icon: const Icon(Icons.image_outlined, size: 18),
-      label: Text(action),
+      label: origin == null
+          ? Text(action)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(action),
+                Text(
+                  origin,
+                  textDirection: TextDirection.ltr,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (_failed)
+                  Text(
+                    context.tr(
+                      '请确认手机能直接访问该地址。',
+                      'Check that your phone can reach this address.',
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 }

@@ -1423,6 +1423,7 @@ class ChatMessageTile extends StatelessWidget {
                             preferences: preferences,
                             openProjectLink: openProjectLink,
                             loadProjectImage: loadProjectImage,
+                            allowLanImages: message.role == 'assistant',
                           ),
                         ),
                       ),
