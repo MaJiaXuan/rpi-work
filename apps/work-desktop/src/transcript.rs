@@ -140,16 +140,28 @@ impl State {
         {
             return RowChange::StreamingTail;
         }
-        self.history = history;
-        self.rows = present_rows(
+        let rows = present_rows(
             &mut self.order,
             &frame.session_id,
-            &self.history,
+            &history,
             &frame.projection.blocks,
             Some(&frame.projection),
             pending,
             &self.rows,
         );
+        // A new projection can change the contents of a group under the same
+        // key. Appending the live tail alone leaves historical groups intact.
+        if !Arc::ptr_eq(&self.history, &history)
+            || self
+                .rows
+                .iter()
+                .zip(&rows)
+                .any(|(old, new)| old.activity_changed(new))
+        {
+            self.reading.invalidate_activity();
+        }
+        self.history = history;
+        self.rows = rows;
         RowChange::All
     }
 }
@@ -369,7 +381,10 @@ pub(super) struct RowStyle {
 
 pub(super) enum StableRow {
     User(Weak<MessageMarkdown>),
-    CollapsedActivity(usize),
+    Activity {
+        revision: u64,
+        expanded: bool,
+    },
     Assistant {
         view: Weak<MessageMarkdown>,
         progress: bool,
@@ -381,9 +396,13 @@ impl StableRow {
     fn matches(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::User(view), Self::User(next)) => Weak::ptr_eq(view, next),
-            (Self::CollapsedActivity(sections), Self::CollapsedActivity(next_sections)) => {
-                sections == next_sections
-            }
+            (
+                Self::Activity { revision, expanded },
+                Self::Activity {
+                    revision: next,
+                    expanded: next_expanded,
+                },
+            ) => revision == next && expanded == next_expanded,
             (
                 Self::Assistant {
                     view,
@@ -472,7 +491,7 @@ impl MeasuredRows {
                 let (previous_key, _, top) = geometry.rows.get(local)?;
                 let height = *self.heights.get(local)?;
                 let previous_row = self.input.stable.get(previous)?.as_ref()?;
-                if added != 0 && matches!(previous_row, StableRow::CollapsedActivity(_)) {
+                if added != 0 && matches!(previous_row, StableRow::Activity { .. }) {
                     return None;
                 }
                 (previous_key == key
@@ -489,6 +508,7 @@ pub(super) struct Reading {
     viewport: Rc<RefCell<Viewport>>,
     positions: HashMap<usize, Position>,
     open: HashMap<usize, HashMap<String, bool>>,
+    activity_revision: u64,
     checkpoints: HashMap<usize, Checkpoint>,
     save_task: Option<Task<()>>,
 }
@@ -507,6 +527,7 @@ impl Reading {
         }
         if let Some(open) = self.open.remove(&from) {
             destination.open.insert(to, open);
+            destination.invalidate_activity();
         }
         if let Some(checkpoint) = self.checkpoints.remove(&from) {
             destination.checkpoints.insert(to, checkpoint);
@@ -548,6 +569,7 @@ impl Reading {
             self.positions.insert(session, position);
         }
         if let Some(open) = saved.get("open").and_then(Value::as_object) {
+            self.invalidate_activity();
             self.open.insert(
                 session,
                 open.iter()
@@ -636,17 +658,19 @@ impl Reading {
     pub(super) fn set_open(&mut self, session: Option<usize>, key: String, open: bool) {
         if let Some(session) = session {
             self.open.entry(session).or_default().insert(key, open);
+            self.invalidate_activity();
         }
     }
 
-    pub(super) fn any_open_activity(&self, session: Option<usize>) -> bool {
-        session
-            .and_then(|session| self.open.get(&session))
-            .is_some_and(|choices| {
-                choices
-                    .iter()
-                    .any(|(key, open)| *open && key.starts_with("activity/"))
-            })
+    fn invalidate_activity(&mut self) {
+        self.activity_revision = self.activity_revision.wrapping_add(1);
+    }
+
+    pub(super) fn activity_measurement(&self, expanded: bool) -> StableRow {
+        StableRow::Activity {
+            revision: self.activity_revision,
+            expanded,
+        }
     }
 
     pub(super) fn later_content(&self) -> bool {
@@ -760,9 +784,12 @@ impl Reading {
                     .saturating_sub(2 * FIRST)
                     .min(count - FIRST)
             }
-            // Don't keep rebuilding expensive, uncacheable cards in every batch.
+            // A scroll during the first batch needs the remaining bounds at
+            // once. Keep expensive tool previews out of this catch-up path.
             None if state.geometry.as_ref().is_none_or(|g| g.rows.len() < FIRST)
-                && input.stable.iter().all(Option::is_some) =>
+                && input.stable.iter().all(|row| {
+                    matches!(row, Some(StableRow::User(_) | StableRow::Assistant { .. }))
+                }) =>
             {
                 count - FIRST
             }
@@ -1052,6 +1079,99 @@ mod tests {
                 observed_at: std::time::Instant::now(),
             }
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn scrollback_reuses_measured_tool_groups_and_updates_expanded_heights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = live_window(cx);
+        let mut history = Vec::new();
+        for i in 0..20 {
+            let tool = if i % 2 == 0 { "read" } else { "bash" };
+            let id = format!("call-{i}");
+            history.extend([
+                json!({"entryId":format!("user-{i}"),"role":"user","content":"检查文件"}),
+                json!({"entryId":format!("step-{i}"),"role":"assistant","content":[
+                    {"type":"thinking","thinking":"inspect"},
+                    {"type":"toolCall","id":id,"name":tool,"arguments":{"path":"demo.rs"}}]}),
+                json!({"entryId":format!("result-{i}"),"role":"toolResult","toolCallId":id,
+                    "toolName":tool,"isError":false,"content":[{"type":"text","text":"let x = 1;\n".repeat(8)}]}),
+                json!({"entryId":format!("reply-{i}"),"role":"assistant","content":"done"}),
+            ]);
+        }
+        let history = Arc::new(history);
+        let frame = streaming_frames();
+        let send = |text, cx: &mut App| {
+            shell.update(cx, |shell, cx| {
+                let mut update = frame(text);
+                update.history = history.clone();
+                shell.apply_frame(shell.session.unwrap(), update, cx);
+            })
+        };
+        cx.update(|_, cx| send("reply", cx));
+        cx.run_until_parked();
+        let heights = |t: &State| {
+            let state = t.reading.viewport.borrow();
+            let measured = state.measured_rows.as_ref().unwrap();
+            let keys = t
+                .rows
+                .iter()
+                .map(|row| (row.key().to_owned(), row.has_durable_key()))
+                .collect::<Vec<_>>();
+            t.reading
+                .reusable_row_heights(&t.scroll, &measured.input, &keys)
+        };
+        let open = cx.update(|_, cx| {
+            let t = &shell.read(cx).transcript;
+            let cached = heights(t);
+            assert_eq!(cached.len(), 61);
+            assert!(cached[1].unwrap() > cached[4].unwrap());
+            assert_eq!(cached.last(), Some(&None));
+            cached[1].unwrap()
+        });
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.transcript.reading.set_open(
+                    shell.session,
+                    "activity/tool/call-0".into(),
+                    false,
+                );
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(heights(&shell.read(cx).transcript)[1].unwrap() < open);
+            send("reply continued", cx);
+        });
+        cx.run_until_parked();
+        let last_preview = cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                let t = &shell.transcript;
+                assert!(heights(t)[1].unwrap() < open);
+                let height = t
+                    .reading
+                    .viewport
+                    .borrow()
+                    .measured_rows
+                    .as_ref()
+                    .unwrap()
+                    .heights[55];
+                t.reading.show_start(&t.scroll);
+                shell.repaint_transcript(cx);
+                height
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let t = &shell.read(cx).transcript;
+            assert_eq!(t.scroll.offset().y, px(0.));
+            let cached = heights(t);
+            assert_eq!(cached[1], None);
+            assert_eq!(cached[55], Some(last_preview));
+        });
     }
 
     #[cfg(feature = "ui-tests")]
@@ -1415,7 +1535,6 @@ mod tests {
         );
         prefixed.swap(1, 3);
         assert!(reuse(&earlier, &prefixed).is_empty());
-        assert!(!StableRow::CollapsedActivity(1).matches(&StableRow::CollapsedActivity(2)));
     }
 
     #[test]
@@ -1555,10 +1674,10 @@ mod tests {
         let mut reading = Reading::default();
         reading.set_open(Some(0), "tool/read".into(), true);
         reading.set_open(Some(1), "activity/read".into(), false);
-        assert!(!reading.any_open_activity(Some(0)));
-        assert!(!reading.any_open_activity(Some(1)));
+        let closed = reading.activity_measurement(false);
+        assert!(!closed.matches(&reading.activity_measurement(true)));
         reading.set_open(Some(1), "activity/read".into(), true);
-        assert!(reading.any_open_activity(Some(1)));
+        assert!(!closed.matches(&reading.activity_measurement(false)));
         reading.set_open(Some(1), "activity/read".into(), false);
         assert!(reading.is_open(Some(0), "tool/read", false));
         assert!(!reading.is_open(Some(1), "tool/read", false));

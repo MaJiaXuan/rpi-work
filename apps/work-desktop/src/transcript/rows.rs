@@ -104,6 +104,26 @@ impl ReplyActions {
 }
 
 impl Row {
+    /// Called only for the same immutable history. Measured tools have a
+    /// persisted result, so its index identifies the output without rescanning it.
+    pub(super) fn activity_changed(&self, next: &Self) -> bool {
+        fn identity(item: &ActivityItem) -> (&str, &str, &str, Option<usize>) {
+            match item {
+                ActivityItem::Note { key, text, .. } => (key, text, "", None),
+                ActivityItem::Tool { key, block } => {
+                    (key, &block.name, block.status, block.result_message)
+                }
+            }
+        }
+        match (self, next) {
+            (Self::Activity { items, .. }, Self::Activity { items: other, .. }) => {
+                items.iter().map(identity).ne(other.iter().map(identity))
+            }
+            (Self::Activity { .. }, _) | (_, Self::Activity { .. }) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn release_markdown(&self) {
         match self {
             Self::User { view, .. }

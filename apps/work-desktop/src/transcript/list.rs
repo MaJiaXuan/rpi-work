@@ -3,13 +3,14 @@
 #[path = "render.rs"]
 mod render;
 
-use super::{Row, Shell, settings, tool_activity::activity_sections, transcript, user_history};
+use super::{Row, Shell, question, settings, transcript, user_history};
 use crate::icons::icon;
 use gpui::{AnyElement, AnyView, Context, Window, div, prelude::*, px};
 use std::collections::HashSet;
 use std::rc::Rc;
 use work_core::{RunPhase, SettlementOutcome};
 use work_plugin_api::UiSlot;
+use work_viewmodel::conversation::transcript_view::ActivityItem;
 
 use super::turn_changes::Summary;
 use gpui::{Bounds, Div, Pixels, ScrollHandle, Stateful};
@@ -454,11 +455,6 @@ impl Shell {
                 RunPhase::Text | RunPhase::Tool | RunPhase::Ready | RunPhase::Settled(_)
             ))
         .then(|| {
-            // Tool output may still resize a card. During execution only reuse
-            // stable user and assistant rows outside the interactive viewport.
-            let collapsed_activity = *phase == RunPhase::Text
-                && !self.preferences.expand_tool_activity
-                && !reading.any_open_activity(self.session);
             let stable = rows
                 .iter()
                 .enumerate()
@@ -488,10 +484,24 @@ impl Shell {
                                 || (reply.can_copy() && actions.can_copy(index))
                         }),
                     }),
-                    // Each closed section is one fixed-height disclosure button.
-                    Row::Activity { items, .. } if collapsed_activity => Some(
-                        transcript::StableRow::CollapsedActivity(activity_sections(items).count()),
-                    ),
+                    // Reuse the measured group, including expanded read previews.
+                    // In-flight tools, images and special cards can change independently.
+                    Row::Activity { items, .. }
+                        if items.iter().all(|item| match item {
+                            ActivityItem::Note { key, .. } => {
+                                !self.runtime.tool_timings.is_thinking(key)
+                            }
+                            ActivityItem::Tool { block, .. } => {
+                                block.result_message.is_some()
+                                    && matches!(block.status, "completed" | "failed")
+                                    && block.attachments.is_empty()
+                                    && block.skill_name.is_none()
+                                    && !question::is_answer_result(block)
+                            }
+                        }) =>
+                    {
+                        Some(reading.activity_measurement(self.preferences.expand_tool_activity))
+                    }
                     _ => None,
                 })
                 .collect();
