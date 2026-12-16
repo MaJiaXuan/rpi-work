@@ -50,21 +50,31 @@ pub(super) fn restore_bodies(
 // Value equality compares the complete structure (including images, reasoning,
 // tool calls and metadata), independently of object key order. Transport timing
 // and ID aliases are excluded; authoritative IDs are checked before this fingerprint.
-fn fingerprint(message: &Value) -> Value {
-    let mut value = message.clone();
-    if let Some(object) = value.as_object_mut() {
-        for key in [
-            "entryId",
-            "messageId",
-            "id",
-            "webTiming",
-            CLIENT_ANONYMOUS_ID,
-            CLIENT_CANONICAL_ID,
-        ] {
-            object.remove(key);
+fn same_message_structure(left: &Value, right: &Value) -> bool {
+    let (Some(left), Some(right)) = (left.as_object(), right.as_object()) else {
+        return left == right;
+    };
+    let ignored = |key: &str| {
+        matches!(
+            key,
+            "entryId"
+                | "messageId"
+                | "id"
+                | "webTiming"
+                | CLIENT_ANONYMOUS_ID
+                | CLIENT_CANONICAL_ID
+        )
+    };
+    let mut matched = 0;
+    for (key, value) in left {
+        if !ignored(key) {
+            if right.get(key) != Some(value) {
+                return false;
+            }
+            matched += 1;
         }
     }
-    value
+    matched == right.keys().filter(|key| !ignored(key)).count()
 }
 
 fn covering_message(messages: &[Value], used: &[bool], incoming: &Value) -> Option<usize> {
@@ -83,12 +93,11 @@ fn covering_message(messages: &[Value], used: &[bool], incoming: &Value) -> Opti
     let timestamp = incoming
         .get("timestamp")
         .filter(|value| value.as_f64().is_some_and(f64::is_finite))?;
-    let structure = fingerprint(incoming);
     messages.iter().enumerate().position(|(index, message)| {
         eligible(index, message)
             && !(entry_id(message).is_some() && entry_id(incoming).is_some())
             && message.get("timestamp") == Some(timestamp)
-            && fingerprint(message) == structure
+            && same_message_structure(message, incoming)
     })
 }
 

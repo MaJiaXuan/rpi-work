@@ -297,3 +297,27 @@ fn fully_anonymous_user_rounds_with_identical_body_and_timestamp_stay_distinct()
     assert_eq!(messages.len(), 2);
     assert_ne!(entry_id(&messages[0]), entry_id(&messages[1]));
 }
+
+#[test]
+fn anonymous_coverage_ignores_only_top_level_transport_fields() {
+    let message = json!({"role":"assistant","timestamp":42,"content":[{"type":"toolCall","id":"nested","arguments":{"path":"a"}}]});
+    let mut with_transport = message.clone();
+    with_transport["webTiming"] = json!({"elapsedMs":4});
+    let mut extra_field = message.clone();
+    extra_field["extra"] = json!(null);
+    let mut changed_nested = message.clone();
+    changed_nested["content"][0]["id"] = json!("different");
+    for (observed, expected) in [
+        (with_transport, true),
+        (extra_field, false),
+        (changed_nested, false),
+    ] {
+        for (stored, incoming) in [(&message, &observed), (&observed, &message)] {
+            let snapshot = snapshot(
+                vec![stored.clone()],
+                vec![json!({"type":"message_end","message":incoming})],
+            );
+            assert_eq!(coverage(&snapshot), vec![expected]);
+        }
+    }
+}
