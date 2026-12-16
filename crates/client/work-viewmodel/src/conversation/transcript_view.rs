@@ -403,24 +403,27 @@ impl Builder<'_> {
     }
 
     fn public_text(&self, content: &Value, role: &str) -> String {
-        let block_text = |index, value: &Value| {
+        let mut output = String::new();
+        let mut append = |index, value: &Value| {
             if self.attachment.is_some_and(|claim| claim(value, role)) {
-                return String::new();
+                return;
             }
-            let text = content_text(value);
-            if role == "user" && index == 0 {
-                return super::skill_prompt::invocation(&text).unwrap_or(text);
+            work_core::api::events::append_content_text(value, &mut output);
+            if role == "user"
+                && index == 0
+                && let Some(invocation) = super::skill_prompt::invocation(&output)
+            {
+                output = invocation;
             }
-            text
         };
-        match content {
-            Value::Array(blocks) => blocks
-                .iter()
-                .enumerate()
-                .map(|(i, block)| block_text(i, block))
-                .collect(),
-            _ => block_text(0, content),
+        if let Value::Array(blocks) = content {
+            for (index, block) in blocks.iter().enumerate() {
+                append(index, block);
+            }
+        } else {
+            append(0, content);
         }
+        output
     }
 
     fn flush(&mut self) {

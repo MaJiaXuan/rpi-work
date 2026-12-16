@@ -361,15 +361,26 @@ fn number(object: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
 /// Extract allowlisted public text, never images or private reasoning.
 #[must_use]
 pub fn content_text(value: &Value) -> String {
+    let mut text = String::new();
+    append_content_text(value, &mut text);
+    text
+}
+
+/// Append allowlisted public text without allocating a string for each block.
+pub fn append_content_text(value: &Value, text: &mut String) {
     match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items.iter().map(content_text).collect(),
-        Value::Object(object) if is_public_text_content(value) => object
-            .get("content")
-            .or_else(|| object.get("text"))
-            .map(content_text)
-            .unwrap_or_default(),
-        _ => String::new(),
+        Value::String(value) => text.push_str(value),
+        Value::Array(items) => {
+            for item in items {
+                append_content_text(item, text);
+            }
+        }
+        Value::Object(object) if is_public_text_content(value) => {
+            if let Some(content) = object.get("content").or_else(|| object.get("text")) {
+                append_content_text(content, text);
+            }
+        }
+        _ => {}
     }
 }
 
