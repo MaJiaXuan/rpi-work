@@ -32,6 +32,7 @@ pub(super) struct History {
     hovered: Option<Hover>,
     motion: Option<RailMotion>,
     list: Option<ListPage>,
+    ticks: Option<TickCache>,
     list_error: Option<(HistoryQuery, String)>,
     list_read: Option<(Task<()>, AbortRead)>,
     pub(super) context: Option<Rc<ContextPage>>,
@@ -53,6 +54,7 @@ impl History {
             hovered: None,
             motion: None,
             list: None,
+            ticks: None,
             list_error: None,
             list_read: None,
             context: None,
@@ -72,6 +74,7 @@ impl History {
         self.list_read = None;
         self.list_error = None;
         self.list = None;
+        self.ticks = None;
         self.list_scroll = ScrollHandle::new();
         self.active_tick = None;
         self.hovered = None;
@@ -154,6 +157,13 @@ impl RailMotion {
             strength + (next_strength - strength) * eased,
         )
     }
+}
+
+struct TickCache {
+    revision: u64,
+    locale: Locale,
+    live: bool,
+    values: Rc<[Tick]>,
 }
 
 struct Tick {
@@ -545,6 +555,7 @@ impl Shell {
                     page.messages.extend(tail);
                 }
                 self.transcript.user_history.list = Some(ListPage::Native(page));
+                self.transcript.user_history.ticks = None;
                 self.transcript
                     .user_history
                     .list_scroll
@@ -570,6 +581,7 @@ impl Shell {
                         Some(ListPage::Legacy(pages)) => pages.insert(0, page),
                         list => *list = Some(ListPage::Legacy(vec![page])),
                     }
+                    self.transcript.user_history.ticks = None;
                     self.transcript
                         .user_history
                         .list_scroll
@@ -652,7 +664,28 @@ impl Shell {
         cx.notify();
     }
 
-    fn history_ticks(&self) -> Vec<Tick> {
+    fn history_ticks(&mut self) -> Rc<[Tick]> {
+        let revision = self.transcript.rows_revision;
+        let locale = self.preferences.locale;
+        let live = self.session == self.transcript.session;
+        if let Some(cache) = &self.transcript.user_history.ticks
+            && cache.revision == revision
+            && cache.locale == locale
+            && cache.live == live
+        {
+            return Rc::clone(&cache.values);
+        }
+        let values: Rc<[Tick]> = self.build_history_ticks().into();
+        self.transcript.user_history.ticks = Some(TickCache {
+            revision,
+            locale,
+            live,
+            values: Rc::clone(&values),
+        });
+        values
+    }
+
+    fn build_history_ticks(&self) -> Vec<Tick> {
         let locale = self.preferences.locale;
         let mut ticks = Vec::new();
         let mut loaded = HashSet::new();
@@ -862,7 +895,7 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .children(ticks.into_iter().enumerate().map(|(index, tick)| {
+            .children((0..ticks.len()).map(|index| {
                 let proximity = (1.0 - (index as f32 - center).abs() / 3.0).max(0.0);
                 let emphasis = strength * proximity.powi(2);
                 let active = active == Some(index);
@@ -877,7 +910,7 @@ impl Shell {
                     .w(px(base_width + (24.0 - base_width) * emphasis))
                     .h(px(2.0))
                     .bg(color);
-                self.history_tick(index, tick, mark, target == Some(index), cx)
+                self.history_tick(index, &ticks, mark, target == Some(index), cx)
             }));
         rail.style().restrict_scroll_to_axis = Some(true);
         Some((
@@ -1028,80 +1061,78 @@ impl Shell {
     fn history_tick(
         &self,
         index: usize,
-        tick: Tick,
+        ticks: &Rc<[Tick]>,
         mark: Div,
         tab_stop: bool,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.navigation_control(
-            self.button_frame(gpui::SharedString::from(format!(
-                "user-history-tick/{}",
-                tick.id
-            ))),
-            true,
-        )
-        .track_focus(
-            &self.transcript.user_history.row_focus[index]
-                .clone()
-                .tab_stop(
-                    tab_stop && self.navigation_keyboard_enabled() && self.layout.overlay.is_none(),
-                ),
-        )
-        .w_full()
-        .h(px(TICK_HEIGHT))
-        .pl(px(2.0))
-        .pr_0()
-        .justify_start()
-        .rounded(px(4.0))
-        .child(mark)
-        .on_key_down(
-            cx.listener(move |shell, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
-                }
-                let history = &shell.transcript.user_history;
-                let last = history.row_focus.len().saturating_sub(1);
-                let next = match event.keystroke.key.as_str() {
-                    "up" => index.saturating_sub(1),
-                    "down" => (index + 1).min(last),
-                    "home" => 0,
-                    "end" => last,
-                    _ => return,
-                };
-                if let Some(focus) = history.row_focus.get(next) {
-                    focus.focus(window);
-                    history.list_scroll.scroll_to_item(next);
+        let id = format!("user-history-tick/{}", ticks[index].id);
+        let ticks = Rc::clone(ticks);
+        self.navigation_control(self.button_frame(gpui::SharedString::from(id)), true)
+            .track_focus(
+                &self.transcript.user_history.row_focus[index]
+                    .clone()
+                    .tab_stop(
+                        tab_stop
+                            && self.navigation_keyboard_enabled()
+                            && self.layout.overlay.is_none(),
+                    ),
+            )
+            .w_full()
+            .h(px(TICK_HEIGHT))
+            .pl(px(2.0))
+            .pr_0()
+            .justify_start()
+            .rounded(px(4.0))
+            .child(mark)
+            .on_key_down(
+                cx.listener(move |shell, event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let history = &shell.transcript.user_history;
+                    let last = history.row_focus.len().saturating_sub(1);
+                    let next = match event.keystroke.key.as_str() {
+                        "up" => index.saturating_sub(1),
+                        "down" => (index + 1).min(last),
+                        "home" => 0,
+                        "end" => last,
+                        _ => return,
+                    };
+                    if let Some(focus) = history.row_focus.get(next) {
+                        focus.focus(window);
+                        history.list_scroll.scroll_to_item(next);
+                        shell.transcript.user_history.hovered = None;
+                        shell.transcript.reading_keyboard_focus = true;
+                    }
+                    if index == 0 && event.keystroke.key == "up" {
+                        shell.load_older_user_ticks(cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_click(
+                cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
+                    shell.transcript.reading_keyboard_focus = event.mouse_position().is_none();
                     shell.transcript.user_history.hovered = None;
-                    shell.transcript.reading_keyboard_focus = true;
-                }
-                if index == 0 && event.keystroke.key == "up" {
-                    shell.load_older_user_ticks(cx);
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
-        .on_click(
-            cx.listener(move |shell, event: &gpui::ClickEvent, window, cx| {
-                shell.transcript.reading_keyboard_focus = event.mouse_position().is_none();
-                shell.transcript.user_history.hovered = None;
-                match &tick.target {
-                    Target::Live(key) => shell.jump_to_live_user(key.clone(), window, cx),
-                    Target::Native(id, leaf) => {
-                        shell.open_native_user(id.clone(), leaf.clone(), window, cx)
+                    match &ticks[index].target {
+                        Target::Live(key) => shell.jump_to_live_user(key.clone(), window, cx),
+                        Target::Native(id, leaf) => {
+                            shell.open_native_user(id.clone(), leaf.clone(), window, cx)
+                        }
+                        Target::Legacy(page, key) => {
+                            shell.plugin_ui.close_message_menu();
+                            shell.transcript.user_history.clear_context();
+                            shell.transcript.user_history.context =
+                                Some(Rc::new(ContextPage::select_legacy(page, key.clone())));
+                            shell.transcript.focus.focus(window);
+                            cx.notify();
+                        }
                     }
-                    Target::Legacy(page, key) => {
-                        shell.plugin_ui.close_message_menu();
-                        shell.transcript.user_history.clear_context();
-                        shell.transcript.user_history.context =
-                            Some(Rc::new(ContextPage::select_legacy(page, key.clone())));
-                        shell.transcript.focus.focus(window);
-                        cx.notify();
-                    }
-                }
-            }),
-        )
+                }),
+            )
     }
 
     fn history_action(&self, id: &'static str, label: &str) -> gpui::Stateful<Div> {
@@ -1238,6 +1269,32 @@ fn history_wheel_stays_on_the_timeline_and_preview(cx: &mut gpui::TestAppContext
         crate::Workbench::root(view, window, cx)
     });
     cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let view = crate::Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active();
+        view.update(cx, |shell, cx| {
+            let before = shell.history_ticks();
+            assert_eq!(before.len(), 30);
+            assert!(Rc::ptr_eq(&before, &shell.history_ticks()));
+            let locale = shell.preferences.locale;
+            shell.preferences.locale = if locale == Locale::ZhCn {
+                Locale::EnUs
+            } else {
+                Locale::ZhCn
+            };
+            let translated = shell.history_ticks();
+            assert!(!Rc::ptr_eq(&before, &translated));
+            assert_eq!(before[0].id, translated[0].id);
+            shell.preferences.locale = locale;
+            let restored = shell.history_ticks();
+            shell.transcript.user_history.reset_list();
+            assert!(!Rc::ptr_eq(&restored, &shell.history_ticks()));
+            shell.repaint_transcript(cx);
+        });
+    });
     cx.run_until_parked();
     let (ticks, messages) = cx.update(|window, cx| {
         let workbench = crate::Workbench::from_window(window, cx).unwrap();
