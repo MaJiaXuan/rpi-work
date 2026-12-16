@@ -182,22 +182,45 @@ impl TranscriptOrder {
         // New history belongs before its next surviving canonical history row
         // (pagination / a late user message). Without that anchor, append it:
         // a just-completed message must not jump ahead of an older projection.
-        for index in 0..history.len() {
-            if selected[index] {
-                continue;
+        if selected[..history.len()].contains(&false) {
+            let optimistic_ids: HashSet<_> = self
+                .slots
+                .iter()
+                .filter(|slot| slot.optimistic)
+                .filter_map(|slot| slot.history_id.as_deref())
+                .collect();
+            let mut pending = Vec::new();
+            let mut insertions = HashMap::new();
+            // Gather each run of new rows for its next surviving anchor. One
+            // merge preserves display order without repeatedly shifting it for a page.
+            let mut next_key = self.next_key;
+            for (index, resolved) in selected[..history.len()].iter_mut().enumerate() {
+                if !*resolved {
+                    pending.push((index, next_key));
+                    next_key = next_key.checked_add(1).expect("transcript key exhausted");
+                    *resolved = true;
+                } else if !pending.is_empty()
+                    && history[index]["__rpiPendingUser"] != true
+                    && !candidates[index]
+                        .history_id
+                        .as_deref()
+                        .is_some_and(|id| optimistic_ids.contains(id))
+                {
+                    insertions.insert(index, std::mem::take(&mut pending));
+                }
             }
-            let successor = (index + 1..history.len()).find(|&next| {
-                selected[next]
-                    && history[next]["__rpiPendingUser"] != true
-                    && !self.slots.iter().any(|slot| {
-                        slot.optimistic && slot.history_id == candidates[next].history_id
-                    })
-            });
-            let position = successor
-                .and_then(|next| ordered.iter().position(|&(candidate, _)| candidate == next))
-                .unwrap_or(ordered.len());
-            ordered.insert(position, (index, self.allocate_key()));
-            selected[index] = true;
+            self.next_key = next_key;
+            if !insertions.is_empty() {
+                let mut merged = Vec::with_capacity(candidates.len());
+                for row in ordered {
+                    if let Some(inserted) = insertions.remove(&row.0) {
+                        merged.extend(inserted);
+                    }
+                    merged.push(row);
+                }
+                ordered = merged;
+            }
+            ordered.extend(pending);
         }
         // A late block can be inserted before an already displayed projection.
         // Use the following projection as its display anchor when one exists.
@@ -635,6 +658,36 @@ mod tests {
         );
         assert_eq!(after[2].key, before[0].key);
         assert_eq!(after[3].key, before[1].key);
+    }
+
+    #[test]
+    fn multiple_insertions_keep_old_slots_and_append_unanchored_rows_after_live_text() {
+        let mut order = TranscriptOrder::default();
+        let blocks = [block("live")];
+        let before = order.update("run", &[message("b"), message("d")], &blocks);
+        let history = [
+            message("a"),
+            message("b"),
+            message("c"),
+            message("d"),
+            message("e"),
+        ];
+        let after = order.update("run", &history, &blocks);
+        assert_eq!(
+            sources(&after),
+            [
+                RowSource::History(0),
+                RowSource::History(1),
+                RowSource::History(2),
+                RowSource::History(3),
+                RowSource::Projection(0),
+                RowSource::History(4)
+            ]
+        );
+        assert_eq!(
+            [after[1].key, after[3].key, after[4].key],
+            [before[0].key, before[1].key, before[2].key]
+        );
     }
 
     #[test]
