@@ -388,6 +388,22 @@ impl Shell {
             .mx_auto()
             .children(rendered_rows);
         let column = self.transcript_status(column, messages, has_messages, cx);
+        // A streaming Markdown block can shrink (e.g. a link closes). GPUI
+        // clamps the offset before prepaint, which would look like the user
+        // scrolled back to the live edge. Keep just enough height for the
+        // current view and one pixel of separation until the reply grows.
+        let distance = scroll.max_offset().height + scroll.offset().y;
+        let column = if show_live
+            && !page.tail_finished
+            && has_messages
+            && distance > px(0.)
+            && scroll.offset().y < px(0.)
+            && let Some(previous) = scroll.bounds_for_item(0)
+        {
+            column.min_h(previous.size.height - (distance - px(1.)).max(px(0.)))
+        } else {
+            column
+        };
         let mut transcript = self
             .scroll_region(messages, has_messages, virtualized, cx)
             .pl(px(left_inset))

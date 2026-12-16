@@ -1023,17 +1023,13 @@ mod tests {
     }
 
     #[cfg(feature = "ui-tests")]
-    #[gpui::test]
-    fn live_history_survives_appends_and_measures_during_tool_execution(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use work_core::{MessageBlock, RunPhase, RunProjection, ToolStatus};
-        let (shell, cx) = live_window(cx);
+    fn streaming_frames() -> impl Fn(&str) -> SessionFrame {
+        use work_core::{MessageBlock, RunPhase, RunProjection};
         let history = Arc::new((0..64).map(|i| json!({
             "entryId":format!("message-{i}"), "role":if i % 2 == 0 { "user" } else { "assistant" },
             "content": format!("第 {i} 条历史消息")
         })).collect::<Vec<_>>());
-        let frame = |text: &str| {
+        move |text: &str| {
             let mut projection = RunProjection::new("dark");
             projection.phase = RunPhase::Text;
             projection.blocks.push(MessageBlock::Text {
@@ -1055,7 +1051,69 @@ mod tests {
                 compaction_active: None,
                 observed_at: std::time::Instant::now(),
             }
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn scrolling_up_during_reflow_does_not_resume_live_follow(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
+        let send = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.apply_frame(shell.session.unwrap(), frame(text), cx);
+                })
+            });
+            cx.run_until_parked();
         };
+        // Until the closing parenthesis arrives the URL wraps over several lines.
+        let mut reply = format!("[链接](https://example.org/{}", "abc/".repeat(170));
+        send(&reply, cx);
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let position = scroll.bounds().center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        let bottom = scroll.offset().y;
+        assert_eq!(bottom, -scroll.max_offset().height);
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(28.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let reading = scroll.offset().y;
+        assert_eq!(reading, bottom + px(28.));
+        reply.push_str(")\n\n");
+        send(&reply, cx);
+        assert!(scroll.max_offset().height < -bottom);
+        assert_eq!(scroll.offset().y, reading);
+        for _ in 0..10 {
+            reply.push_str("- 追加内容\n");
+            send(&reply, cx);
+            assert_eq!(scroll.offset().y, reading);
+        }
+        assert!(scroll.max_offset().height > -bottom);
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.show_latest_messages();
+                shell.repaint_transcript(cx);
+            })
+        });
+        cx.run_until_parked();
+        reply.push_str("- 继续生成\n");
+        send(&reply, cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn live_history_survives_appends_and_measures_during_tool_execution(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use work_core::{MessageBlock, RunPhase, ToolStatus};
+        let (shell, cx) = live_window(cx);
+        let frame = streaming_frames();
         cx.update(|_, cx| shell.update(cx, |shell, cx| {
             let index = shell.session.unwrap();
             let transcript = &mut shell.transcript;
