@@ -10,6 +10,7 @@ use super::{
 use crate::icons::icon;
 use serde_json::Value;
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Hit {
     row: usize,
     key: String,
@@ -48,12 +49,17 @@ fn tool_excerpt(block: &ToolView, history: &[Value], query: &str) -> Option<Stri
     ))
 }
 
-fn search_rows(rows: &[Row], history: &[Value], query: &str, tools: bool) -> Vec<Hit> {
+fn search_rows<'a>(
+    rows: impl Iterator<Item = (usize, &'a Row)>,
+    history: &[Value],
+    query: &str,
+    tools: bool,
+) -> Vec<Hit> {
     let mut hits = Vec::new();
     if query.is_empty() {
         return hits;
     }
-    for (index, row) in rows.iter().enumerate() {
+    for (index, row) in rows {
         let text = match row {
             Row::User { text, .. } => text,
             Row::Assistant { view, .. } => &view.copy_text,
@@ -167,9 +173,15 @@ impl Find {
             return false;
         }
         let query = self.input.buffer.text.trim();
+        let mut narrowing = false;
         let query_changed = if self.input.buffer.is_committed() {
             let query = query.to_lowercase();
             if query != self.query {
+                // Extending the committed query can only remove matches with
+                // the same rows and tool settings. Rescan after any frame change.
+                narrowing = change == RowChange::None
+                    && !self.query.is_empty()
+                    && query.starts_with(&self.query);
                 self.query = query;
                 true
             } else {
@@ -207,7 +219,17 @@ impl Find {
             }
         }
         let previous = self.current.map(|index| self.matches[index].key.as_str());
-        let matches = search_rows(rows, history, &self.query, self.tools);
+        let matches = if narrowing {
+            let mut previous_row = None;
+            let candidates = self.matches.iter().filter_map(|hit| {
+                (previous_row.replace(hit.row) != Some(hit.row))
+                    .then(|| rows.get(hit.row).map(|row| (hit.row, row)))
+                    .flatten()
+            });
+            search_rows(candidates, history, &self.query, self.tools)
+        } else {
+            search_rows(rows.iter().enumerate(), history, &self.query, self.tools)
+        };
         let retained = previous
             .filter(|_| !query_changed)
             .and_then(|key| matches.iter().position(|hit| hit.key == key));
@@ -588,9 +610,12 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert!(search_rows(&rows, &history, "", true).is_empty());
-        assert_eq!(search_rows(&rows, &history, "database", false).len(), 1);
-        let matches = search_rows(&rows, &history, "database", true);
+        assert!(search_rows(rows.iter().enumerate(), &history, "", true).is_empty());
+        assert_eq!(
+            search_rows(rows.iter().enumerate(), &history, "database", false).len(),
+            1
+        );
+        let matches = search_rows(rows.iter().enumerate(), &history, "database", true);
         assert_eq!(matches.len(), 3);
         assert!(matches[0].tool_preview.is_none());
         assert_eq!(matches[1].row, matches[2].row);
@@ -598,8 +623,75 @@ mod tests {
         assert!(matches[1].tool_preview.as_deref().unwrap().contains("迁移"));
         assert!(matches[2].tool_preview.as_deref().unwrap().contains("备份"));
         for hidden in ["internal-note", "argument-only"] {
-            assert!(search_rows(&rows, &history, hidden, true).is_empty());
+            assert!(search_rows(rows.iter().enumerate(), &history, hidden, true).is_empty());
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn refining_the_query_preserves_full_scan_results_and_tool_previews(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        let history = [
+            json!({"entryId":"first","role":"user","content":"Database migration"}),
+            json!({"entryId":"calls","role":"assistant","content":[
+                {"type":"toolCall","id":"one","name":"read","arguments":{}},
+                {"type":"toolCall","id":"two","name":"bash","arguments":{}}
+            ]}),
+            json!({"entryId":"result-one","role":"toolResult","toolCallId":"one","content":"DATABASE migration succeeded"}),
+            json!({"entryId":"result-two","role":"toolResult","toolCallId":"two","content":"Database backup"}),
+            json!({"entryId":"last","role":"assistant","content":"Backup database completed"}),
+        ];
+        let rows = present_rows(
+            &mut TranscriptOrder::default(),
+            "refine",
+            &history,
+            &[],
+            None,
+            Default::default(),
+            &[],
+        );
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let shell = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    gpui::WindowAppearance::Light,
+                    cx,
+                )
+            });
+            shell.update(cx, |shell, _| {
+                let find = &mut shell.transcript.search;
+                find.open = true;
+                find.tools = true;
+                for (query, change) in [
+                    ("Data", RowChange::None),
+                    ("Database", RowChange::None),
+                    ("Database m", RowChange::None),
+                    ("Database missing", RowChange::None),
+                    ("Database missing longer", RowChange::None),
+                    ("Database", RowChange::None),
+                    ("Backup", RowChange::None),
+                    ("Backup database", RowChange::All),
+                ] {
+                    find.input.buffer.select_all();
+                    find.input.buffer.replace(None, query);
+                    assert!(find.refresh(&rows, &history, change));
+                    assert_eq!(
+                        find.matches,
+                        search_rows(
+                            rows.iter().enumerate(),
+                            &history,
+                            &query.to_lowercase(),
+                            true
+                        )
+                    );
+                    assert_eq!(find.current, (!find.matches.is_empty()).then_some(0));
+                }
+            });
+        });
     }
 
     #[test]
@@ -624,8 +716,8 @@ mod tests {
             Default::default(),
             &[],
         );
-        assert!(search_rows(&rows, &[], "encoded-bytes", true).is_empty());
-        let matches = search_rows(&rows, &[], "迁移", true);
+        assert!(search_rows(rows.iter().enumerate(), &[], "encoded-bytes", true).is_empty());
+        let matches = search_rows(rows.iter().enumerate(), &[], "迁移", true);
         assert_eq!(matches.len(), 1);
         assert!(
             matches[0]
