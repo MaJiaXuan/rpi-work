@@ -822,35 +822,47 @@ impl Reading {
         let state = self.viewport.borrow();
         let offset = scroll.offset().y;
         let height = scroll.bounds().size.height;
-        if let (Some(geometry), Some(measured)) = (&state.geometry, &state.measured_rows)
-            && (state.restore.is_none()
-                || (offset == px(0.) && state.restore == Some(Position::Offset(px(0.))))
-                || (state.restore == Some(Position::Bottom) && !geometry.has_later_content(offset)))
-            && height > px(0.0)
-        {
-            // Keep one interactive viewport beyond each edge while scrolling.
-            // Restoring an arbitrary anchor still requires a full measurement.
-            let destination = if let Some(index) = input.search_jump {
+        let (Some(geometry), Some(measured)) = (&state.geometry, &state.measured_rows) else {
+            return Vec::new();
+        };
+        if height <= px(0.0) {
+            return Vec::new();
+        }
+        let destination = match (&state.restore, input.search_jump) {
+            (None, Some(index)) => {
                 let Some((key, _)) = keys.get(index) else {
                     return Vec::new();
                 };
                 let Some((_, _, top)) = geometry.rows.iter().find(|(old, _, _)| old == key) else {
                     return Vec::new();
                 };
-                // The jump is applied after layout. Mount its neighborhood
-                // together with the current viewport so neither shows gaps.
-                *top - height..*top + height * 2.0
-            } else {
-                px(0.)..px(0.)
-            };
-            return measured.reusable_heights(
-                geometry,
-                input,
-                keys,
-                [-offset - height..-offset + height * 2.0, destination],
-            );
-        }
-        Vec::new()
+                Some(*top)
+            }
+            (Some(position @ Position::Anchor { key, durable, .. }), None)
+                if keys
+                    .iter()
+                    .any(|(candidate, stable)| candidate == key && (!durable || *stable))
+                    && geometry.rows.iter().any(|(candidate, stable, _)| {
+                        candidate == key && (!durable || *stable)
+                    }) =>
+            {
+                Some(-geometry.offset(position.clone()))
+            }
+            (None, None) => None,
+            (Some(Position::Offset(start)), None) if *start == px(0.0) && offset == *start => None,
+            (Some(Position::Bottom), None) if !geometry.has_later_content(offset) => None,
+            _ => return Vec::new(),
+        };
+        // Mount the departure and destination neighborhoods together. Unknown
+        // anchors, including rows before an incomplete first layout, measure in full.
+        let destination =
+            destination.map_or(px(0.)..px(0.), |top| top - height..top + height * 2.0);
+        measured.reusable_heights(
+            geometry,
+            input,
+            keys,
+            [-offset - height..-offset + height * 2.0, destination],
+        )
     }
 
     pub(super) fn layout(
@@ -1204,6 +1216,64 @@ mod tests {
             let cached = heights(t);
             assert_eq!(cached[1], None);
             assert_eq!(cached[55], Some(last_preview));
+        });
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn history_jumps_and_arrow_keys_keep_the_transcript_virtualized(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        let mut frame = streaming_frames()("streaming");
+        let rows = Arc::make_mut(&mut frame.history);
+        for row in rows.iter_mut() {
+            row["content"] = json!("**History**\n\n- One\n- Two\n- Three");
+        }
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+                shell.show_latest_messages();
+            })
+        });
+        cx.run_until_parked();
+        let mut offset = px(0.0);
+        for index in [8, 50, 8] {
+            cx.update(|window, cx| {
+                shell.update(cx, |shell, cx| {
+                    let t = &shell.transcript;
+                    let key = t.rows[index].key().to_owned();
+                    t.reading.jump_to_row(&t.scroll, key);
+                    t.focus.focus(window);
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            offset = cx.update(|window, cx| {
+                let t = &shell.read(cx).transcript;
+                assert!(t.focus.is_focused(window));
+                let viewport = t.reading.viewport.borrow();
+                let geometry = viewport.geometry.as_ref().unwrap();
+                let offset = t.scroll.offset().y;
+                assert!((offset + geometry.rows[index].2 - px(8.0)).abs() <= px(0.5));
+                let measured = viewport.measured_rows.as_ref().unwrap();
+                let keys = geometry
+                    .rows
+                    .iter()
+                    .map(|(key, durable, _)| (key.clone(), *durable))
+                    .collect::<Vec<_>>();
+                let heights = t
+                    .reading
+                    .reusable_row_heights(&t.scroll, &measured.input, &keys);
+                assert_eq!(heights[index], None);
+                assert!(heights.iter().flatten().count() > 24);
+                offset
+            });
+        }
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(
+                (shell.read(cx).transcript.scroll.offset().y - offset - px(24.0)).abs() <= px(0.5)
+            )
         });
     }
 

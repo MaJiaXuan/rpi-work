@@ -447,7 +447,10 @@ impl Shell {
         (rows.len() >= 32
             && show_live
             && keyboard
-            && !self.transcript.focus.contains_focused(window, cx)
+            // The transcript itself owns arrow and page scrolling. Keep a
+            // focused child mounted for keyboard interaction with its controls.
+            && (!self.transcript.focus.contains_focused(window, cx)
+                || self.transcript.focus.is_focused(window))
             && !self.desktop_plugins.has_transcript_outlets()
             && matches!(
                 phase,
