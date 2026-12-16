@@ -424,8 +424,17 @@ impl StableRow {
     }
 }
 
+/// A summary has a fixed-height header, one fixed-height row per visible
+/// file, and an optional row for the reply actions moved below it.
+#[derive(PartialEq)]
+pub(super) struct SummaryLayout {
+    pub(super) visible_files: usize,
+    pub(super) reply_actions: bool,
+}
+
 pub(super) struct RowMeasurement {
     pub(super) first: usize,
+    pub(super) summaries: HashMap<usize, SummaryLayout>,
     history: WeakHistory<Vec<Value>>,
     style: RowStyle,
     stable: Vec<Option<StableRow>>,
@@ -439,6 +448,7 @@ impl RowMeasurement {
     ) -> Self {
         Self {
             first: 0,
+            summaries: HashMap::new(),
             history: Arc::downgrade(history),
             style,
             stable,
@@ -495,6 +505,7 @@ impl MeasuredRows {
                     return None;
                 }
                 (previous_key == key
+                    && self.input.summaries.get(&previous) == input.summaries.get(&index)
                     && (*top + height <= visible.start || *top >= visible.end)
                     && row.as_ref()?.matches(previous_row))
                 .then_some(height)
@@ -787,6 +798,7 @@ impl Reading {
             // A scroll during the first batch needs the remaining bounds at
             // once. Keep expensive tool previews out of this catch-up path.
             None if state.geometry.as_ref().is_none_or(|g| g.rows.len() < FIRST)
+                && input.summaries.is_empty()
                 && input.stable.iter().all(|row| {
                     matches!(row, Some(StableRow::User(_) | StableRow::Assistant { .. }))
                 }) =>
@@ -1089,7 +1101,7 @@ mod tests {
         let (shell, cx) = live_window(cx);
         let mut history = Vec::new();
         for i in 0..20 {
-            let tool = if i % 2 == 0 { "read" } else { "bash" };
+            let tool = if i % 2 == 0 { "read" } else { "edit" };
             let id = format!("call-{i}");
             history.extend([
                 json!({"entryId":format!("user-{i}"),"role":"user","content":"检查文件"}),
@@ -1097,7 +1109,7 @@ mod tests {
                     {"type":"thinking","thinking":"inspect"},
                     {"type":"toolCall","id":id,"name":tool,"arguments":{"path":"demo.rs"}}]}),
                 json!({"entryId":format!("result-{i}"),"role":"toolResult","toolCallId":id,
-                    "toolName":tool,"isError":false,"content":[{"type":"text","text":"let x = 1;\n".repeat(8)}]}),
+                    "toolName":tool,"isError":false,"details":{"patch":"--- a/demo.rs\n+++ b/demo.rs\n@@ -1 +1 @@\n-old\n+new\n"},"content":[{"type":"text","text":"let x = 1;\n".repeat(8)}]}),
                 json!({"entryId":format!("reply-{i}"),"role":"assistant","content":"done"}),
             ]);
         }
@@ -1123,13 +1135,13 @@ mod tests {
             t.reading
                 .reusable_row_heights(&t.scroll, &measured.input, &keys)
         };
-        let open = cx.update(|_, cx| {
+        let (open, summary_open) = cx.update(|_, cx| {
             let t = &shell.read(cx).transcript;
             let cached = heights(t);
             assert_eq!(cached.len(), 61);
             assert!(cached[1].unwrap() > cached[4].unwrap());
             assert_eq!(cached.last(), Some(&None));
-            cached[1].unwrap()
+            (cached[1].unwrap(), cached[5].unwrap())
         });
         cx.update(|_, cx| {
             shell.update(cx, |shell, cx| {
@@ -1138,12 +1150,16 @@ mod tests {
                     "activity/tool/call-0".into(),
                     false,
                 );
+                let key = format!("turn-changes/{}", shell.transcript.rows[3].key());
+                shell.transcript.reading.set_open(shell.session, key, false);
                 shell.repaint_transcript(cx);
             })
         });
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(heights(&shell.read(cx).transcript)[1].unwrap() < open);
+            let cached = heights(&shell.read(cx).transcript);
+            assert!(cached[1].unwrap() < open);
+            assert!((summary_open - cached[5].unwrap() - px(31.0)).abs() <= px(0.5));
             send("reply continued", cx);
         });
         cx.run_until_parked();
@@ -1489,6 +1505,43 @@ mod tests {
             measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0)),
             [Some(px(75.0)), Some(px(100.0)), None]
         );
+
+        let mut with_summary = input(&history, 400.0, Rc::downgrade(&view));
+        with_summary.summaries.insert(
+            1,
+            SummaryLayout {
+                visible_files: 2,
+                reply_actions: true,
+            },
+        );
+        let with_summary = MeasuredRows {
+            input: Rc::new(with_summary),
+            heights: vec![px(75.0), px(200.0), px(100.0)],
+        };
+        let visible = px(360.0)..px(550.0);
+        assert_eq!(
+            with_summary.reusable_heights(&geometry, &with_summary.input, &keys, visible.clone())
+                [1],
+            Some(px(200.0))
+        );
+        let mut changed_summary = input(&history, 400.0, Rc::downgrade(&view));
+        for layout in [
+            SummaryLayout {
+                visible_files: 0,
+                reply_actions: true,
+            },
+            SummaryLayout {
+                visible_files: 2,
+                reply_actions: false,
+            },
+        ] {
+            changed_summary.summaries.insert(1, layout);
+            assert_eq!(
+                with_summary.reusable_heights(&geometry, &changed_summary, &keys, visible.clone())
+                    [1],
+                None
+            );
+        }
 
         let changed_keys = vec![keys[1].clone(), keys[0].clone(), keys[2].clone()];
         assert_eq!(

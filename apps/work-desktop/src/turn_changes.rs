@@ -173,6 +173,24 @@ pub(super) struct Summary {
     pub(super) fork_reply_index: Option<usize>,
 }
 
+impl Summary {
+    fn is_open(&self, reading: &super::transcript::Reading, session: Option<usize>) -> bool {
+        reading.is_open(session, &self.key, self.files.len() <= 3)
+    }
+
+    pub(super) fn visible_files(
+        &self,
+        reading: &super::transcript::Reading,
+        session: Option<usize>,
+    ) -> usize {
+        if self.is_open(reading, session) {
+            self.files.len()
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     history: Weak<Vec<Value>>,
@@ -285,10 +303,7 @@ impl Shell {
     pub(super) fn turn_changes_panel(&self, summary: &Summary, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let n = summary.files.len();
-        let open = self
-            .transcript
-            .reading
-            .is_open(self.session, &summary.key, n <= 3);
+        let open = summary.is_open(&self.transcript.reading, self.session);
         let title = if self.preferences.locale == super::settings::Locale::ZhCn {
             format!("已更改 {n} 个文件")
         } else if n == 1 {

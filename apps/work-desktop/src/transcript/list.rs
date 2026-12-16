@@ -459,7 +459,6 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| match row {
-                    _ if actions.summaries.contains_key(&index) => None,
                     Row::User {
                         durable_key: true,
                         attachments,
@@ -525,6 +524,20 @@ impl Shell {
                 },
                 stable,
             );
+            input.summaries = actions
+                .summaries
+                .iter()
+                .map(|(&index, summary)| {
+                    (
+                        index,
+                        transcript::SummaryLayout {
+                            visible_files: summary.visible_files(reading, self.session),
+                            reply_actions: summary.copy_reply_index.is_some()
+                                || (actions.can_fork_replies && summary.fork_reply_index.is_some()),
+                        },
+                    )
+                })
+                .collect();
             input.first = reading.first_row(page.scroll, &input);
             Rc::new(input)
         })
