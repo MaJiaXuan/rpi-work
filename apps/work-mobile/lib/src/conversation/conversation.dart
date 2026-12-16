@@ -282,8 +282,20 @@ class SessionSubmission extends ChangeNotifier {
     }
   }
 
+  // The optimistic bubble owns the visible copy. Keep this revision intact
+  // for persistence and recovery until a receipt or a fresh read resolves it.
+  bool get _draftInTimeline {
+    final prompt = _localPrompts.lastOrNull;
+    return prompt != null &&
+        !prompt.accepted &&
+        prompt.draftRevision == draftRevision;
+  }
+
+  String get _editorText => _draftInTimeline ? '' : draft;
+
   void changeDraft(String value) {
-    if (draft == value) return;
+    // Typing the same words again in a cleared editor is a new revision.
+    if (draft == value && !_draftInTimeline) return;
     draft = value;
     draftRevision++;
     refresh();
@@ -496,7 +508,7 @@ class _TimelineItems {
 
 class _ConversationScreenState extends State<ConversationScreen>
     with WidgetsBindingObserver {
-  late final _draft = TextEditingController(text: _submission.draft);
+  late final _draft = TextEditingController(text: _submission._editorText);
   final _draftFocus = FocusNode();
   final _scroll = ScrollController(keepScrollOffset: false);
   final _replyUpdates = ValueNotifier(0);
@@ -636,7 +648,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       _link.liveActivity(_id, running: _transcript?.running == true);
     }
     final text = _draft.text;
-    if (text == _submission.draft) return;
+    if (text == _submission._editorText) return;
     // The controller already updates the editor. Only content transitions
     // affect the surrounding controls. Keep checkpointing every edit.
     _editingTextOnly =
@@ -648,6 +660,15 @@ class _ConversationScreenState extends State<ConversationScreen>
     } finally {
       _editingTextOnly = false;
     }
+  }
+
+  void _syncDraftEditor() {
+    final text = _submission._editorText;
+    if (_draft.text == text) return;
+    _draft.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
   }
 
   void _submissionChanged() {
@@ -662,12 +683,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
     }
     _scheduleImageRecovery();
-    if (_draft.text != _submission.draft) {
-      _draft.value = TextEditingValue(
-        text: _submission.draft,
-        selection: TextSelection.collapsed(offset: _submission.draft.length),
-      );
-    }
+    _syncDraftEditor();
     if (!_editingTextOnly) setState(() {});
     _scheduleReadback();
     _schedulePendingWork();
@@ -2011,6 +2027,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   DraftDelivery? get _deliveryStatus {
     final revision = _submission.draftRevision;
     if (!_submission._hasContent) return null;
+    if (_submission._draftInTimeline) {
+      return _submission.unknown ? null : DraftDelivery.sending;
+    }
     if (_firstPromptRevision == revision ||
         _submission._sendingRevision == revision) {
       return DraftDelivery.waiting;
@@ -2026,6 +2045,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   void _retryDraft() {
     if (_deliveryStatus == null ||
         _deliveryStatus == DraftDelivery.waiting ||
+        _deliveryStatus == DraftDelivery.sending ||
         _submission.sending ||
         _submission.unknown ||
         _submission.queueOutcomeUnknown) {
@@ -2163,7 +2183,11 @@ class _ConversationScreenState extends State<ConversationScreen>
     return text;
   }
 
-  Future<void> _dispatch(String text, Iterable<DraftAttachment> images) async {
+  Future<void> _dispatch(
+    _PendingPrompt pending,
+    String text,
+    Iterable<DraftAttachment> images,
+  ) async {
     if (images.isEmpty) {
       await widget.node.prompt(_id, text);
     } else {
@@ -2180,6 +2204,8 @@ class _ConversationScreenState extends State<ConversationScreen>
               : error.message,
         );
       }
+      // An echo may have resolved this submission during image preparation.
+      if (pending.accepted) return;
       if (!_current(generation) || !_caughtUp) {
         throw const NodeException('Request cancelled.');
       }
@@ -2211,6 +2237,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final pending = _showSentPrompt(text, images)
       ..draftRevision = revision
       ..consumeDraft = () => submission._consume(revision, files);
+    _syncDraftEditor();
     try {
       if (!continueRun && submission._writer != null) {
         await submission._beforeDelivery();
@@ -2228,7 +2255,12 @@ class _ConversationScreenState extends State<ConversationScreen>
           return;
         }
       }
-      await _dispatch(text, images);
+      // A matching live echo or fresh snapshot may beat the HTTP response.
+      // Only the first result owns cleanup, even if a later send has started.
+      await Future.any<void>([
+        _dispatch(pending, text, images),
+        pending.receipt.future.then<void>((_) {}),
+      ]);
       pending.confirm();
     } on NodeException catch (error) {
       _promptFailed(submission, pending, error);
@@ -2325,7 +2357,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     message.stage = PriorityMessageStage.sending;
     final pending = _showSentPrompt(text, images);
     try {
-      await _dispatch(text, images);
+      await _dispatch(pending, text, images);
       pending.confirm();
     } on NodeException catch (error) {
       _promptFailed(submission, pending, error);
@@ -2475,6 +2507,7 @@ class _ConversationScreenState extends State<ConversationScreen>
             _submission._failedRevision = pending.draftRevision;
           }
           pending.finishWithoutConfirmation();
+          _syncDraftEditor();
           _actionError = (
             '会话记录中未找到这条消息，草稿已保留。',
             'The message was not found in the conversation. Your draft was kept.',

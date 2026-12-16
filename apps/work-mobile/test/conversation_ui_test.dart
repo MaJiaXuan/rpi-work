@@ -3545,6 +3545,113 @@ void main() {
     },
   );
 
+  testWidgets('slow receipt shows the prompt once and restores a rejection', (
+    t,
+  ) async {
+    const text = '弱网下的第一条消息';
+    final writer = _TestWriter();
+    final node = _Node()..promptRequest = Completer<void>();
+    final submission = await _open(t, node, draft: text, writer: writer);
+    await t.showKeyboard(_input);
+    await t.tap(_send);
+    await t.pump();
+    await t.pump(const Duration(seconds: 4));
+    final bubble = find.widgetWithText(SelectableText, text);
+    expect(bubble.hitTestable(), findsOneWidget);
+    expect(_editor(t).controller.text, isEmpty);
+    expect(_editor(t).focusNode.hasFocus, isTrue);
+    expect(find.text('发送中'), findsOneWidget);
+    expect(writer.latest.text, text);
+    expect(writer.latest.unconfirmed, isTrue);
+    await t.tap(_send, warnIfMissed: false);
+    expect(node.prompts, [text]);
+    node.promptRequest!.completeError(const NodeException('rejected'));
+    await t.pumpAndSettle();
+    expect(bubble, findsNothing);
+    expect(_editor(t).controller.text, text);
+    expect(submission.draft, text);
+    expect(writer.latest.unconfirmed, isFalse);
+    expect(find.byTooltip('重新发送'), findsOneWidget);
+  });
+
+  testWidgets(
+    'slow receipt yields to a matching live echo and cannot unlock a later send',
+    (t) async {
+      final first = Completer<void>();
+      final node = _Node()..promptRequest = first;
+      final submission = await _open(t, node, draft: 'first');
+      await t.tap(_send);
+      await t.pump();
+      node.emit('agent_start', 8);
+      node.emit('message_end', 9, {
+        'message': {'role': 'user', 'entryId': 'other', 'content': 'other'},
+      });
+      await t.pump();
+      expect(submission.sending, isTrue);
+      node.emit('message_end', 10, {
+        'message': {'role': 'user', 'entryId': 'one', 'content': 'first'},
+      });
+      await t.pump();
+      expect(submission.sending, isFalse);
+      expect(_stop.hitTestable(), findsOneWidget);
+      node.emit('agent_settled', 11);
+      await t.pump();
+      node.promptRequest = Completer<void>();
+      await t.enterText(_input, 'second');
+      await t.pump();
+      await t.tap(_send);
+      await t.pump();
+      first.completeError(_unknown);
+      await t.pump();
+      expect(submission.sending, isTrue);
+      expect(submission.unknown, isFalse);
+      expect(node.prompts, ['first', 'second']);
+      node.promptRequest!.complete();
+      await t.pumpAndSettle();
+      expect(submission.sending, isFalse);
+    },
+  );
+
+  testWidgets(
+    'slow receipt preserves an intentionally repeated identical draft',
+    (t) async {
+      final node = _Node()..promptRequest = Completer<void>();
+      final submission = await _open(t, node, draft: '继续');
+      await t.tap(_send);
+      await t.pump();
+      await t.enterText(_input, '继续');
+      node.promptRequest!.complete();
+      await t.pumpAndSettle();
+      expect(submission.draft, '继续');
+      expect(_editor(t).controller.text, '继续');
+      expect(node.prompts, ['继续']);
+    },
+  );
+
+  testWidgets(
+    'slow receipt survives reopening without repeating the draft or the write',
+    (t) async {
+      final node = _Node()..promptRequest = Completer<void>();
+      final submission = await _open(t, node, draft: 'reopen');
+      await t.tap(_send);
+      await t.pump();
+      final screen = t.widget<MaterialApp>(find.byType(MaterialApp));
+      await t.pumpWidget(const SizedBox.shrink());
+      await t.pumpWidget(screen);
+      await t.pump();
+      await t.pump();
+      expect(find.widgetWithText(SelectableText, 'reopen'), findsOneWidget);
+      expect(_editor(t).controller.text, isEmpty);
+      expect(submission.draft, 'reopen');
+      expect(node.prompts, ['reopen']);
+      node.promptRequest!.completeError(const NodeException('rejected'));
+      await t.pumpAndSettle();
+      expect(_editor(t).controller.text, 'reopen');
+      expect(find.byTooltip('重新发送'), findsOneWidget);
+      expect(node.prompts, ['reopen']);
+    },
+  );
+
   testWidgets('063 definitive rejection retains the draft and allows a retry', (
     t,
   ) async {
@@ -3554,6 +3661,7 @@ void main() {
     await t.pumpAndSettle();
     await _expectNotice(t, '节点拒绝了会话操作。');
     expect(submission.draft, '原消息');
+    expect(_editor(t).controller.text, '原消息');
     expect(find.widgetWithText(SelectableText, '原消息'), findsNothing);
     expect(_enabled(t, _send), isTrue);
     node.promptFailure = null;
@@ -3571,7 +3679,7 @@ void main() {
     final submission = await _open(t, node, draft: 'first');
     await t.tap(_send);
     await t.pump();
-    expect(find.text('等待发送中'), findsOneWidget);
+    expect(find.text('发送中'), findsOneWidget);
     await t.enterText(_input, 'new draft');
     node.promptRequest!.completeError(const NodeException('rejected'));
     await t.pumpAndSettle();
@@ -3594,6 +3702,8 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byTooltip('正在确认消息…'), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
+    expect(_editor(t).controller.text, isEmpty);
+    expect(submission.draft, text);
     node.frame = _snapshot(seq: 8, messages: [old, sent]);
     await t.pump(const Duration(seconds: 1));
     await t.pumpAndSettle();
@@ -3622,6 +3732,7 @@ void main() {
       expect(_input.hitTestable(), findsOneWidget);
       expect(find.widgetWithText(SelectableText, text), findsNothing);
       expect(submission.draft, text);
+      expect(_editor(t).controller.text, text);
       expect(node.prompts, [text]);
       expect(find.byType(Dialog), findsNothing);
       expect(t.takeException(), isNull);

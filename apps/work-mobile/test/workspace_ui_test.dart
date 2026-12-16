@@ -983,7 +983,8 @@ void main() {
       gate.complete();
       await t.pump();
       await t.pump();
-      expect(find.text('等待发送中'), findsOneWidget);
+      expect(find.text('发送中'), findsOneWidget);
+      expect(find.text('First message'), findsOneWidget);
       expect(node.prompts, [('new', 'First message')]);
       node.receipt.complete();
       await t.pumpAndSettle();

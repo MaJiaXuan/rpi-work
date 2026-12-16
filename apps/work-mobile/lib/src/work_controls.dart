@@ -456,7 +456,7 @@ class WorkComposerFrame extends StatelessWidget {
   }
 }
 
-enum DraftDelivery { waiting, failed, unconfirmed }
+enum DraftDelivery { waiting, sending, failed, unconfirmed }
 
 /// Keep delivery feedback beside the editable draft, including image-only sends.
 class WorkDraftStatus extends StatelessWidget {
@@ -473,9 +473,11 @@ class WorkDraftStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final waiting = delivery == DraftDelivery.waiting;
+    final waiting =
+        delivery == DraftDelivery.waiting || delivery == DraftDelivery.sending;
     final label = switch (delivery) {
       DraftDelivery.waiting => context.tr('等待发送中', 'Waiting to send'),
+      DraftDelivery.sending => context.tr('发送中', 'Sending'),
       DraftDelivery.failed => context.tr('发送失败，点击重发', 'Failed. Tap to retry'),
       DraftDelivery.unconfirmed => context.tr('结果未确认，点击核对', 'Check delivery'),
     };
