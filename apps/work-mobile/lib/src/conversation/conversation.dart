@@ -517,8 +517,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   static const _latestDistance = 120.0;
   bool _showLatest = false;
   bool _earlierScheduled = false;
-  Object? _toolExpansion;
-  bool _correctingToolExpansion = false;
+  Object? _pendingExpansion;
+  bool _correctingExpansion = false;
   static const _readingChannel = MethodChannel('rpi_work/reading_mode');
   LocalHistoryEntry? _readingEntry;
   bool get _reading => _readingEntry != null;
@@ -2695,17 +2695,17 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _scrollToEnd() {
-    if (_scrollScheduled) return;
+    if (_scrollScheduled || _pendingExpansion != null) return;
     _scrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollScheduled = false;
-      _jumpToLatest();
+      if (_pendingExpansion == null) _jumpToLatest();
     });
   }
 
   void _jumpToLatest() {
     if (!mounted || !_scroll.hasClients) return;
-    _toolExpansion = null;
+    _pendingExpansion = null;
     if (_historyAnchor != null) {
       setState(() {
         _historyAnchor = null;
@@ -2927,11 +2927,11 @@ class _ConversationScreenState extends State<ConversationScreen>
       _transcript?.hasMore == true;
 
   bool _onTimelineScroll(ScrollNotification notification) {
-    if (notification.depth != 0 || _correctingToolExpansion) return false;
+    if (notification.depth != 0 || _correctingExpansion) return false;
     if (notification is UserScrollNotification &&
         notification.direction != ScrollDirection.idle) {
       _link.liveActivity(_id, running: _transcript?.running == true);
-      _toolExpansion = null;
+      _pendingExpansion = null;
     }
     if (_earlierScheduled || !_canOpenEarlierMessages) {
       return false;
@@ -2960,29 +2960,42 @@ class _ConversationScreenState extends State<ConversationScreen>
     return false;
   }
 
-  void _keepToolHeader(BuildContext tileContext, bool expanded) {
+  void _adjustExpansion(ScrollPosition position, double offset) {
+    final next = offset.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if ((next - position.pixels).abs() <= 0.5) return;
+    _correctingExpansion = true;
+    try {
+      position.jumpTo(next);
+    } finally {
+      _correctingExpansion = false;
+    }
+  }
+
+  void _revealExpansion(
+    BuildContext tileContext,
+    bool expanded, {
+    int groupRows = 0,
+  }) {
     if (!_scroll.hasClients) return;
     final tile = tileContext.findRenderObject();
     final viewport = RenderAbstractViewport.maybeOf(tile);
     if (tile is! RenderBox || viewport == null) return;
     final position = _scroll.position;
     final top = tile.localToGlobal(Offset.zero, ancestor: viewport).dy;
-    // Give the newly opened detail some room if its header is near the bottom.
-    final target = expanded
-        ? top.clamp(
-            0.0,
-            (position.viewportDimension - tile.size.height - 88).clamp(
-              0.0,
-              position.viewportDimension,
-            ),
-          )
-        : top;
-    final expansion = _toolExpansion = Object();
-    // The reversed timeline grows from the bottom. Restore the header once
-    // the new row height is known so details appear below it.
+    final reversed = position.axisDirection == AxisDirection.up;
+    final expansion = _pendingExpansion = Object();
+    // A long row can be recycled before the next frame when collapsing in
+    // reverse. Bring its trailing edge into the viewport before it shrinks.
+    final overflow = top + tile.size.height - position.viewportDimension;
+    if (!expanded && reversed && overflow > 0) {
+      _adjustExpansion(position, position.pixels - overflow);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _toolExpansion != expansion) return;
-      _toolExpansion = null;
+      if (!mounted || _pendingExpansion != expansion) return;
+      _pendingExpansion = null;
       if (!tile.attached ||
           !viewport.attached ||
           !_scroll.hasClients ||
@@ -2990,20 +3003,30 @@ class _ConversationScreenState extends State<ConversationScreen>
         return;
       }
       final current = tile.localToGlobal(Offset.zero, ancestor: viewport).dy;
-      final delta = position.axisDirection == AxisDirection.up
-          ? target - current
-          : current - target;
-      final next = (position.pixels + delta).clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      );
-      if ((next - position.pixels).abs() <= 0.5) return;
-      _correctingToolExpansion = true;
-      try {
-        position.jumpTo(next);
-      } finally {
-        _correctingToolExpansion = false;
+      double offsetFor(double target) =>
+          position.pixels + (reversed ? target - current : current - target);
+
+      // Measure after layout. Keep the header still when possible and show
+      // the start of details that are taller than the timeline. Group rows
+      // are siblings, so their height is not part of the header box.
+      var target = top;
+      if (expanded) {
+        final groupHeight = groupRows == 0
+            ? 0.0
+            : reversed
+            ? top - current
+            : groupRows * 48.0;
+        final height = tile.size.height + groupHeight;
+        final room = position.viewportDimension - height;
+        target = top.clamp(0.0, room > 8 ? room - 8 : 0.0);
+        if (_historyAnchor != null ||
+            offsetFor(target) - position.minScrollExtent >= _latestDistance) {
+          // Leave the floating shortcut below the expanded panel.
+          const clearance = ToolDetailBounds.shortcutClearance;
+          target = top.clamp(0.0, room > clearance ? room - clearance : 0.0);
+        }
       }
+      _adjustExpansion(position, offsetFor(target));
     });
   }
 
@@ -4578,7 +4601,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               ?.elapsed
               .compactToolTime,
           earlierTodoUpdates: row.previousTodoUpdates,
-          onToolExpansionChanged: _keepToolHeader,
+          onToolExpansionChanged: _revealExpansion,
         );
         return nested
             ? Padding(
@@ -4655,7 +4678,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               tools: calls,
               open: open,
               onTap: () {
-                _keepToolHeader(context, !open);
+                _revealExpansion(context, !open, groupRows: group.length);
                 setState(() => _submission._setActivities(!open, id: id));
               },
             ),
@@ -4822,7 +4845,13 @@ class _ConversationScreenState extends State<ConversationScreen>
           alignment: Alignment.topCenter,
           child: NotificationListener<ScrollNotification>(
             onNotification: _onTimelineScroll,
-            child: timeline,
+            child: LayoutBuilder(
+              builder: (_, bounds) => ToolDetailBounds(
+                timelineHeight: bounds.maxHeight,
+                showLatest: _showLatest,
+                child: timeline,
+              ),
+            ),
           ),
         ),
         if (showRail)

@@ -1260,6 +1260,199 @@ void main() {
     },
   );
 
+  for (final (newer, size) in [
+    (0, const Size(390, 780)),
+    (2, const Size(390, 780)),
+    (2, const Size(640, 360)),
+  ]) {
+    testWidgets(
+      'reveal full ask_user panel with $newer newer messages at $size',
+      (t) async {
+        _display(t, size, scale: 1);
+        final node = _Node()
+          ..frame = _snapshot(
+            messages: [
+              for (var i = 0; i < 18; i++)
+                {'role': 'user', 'content': 'history $i'},
+              {
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'toolCall',
+                    'id': 'question',
+                    'name': 'ask_user',
+                    'arguments': {
+                      'question': '你希望手机端浏览和新建项目时默认用哪个位置？',
+                      'header': '确认项目默认位置',
+                      'context': '这台电脑上的项目分布在多个父目录。',
+                      'options': [for (var i = 0; i < 14; i++) '位置 $i'],
+                    },
+                  },
+                ],
+              },
+              _toolResult('question', 'ask_user'),
+              for (var i = 0; i < newer; i++)
+                {'role': 'user', 'content': 'later $i'},
+            ],
+          );
+        await _open(t, node);
+        await t.pumpAndSettle();
+        final title = find.text('ask_user');
+        if (title.hitTestable().evaluate().isEmpty) {
+          await t.dragUntilVisible(
+            title.hitTestable(),
+            find.byType(ListView),
+            const Offset(0, 48),
+          );
+        }
+        await t.pumpAndSettle();
+        await t.tap(title);
+        await t.pumpAndSettle();
+        final timeline = t.getRect(find.byType(ListView));
+        final panel = find
+            .ancestor(
+              of: find.text('确认项目默认位置'),
+              matching: find.byType(SingleChildScrollView),
+            )
+            .first;
+        final rect = t.getRect(panel);
+        final latest = find.byTooltip('回到最新消息');
+        expect(title.hitTestable(), findsOneWidget);
+        expect(rect.bottom, lessThanOrEqualTo(timeline.bottom));
+        if (newer == 0) {
+          expect(latest, findsNothing);
+        } else {
+          expect(latest.hitTestable(), findsOneWidget);
+          expect(rect.overlaps(t.getRect(latest)), isFalse);
+        }
+        final last = find.text('位置 13').hitTestable();
+        for (var i = 0; i < 16 && last.evaluate().isEmpty; i++) {
+          await t.drag(panel, const Offset(0, -56));
+          await t.pumpAndSettle();
+        }
+        expect(last, findsOneWidget);
+        expect(t.getRect(panel), rect);
+        final inner = t.widget<SingleChildScrollView>(panel).controller!;
+        inner.jumpTo(inner.position.maxScrollExtent);
+        await t.pumpAndSettle();
+        final raw = find.text('原始参数和结果');
+        await t.tap(raw);
+        await t.pumpAndSettle();
+        expect(find.text('工具参数').hitTestable(), findsOneWidget);
+      },
+    );
+  }
+
+  for (final (label, message) in <(String, Json)>[
+    (
+      '思考过程',
+      {
+        'role': 'assistant',
+        'content': '<think>${'detail\n\n' * 50}</think>answer',
+      },
+    ),
+    ('已压缩会话上下文', {'role': 'compaction', 'summary': 'detail\n' * 60}),
+  ]) {
+    testWidgets('reveal the start of tall $label without losing its title', (
+      t,
+    ) async {
+      _display(t, const Size(390, 780), scale: 1);
+      final node = _Node()
+        ..frame = _snapshot(
+          messages: [
+            for (var i = 0; i < 12; i++)
+              {'role': 'user', 'content': 'history $i'},
+            message,
+          ],
+        );
+      await _open(t, node);
+      await t.pumpAndSettle();
+      final title = find.text(label);
+      await t.tap(title);
+      await t.pumpAndSettle();
+      final timeline = t.getRect(find.byType(ListView));
+      expect(title.hitTestable(), findsOneWidget);
+      expect(t.getBottomLeft(title).dy, lessThan(timeline.top + 80));
+      await t.tap(title);
+      await t.pumpAndSettle();
+      expect(title.hitTestable(), findsOneWidget);
+    });
+  }
+
+  testWidgets('reveal a folded long reply from its heading', (t) async {
+    _display(t, const Size(390, 780), scale: 1);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          for (var i = 0; i < 12; i++)
+            {'role': 'user', 'content': 'history $i'},
+          {'role': 'assistant', 'content': '${'long reply\n\n' * 32}end'},
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    final title = find.text('折叠回复');
+    await t.dragUntilVisible(
+      title.hitTestable(),
+      find.byType(ListView),
+      const Offset(0, 240),
+    );
+    await t.pumpAndSettle();
+    await t.tap(title);
+    await t.pumpAndSettle();
+    final folded = find.text('展开回复');
+    expect(folded.hitTestable(), findsOneWidget);
+    await t.tap(folded);
+    await t.pumpAndSettle();
+    expect(title.hitTestable(), findsOneWidget);
+    expect(
+      t.getBottomLeft(title).dy,
+      lessThan(t.getTopLeft(find.byType(ListView)).dy + 80),
+    );
+  });
+
+  testWidgets('reveal a long tool result in centered history', (t) async {
+    _display(t, const Size(390, 780), scale: 1);
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: [
+          {'role': 'user', 'entryId': 'first', 'content': 'selected question'},
+          for (var i = 0; i < 3; i++) {'role': 'user', 'content': 'history $i'},
+          {..._toolResult('a', 'read'), 'content': 'result\n' * 50},
+          for (var i = 0; i < 6; i++)
+            {'role': 'assistant', 'content': 'later $i'},
+        ],
+      );
+    final aggregate = ValueNotifier(false);
+    addTearDown(aggregate.dispose);
+    await _open(t, node, aggregateTools: aggregate);
+    await t.pumpAndSettle();
+    await t.tap(_icon('显示历史消息导航'));
+    await t.pumpAndSettle();
+    await t.tap(
+      find.byKey(
+        const ValueKey<(String, Object)>((
+          'history-mark',
+          ValueKey<(String, Object)>(('user', 'first')),
+        )),
+      ),
+    );
+    await t.pumpAndSettle();
+    final title = find.text('read');
+    expect(title.hitTestable(), findsOneWidget);
+    await t.tap(title);
+    await t.pumpAndSettle();
+    final panel = find.descendant(
+      of: find.byType(ChatMessageTile),
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(title.hitTestable(), findsOneWidget);
+    expect(
+      t.getBottomLeft(panel).dy,
+      lessThan(t.getTopLeft(_icon('回到最新消息')).dy),
+    );
+  });
+
   testWidgets('tool details open immediately below a stationary title', (
     t,
   ) async {

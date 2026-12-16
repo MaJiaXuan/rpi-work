@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' show min;
 
 // Keep the framework Material theme shared with the Markdown renderer.
 // ignore: deprecated_member_use
@@ -1229,6 +1230,9 @@ class ChatMessageTile extends StatelessWidget {
         child: details.isEmpty
             ? ListTile(title: title, subtitle: subtitle)
             : ExpansionTile(
+                expansionAnimationStyle: AnimationStyle.noAnimation,
+                onExpansionChanged: (open) =>
+                    onToolExpansionChanged?.call(context, open),
                 title: title,
                 subtitle: subtitle,
                 expandedCrossAxisAlignment: CrossAxisAlignment.start,
@@ -1475,6 +1479,7 @@ class ChatMessageTile extends StatelessWidget {
                 if (showMetadata) metadata,
                 _FoldableReply(
                   key: message._complete ? ObjectKey(message) : null,
+                  onExpansionChanged: onToolExpansionChanged,
                   message: message,
                   text: text,
                   child:
@@ -1763,6 +1768,26 @@ class ChatMessageTile extends StatelessWidget {
       ], spacing: 4);
 }
 
+/// Actual space above the composer, including when the keyboard or queue is open.
+class ToolDetailBounds extends InheritedWidget {
+  const ToolDetailBounds({
+    super.key,
+    required this.timelineHeight,
+    required this.showLatest,
+    required super.child,
+  });
+
+  // 48 for the button and 8 on each side.
+  static const shortcutClearance = 64.0;
+  final double timelineHeight;
+  final bool showLatest;
+
+  @override
+  bool updateShouldNotify(ToolDetailBounds oldWidget) =>
+      timelineHeight != oldWidget.timelineHeight ||
+      showLatest != oldWidget.showLatest;
+}
+
 class _ToolDetailViewport extends StatefulWidget {
   const _ToolDetailViewport({required this.child});
 
@@ -1786,26 +1811,41 @@ class _ToolDetailViewportState extends State<_ToolDetailViewport> {
     final media = MediaQuery.of(context);
     final visibleHeight =
         media.size.height - media.viewInsets.bottom - media.padding.vertical;
-    final maxHeight = (visibleHeight * 0.4).clamp(88.0, 280.0);
+    final bounds = context
+        .dependOnInheritedWidgetOfExactType<ToolDetailBounds>();
+    final timeline = bounds?.timelineHeight ?? visibleHeight;
+    // Leave room for the title and padding. On very short timelines put the
+    // shortcut beside the panel so the output can still scroll independently.
+    final available = (timeline - 80).clamp(48.0, 280.0);
+    final maxHeight = min(available, (visibleHeight * 0.4).clamp(88.0, 280.0));
+    final beside =
+        bounds?.showLatest == true &&
+        timeline < maxHeight + 80 + ToolDetailBounds.shortcutClearance;
     final colors = Theme.of(context).colorScheme;
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Material(
-        color: colors.surfaceContainerLow,
-        shape: RoundedRectangleBorder(
-          borderRadius: workControlRadius,
-          side: BorderSide(color: colors.outlineVariant),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: ScrollConfiguration(
-          behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
-          child: Scrollbar(
-            controller: _scroll,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
+    return Padding(
+      padding: EdgeInsetsDirectional.only(
+        end: beside ? ToolDetailBounds.shortcutClearance - 8 : 0,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Material(
+          color: colors.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: workControlRadius,
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context)
+                .copyWith(scrollbars: false),
+            child: Scrollbar(
               controller: _scroll,
-              padding: const EdgeInsetsDirectional.fromSTEB(10, 8, 14, 8),
-              child: widget.child,
+              thumbVisibility: true,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                padding: const EdgeInsetsDirectional.fromSTEB(10, 8, 14, 8),
+                child: widget.child,
+              ),
             ),
           ),
         ),

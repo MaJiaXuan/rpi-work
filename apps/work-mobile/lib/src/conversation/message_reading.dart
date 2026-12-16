@@ -208,12 +208,14 @@ IconData? _avatar(String value) => switch (value) {
 class _FoldableReply extends StatefulWidget {
   const _FoldableReply({
     super.key,
+    required this.onExpansionChanged,
     required this.message,
     required this.text,
     required this.child,
   });
   final ChatMessage message;
   final String text;
+  final void Function(BuildContext, bool)? onExpansionChanged;
   final Widget child;
   @override
   State<_FoldableReply> createState() => _FoldableReplyState();
@@ -232,7 +234,10 @@ class _FoldableReplyState extends State<_FoldableReply> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         TextButton.icon(
-          onPressed: () => setState(() => collapsed = !collapsed),
+          onPressed: () {
+            widget.onExpansionChanged?.call(context, collapsed);
+            setState(() => collapsed = !collapsed);
+          },
           icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less),
           label: Text(
             collapsed
