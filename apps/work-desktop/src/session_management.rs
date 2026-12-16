@@ -861,6 +861,7 @@ impl Shell {
         session.catalog_run = Default::default();
         self.session_catalog_revision += 1;
         self.forget_session_result(&request.id);
+        self.session_tabs.remove(&request.id);
         if self.session == Some(request.index) {
             self.navigate_session(None, cx);
         }
@@ -1199,8 +1200,8 @@ impl Shell {
                     )))
                     .child(self.text(
                         self.tr(
-                            "会话记录将从节点永久删除，所有设备都将无法访问。此操作无法撤销。",
-                            "The session and its history will be permanently deleted from this node for all connected devices. This cannot be undone.",
+                            "如果会话仍打开，节点会先关闭会话，再永久删除记录。所有设备都将无法访问此会话。此操作无法撤销。",
+                            "If the session is open, the node will close it before permanently deleting its history. The session will be removed for all connected devices. This cannot be undone.",
                         ),
                         13.0,
                         palette.muted,

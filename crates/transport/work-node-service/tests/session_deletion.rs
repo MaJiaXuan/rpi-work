@@ -129,8 +129,9 @@ async fn deletion_waits_for_its_retired_host_to_release_the_history_writer() {
         result = &mut deletion => panic!("deletion returned before the owned writer exited: {result:?}"),
         result = tokio::time::timeout(Duration::from_secs(5), retire) => result.expect("the RPC host must retire"),
     }
+    // The RPC client can exit before its Host worker releases the history writer.
     assert!(
-        tokio::time::timeout(Duration::from_millis(25), &mut deletion)
+        tokio::time::timeout(Duration::from_millis(1500), &mut deletion)
             .await
             .is_err()
     );
@@ -140,6 +141,31 @@ async fn deletion_waits_for_its_retired_host_to_release_the_history_writer() {
     deletion.await.unwrap();
     assert!(!history.exists());
     assert!(owner.get_session(&id).await.is_err());
+    owner.shutdown().await;
+}
+
+#[tokio::test]
+async fn deletion_keeps_the_agent_closed_if_the_writer_handoff_times_out() {
+    let temp = tempfile::tempdir().unwrap();
+    let (owner, id, _, history) = session_fixture(&temp).await;
+    owner.open_session(&id).await.unwrap();
+    let writer = fs::File::create(history.with_extension("jsonl.lock")).unwrap();
+    writer.lock_exclusive().unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(10), owner.delete_session(&id))
+        .await
+        .expect("the writer handoff must be bounded");
+    assert!(matches!(result,
+        Err(WorkspaceError::Local(LocalError::Service { ref message, .. }))
+            if message == "Native session is in use"));
+    assert!(history.exists());
+    FileExt::unlock(&writer).unwrap();
+    drop(writer);
+
+    assert!(owner.runtime_state(&id).await.is_err());
+    assert_eq!(owner.get_session(&id).await.unwrap().status, "offline");
+    owner.delete_session(&id).await.unwrap();
+    assert!(!history.exists());
     owner.shutdown().await;
 }
 

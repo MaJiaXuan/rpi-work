@@ -187,26 +187,17 @@ impl LocalWorkspace {
         service: &Service,
         id: &str,
     ) -> Result<(), WorkspaceError> {
-        let _selection = local(self.inner.session_selections.lock(id).await)?;
-        let owner = match service.live_session(id).await {
-            Some(host) if host.snapshot().await.status != "closed" => Some(host),
-            _ => None,
-        };
+        let mut selection = local(self.inner.session_selections.lock(id).await)?;
+        let had_owner = service.live_session(id).await.is_some();
+        // Core closes an owned idle host before trying to lock its history for deletion.
         let mut reply = service::delete_session(service, id.into()).await;
-        // A local Host daemon can hold the native writer briefly after its RPC
-        // client has exited. Keep the session gates and repeat lock acquisition
-        // only for the host this request just retired, before any durable intent.
-        if let Some(host) = owner
-            && native_writer_locked(&reply)
-            && host.snapshot().await.status == "closed"
-        {
+        if had_owner && native_writer_locked(&reply) && service.live_session(id).await.is_none() {
+            // The local Host worker may still hold the writer after its RPC client
+            // exits. Block implicit reopen even if the handoff outlasts this request.
+            selection.released = true;
             let closed_at = tokio::time::Instant::now();
-            for elapsed_ms in [40, 160, 480, 1280] {
-                let retry_at = closed_at + Duration::from_millis(elapsed_ms);
-                if retry_at < tokio::time::Instant::now() {
-                    continue;
-                }
-                tokio::time::sleep_until(retry_at).await;
+            for elapsed_ms in [40, 160, 480, 1280, 2500, 4000, 5000] {
+                tokio::time::sleep_until(closed_at + Duration::from_millis(elapsed_ms)).await;
                 let (kind, detail) = service::get_session(service, id.into()).await;
                 if kind != ReplyKind::Success
                     || detail["status"] != "offline"
@@ -222,6 +213,7 @@ impl LocalWorkspace {
             }
         }
         let _: Value = decode(reply)?;
+        selection.released = false;
         self.inner.user_activity.remove(id);
         match fs::remove_file(selection_path(service, id)) {
             Ok(()) => Ok(()),
