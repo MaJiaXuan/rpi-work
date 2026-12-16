@@ -3,6 +3,7 @@ use super::{
     CLIENT_ANONYMOUS_ID, CLIENT_CANONICAL_ID, Snapshot, canonical_entry_id, entry_id, message_role,
 };
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 // Keep persisted slots and order. Event-only rows belong to the projection.
 // Duplicate IDs must continue to use the first body with the same role.
@@ -96,6 +97,7 @@ pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Value]) -> Vec<bo
     let mut used = vec![false; snapshot.messages.len()];
     let mut segment = Vec::new();
     let mut identity = None;
+    let mut tool_results = None;
     for (index, item) in snapshot.events.iter().enumerate() {
         let event = &item.event;
         let kind = event["type"].as_str().unwrap_or_default();
@@ -116,13 +118,27 @@ pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Value]) -> Vec<bo
                 .get("toolCallId")
                 .and_then(Value::as_str)
                 .is_some_and(|call| {
-                    snapshot.messages.iter().any(|message| {
-                        matches!(
-                            message_role(message),
-                            Some("tool" | "toolResult" | "tool_result")
-                        ) && message.get("toolCallId").and_then(Value::as_str) == Some(call)
-                            && message.get("content").is_some_and(|value| !value.is_null())
-                    })
+                    tool_results
+                        .get_or_insert_with(|| {
+                            snapshot
+                                .messages
+                                .iter()
+                                .filter_map(|message| {
+                                    if matches!(
+                                        message_role(message),
+                                        Some("tool" | "toolResult" | "tool_result")
+                                    ) && message
+                                        .get("content")
+                                        .is_some_and(|value| !value.is_null())
+                                    {
+                                        message.get("toolCallId")?.as_str()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .collect::<HashSet<_>>()
+                        })
+                        .contains(call)
                 });
         }
         if !matches!(kind, "message_start" | "message_update" | "message_end") {
