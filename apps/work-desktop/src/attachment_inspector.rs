@@ -150,10 +150,19 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let revision = self.show_attachment(label, OpenAttachment::Loading, window, cx);
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let content = match request.await {
                 Ok(Ok(Contents::Source(file))) => {
-                    OpenAttachment::Preview(PreviewContent::source(&file.content, line))
+                    executor
+                        .spawn(async move {
+                            OpenAttachment::Preview(PreviewContent::source(
+                                &file.path,
+                                &file.content,
+                                line,
+                            ))
+                        })
+                        .await
                 }
                 Ok(Ok(Contents::Image(image))) => image
                     .into_parts()
@@ -332,6 +341,29 @@ impl Shell {
         )
     }
 
+    fn attachment_source_body(&self, body: &str, truncated: bool) -> AnyElement {
+        let palette = self.palette;
+        div()
+            .id(("attachment-text", self.attachment_panel.revision))
+            .debug_selector(|| "readonly-preview-source".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_3()
+            .text_size(px(14.0))
+            .line_height(px(22.0))
+            .text_color(palette.text)
+            .child(crate::shell::rich_text::selectable_plain(body, palette))
+            .when(truncated, |view| {
+                view.child(self.text(
+                    self.tr("仅预览部分内容（32 KiB）", "Partial preview (32 KiB)"),
+                    12.0,
+                    palette.muted,
+                ))
+            })
+            .into_any_element()
+    }
+
     pub(in crate::shell) fn attachment_panel_body(&self, cx: &Context<Self>) -> AnyElement {
         let Some(item) = self.attachment_panel.current.as_ref() else {
             return div().into_any_element();
@@ -401,24 +433,30 @@ impl Shell {
                     },
                 )
                 .into_any_element(),
-            OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => div()
-                .id(("attachment-text", self.attachment_panel.revision))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_3()
-                .text_size(px(14.0))
-                .line_height(px(22.0))
-                .text_color(palette.text)
-                .child(crate::shell::rich_text::selectable_plain(body, palette))
-                .when(*truncated, |view| {
-                    view.child(self.text(
-                        self.tr("仅预览部分内容（32 KiB）", "Partial preview (32 KiB)"),
-                        12.0,
-                        palette.muted,
-                    ))
-                })
-                .into_any_element(),
+            OpenAttachment::Preview(PreviewContent::Text { body, truncated }) => {
+                self.attachment_source_body(body, *truncated)
+            }
+            OpenAttachment::Preview(PreviewContent::Markdown {
+                source,
+                truncated,
+                show_source,
+                view,
+            }) => {
+                if *show_source {
+                    self.attachment_source_body(source, *truncated)
+                } else {
+                    div()
+                        .id(("attachment-markdown", self.attachment_panel.revision))
+                        .debug_selector(|| "readonly-preview-rendered".into())
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scroll()
+                        .p_3()
+                        .child(self.preview_markdown("readonly-file-markdown", view, keyboard))
+                        .into_any_element()
+                }
+            }
             OpenAttachment::Preview(PreviewContent::Image(image)) => div()
                 .flex()
                 .flex_1()
@@ -498,6 +536,51 @@ impl Shell {
                     .border_b_1()
                     .border_color(palette.line)
                     .child(title)
+                    .when_some(
+                        match &item.content {
+                            OpenAttachment::Preview(PreviewContent::Markdown {
+                                show_source,
+                                ..
+                            }) => Some(*show_source),
+                            _ => None,
+                        },
+                        |header, show_source| {
+                            let revision = self.attachment_panel.revision;
+                            header.children(
+                                [
+                                    (false, "readonly-preview-mode", self.tr("预览", "Preview")),
+                                    (true, "readonly-source-mode", self.tr("源码", "Source")),
+                                ]
+                                .map(|(source, id, label)| {
+                                    self.navigation_control(self.button(id, label), keyboard)
+                                        .debug_selector(move || id.into())
+                                        .h(px(24.0))
+                                        .px(px(5.0))
+                                        .when(show_source == source, |button| {
+                                            button.bg(palette.hover)
+                                        })
+                                        .on_click(cx.listener(move |shell, _, _, cx| {
+                                            let panel = &mut shell.attachment_panel;
+                                            if panel.revision == revision
+                                                && let Some(Item {
+                                                    content:
+                                                        OpenAttachment::Preview(
+                                                            PreviewContent::Markdown {
+                                                                show_source,
+                                                                ..
+                                                            },
+                                                        ),
+                                                    ..
+                                                }) = panel.current.as_mut()
+                                            {
+                                                *show_source = source;
+                                                cx.notify();
+                                            }
+                                        }))
+                                }),
+                            )
+                        },
+                    )
                     .when(item.content.path().is_some(), |header| {
                         header.child(
                             action(
@@ -591,6 +674,81 @@ mod tests {
                 assert!(shell.desktop_inspector_open());
                 assert!(shell.files.tab == if background { Tab::Changes } else { Tab::Files });
             });
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn readonly_markdown_switches_modes_and_preserves_source_line(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        let view = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        for line in [None, Some(3)] {
+            cx.update(|window, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.show_attachment(
+                        "只读 · /worktree/notes.md".into(),
+                        OpenAttachment::Preview(PreviewContent::source(
+                            "/worktree/notes.md",
+                            "# Heading\n\n**Target**\n",
+                            line,
+                        )),
+                        window,
+                        cx,
+                    );
+                })
+            });
+            cx.run_until_parked();
+            let mut source = line.is_some();
+            for _ in 0..3 {
+                cx.update(|_, cx| {
+                    let shell = view.read(cx);
+                    let item = shell.attachment_panel.current.as_ref().unwrap();
+                    let OpenAttachment::Preview(PreviewContent::Markdown {
+                        source: text,
+                        view,
+                        show_source,
+                        ..
+                    }) = &item.content
+                    else {
+                        panic!("expected a Markdown preview");
+                    };
+                    assert_eq!(*show_source, source);
+                    assert!(!view.plain);
+                    assert!(view.copy_text.contains("Heading"));
+                    assert_eq!(text.starts_with("**Target**"), line.is_some());
+                    assert!(shell.files.tab == Tab::Attachment);
+                });
+                let mode = if source {
+                    "readonly-preview-mode"
+                } else {
+                    "readonly-source-mode"
+                };
+                let button = cx.debug_bounds(mode).unwrap();
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+                source = !source;
+            }
         }
     }
 
