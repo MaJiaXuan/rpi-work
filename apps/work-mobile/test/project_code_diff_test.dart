@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
 import 'package:work_mobile/src/work_language.dart';
@@ -13,7 +14,7 @@ import 'support/node_tls.dart';
 
 const _bundle = 'dist/WorkrPi-rpi-agent-flow.app';
 
-Future<WorkNode> _browserNode() async {
+Future<WorkNode> _browserNode({List<String>? images}) async {
   const id = 'browser-test';
   final tls = await NodeTls.start();
   addTearDown(() => tls.server.close(force: true));
@@ -32,6 +33,17 @@ Future<WorkNode> _browserNode() async {
       );
     }
     final path = uri.queryParameters['path'];
+    if (images != null && uri.path == '/api/v1/projects/one/image') {
+      images.add(path!);
+      response.headers.contentType = ContentType('image', 'png');
+      response.add(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGMwXvUOjhiQOQC0ug5ZNh9CuQAAAABJRU5ErkJggg==',
+        ),
+      );
+      await response.close();
+      return;
+    }
     final failure = switch ((uri.pathSegments.last, path)) {
       ('file', _bundle) => 'select a regular file',
       ('file', 'invalid') => 'private server details',
@@ -106,6 +118,113 @@ void main() {
       }
     },
   );
+
+  test('absolute message links are limited to the current project root', () {
+    const root = '/host/work/project';
+    expect(
+      projectFileLink('$root/docs/Setup%20Guide.md#L18', projectRoot: root),
+      (path: 'docs/Setup Guide.md', line: 18),
+    );
+    expect(
+      projectFileLink('docs/a.png', projectRoot: root)?.path,
+      'docs/a.png',
+    );
+    expect(
+      projectFileLink(
+        r'D:\work\project\docs\photo.png',
+        projectRoot: r'D:\work\project',
+      )?.path,
+      'docs/photo.png',
+    );
+    for (final root in ['', 'project', '//host/work/project']) {
+      expect(
+        projectFileLink('/host/work/project/a.png', projectRoot: root),
+        isNull,
+      );
+    }
+    for (final href in [
+      '$root-backup/docs/a.png',
+      '$root/../outside.png',
+      '$root/%2e%2e/outside.png',
+      '$root/docs/a%2Fb.png',
+      '$root/docs/a%5Cb.png',
+      '$root/docs/.git/config',
+      '$root/.env.local',
+      'file://$root/docs/a.png',
+      '//$root/docs/a.png',
+      'https://example.org$root/docs/a.png',
+      r'D:\work\other\photo.png',
+    ]) {
+      expect(projectFileLink(href, projectRoot: root), isNull, reason: href);
+    }
+  });
+
+  testWidgets('tapping an absolute reply link previews the project image', (
+    t,
+  ) async {
+    final images = <String>[];
+    final node = (await t.runAsync(() => _browserNode(images: images)))!;
+    const root = '/host/work/project';
+    final transcript = Transcript.fromSnapshot(
+      SessionSnapshot(
+        sessionId: 'fixture',
+        status: 'idle',
+        lastSeq: 1,
+        events: const [],
+        pendingDialogs: const [],
+        hasMore: false,
+        messages: const [
+          {
+            'role': 'assistant',
+            'content':
+                '1. [争议截图]($root/artifacts/02-payout-proposal.png)\n2. [其他项目]($root-backup/artifacts/02-payout-proposal.png)',
+          },
+        ],
+      ),
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ChatMessageTile(
+              message: transcript.messages.single,
+              openProjectLink: (href) {
+                final target = projectFileLink(href, projectRoot: root);
+                if (target == null) return false;
+                showProjectBrowser(
+                  context,
+                  node,
+                  'one',
+                  initialPath: target.path,
+                  line: target.line,
+                );
+                return true;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('其他项目', findRichText: true));
+    await t.pumpAndSettle();
+    expect(images, isEmpty);
+    await t.runAsync(() async {
+      await t.tap(find.text('争议截图', findRichText: true));
+      for (
+        var i = 0;
+        i < 150 && find.byType(InteractiveViewer).evaluate().isEmpty;
+        i++
+      ) {
+        await t.pump(const Duration(milliseconds: 40));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await t.pumpAndSettle();
+    expect(images, ['artifacts/02-payout-proposal.png']);
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   test('Git preview preserves only known node rejection reasons', () async {
     final node = await _browserNode();

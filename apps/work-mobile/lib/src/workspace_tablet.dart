@@ -45,6 +45,13 @@ extension _TabletWorkspace on _WorkspaceScreenState {
     submission.changeDraft('$prefix$path\n');
   }
 
+  String? _projectPath(String id) {
+    for (final project in _catalog?.projects ?? const <WorkProject>[]) {
+      if (project.id == id) return project.path;
+    }
+    return null;
+  }
+
   Future<void> _openFiles(
     WorkNode node,
     SessionSummary target, {

@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 
 import '../node/work_node.dart';
-import '../project_browser.dart' show projectFileLink;
 import '../work_language.dart';
 import 'transcript.dart';
 import 'skill_prompt.dart';
@@ -530,12 +529,6 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
     );
   }
 
-  bool _openProjectLink(String? href) {
-    final open = widget.openProjectLink;
-    if (open == null || projectFileLink(href) == null) return false;
-    return open(href);
-  }
-
   Widget _buildWindow() {
     if (_rows.isEmpty) {
       return Center(
@@ -553,9 +546,7 @@ class _QuestionHistoryState extends State<_QuestionHistory> {
       child: ChatMessageTile(
         message: _rows[index],
         synthesizeReply: widget.node.synthesizeReply,
-        openProjectLink: widget.openProjectLink == null
-            ? null
-            : _openProjectLink,
+        openProjectLink: widget.openProjectLink,
       ),
     );
     return CustomScrollView(

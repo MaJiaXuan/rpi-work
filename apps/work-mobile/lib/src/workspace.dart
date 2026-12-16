@@ -2148,8 +2148,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ? null
                 : () => _openFiles(node, current),
             openProjectLink: (href) {
-              final link = projectFileLink(href);
-              if (current.projectId == null || link == null) return false;
+              final project = current.projectId;
+              if (project == null) return false;
+              final link = projectFileLink(
+                href,
+                projectRoot: _projectPath(project),
+              );
+              if (link == null) return false;
               unawaited(
                 _openFiles(node, current, path: link.path, line: link.line),
               );

@@ -18,8 +18,14 @@ final _projectLineFragment = RegExp(
 final _urlControl = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final _badPercentEscape = RegExp(r'%(?![0-9a-fA-F]{2})');
 
-/// Reads a Markdown destination as a project-relative file and optional line.
-({String path, int? line})? projectFileLink(String? href) {
+final _windowsDrive = RegExp(r'^[A-Za-z]:/');
+
+/// Resolves a Markdown destination within the selected project. The node still
+/// validates the resulting relative path, including filesystem boundaries.
+({String path, int? line})? projectFileLink(
+  String? href, {
+  String? projectRoot,
+}) {
   if (href == null ||
       _urlControl.hasMatch(href) ||
       _badPercentEscape.hasMatch(href)) {
@@ -34,9 +40,30 @@ final _badPercentEscape = RegExp(r'%(?![0-9a-fA-F]{2})');
   }
   if (rawPath.contains('?')) return null;
   try {
+    final driveRoot = projectRoot?.replaceAll(r'\', '/');
+    final windows = driveRoot != null && _windowsDrive.hasMatch(driveRoot);
+    final root = windows ? driveRoot : projectRoot;
+    if (windows && _windowsDrive.hasMatch(rawPath.replaceAll(r'\', '/'))) {
+      rawPath = rawPath.replaceAll(r'\', '/');
+    }
     final segments = rawPath.split('/').map(Uri.decodeComponent).toList();
-    if (segments.any((segment) => segment.contains('/'))) return null;
-    final path = segments.join('/');
+    if (segments.any(
+      (segment) => segment.contains('/') || segment.contains(r'\'),
+    )) {
+      return null;
+    }
+    var path = segments.join('/');
+    if (path.startsWith('/') || _windowsDrive.hasMatch(path)) {
+      if (root == null ||
+          path.startsWith('//') ||
+          (!windows && (!root.startsWith('/') || root.startsWith('//')))) {
+        return null;
+      }
+      final prefix = root.endsWith('/') ? root : '$root/';
+      final sameRootKind = windows == _windowsDrive.hasMatch(path);
+      if (!sameRootKind || !path.startsWith(prefix)) return null;
+      path = path.substring(prefix.length);
+    }
     if (!isProjectRelativePath(path)) return null;
     final line = hash < 0
         ? null
