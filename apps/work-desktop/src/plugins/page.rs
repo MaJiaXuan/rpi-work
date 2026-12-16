@@ -1,4 +1,6 @@
 //! Review a portable plugin before registering its UI and global resources.
+#[path = "download.rs"]
+mod download;
 #[path = "extension_review.rs"]
 mod extension_review;
 #[path = "management.rs"]
@@ -6,10 +8,12 @@ mod management;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use download::{DownloadTarget, PluginDownload, download_preview};
 use gpui::{
     ClipboardItem, Context, Div, FontWeight, PathPromptOptions, Pixels, Point, PromptButton,
     PromptLevel, Stateful, Task, Window, div, point, prelude::*, px,
 };
+use tokio::sync::watch;
 use work_core::api::newer_resource_version;
 use work_host::plugins::{ExportError, Preferences, Record, catalog};
 use work_plugin_api::{
@@ -55,7 +59,6 @@ pub(super) struct Page {
     list_offset: Point<Pixels>,
     details_open: bool,
     installations: Vec<Installation>,
-    batch_progress: Option<(usize, usize)>,
     notice: Option<Result<Vec<String>, String>>,
 }
 
@@ -65,11 +68,6 @@ fn same_plugin(plugin: &catalog::PortalPlugin, entry: &catalog::Entry) -> bool {
 
 fn portal_download_key(plugin: &catalog::PortalPlugin) -> String {
     format!("portal:{}/{}", plugin.name, plugin.version)
-}
-
-struct PluginDownload {
-    key: String,
-    cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 struct Installation {
@@ -571,7 +569,7 @@ impl Shell {
         Some(
             self.catalog_update_button(
                 "update-all-plugins",
-                page.batch_progress.is_some(),
+                page.download.as_ref().is_some_and(PluginDownload::batch),
                 count,
                 enabled,
             )?
@@ -650,28 +648,50 @@ impl Shell {
                 return;
             }
             let total = updates.len();
-            let _ = this.update(cx, |shell, cx| {
-                shell.resource_settings.plugins.batch_progress = Some((0, total));
-                cx.notify();
-            });
+            let (cancel, cancelled) = watch::channel(false);
             let mut failures = Vec::new();
+            let mut updated = 0;
             for (finished, (previous, position)) in updates.into_iter().enumerate() {
+                if *cancelled.borrow() {
+                    break;
+                }
                 let release = format!(
                     "{} v{}",
                     previous.manifest.name, index.catalog.plugins[position].version
                 );
+                if this
+                    .update(cx, |shell, cx| {
+                        shell.resource_settings.plugins.download = Some(PluginDownload {
+                            target: DownloadTarget::Batch {
+                                finished,
+                                total,
+                                release: release.clone(),
+                                writing: false,
+                            },
+                            cancel: cancel.clone(),
+                        });
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
                 let download_index = index.clone();
                 let download_network = network.clone();
+                let stop = cancelled.clone();
+                let downloaded = background
+                    .spawn(async move {
+                        download_preview(stop, download_index.preview(position, &download_network))
+                    })
+                    .await;
+                // The user can cancel after network completion but before this UI turn.
+                if *cancelled.borrow() {
+                    break;
+                }
                 let result = async {
-                    let preview = background
-                        .spawn(async move {
-                            let runtime = tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()
-                                .map_err(|error| error.to_string())?;
-                            runtime.block_on(download_index.preview(position, &download_network))
-                        })
-                        .await?;
+                    let Some(preview) = downloaded? else {
+                        return Ok(None);
+                    };
                     if let Some(bundle) = preview
                         .archive
                         .inspector_bundle()
@@ -713,16 +733,36 @@ impl Shell {
                             })
                             .map_err(|error| error.to_string())?
                             .map_err(|error| error.to_string())?;
-                        if answer.await != Ok(0) {
+                        let granted = answer.await == Ok(0);
+                        if *cancelled.borrow() {
+                            return Ok(None);
+                        }
+                        if !granted {
                             return Err(skipped.to_owned());
                         }
                     }
                     let client = plugin_resource_client(&preview, no_local_node)?;
+                    // Once a registry write starts, only later items can be stopped.
+                    this.update(cx, |shell, cx| {
+                        if let Some(PluginDownload {
+                            target: DownloadTarget::Batch { writing, .. },
+                            ..
+                        }) = shell.resource_settings.plugins.download.as_mut()
+                        {
+                            *writing = true;
+                            cx.notify();
+                        }
+                    })
+                    .map_err(|error| error.to_string())?;
+                    let stop = cancelled.clone();
                     background
                         .spawn(async move {
                             let _registry = PLUGIN_WRITES.lock().await;
+                            if *stop.borrow() {
+                                return Ok(None);
+                            }
                             save_plugin_archive(&preview, Some(&previous), client, false, || {})
-                                .map(|(store, _)| store)
+                                .map(|(store, _)| Some(store))
                         })
                         .await
                 }
@@ -730,11 +770,13 @@ impl Shell {
                 if this
                     .update(cx, |shell, cx| {
                         match result {
-                            Ok(store) => shell.publish_plugin_store(store, cx),
+                            Ok(Some(store)) => {
+                                updated += 1;
+                                shell.publish_plugin_store(store, cx);
+                            }
+                            Ok(None) => (),
                             Err(error) => failures.push(format!("{release} · {error}")),
                         }
-                        shell.resource_settings.plugins.batch_progress =
-                            Some((finished + 1, total));
                         cx.notify();
                     })
                     .is_err()
@@ -743,11 +785,15 @@ impl Shell {
                 }
             }
             let _ = this.update(cx, |shell, cx| {
-                let label = shell.tr("更新成功", "Updated");
-                let message = format!("{label} · {}/{}", total - failures.len(), total);
+                let label = if *cancelled.borrow() {
+                    shell.tr("已取消批量更新，已更新", "Batch cancelled. Updated")
+                } else {
+                    shell.tr("更新成功", "Updated")
+                };
+                let message = format!("{label} · {updated}/{total}");
                 let page = &mut shell.resource_settings.plugins;
                 page.pending = None;
-                page.batch_progress = None;
+                page.download = None;
                 page.notice = Some(if failures.is_empty() {
                     Ok(vec![message])
                 } else {
@@ -786,16 +832,13 @@ impl Shell {
                             .on_click(cx.listener(|shell, _, _, cx| shell.pick_plugin(cx))),
                         )
                         .children(self.plugin_update_all_button(cx))
-                        .when(
-                            busy && page.download.is_none() && page.batch_progress.is_none(),
-                            |row| {
-                                row.child(self.text(
-                                    self.tr("正在处理…", "Working…"),
-                                    13.0,
-                                    palette.muted,
-                                ))
-                            },
-                        ),
+                        .when(busy && page.download.is_none(), |row| {
+                            row.child(self.text(
+                                self.tr("正在处理…", "Working…"),
+                                13.0,
+                                palette.muted,
+                            ))
+                        }),
                 )
                 .children(
                     page.installations
@@ -830,13 +873,10 @@ impl Shell {
                         }),
                 )
             })
-            .when_some(page.batch_progress, |body, (finished, total)| {
-                body.child(self.install_feedback(
-                    "plugin-batch-update",
-                    format!("{} · {finished}/{total}", self.tr("正在更新", "Updating")),
-                    InstallFeedback::Working,
-                ))
-            })
+            .when_some(
+                page.download.as_ref().filter(|job| job.batch()),
+                |body, job| body.child(self.plugin_download_controls(job, cx)),
+            )
             .when_some(page.notice.as_ref(), |body, notice| match notice {
                 Ok(lines) => body.children(
                     lines
@@ -930,8 +970,10 @@ impl Shell {
                 self.plugin_card(manifest, self.plugin_remove_button(record, cx))
                     .child(self.text(label, 13.0, palette.muted))
                     .when_some(update, |card, (position, entry)| {
-                        if let Some(job) =
-                            page.download.as_ref().filter(|job| job.key == entry.sha256)
+                        if let Some(job) = page
+                            .download
+                            .as_ref()
+                            .filter(|job| job.matches(&entry.sha256))
                         {
                             return card.child(self.plugin_download_controls(job, cx));
                         }
@@ -1187,7 +1229,7 @@ impl Shell {
                 && !page
                     .download
                     .as_ref()
-                    .is_some_and(|job| job.key == portal_download_key(plugin))
+                    .is_some_and(|job| job.matches(&portal_download_key(plugin)))
             {
                 self.indexed_plugin_card(position, entry, Some(plugin), cx)
             } else {
@@ -1266,7 +1308,10 @@ impl Shell {
                     }),
                 )
             });
-        let download = page.download.as_ref().filter(|job| job.key == entry.sha256);
+        let download = page
+            .download
+            .as_ref()
+            .filter(|job| job.matches(&entry.sha256));
         let action = (!exact && operation.is_none() && download.is_none()).then(|| {
             let can_open = page.pending.is_none();
             let label = if update {
@@ -1335,7 +1380,7 @@ impl Shell {
         let download = page
             .download
             .as_ref()
-            .filter(|job| job.key == portal_download_key(entry));
+            .filter(|job| job.matches(&portal_download_key(entry)));
         let installed = self
             .desktop_plugins
             .archives
@@ -1487,37 +1532,24 @@ impl Shell {
         if page.pending.is_some() {
             return;
         }
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        page.download = Some(PluginDownload {
-            key,
-            cancel: Some(cancel),
-        });
+        let (job, cancelled) = PluginDownload::start(DownloadTarget::Single(key));
+        page.download = Some(job);
         page.preview = None;
         page.notice = None;
         let background = cx.background_executor().clone();
         page.pending = Some(cx.spawn(async move |this, cx| {
-            let result = background
-                .spawn(async move {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|error| error.to_string())?;
-                    runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _ = cancelled => Ok(None),
-                            result = preview(network) => result.map(Some),
-                        }
+            let result =
+                background
+                    .spawn(async move {
+                        download_preview(cancelled, async move { preview(network).await })
                     })
-                })
-                .await;
+                    .await;
             let _ = this.update(cx, |shell, cx| {
+                let cancelled = shell.tr("已取消下载", "Download cancelled");
                 let page = &mut shell.resource_settings.plugins;
-                page.pending = None;
-                page.download = None;
-                match result {
+                match page.finish_download(result) {
                     Ok(Some(preview)) => shell.show_plugin_preview(preview, offset, cx),
-                    Ok(None) => {}
+                    Ok(None) => page.notice = Some(Ok(vec![cancelled.to_owned()])),
                     Err(error) => page.notice = Some(Err(error)),
                 }
                 cx.notify();
@@ -1718,7 +1750,8 @@ impl Shell {
 
     pub(in crate::shell) fn plugin_install_pending(&self) -> bool {
         let page = &self.resource_settings.plugins;
-        page.batch_progress.is_some() || page.installations.iter().any(|job| job.task.is_some())
+        page.download.as_ref().is_some_and(PluginDownload::batch)
+            || page.installations.iter().any(|job| job.task.is_some())
     }
 
     pub(in crate::shell) fn plugin_review_open(&self) -> bool {
@@ -1786,7 +1819,6 @@ impl Shell {
     pub(super) fn plugin_task_count(&self) -> usize {
         let page = &self.resource_settings.plugins;
         usize::from(page.download.is_some())
-            + usize::from(page.batch_progress.is_some())
             + page
                 .installations
                 .iter()
@@ -1807,15 +1839,6 @@ impl Shell {
             body = body
                 .child(self.plugin_download_controls(job, cx))
                 .child(self.pending_download_bar("plugin-download-progress"));
-        }
-        if page.batch_progress.is_some() {
-            body = body
-                .child(self.text(
-                    self.tr("正在更新插件…", "Updating plugins…"),
-                    13.,
-                    self.palette.muted,
-                ))
-                .child(self.pending_download_bar("plugin-batch-progress"));
         }
         if let Some(preview) = preview {
             let label = self.tr("检查插件权限", "Review permissions");
@@ -1860,49 +1883,6 @@ impl Shell {
                     }),
                 ))
         })))
-    }
-
-    fn plugin_download_controls(&self, job: &PluginDownload, cx: &mut Context<Self>) -> Div {
-        let cancelling = job.cancel.is_none();
-        let key = job.key.clone();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(self.install_feedback(
-                "plugin-download-stage",
-                if cancelling {
-                    self.tr("正在取消下载…", "Cancelling download…")
-                } else {
-                    self.tr("正在下载插件…", "Downloading plugin…")
-                },
-                InstallFeedback::Working,
-            ))
-            .when(!cancelling, |row| {
-                row.child(
-                    self.catalog_action_button(
-                        "cancel-plugin-download",
-                        self.tr("取消下载", "Cancel Download"),
-                        "x",
-                        true,
-                    )
-                    .on_click(cx.listener(move |shell, _, _, cx| {
-                        if let Some(cancel) = shell
-                            .resource_settings
-                            .plugins
-                            .download
-                            .as_mut()
-                            .filter(|job| job.key == key)
-                            .and_then(|job| job.cancel.take())
-                        {
-                            let _ = cancel.send(());
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
     }
 
     pub(in crate::shell) fn plugin_review(&self, cx: &mut Context<Self>) -> (Div, Div) {

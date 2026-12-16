@@ -201,6 +201,8 @@ Type `/` in an empty draft for commands including `/new`, `/status` and `/review
 
 For plugins, open **Discover → Plugins** or **Installed → Plugins → Import plugin TAR**. Refresh the list if needed. Review bundled resources, dependencies and panel permissions before confirming. Track installation in the preview or catalog. Open the panel from its plugin entry and revoke panel permissions in plugin details.
 
+Select **Cancel Download** on the plugin card or in Downloads. During a batch update, **Cancel Batch** stops the current download and skips later updates. Once installation starts, **Cancel Remaining** lets the current installation finish. Completed updates are preserved.
+
 In **Settings → Integrations → Plugin Management**, select a plugin’s settings page to configure it. Expand **Entry settings** to show, hide or reorder individual entries. Turning off **Show plugin** hides its interface on this device and preserves its settings, entry preferences and slash commands. **Go to uninstall** opens **Resource Catalog → Installed → Plugins** with the plugin ID filled in. Check the name, then click **Uninstall** and confirm.
 
 ### Native dependencies
