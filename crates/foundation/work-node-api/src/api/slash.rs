@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -11,6 +13,9 @@ pub struct SessionSlashCommands {
     /// Project and global skill names that the session has not reported as loaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skill_suggestions: Vec<String>,
+    /// Optional labels for the names in `skill_suggestions`, including older hosts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_descriptions: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

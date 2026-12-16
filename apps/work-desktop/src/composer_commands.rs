@@ -560,7 +560,13 @@ impl Shell {
                         (
                             Command::SuggestedSkill(skill.clone()),
                             format!("/skill:{skill}"),
-                            self.tr("节点目录", "Node catalog").into(),
+                            catalog
+                                .skill_descriptions
+                                .get(skill)
+                                .map(|label| label.trim())
+                                .filter(|label| !label.is_empty())
+                                .unwrap_or_else(|| self.tr("节点目录", "Node catalog"))
+                                .to_owned(),
                             "blocks",
                         )
                     }),
@@ -968,6 +974,59 @@ mod tests {
         assert_eq!(command_query("hello /stat", 11), None);
         assert_eq!(command_query("/status please", 7), None);
         assert_eq!(command_query("/tmp/main.rs", 12), None);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn skill_menu_uses_node_labels_without_changing_the_invocation(cx: &mut gpui::TestAppContext) {
+        use super::{Command, SessionSlashCommands, Shell};
+        use gpui::AppContext as _;
+        use serde_json::json;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        let shell = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let mut wire =
+                    json!({"commands":[], "incomplete":false, "skillSuggestions":["review"]});
+                shell.replace_command(0..0, "/skills re");
+                shell.composer.commands.dismissed = false;
+                shell.composer.slash_catalog.result =
+                    Some(serde_json::from_value::<SessionSlashCommands>(wire.clone()).unwrap());
+                let (_, options) = shell.command_options().unwrap();
+                assert_eq!(options[0].2, shell.tr("节点目录", "Node catalog"));
+                wire["skillDescriptions"] = json!({"review":"审查代码变更"});
+                shell.composer.slash_catalog.result = Some(serde_json::from_value(wire).unwrap());
+                let (_, options) = shell.command_options().unwrap();
+                assert_eq!(options.len(), 1);
+                assert_eq!(options[0].1, "/skill:review");
+                assert_eq!(options[0].2, "审查代码变更");
+                shell.run_composer_command(Command::SuggestedSkill("review".into()), window, cx);
+                assert_eq!(
+                    shell.drafts.get(&shell.draft_key()).unwrap().input.text,
+                    "/skill:review "
+                );
+            })
+        });
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     io::Read as _,
     path::{Path, PathBuf},
     time::Duration,
@@ -36,7 +36,7 @@ impl LocalWorkspace {
 
         let reports_live_skills = host.supports_command(GET_AVAILABLE_SKILLS)
             || host.ready()["resourceState"]["enabled"] == true;
-        let (extensions, packages, mut skills) = tokio::join!(
+        let (extensions, packages, skills) = tokio::join!(
             command_list(
                 &host,
                 "get_commands",
@@ -49,33 +49,37 @@ impl LocalWorkspace {
                 "invoke_package_command",
                 SlashCommandKind::Package
             ),
-            self.skill_names(&host, &service),
+            self.skill_labels(&host, &service),
         );
         let skills_complete = reports_live_skills && skills.is_some();
         let incomplete =
             extensions.is_none() || packages.is_none() || reports_live_skills && !skills_complete;
-        let skill_suggestions = if reports_live_skills {
-            Vec::new()
-        } else {
-            skills.take().unwrap_or_default()
-        };
-        let skill_commands = skills.into_iter().flatten().map(|name| SlashCommand {
-            name: format!("skill:{name}"),
-            description: String::new(),
-            kind: SlashCommandKind::Skill,
-            required_args: Vec::new(),
-        });
-        Ok(SessionSlashCommands {
+        let mut catalog = SessionSlashCommands {
             commands: extensions
                 .into_iter()
                 .flatten()
                 .chain(packages.into_iter().flatten())
-                .chain(skill_commands)
                 .collect(),
             incomplete,
             skills_complete,
-            skill_suggestions,
-        })
+            ..Default::default()
+        };
+        for (name, description) in skills.unwrap_or_default() {
+            if reports_live_skills {
+                catalog.commands.push(SlashCommand {
+                    name: format!("skill:{name}"),
+                    description,
+                    kind: SlashCommandKind::Skill,
+                    required_args: Vec::new(),
+                });
+            } else {
+                if !description.is_empty() {
+                    catalog.skill_descriptions.insert(name.clone(), description);
+                }
+                catalog.skill_suggestions.push(name);
+            }
+        }
+        Ok(catalog)
     }
 
     pub(super) async fn expand_skill_command(
@@ -118,46 +122,86 @@ impl LocalWorkspace {
         Ok(true)
     }
 
-    async fn skill_names(&self, host: &HostSession, service: &Service) -> Option<Vec<String>> {
-        let mut names = BTreeSet::new();
-        if host.supports_command(GET_AVAILABLE_SKILLS) {
-            let state = host
-                .command(GET_AVAILABLE_SKILLS, json!({}), Duration::from_secs(3))
-                .await
-                .ok()?;
-            names.extend(
-                state["skills"]
+    async fn skill_labels(
+        &self,
+        host: &HostSession,
+        service: &Service,
+    ) -> Option<BTreeMap<String, String>> {
+        let available = host.supports_command(GET_AVAILABLE_SKILLS);
+        if available || host.ready()["resourceState"]["enabled"] == true {
+            let (state, field) = if available {
+                (
+                    host.command(GET_AVAILABLE_SKILLS, json!({}), Duration::from_secs(3))
+                        .await
+                        .ok()?,
+                    "skills",
+                )
+            } else {
+                (host.resource_state().await.ok()?.body, "loadedSkills")
+            };
+            return Some(
+                state[field]
                     .as_array()?
                     .iter()
-                    .filter_map(|skill| skill.as_str().map(str::to_owned)),
-            );
-        } else if host.ready()["resourceState"]["enabled"] == true {
-            let state = host.resource_state().await.ok()?;
-            names.extend(
-                state.body["loadedSkills"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(|skill| skill["name"].as_str().map(str::to_owned)),
-            );
-        } else {
-            // Older ordinary hosts do not expose their live skill registry.
-            // Use candidates from the node's existing project and global inventory.
-            let catalog = self.catalog_for(service).await.ok()?;
-            names.extend(
-                catalog
-                    .resources
-                    .into_iter()
-                    .filter(catalog_skill)
-                    .map(|resource| resource.name),
+                    .filter_map(|skill| {
+                        let name = skill.as_str().or_else(|| skill["name"].as_str())?;
+                        is_slash_name(name)
+                            .then(|| (name.to_owned(), label_from_facts(skill).unwrap_or_default()))
+                    })
+                    .collect(),
             );
         }
-        Some(
-            names
-                .into_iter()
-                .filter(|name| is_slash_name(name))
-                .collect(),
-        )
+        // Older ordinary hosts only expose the node's project and global inventory.
+        let catalog = self.catalog_for(service).await.ok()?;
+        tokio::task::spawn_blocking(move || catalog_skill_labels(catalog.resources))
+            .await
+            .ok()
     }
+}
+
+fn label(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect()
+    })
+}
+
+fn label_from_facts(facts: &Value) -> Option<String> {
+    ["msg", "description"]
+        .into_iter()
+        .find_map(|key| facts[key].as_str().and_then(label))
+}
+
+fn catalog_skill_labels(resources: Vec<NativeResource>) -> BTreeMap<String, String> {
+    // Resolve the same project override as expand_skill_command, even if its
+    // metadata is missing. Never show the shadowed global skill's description.
+    let mut selected = BTreeMap::new();
+    for resource in resources.into_iter().filter(catalog_skill) {
+        if is_slash_name(&resource.name)
+            && (resource.scope == NativeScope::Project || !selected.contains_key(&resource.name))
+        {
+            selected.insert(resource.name, resource.facts);
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(name, facts)| {
+            let description = label_from_facts(&facts).or_else(|| {
+                let path = Path::new(facts["path"].as_str()?).join("SKILL.md");
+                let source = read_skill(&path).ok()?;
+                let (metadata, _) = parse_skill(&name, &source).ok()?;
+                ["msg", "description"]
+                    .into_iter()
+                    .find_map(|key| metadata[key].as_str().and_then(label))
+            });
+            (name, description.unwrap_or_default())
+        })
+        .collect()
 }
 
 fn catalog_skill(resource: &NativeResource) -> bool {
@@ -192,11 +236,7 @@ fn parse_skill_invocation(text: &str) -> Option<(&str, &str)> {
         .then_some((name, instructions.trim_start()))
 }
 
-fn format_skill_prompt(
-    name: &str,
-    path: &Path,
-    instructions: &str,
-) -> Result<String, WorkspaceError> {
+fn read_skill(path: &Path) -> Result<String, WorkspaceError> {
     let bad_file = || conflict(SessionConflict::SkillFile.message());
     let too_large = || conflict(SessionConflict::SkillSize.message());
     let directory = path
@@ -227,7 +267,13 @@ fn format_skill_prompt(
     if source.len() > SKILL_ENTRY_MAX_BYTES {
         return Err(too_large());
     }
-    let source = source.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    Ok(source.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
+}
+
+fn parse_skill<'a>(
+    name: &str,
+    source: &'a str,
+) -> Result<(yaml_serde::Value, &'a str), WorkspaceError> {
     let bad_format = || conflict(SessionConflict::SkillFormat.message());
     let (header, body) = source
         .strip_prefix("---\n")
@@ -237,6 +283,19 @@ fn format_skill_prompt(
     if metadata["name"].as_str() != Some(name) {
         return Err(conflict(SessionConflict::SkillName.message()));
     }
+    Ok((metadata, body.trim()))
+}
+
+fn format_skill_prompt(
+    name: &str,
+    path: &Path,
+    instructions: &str,
+) -> Result<String, WorkspaceError> {
+    let source = read_skill(path)?;
+    let (_, body) = parse_skill(name, &source)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| conflict(SessionConflict::SkillFile.message()))?;
     let location = path
         .display()
         .to_string()
@@ -247,7 +306,7 @@ fn format_skill_prompt(
     let mut prompt = format!(
         "<skill name=\"{name}\" location=\"{location}\">\nReferences are relative to {}.\n\n{}\n</skill>",
         directory.display(),
-        body.trim()
+        body
     );
     if !instructions.is_empty() {
         prompt.push_str("\n\n");
@@ -330,6 +389,50 @@ pub(super) fn validate_invocation(kind: &str, payload: &Value) -> Result<(), Loc
 #[cfg(test)]
 mod skill_invocation_tests {
     use super::*;
+
+    #[test]
+    fn suggestions_prefer_project_skill_metadata_without_exposing_body_or_path() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let skill = |scope, name: &str| NativeResource {
+            name: name.into(),
+            reference: String::new(),
+            scope,
+            kind: NativeKind::Skill,
+            facts: json!({"path":root.path(), "observed":{"files":[{"path":"SKILL.md"}]}}),
+        };
+        let mut global = skill(NativeScope::Global, "review");
+        global.facts["description"] = json!("global");
+        let project = skill(NativeScope::Project, "review");
+        let path = root.path().join("SKILL.md");
+        std::fs::write(&path,"---\nname: review\nmsg: |\n  检查\n  代码\ndescription: fallback\n---\nPrivate instructions.").unwrap();
+        for resources in [
+            vec![global.clone(), project.clone()],
+            vec![project.clone(), global.clone()],
+        ] {
+            let labels = catalog_skill_labels(resources);
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels["review"], "检查 代码");
+        }
+        std::fs::write(
+            &path,
+            "---\nname: review\nmsg: '  '\ndescription: 代码审查\n---\nPrivate instructions.",
+        )
+        .unwrap();
+        assert_eq!(
+            catalog_skill_labels(vec![project.clone()])["review"],
+            "代码审查"
+        );
+        std::fs::write(
+            &path,
+            "---\nname: other\nmsg: wrong skill\n---\nPrivate instructions.",
+        )
+        .unwrap();
+        assert!(catalog_skill_labels(vec![project, global])["review"].is_empty());
+        assert_eq!(
+            label_from_facts(&json!({"msg":"  说明 ","description":"fallback"})).as_deref(),
+            Some("说明")
+        );
+    }
 
     #[test]
     fn recognizes_only_a_leading_skill_name_and_preserves_internal_whitespace() {
