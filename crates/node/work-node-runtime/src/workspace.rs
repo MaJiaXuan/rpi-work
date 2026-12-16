@@ -291,13 +291,16 @@ fn public_project(alias: &Alias) -> Result<Project, LocalError> {
 struct CreatedDirectory {
     path: PathBuf,
     registered: bool,
+    init_git: bool,
 }
 impl Drop for CreatedDirectory {
     fn drop(&mut self) {
         if !self.registered {
             // Only remove our Git metadata and an otherwise empty directory;
             // never recursively delete files another actor may have added.
-            let _ = std::fs::remove_dir_all(self.path.join(".git"));
+            if self.init_git {
+                let _ = std::fs::remove_dir_all(self.path.join(".git"));
+            }
             let _ = std::fs::remove_dir(&self.path);
         }
     }
@@ -717,6 +720,7 @@ impl LocalWorkspace {
         let mut created = CreatedDirectory {
             path: path.into(),
             registered: false,
+            init_git,
         };
         if init_git {
             let outcome = tokio::time::timeout(
@@ -822,6 +826,61 @@ impl LocalWorkspace {
             .map_err(|_| LocalError::Initialization("project retirement worker failed".into()))?;
         }
         Ok(())
+    }
+
+    /// Without a separate directory grant, only the original default parent
+    /// is writable. Revalidate the canonical picker result on every submit.
+    #[must_use]
+    pub fn can_create_project_in(&self, root: Option<&Path>, parent: &Path) -> bool {
+        if !parent.is_absolute()
+            || !parent.is_dir()
+            || !parent
+                .canonicalize()
+                .is_ok_and(|resolved| resolved == parent)
+        {
+            return false;
+        }
+        match root {
+            Some(root) => parent.strip_prefix(root).is_ok_and(directory::browsable),
+            None => self
+                .inner
+                .projects_root
+                .canonicalize()
+                .is_ok_and(|path| path == parent),
+        }
+    }
+
+    /// The listener supplies the directory grant, never the request body.
+    pub async fn create_project_in(
+        &self,
+        root: Option<&Path>,
+        parent: &Path,
+        name: &str,
+    ) -> Result<Project, WorkspaceError> {
+        local(alias_name(name))?;
+        if name.trim() != name
+            || name.contains(['/', '\\', ':'])
+            || name.ends_with('.')
+            || !directory::browsable(Path::new(name))
+        {
+            return Err(resources::invalid("invalid project folder name"));
+        }
+        if !self.can_create_project_in(root, parent) {
+            return Err(resources::invalid(
+                "project parent unavailable or outside the allowed directory",
+            ));
+        }
+        match self
+            .create_project_directory(name, &parent.join(name), false)
+            .await
+        {
+            Err(WorkspaceError::Local(LocalError::Io(error)))
+                if error.kind() == std::io::ErrorKind::AlreadyExists =>
+            {
+                Err(resources::conflict("project folder already exists"))
+            }
+            result => result,
+        }
     }
 
     /// Browse an explicit directory; empty selects the configured projects root.
@@ -2368,6 +2427,51 @@ mod tests {
         assert_eq!(listing.folders[0].name, "visible");
         let created = run(client.create_project("New project", None, false)).unwrap();
         assert_eq!(Path::new(&created.path), canonical.join("New project"));
+    }
+
+    #[test]
+    fn selected_project_parent_requires_a_grant_and_a_new_child() {
+        let fixture = Fixture::new();
+        let client = fixture.client();
+        let default = run(client.project_folders("")).unwrap();
+        let default = Path::new(&default.path);
+        let work = fixture.0.join("work");
+        std::fs::create_dir_all(work.join("team")).unwrap();
+        let work = work.canonicalize().unwrap();
+        let parent = work.join("team");
+        let grant = Some(work.as_path());
+        assert!(client.can_create_project_in(None, default));
+        assert!(!client.can_create_project_in(None, &parent));
+        assert!(!client.can_create_project_in(grant, default));
+        assert!(!client.can_create_project_in(grant, &parent.join("..")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(default, parent.join("link")).unwrap();
+            assert!(run(client.create_project_in(grant, &parent.join("link"), "escape")).is_err());
+            assert!(!default.join("escape").exists());
+        }
+        for name in [
+            "",
+            "  ",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            r"a\b",
+            ".git",
+            "C:drive",
+            "name.",
+        ] {
+            assert!(run(client.create_project_in(grant, &parent, name)).is_err());
+        }
+        let created = run(client.create_project_in(grant, &parent, "New project")).unwrap();
+        let target = parent.join("New project");
+        assert_eq!(Path::new(&created.path), target);
+        std::fs::write(target.join("keep"), "data").unwrap();
+        assert!(run(client.create_project_in(grant, &parent, "New project")).is_err());
+        assert_eq!(std::fs::read(target.join("keep")).unwrap(), b"data");
+        assert!(!default.join("New project").exists());
+        assert_eq!(run(client.projects()).unwrap(), vec![created]);
     }
 
     #[test]

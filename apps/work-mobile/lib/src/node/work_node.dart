@@ -709,7 +709,7 @@ class WorkNode {
   Future<ProjectFolders> projectFolders(String path) => _request(
     'GET',
     ['project-folders'],
-    query: {'path': path},
+    query: {'path': path, 'picker': '1'},
     decode: (value) {
       final listing = _object(value);
       String requiredText(Object? value) {
@@ -722,6 +722,9 @@ class WorkNode {
 
       return (
         path: requiredText(listing['path']),
+        canCreate: listing['canCreate'] is bool
+            ? listing['canCreate'] as bool
+            : null,
         folders: _array(listing['folders'], (value) {
           final folder = _object(value);
           return (
@@ -734,6 +737,20 @@ class WorkNode {
   );
 
   Future<WorkProject> createProject(String name) => _submitProject(name);
+
+  Future<WorkProject> createProjectIn(
+    String name,
+    String parent, {
+    required bool Function() isCurrent,
+  }) => _request(
+    'POST',
+    ['project-folders', 'create'],
+    mutation: true,
+    body: {'name': name, 'parent': parent},
+    isCurrent: isCurrent,
+    decode: (value) =>
+        WorkProject._fromJson(_object(_object(value)['project'])),
+  );
 
   Future<WorkProject> registerProject(
     String name,

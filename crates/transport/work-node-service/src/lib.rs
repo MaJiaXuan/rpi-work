@@ -38,6 +38,10 @@ enum ProjectFileAccess {
     Collaboration,
 }
 
+struct MobileProjectCreation {
+    root: Option<PathBuf>,
+}
+
 pub(crate) struct ServerState {
     pub workspace: Arc<LocalWorkspace>,
     pub access: Arc<access::AccessState>,
@@ -46,6 +50,7 @@ pub(crate) struct ServerState {
     pub requests: mpsc::Sender<executor::ExecutorRequest>,
     pub admission: access::Admission,
     pub realtime: Arc<realtime::RealtimeState>,
+    mobile_project_creation: Option<MobileProjectCreation>,
     discovery_name: DiscoveryName,
     project_file_access: ProjectFileAccess,
 }
@@ -347,6 +352,30 @@ impl HttpServer {
         }
         let sharing = sharing
             .unwrap_or_else(|| SharingControl::new(control.is_some() || config.allow_sharing));
+        // Extra project creation is opt-in and scoped to the App TLS listener.
+        let mobile_project_creation = if mobile_identity.is_some() {
+            let root = match std::env::var_os("RPI_WORK_MOBILE_PROJECT_CREATE_ROOT") {
+                Some(value) if !value.is_empty() => {
+                    let path = PathBuf::from(value);
+                    let invalid = || {
+                        "RPI_WORK_MOBILE_PROJECT_CREATE_ROOT must be an existing absolute directory"
+                            .to_owned()
+                    };
+                    if !path.is_absolute() || !path.is_dir() {
+                        return Err(invalid());
+                    }
+                    let path = path.canonicalize().map_err(|_| invalid())?;
+                    if path.to_str().is_none() {
+                        return Err(invalid());
+                    }
+                    Some(path)
+                }
+                _ => None,
+            };
+            Some(MobileProjectCreation { root })
+        } else {
+            None
+        };
         let access = sharing.clone();
         let discovery_name = DiscoveryName::default();
         let listener_discovery_name = discovery_name.clone();
@@ -382,7 +411,7 @@ impl HttpServer {
                 let security=match security{Ok(s)=>s,Err(e)=>{let _=ready.send(Err(e));return;}};
                 let password_verifier = security.password_verifier();
                 let (requests,mut pending)=mpsc::channel::<executor::ExecutorRequest>(128);
-                let state=Arc::new(ServerState{workspace,access:Arc::new(access::AccessState{security,shutdown:stopped.clone(),node_id:config.node_id,sharing:access,pairing:pairing_state}),assets:config.assets,web_proxy:config.web_proxy,requests,admission:admission_state,realtime:realtime_state,discovery_name:listener_discovery_name,project_file_access});
+                let state=Arc::new(ServerState{workspace,access:Arc::new(access::AccessState{security,shutdown:stopped.clone(),node_id:config.node_id,sharing:access,pairing:pairing_state}),assets:config.assets,web_proxy:config.web_proxy,requests,admission:admission_state,realtime:realtime_state,discovery_name:listener_discovery_name,project_file_access,mobile_project_creation});
                 let worker_state=state.clone();
                 let (listener_done,mut listener_closed)=watch::channel(false);
                 tokio::task::spawn_local(async move {

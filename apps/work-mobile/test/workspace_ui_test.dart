@@ -1501,6 +1501,9 @@ void main() {
     await _navigationAction(tester, '添加项目');
     await tester.tap(find.text('新建项目'));
     await tester.pumpAndSettle();
+    expect(find.text('选择保存位置'), findsOneWidget);
+    await tester.tap(find.text('选择此位置'));
+    await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '项目名称'), findsOneWidget);
   });
 
@@ -2676,7 +2679,7 @@ void main() {
     expect(find.text('正在读取电脑目录…'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
-    gate.complete((path: '/work', folders: <ProjectFolder>[]));
+    gate.complete((path: '/work', folders: <ProjectFolder>[], canCreate: null));
     await tester.pumpAndSettle();
     expect(node.registered, isEmpty);
     expect(find.text('使用此目录'), findsNothing);
@@ -2737,6 +2740,105 @@ void main() {
       expect(lost, 1);
       expect(node.registered, isEmpty);
       expect(find.text('使用此目录'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'creation previews the actual path, remembers the parent only on success and isolates nodes',
+    (tester) async {
+      final node = _Node(_catalog());
+      await _show(tester, node);
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '新建项目');
+      await tester.tap(find.text('上一级'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('选择此位置'));
+      await tester.pumpAndSettle();
+      final input = find.widgetWithText(TextField, '项目名称');
+      await tester.enterText(input, '../escape');
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '保存'))
+            .onPressed,
+        isNull,
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(node.createdParents, isEmpty);
+      await tester.enterText(input, '  中文 #2  ');
+      await tester.pump();
+      expect(find.text('/work/中文 #2'), findsOneWidget);
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(node.createdParents, ['/work']);
+      expect(node.createdProjects, ['中文 #2']);
+      for (final id in ['other', node.nodeId]) {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final next = _Node(_catalog(), nodeId: id);
+        await _show(tester, next);
+        await _navigationAction(tester, '添加项目');
+        await _pickPanelAction(tester, '添加已有目录');
+        expect(next.folderReads, [id == 'other' ? '' : '/work']);
+      }
+    },
+  );
+
+  testWidgets(
+    'adding an existing folder remembers its parent and cancelled creation keeps it',
+    (tester) async {
+      final node = _Node(_catalog());
+      await _show(tester, node);
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '添加已有目录');
+      await tester.tap(find.text('使用此目录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      await _navigationAction(tester, '关闭通知');
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '新建项目');
+      expect(node.folderReads.last, '/work');
+      await tester.enterText(
+        find.widgetWithText(TextField, '电脑上的目录路径'),
+        r'\\?\D:\',
+      );
+      await _navigationAction(tester, '前往目录');
+      await tester.tap(find.text('选择此位置'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, '项目名称'), 'Example');
+      await tester.pump();
+      expect(find.text(r'\\?\D:\Example'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '新建项目');
+      expect(node.folderReads.last, '/work');
+      expect(node.createdProjects, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'unsupported and forbidden parents never submit a default project',
+    (tester) async {
+      _setViewport(tester, const Size(360, 700));
+      final node = _Node(_catalog())..canCreate = null;
+      await _show(tester, node);
+      await _openDrawer(tester);
+      await tester.tap(
+        find.descendant(of: _drawer, matching: find.byTooltip('添加项目')),
+      );
+      await tester.pumpAndSettle();
+      await _pickPanelAction(tester, '新建项目');
+      final choose = find.widgetWithText(FilledButton, '选择此位置');
+      expect(find.textContaining('请更新电脑端'), findsOneWidget);
+      expect(tester.widget<FilledButton>(choose).onPressed, isNull);
+      node.canCreate = false;
+      await tester.tap(find.text('上一级'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('电脑未允许'), findsOneWidget);
+      expect(tester.widget<FilledButton>(choose).onPressed, isNull);
+      expect(node.createdParents, isEmpty);
     },
   );
 
@@ -3694,7 +3796,10 @@ Future<void> _beginProject(WidgetTester tester, String name) async {
   await _navigationAction(tester, '添加项目');
   await tester.tap(find.text('新建项目'));
   await tester.pumpAndSettle();
+  await tester.tap(find.text('选择此位置'));
+  await tester.pumpAndSettle();
   await tester.enterText(find.widgetWithText(TextField, '项目名称'), name);
+  await tester.pump();
   await tester.tap(find.text('保存'));
 }
 
@@ -3772,13 +3877,13 @@ class _Node extends Fake implements WorkNode {
   final origin = Uri.parse('https://workstation.example:13031');
 
   @override
-  final nodeId = 'workstation-fixture';
+  final String nodeId;
   @override
   String? get deviceName => 'Office Mac';
   @override
   Future<RuntimeCatalog> runtimeCatalog() async => const RuntimeCatalog();
 
-  _Node(this.data);
+  _Node(this.data, {this.nodeId = 'workstation-fixture'});
 
   WorkspaceCatalog data;
   Set<String> actions = {'session_metadata', 'session_organization', 'fork'};
@@ -3839,6 +3944,7 @@ class _Node extends Fake implements WorkNode {
   final folderReads = <String>[];
   Completer<ProjectFolders>? folderGate;
 
+  bool? canCreate = true;
   @override
   Future<ProjectFolders> projectFolders(String path) async {
     folderReads.add(path);
@@ -3846,6 +3952,7 @@ class _Node extends Fake implements WorkNode {
     if (path == '/missing') throw const NodeException('Missing', status: 404);
     return (
       path: path.isEmpty ? '/work/managed' : path,
+      canCreate: canCreate,
       folders: [if (path == '/work') (name: '中文 #1', path: '/work/中文 #1')],
     );
   }
@@ -3883,8 +3990,15 @@ class _Node extends Fake implements WorkNode {
     return next == null ? data : next();
   }
 
+  final createdParents = <String>[];
   @override
-  Future<WorkProject> createProject(String name) async {
+  Future<WorkProject> createProjectIn(
+    String name,
+    String parent, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    createdParents.add(parent);
     createdProjects.add(name);
     await projectGate;
     final project = WorkProject(id: 'gamma', name: name, path: '/work/gamma');

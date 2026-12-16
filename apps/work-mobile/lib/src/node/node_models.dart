@@ -38,7 +38,11 @@ class WorkspaceCatalog {
 }
 
 typedef ProjectFolder = ({String name, String path});
-typedef ProjectFolders = ({String path, List<ProjectFolder> folders});
+typedef ProjectFolders = ({
+  String path,
+  List<ProjectFolder> folders,
+  bool? canCreate,
+});
 
 class WorkProject {
   const WorkProject({required this.id, required this.name, required this.path});

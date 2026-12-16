@@ -21,7 +21,10 @@ void main() {
       final server = await Process.start(
         fixturePath!,
         [rpcPath!, '--web-proxy', '--mobile-tls'],
-        environment: {'WORK_FIXTURE_PAIR_BRIDGE': '1'},
+        environment: {
+          'WORK_FIXTURE_PAIR_BRIDGE': '1',
+          'RPI_WORK_MOBILE_PROJECT_CREATE_ROOT': '',
+        },
       );
       server.stderr.drain<void>();
       final replies = StreamIterator(
@@ -68,9 +71,30 @@ void main() {
       addTearDown(restored.close);
       await restored.checkConnection();
       expect((await restored.catalog()).projects.single.id, ready['projectId']);
+      final defaultParent = await restored.projectFolders('');
+      expect(defaultParent.canCreate, isTrue);
+      final other = await dir.resolveSymbolicLinks();
+      expect((await restored.projectFolders(other)).canCreate, isFalse);
+      await expectLater(
+        restored.createProjectIn('Denied', other, isCurrent: () => true),
+        throwsA(isA<NodeException>().having((e) => e.status, 'status', 400)),
+      );
+      expect(await Directory('$other/Denied').exists(), isFalse);
       server.stdin.writeln(jsonEncode({'op': 'revoke', 'deviceId': id}));
       expect(await replies.moveNext(), isTrue);
       expect(jsonDecode(replies.current)['result'], isEmpty);
+      await expectLater(
+        restored.createProjectIn(
+          'Revoked',
+          defaultParent.path,
+          isCurrent: () => true,
+        ),
+        throwsA(isA<NodeException>().having((e) => e.status, 'status', 401)),
+      );
+      expect(
+        await Directory('${defaultParent.path}/Revoked').exists(),
+        isFalse,
+      );
       await expectLater(
         restored.checkConnection(),
         throwsA(isA<NodeException>().having((e) => e.status, 'status', 401)),
@@ -84,11 +108,16 @@ void main() {
         ? 'Set WORK_MOBILE_NODE_FIXTURE and WORK_MOBILE_RPC_FIXTURE.'
         : false,
     () async {
+      final allowed = await Directory.systemTemp.createTemp();
+      addTearDown(() => allowed.delete(recursive: true));
       final bindIp = await localPairingAddress();
       final server = await Process.start(
         fixturePath!,
         [rpcPath!, '--web-proxy', '--mobile-tls'],
-        environment: {'WORK_FIXTURE_TLS_HOST': bindIp.address},
+        environment: {
+          'WORK_FIXTURE_TLS_HOST': bindIp.address,
+          'RPI_WORK_MOBILE_PROJECT_CREATE_ROOT': allowed.path,
+        },
       );
       server.stderr.drain<void>();
       addTearDown(() async {
@@ -139,7 +168,9 @@ void main() {
         expect(catalog.projects.single.id, ready['projectId']);
         expect(catalog.sessions.single.id, id);
         await node.projectDirectory(catalog.projects.single.id, '');
-        final root = await node.projectFolders('');
+        final root = await node.projectFolders(
+          Directory(catalog.projects.single.path).parent.path,
+        );
         final folder = await Directory('${root.path}/中文 #1 & +').create();
         final nested = (await node.projectFolders(root.path)).folders
             .singleWhere((f) => f.name == '中文 #1 & +');
@@ -171,6 +202,27 @@ void main() {
         expect((await node.catalog()).projects, hasLength(2));
         await node.removeProject(added.id);
         expect(await folder.exists(), isTrue);
+        final initial = await node.projectFolders('');
+        expect(initial.path, await allowed.resolveSymbolicLinks());
+        expect(initial.canCreate, isTrue);
+        final parent = await Directory('${initial.path}/team').create();
+        final child = Directory('${parent.path}/Project #1');
+        Future<WorkProject> create(bool current) => node.createProjectIn(
+          'Project #1',
+          parent.path,
+          isCurrent: () => current,
+        );
+        await expectLater(create(false), throwsA(isA<NodeException>()));
+        expect(await child.exists(), isFalse);
+        final selected = await create(true);
+        expect(selected.path, await child.resolveSymbolicLinks());
+        await expectLater(
+          create(true),
+          throwsA(isA<NodeException>().having((e) => e.status, 'status', 409)),
+        );
+        expect(await Directory('${root.path}/Project #1').exists(), isFalse);
+        await node.removeProject(selected.id);
+        expect(await child.exists(), isTrue);
         final project = await node.createProject('Flutter mobile test');
         expect(
           (await node.catalog()).projects.map((item) => item.id),

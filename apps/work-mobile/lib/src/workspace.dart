@@ -1064,34 +1064,73 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         widget.authorizationRevision == revision;
     final choice = await _chooseProjectSource(context);
     if (!mounted || !current() || choice == null) return;
-    ProjectFolder? folder;
-    if (choice == _ProjectSource.existing) {
-      folder = await showDialog<ProjectFolder>(
-        context: context,
-        builder: (_) => _ProjectPicker(
-          node: node,
-          current: current,
-          authorizationLost: widget.authorizationLost,
-        ),
-      );
-      if (!mounted || !current() || folder == null) return;
-    }
+    await _sidebar.ready;
+    if (!mounted || !current()) return;
+    final creating = choice == _ProjectSource.create;
+    final folder = await showDialog<ProjectFolder>(
+      context: context,
+      builder: (_) => _ProjectPicker(
+        node: node,
+        initialPath: _sidebar.values['projectParent'] ?? '',
+        creating: creating,
+        current: current,
+        authorizationLost: widget.authorizationLost,
+      ),
+    );
+    if (!mounted || !current() || folder == null) return;
     final name = await showDialog<String>(
       context: context,
       builder: (context) => _NameDialog(
-        heading: folder == null
+        heading: creating
             ? context.tr('新建项目', 'New project')
             : context.tr('添加项目', 'Add project'),
         label: context.tr('项目名称', 'Project name'),
-        initialValue: folder?.name ?? '',
-        description: folder?.path,
+        initialValue: creating ? '' : folder.name,
+        description: creating ? null : folder.path,
+        projectParent: creating ? folder.path : null,
       ),
     );
     if (!mounted || !current() || name == null) return;
     await _mutate(() async {
-      final project = folder == null
-          ? await node.createProject(name)
-          : await node.registerProject(name, folder.path, isCurrent: current);
+      final WorkProject project;
+      try {
+        project = creating
+            ? await node.createProjectIn(name, folder.path, isCurrent: current)
+            : await node.registerProject(name, folder.path, isCurrent: current);
+      } on NodeException catch (error) {
+        if (!mounted || !current()) return;
+        if (!creating || error.authorizationLost) rethrow;
+        if (error.outcomeUnknown) {
+          _snack(
+            context.tr(
+              '创建结果未知，请先核对电脑目录和项目列表。',
+              'Creation unconfirmed. Check the folder and project list first.',
+            ),
+          );
+        } else if (error.status == 409) {
+          _snack(
+            context.tr(
+              '同名文件或目录已存在。要打开已有项目，请选「添加已有目录」。',
+              'Name already in use. To open a project, choose Add existing folder.',
+            ),
+          );
+        } else if (error.status == 400) {
+          _snack(
+            context.tr(
+              '请检查项目名称、保存位置和电脑上的目录授权。',
+              'Check the project name, location and folder permission.',
+            ),
+          );
+        } else {
+          rethrow;
+        }
+        return;
+      }
+      if (!mounted || !current()) return;
+      await _setSidebarPreference(
+        'projectParent',
+        creating ? folder.path : _parentFolder(folder.path) ?? folder.path,
+      );
       if (!mounted || !current()) return;
       await _setSidebarPreference('archive:${project.id}', null);
       if (!mounted || !current()) return;
@@ -1112,7 +1151,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _openProjects.add(project.id);
       });
       _bindWelcome();
-      if (folder != null) {
+      if (!creating) {
         _snack(
           context.tr(
             '已选择项目「${project.name}」',
@@ -3106,12 +3145,14 @@ class _NameDialog extends StatefulWidget {
     required this.label,
     this.initialValue = '',
     this.description,
+    this.projectParent,
     this.maxLength = 120,
   });
   final String heading;
   final String label;
   final String initialValue;
   final String? description;
+  final String? projectParent;
   final int? maxLength;
 
   @override
@@ -3127,9 +3168,13 @@ class _NameDialogState extends State<_NameDialog> {
     super.dispose();
   }
 
+  String get _name => _controller.text.trim();
+  bool get _invalidFolder =>
+      widget.projectParent != null &&
+      (_name.endsWith('.') || RegExp(r'[/\\:\x00-\x1f\x7f]').hasMatch(_name));
+
   void _submit() {
-    final title = _controller.text.trim();
-    if (title.isNotEmpty) Navigator.pop(context, title);
+    if (_name.isNotEmpty && !_invalidFolder) Navigator.pop(context, _name);
   }
 
   @override
@@ -3149,9 +3194,29 @@ class _NameDialogState extends State<_NameDialog> {
           contextMenuBuilder: workEditableMenu,
           autofocus: true,
           maxLength: widget.maxLength,
+          onChanged: widget.projectParent == null
+              ? null
+              : (_) => setState(() {}),
           onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(labelText: widget.label),
+          decoration: InputDecoration(
+            labelText: widget.label,
+            errorText: _invalidFolder
+                ? context.tr('请输入单个有效的文件夹名称', 'Enter one valid folder name')
+                : null,
+          ),
         ),
+        if (widget.projectParent case final parent?) ...[
+          Text(
+            context.tr('保存路径', 'Save path'),
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+          Text(
+            _name.isEmpty || _invalidFolder
+                ? parent
+                : _projectDestination(parent, _name),
+            textDirection: TextDirection.ltr,
+          ),
+        ],
       ],
     ),
     actions: [
@@ -3159,7 +3224,13 @@ class _NameDialogState extends State<_NameDialog> {
         onPressed: () => Navigator.pop(context),
         child: Text(context.tr('取消', 'Cancel')),
       ),
-      FilledButton(onPressed: _submit, child: Text(context.tr('保存', 'Save'))),
+      FilledButton(
+        onPressed:
+            widget.projectParent != null && (_invalidFolder || _name.isEmpty)
+            ? null
+            : _submit,
+        child: Text(context.tr('保存', 'Save')),
+      ),
     ],
   );
 }

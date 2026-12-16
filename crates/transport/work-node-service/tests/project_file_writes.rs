@@ -97,6 +97,19 @@ async fn file_write_policy_and_existing_file_revision_are_enforced() {
         StatusCode::UNAUTHORIZED
     );
     login(&browser, &base).await;
+    // Collaboration file editing does not grant the App TLS picker operation.
+    assert_eq!(
+        browser
+            .post(format!("{base}/project-folders/create"))
+            .header("x-rpi-web", "1")
+            .json(&json!({"parent":project_dir,"name":"not-created"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_IMPLEMENTED
+    );
+    assert!(!project_dir.join("not-created").exists());
     let disabled_base = origin(&disabled);
     let disabled_browser = client();
     login(&disabled_browser, &disabled_base).await;

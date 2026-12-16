@@ -33,6 +33,7 @@ Before starting desktop, set `RPI_WORK_WEB_ALLOW_PROMPTS=1`. Save a shared passw
 | `RPI_WORK_HTTP_ASSETS`, `RPI_WORK_HTTP_WEB_PORT`, `RPI_WORK_WEB_PUBLIC_URL` | Legacy Web and proxy options |
 | `RPI_WORK_APP_TLS_PORT`, `RPI_WORK_APP_TLS_PUBLIC_URL` | App TLS port and reachable HTTPS origin |
 | `RPI_WORK_PROJECTS_ROOT` | Absolute project browsing and creation root |
+| `RPI_WORK_MOBILE_PROJECT_CREATE_ROOT` | Existing absolute directory where authenticated App HTTPS clients may create projects. The mobile picker starts here and allows creation here and in browsable subfolders. If unset, creation is limited to direct children of the original default folder. Does not grant file editing. |
 
 Binaries inherit process variables. Task also loads `.env.local`. Saved collaboration settings can override listener defaults. Match public URLs to actual access. Host, Origin and password checks apply.
 

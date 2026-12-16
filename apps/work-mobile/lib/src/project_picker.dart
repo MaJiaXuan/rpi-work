@@ -23,8 +23,8 @@ Future<_ProjectSource?> _chooseProjectSource(BuildContext context) =>
             icon: LucideIcons300.folderPlus,
             label: context.tr('新建项目', 'New project'),
             description: context.tr(
-              '在电脑的默认项目目录下创建文件夹',
-              'Create a folder in the default projects directory',
+              '选择电脑上的保存位置，再创建文件夹',
+              'Choose where to create a folder on the computer',
             ),
             onPressed: () => Navigator.pop(context, _ProjectSource.create),
           ),
@@ -48,13 +48,22 @@ String? _parentFolder(String path) {
   return path.substring(0, index < root.end ? root.end : index);
 }
 
+String _projectDestination(String parent, String name) {
+  final separator = parent.startsWith('/') ? '/' : r'\';
+  return parent.endsWith(separator) ? '$parent$name' : '$parent$separator$name';
+}
+
 class _ProjectPicker extends StatefulWidget {
   const _ProjectPicker({
     required this.node,
+    required this.initialPath,
+    required this.creating,
     required this.current,
     required this.authorizationLost,
   });
   final WorkNode node;
+  final String initialPath;
+  final bool creating;
   final bool Function() current;
   final VoidCallback authorizationLost;
 
@@ -71,7 +80,7 @@ class _ProjectPickerState extends State<_ProjectPicker> {
   @override
   void initState() {
     super.initState();
-    _browse('');
+    _browse(widget.initialPath);
   }
 
   @override
@@ -117,7 +126,9 @@ class _ProjectPickerState extends State<_ProjectPicker> {
     final changed = _path.text != listing?.path;
     final ready = !_loading && _error == null && !changed && listing != null;
     return WorkDialog(
-      title: context.tr('浏览电脑目录', 'Browse computer folders'),
+      title: widget.creating
+          ? context.tr('选择保存位置', 'Choose parent folder')
+          : context.tr('浏览电脑目录', 'Browse computer folders'),
       content: SizedBox(
         height: (MediaQuery.sizeOf(context).height * .52).clamp(240.0, 460.0),
         child: Column(
@@ -158,6 +169,18 @@ class _ProjectPickerState extends State<_ProjectPicker> {
             ),
             const Divider(),
             Expanded(child: _contents(context, ready ? listing : null)),
+            if (ready && widget.creating && listing.canCreate != true)
+              Text(
+                listing.canCreate == null
+                    ? context.tr(
+                        '请更新电脑端以选择新建项目的位置。',
+                        'Update the computer app to choose a project location.',
+                      )
+                    : context.tr(
+                        '电脑未允许在这里新建项目。请选择已授权的位置，或点「默认目录」。',
+                        'Choose an allowed location or tap Default folder.',
+                      ),
+              ),
           ],
         ),
       ),
@@ -167,7 +190,7 @@ class _ProjectPickerState extends State<_ProjectPicker> {
           child: Text(context.tr('取消', 'Cancel')),
         ),
         FilledButton(
-          onPressed: !ready
+          onPressed: !ready || (widget.creating && listing.canCreate != true)
               ? null
               : () {
                   final path = listing.path;
@@ -176,7 +199,11 @@ class _ProjectPickerState extends State<_ProjectPicker> {
                       .last;
                   Navigator.pop(context, (path: path, name: name));
                 },
-          child: Text(context.tr('使用此目录', 'Use this folder')),
+          child: Text(
+            widget.creating
+                ? context.tr('选择此位置', 'Choose location')
+                : context.tr('使用此目录', 'Use this folder'),
+          ),
         ),
       ],
     );

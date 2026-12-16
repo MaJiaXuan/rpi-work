@@ -53,6 +53,7 @@ impl Fixture {
             realtime: Arc::new(crate::realtime::RealtimeState::new()),
             discovery_name: crate::DiscoveryName::default(),
             project_file_access: crate::ProjectFileAccess::Disabled,
+            mobile_project_creation: None,
         });
         let response = security::login(
             State(state.access.clone()),

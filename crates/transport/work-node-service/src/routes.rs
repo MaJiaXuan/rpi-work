@@ -778,7 +778,45 @@ async fn perform(
         ("POST", ["projects"]) => {
             json!({"project":w.create_project(text(&body,"name")?,optional(&body,"path"),body["initGit"].as_bool().unwrap_or(false)).await?})
         }
+        ("GET", ["project-folders"])
+            if query.get("picker").is_some_and(|v| v == "1")
+                && state.mobile_project_creation.is_some() =>
+        {
+            let root = state
+                .mobile_project_creation
+                .as_ref()
+                .and_then(|policy| policy.root.as_deref());
+            let path = if path_query.is_empty() {
+                root.and_then(std::path::Path::to_str).unwrap_or("")
+            } else {
+                path_query
+            };
+            let listing = w.project_folders(path).await?;
+            let allowed = w.can_create_project_in(root, std::path::Path::new(&listing.path));
+            let mut value = json!(listing);
+            value["canCreate"] = json!(allowed);
+            value
+        }
         ("GET", ["project-folders"]) => json!(w.project_folders(path_query).await?),
+        ("POST", ["project-folders", "create"]) => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct CreateInFolder {
+                parent: std::path::PathBuf,
+                name: String,
+            }
+            let policy = state.mobile_project_creation.as_ref().ok_or_else(|| {
+                ApiError(
+                    StatusCode::NOT_IMPLEMENTED,
+                    "mobile project creation is disabled".into(),
+                )
+            })?;
+            let request: CreateInFolder = typed_body(&body)?;
+            let project = w
+                .create_project_in(policy.root.as_deref(), &request.parent, &request.name)
+                .await?;
+            json!({"project":project})
+        }
         ("DELETE", ["projects", id]) => {
             w.remove_project(id).await?;
             json!({"ok":true})

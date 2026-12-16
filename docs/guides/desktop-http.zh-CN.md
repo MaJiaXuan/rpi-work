@@ -33,6 +33,7 @@
 | `RPI_WORK_HTTP_ASSETS`、`RPI_WORK_HTTP_WEB_PORT`、`RPI_WORK_WEB_PUBLIC_URL` | 旧 Work 网页或代理部署的兼容配置 |
 | `RPI_WORK_APP_TLS_PORT`、`RPI_WORK_APP_TLS_PUBLIC_URL` | App TLS 监听端口及手机可达的 HTTPS origin |
 | `RPI_WORK_PROJECTS_ROOT` | 节点项目浏览及默认创建目录的绝对路径 |
+| `RPI_WORK_MOBILE_PROJECT_CREATE_ROOT` | App HTTPS 入口允许已认证设备新建项目的现有绝对目录。设置后，手机选择器默认从这里开始，可在此目录及允许浏览的子目录下新建项目。留空时只允许在原默认目录直接新建。不会授予项目文件编辑权限。 |
 
 直接运行二进制时通过进程环境提供变量。`task` 还会从本地 `.env.local` 载入环境。已保存的协同配置可覆盖环境提供的远程协作监听默认值。公开地址应与实际访问方式一致；Host、Origin 和密码检查继续有效。
 
