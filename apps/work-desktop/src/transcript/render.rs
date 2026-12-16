@@ -326,7 +326,7 @@ impl Shell {
         } = messages.actions;
         let compact = self.preferences.compact;
         outer
-            .when_some(summaries.get(&index), |outer, summary| {
+            .when_some(summaries.rows.get(&index), |outer, summary| {
                 let fork = summary
                     .fork_reply_index
                     .filter(|_| can_fork_replies)

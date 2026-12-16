@@ -45,6 +45,7 @@ pub(super) struct State {
     pub(super) view: gpui::Entity<View>,
     pub(super) indicators: super::status_animation::Layer,
     order: TranscriptOrder,
+    pub(super) rows_revision: u64,
 }
 
 impl State {
@@ -83,6 +84,7 @@ impl State {
                 renders: 0,
             }),
             order,
+            rows_revision: 0,
         }
     }
 
@@ -98,6 +100,7 @@ impl State {
         if live {
             self.session = None;
             self.rows = Vec::new();
+            self.rows_revision = self.rows_revision.wrapping_add(1);
             // TranscriptOrder keeps keys monotonic across sessions. Its next
             // update discards the old anchors without recycling element IDs.
             self.history = Arc::default();
@@ -119,6 +122,7 @@ impl State {
         if !rows.is_empty() {
             self.history = Arc::new(messages);
             self.rows = rows;
+            self.rows_revision = self.rows_revision.wrapping_add(1);
             self.session = Some(index);
         }
     }
@@ -162,6 +166,7 @@ impl State {
         }
         self.history = history;
         self.rows = rows;
+        self.rows_revision = self.rows_revision.wrapping_add(1);
         RowChange::All
     }
 }

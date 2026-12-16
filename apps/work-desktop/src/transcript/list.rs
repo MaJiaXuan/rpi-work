@@ -6,16 +6,15 @@ mod render;
 use super::{Row, Shell, question, settings, transcript, user_history};
 use crate::icons::icon;
 use gpui::{AnyElement, AnyView, Context, Window, div, prelude::*, px};
-use std::collections::HashSet;
 use std::rc::Rc;
 use work_core::{RunPhase, SettlementOutcome};
 use work_plugin_api::UiSlot;
 use work_viewmodel::conversation::transcript_view::ActivityItem;
 
-use super::turn_changes::Summary;
+use super::turn_changes::Summaries;
 use gpui::{Bounds, Div, Pixels, ScrollHandle, Stateful};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 /// Consecutive measured rows share one layout element. Keep the exact offset
 /// of each message inside it, including the original inter-message spacing.
@@ -117,37 +116,17 @@ impl transcript::State {
 }
 
 struct TurnActions {
-    summaries: HashMap<usize, Summary>,
-    copies_below_summary: HashSet<usize>,
-    forks_below_summary: HashSet<usize>,
+    summaries: Rc<Summaries>,
     can_fork_replies: bool,
 }
 
 impl TurnActions {
-    fn new(summaries: HashMap<usize, Summary>, can_fork_replies: bool) -> Self {
-        let copies_below_summary: HashSet<_> = summaries
-            .values()
-            .filter_map(|summary| summary.copy_reply_index)
-            .collect();
-        let forks_below_summary: HashSet<_> = summaries
-            .values()
-            .filter_map(|summary| summary.fork_reply_index)
-            .collect();
-
-        Self {
-            summaries,
-            copies_below_summary,
-            forks_below_summary,
-            can_fork_replies,
-        }
-    }
-
     fn can_fork(&self, index: usize) -> bool {
-        self.can_fork_replies && !self.forks_below_summary.contains(&index)
+        self.can_fork_replies && !self.summaries.forks.contains(&index)
     }
 
     fn can_copy(&self, index: usize) -> bool {
-        !self.copies_below_summary.contains(&index)
+        !self.summaries.copies.contains(&index)
     }
 }
 
@@ -254,11 +233,12 @@ impl Shell {
             .and_then(|i| self.snapshot.projects.get(i))
             .map(|project| project.path.as_str())
             .unwrap_or_default();
-        let summaries = self.runtime.turn_changes.summaries(
+        let summaries = self.runtime.turn_changes.for_page(
             rows,
             history,
             project_root,
             tail_finished && run_finished,
+            page.show_live.then_some(self.transcript.rows_revision),
         );
         let fork_messages = self.can_fork() && self.supports_message_fork();
         let edit_messages = self.can_edit_sent_message();
@@ -279,7 +259,10 @@ impl Shell {
         };
         let messages = Messages {
             page,
-            actions: TurnActions::new(summaries, fork_messages && !browsing),
+            actions: TurnActions {
+                summaries,
+                can_fork_replies: fork_messages && !browsing,
+            },
             reading_width,
             prompt_width,
             keyboard,
@@ -530,6 +513,7 @@ impl Shell {
             );
             input.summaries = actions
                 .summaries
+                .rows
                 .iter()
                 .map(|(&index, summary)| {
                     (
@@ -821,13 +805,21 @@ mod tests {
 
     #[test]
     fn reply_actions_moved_to_a_summary_leave_only_the_other_actions_inline() {
-        let mut actions = TurnActions::new(HashMap::new(), true);
-        actions.copies_below_summary.insert(2);
-        actions.forks_below_summary.insert(3);
+        let actions = TurnActions {
+            summaries: Rc::new(Summaries {
+                copies: [2].into(),
+                forks: [3].into(),
+                ..Summaries::default()
+            }),
+            can_fork_replies: true,
+        };
         assert!(!actions.can_copy(2) && actions.can_fork(2));
         assert!(actions.can_copy(3) && !actions.can_fork(3));
         assert!(actions.can_copy(4) && actions.can_fork(4));
-        let history = TurnActions::new(HashMap::new(), false);
+        let history = TurnActions {
+            summaries: Rc::default(),
+            can_fork_replies: false,
+        };
         assert!(history.can_copy(4) && !history.can_fork(4));
     }
 }

@@ -9,7 +9,7 @@ use crate::icons::icon;
 use gpui::{Context, Div, FontWeight, div, prelude::*, px};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Weak},
 };
@@ -192,13 +192,72 @@ impl Summary {
 }
 
 #[derive(Default)]
+pub(super) struct Summaries {
+    pub(super) rows: HashMap<usize, Summary>,
+    pub(super) copies: HashSet<usize>,
+    pub(super) forks: HashSet<usize>,
+}
+
+struct LiveSummaries {
+    revision: u64,
+    len: usize,
+    tail_finished: bool,
+    root: String,
+    summaries: Rc<Summaries>,
+}
+
+#[derive(Default)]
 pub(super) struct Cache {
     history: Weak<Vec<Value>>,
     receipts: HashMap<usize, Vec<Edit>>,
+    live: Option<LiveSummaries>,
 }
 
 impl Cache {
-    pub(super) fn summaries(
+    pub(super) fn for_page(
+        &mut self,
+        rows: &[Row],
+        history: &Arc<Vec<Value>>,
+        root: &str,
+        tail_finished: bool,
+        live_revision: Option<u64>,
+    ) -> Rc<Summaries> {
+        if let Some(revision) = live_revision
+            && let Some(cached) = &self.live
+            && cached.revision == revision
+            && cached.len == rows.len()
+            && cached.tail_finished == tail_finished
+            && cached.root == root
+            && Weak::ptr_eq(&self.history, &Arc::downgrade(history))
+        {
+            return cached.summaries.clone();
+        }
+        let rows_count = rows.len();
+        let rows = self.summaries(rows, history, root, tail_finished);
+        let summaries = Rc::new(Summaries {
+            copies: rows
+                .values()
+                .filter_map(|summary| summary.copy_reply_index)
+                .collect(),
+            forks: rows
+                .values()
+                .filter_map(|summary| summary.fork_reply_index)
+                .collect(),
+            rows,
+        });
+        if let Some(revision) = live_revision {
+            self.live = Some(LiveSummaries {
+                revision,
+                len: rows_count,
+                tail_finished,
+                root: root.to_owned(),
+                summaries: summaries.clone(),
+            });
+        }
+        summaries
+    }
+
+    fn summaries(
         &mut self,
         rows: &[Row],
         history: &Arc<Vec<Value>>,
@@ -209,6 +268,7 @@ impl Cache {
         if !Weak::ptr_eq(&self.history, &history_id) {
             self.history = history_id;
             self.receipts.clear();
+            self.live = None;
         }
         let mut result = HashMap::new();
         let mut starts = rows
@@ -502,6 +562,24 @@ mod tests {
             file.patches.iter().map(|p| p.as_ref()).collect::<Vec<_>>(),
             [p1, p2]
         );
+        let cached = cache.for_page(&rows, &history, "/repo", false, Some(1));
+        let same = cache.for_page(&rows, &history, "/repo", false, Some(1));
+        assert!(Rc::ptr_eq(&cached, &same));
+        assert!(cached.copies.contains(&anchor) && cached.forks.contains(&anchor));
+        let different_root = cache.for_page(&rows, &history, "/elsewhere", false, Some(1));
+        assert!(
+            different_root.rows[&anchor]
+                .files
+                .contains_key("/repo/a.rs")
+        );
+        let settled = cache.for_page(&rows, &history, "/repo", true, Some(1));
+        assert_eq!(settled.rows.len(), 2);
+        let preview = cache.for_page(&rows[1..], &history, "/repo", true, None);
+        assert_ne!(preview.rows.len(), settled.rows.len());
+        let rebased = cache.for_page(&rows, &history, "/repo", true, Some(2));
+        assert!(!Rc::ptr_eq(&settled, &rebased));
+        assert_eq!(settled.rows.len(), rebased.rows.len());
+
         let finished = cache.summaries(&rows, &history, "/repo", true);
         assert_eq!(finished.len(), 2);
         let unmeasured = &finished[&(rows.len() - 1)].files["large.dat"];
