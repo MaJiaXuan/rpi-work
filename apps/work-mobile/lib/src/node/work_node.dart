@@ -706,11 +706,54 @@ class WorkNode {
     return catalog;
   }
 
-  Future<WorkProject> createProject(String name) => _request(
+  Future<ProjectFolders> projectFolders(String path) => _request(
+    'GET',
+    ['project-folders'],
+    query: {'path': path},
+    decode: (value) {
+      final listing = _object(value);
+      String requiredText(Object? value) {
+        final text = _string(value);
+        if (text.isEmpty || text.contains('\x00')) {
+          throw const FormatException();
+        }
+        return text;
+      }
+
+      return (
+        path: requiredText(listing['path']),
+        folders: _array(listing['folders'], (value) {
+          final folder = _object(value);
+          return (
+            name: requiredText(folder['name']),
+            path: requiredText(folder['path']),
+          );
+        }),
+      );
+    },
+  );
+
+  Future<WorkProject> createProject(String name) => _submitProject(name);
+
+  Future<WorkProject> registerProject(
+    String name,
+    String path, {
+    required bool Function() isCurrent,
+  }) {
+    if (path.trim().isEmpty) throw const NodeException('Missing project path.');
+    return _submitProject(name, path: path, isCurrent: isCurrent);
+  }
+
+  Future<WorkProject> _submitProject(
+    String name, {
+    String? path,
+    bool Function()? isCurrent,
+  }) => _request(
     'POST',
     ['projects'],
     mutation: true,
-    body: {'name': name},
+    body: {'name': name, 'path': ?path},
+    isCurrent: isCurrent,
     decode: (value) =>
         WorkProject._fromJson(_object(_object(value)['project'])),
   );
@@ -1470,6 +1513,13 @@ class WorkNode {
       _requireTransport(transport, unknown: mutation);
       final responded = recovery.p2p.responder(response.connectionInfo);
       final status = response.statusCode;
+      final folderListing =
+          method == 'GET' &&
+          path.length == 1 &&
+          path.first == 'project-folders';
+      if (status == 403 && folderListing) {
+        await _checkProjectForbidden(response);
+      }
       if (status < 200 || status >= 300) {
         unawaited(response.drain<void>().catchError((Object _) {}));
         if (status == 401 &&
@@ -1501,7 +1551,9 @@ class WorkNode {
         throw _httpError(status, mutation: mutation);
       }
       final data = jsonDecode(
-        await utf8.decoder.bind(response).join().timeout(timeout),
+        folderListing
+            ? utf8.decode(await _readProjectBody(response, 4 * 1024 * 1024))
+            : await utf8.decoder.bind(response).join().timeout(timeout),
       );
       _requireTransport(transport, unknown: mutation);
       final result = decode(data);

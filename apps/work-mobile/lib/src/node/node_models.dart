@@ -37,6 +37,9 @@ class WorkspaceCatalog {
   final List<SessionSummary> sessions;
 }
 
+typedef ProjectFolder = ({String name, String path});
+typedef ProjectFolders = ({String path, List<ProjectFolder> folders});
+
 class WorkProject {
   const WorkProject({required this.id, required this.name, required this.path});
 

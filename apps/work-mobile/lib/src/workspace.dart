@@ -34,6 +34,7 @@ import 'work_content_actions.dart' show copyWorkContent;
 import 'node_resource_configuration.dart';
 import 'workspace_welcome.dart';
 
+part 'project_picker.dart';
 part 'sidebar_actions.dart';
 part 'workspace_tablet.dart';
 part 'sidebar_preferences.dart';
@@ -1054,17 +1055,46 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       return;
     }
     if (!mounted) return;
+    final node = widget.node;
+    if (node == null) return;
+    final revision = widget.authorizationRevision;
+    bool current() =>
+        mounted &&
+        widget.node == node &&
+        widget.authorizationRevision == revision;
+    final choice = await _chooseProjectSource(context);
+    if (!mounted || !current() || choice == null) return;
+    ProjectFolder? folder;
+    if (choice == _ProjectSource.existing) {
+      folder = await showDialog<ProjectFolder>(
+        context: context,
+        builder: (_) => _ProjectPicker(
+          node: node,
+          current: current,
+          authorizationLost: widget.authorizationLost,
+        ),
+      );
+      if (!mounted || !current() || folder == null) return;
+    }
     final name = await showDialog<String>(
       context: context,
       builder: (context) => _NameDialog(
-        heading: context.tr('新建项目', 'New project'),
+        heading: folder == null
+            ? context.tr('新建项目', 'New project')
+            : context.tr('添加项目', 'Add project'),
         label: context.tr('项目名称', 'Project name'),
+        initialValue: folder?.name ?? '',
+        description: folder?.path,
       ),
     );
-    if (!mounted || name == null) return;
+    if (!mounted || !current() || name == null) return;
     await _mutate(() async {
-      final project = await widget.node!.createProject(name);
-      if (!mounted) return;
+      final project = folder == null
+          ? await node.createProject(name)
+          : await node.registerProject(name, folder.path, isCurrent: current);
+      if (!mounted || !current()) return;
+      await _setSidebarPreference('archive:${project.id}', null);
+      if (!mounted || !current()) return;
       setState(() {
         _catalog = WorkspaceCatalog(
           projects: [
@@ -1082,6 +1112,14 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
         _openProjects.add(project.id);
       });
       _bindWelcome();
+      if (folder != null) {
+        _snack(
+          context.tr(
+            '已选择项目「${project.name}」',
+            'Selected project “${project.name}”',
+          ),
+        );
+      }
     });
   }
 
@@ -2431,8 +2469,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         catalog.sessions.isEmpty
                             ? (projects.isEmpty
                                   ? context.tr(
-                                      '节点还没有项目。请先新建项目。',
-                                      'No projects on this node. Create a project to get started.',
+                                      '节点还没有项目。请先添加项目。',
+                                      'No projects on this node. Add a project to get started.',
                                     )
                                   : context.tr('暂无会话。', 'No sessions yet.'))
                             : filtered
@@ -2489,7 +2527,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                   icon: const Icon(LucideIcons300.refreshCw, size: 16),
                 ),
                 IconButton(
-                  tooltip: context.tr('新建项目', 'New project'),
+                  tooltip: context.tr('添加项目', 'Add project'),
                   onPressed: _busy || catalog == null
                       ? null
                       : () {
@@ -3067,11 +3105,13 @@ class _NameDialog extends StatefulWidget {
     required this.heading,
     required this.label,
     this.initialValue = '',
+    this.description,
     this.maxLength = 120,
   });
   final String heading;
   final String label;
   final String initialValue;
+  final String? description;
   final int? maxLength;
 
   @override
@@ -3095,13 +3135,24 @@ class _NameDialogState extends State<_NameDialog> {
   @override
   Widget build(BuildContext context) => WorkDialog(
     title: widget.heading,
-    content: TextField(
-      controller: _controller,
-      contextMenuBuilder: workEditableMenu,
-      autofocus: true,
-      maxLength: widget.maxLength,
-      onSubmitted: (_) => _submit(),
-      decoration: InputDecoration(labelText: widget.label),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.description case final path?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(path),
+          ),
+        TextField(
+          controller: _controller,
+          contextMenuBuilder: workEditableMenu,
+          autofocus: true,
+          maxLength: widget.maxLength,
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(labelText: widget.label),
+        ),
+      ],
     ),
     actions: [
       TextButton(

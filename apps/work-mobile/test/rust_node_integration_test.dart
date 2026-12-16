@@ -139,6 +139,38 @@ void main() {
         expect(catalog.projects.single.id, ready['projectId']);
         expect(catalog.sessions.single.id, id);
         await node.projectDirectory(catalog.projects.single.id, '');
+        final root = await node.projectFolders('');
+        final folder = await Directory('${root.path}/中文 #1 & +').create();
+        final nested = (await node.projectFolders(root.path)).folders
+            .singleWhere((f) => f.name == '中文 #1 & +');
+        final listing = await node.projectFolders(nested.path);
+        expect(listing.path, await folder.resolveSymbolicLinks());
+        await expectLater(
+          node.registerProject(
+            'Cancelled',
+            listing.path,
+            isCurrent: () => false,
+          ),
+          throwsA(isA<NodeException>()),
+        );
+        expect((await node.catalog()).projects, hasLength(1));
+        final added = await node.registerProject(
+          'Mobile alias',
+          listing.path,
+          isCurrent: () => true,
+        );
+        expect(added.path, listing.path);
+        expect(added.name, 'Mobile alias');
+        final duplicate = await node.registerProject(
+          'Different name',
+          listing.path,
+          isCurrent: () => true,
+        );
+        expect(duplicate.id, added.id);
+        expect(duplicate.name, added.name);
+        expect((await node.catalog()).projects, hasLength(2));
+        await node.removeProject(added.id);
+        expect(await folder.exists(), isTrue);
         final project = await node.createProject('Flutter mobile test');
         expect(
           (await node.catalog()).projects.map((item) => item.id),

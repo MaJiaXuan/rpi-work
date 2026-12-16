@@ -1482,14 +1482,16 @@ void main() {
     final node = _Node(const WorkspaceCatalog(projects: [], sessions: []));
     await _show(tester, node);
 
-    expect(find.text('节点还没有项目。请先新建项目。'), findsOneWidget);
+    expect(find.text('节点还没有项目。请先添加项目。'), findsOneWidget);
     expect(
       tester
           .widget<FilledButton>(find.widgetWithText(FilledButton, '新建会话'))
           .onPressed,
       isNull,
     );
-    await _navigationAction(tester, '新建项目');
+    await _navigationAction(tester, '添加项目');
+    await tester.tap(find.text('新建项目'));
+    await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '项目名称'), findsOneWidget);
   });
 
@@ -2588,6 +2590,147 @@ void main() {
     }
   });
 
+  testWidgets(
+    'add existing computer folder after navigating and confirming its alias',
+    (tester) async {
+      final node = _Node(const WorkspaceCatalog(projects: [], sessions: []));
+      await _show(tester, node);
+      await _navigationAction(tester, '添加项目');
+      await tester.tap(find.text('添加已有目录'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads, ['']);
+      await tester.tap(find.text('上一级'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads.last, '/work');
+      await tester.tap(find.text('中文 #1'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads.last, '/work/中文 #1');
+      expect(find.text('没有子目录'), findsOneWidget);
+      await tester.tap(find.text('使用此目录'));
+      await tester.pumpAndSettle();
+      expect(node.registered, isEmpty);
+      final input = find.widgetWithText(TextField, '项目名称');
+      expect(tester.widget<TextField>(input).controller!.text, '中文 #1');
+      expect(find.text('/work/中文 #1'), findsOneWidget);
+      await tester.enterText(input, '  Alias  ');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(node.registered, [('Alias', '/work/中文 #1')]);
+      expect(node.createdProjects, isEmpty);
+      expect(find.byTooltip('筛选会话 · Alias'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'folder picker prevents stale selection, recovers from errors and supports Windows paths',
+    (tester) async {
+      final node = _Node(_catalog());
+      await _show(tester, node);
+      await _navigationAction(tester, '添加项目');
+      await tester.tap(find.text('添加已有目录'));
+      await tester.pumpAndSettle();
+      final input = find.widgetWithText(TextField, '电脑上的目录路径');
+      final use = find.widgetWithText(FilledButton, '使用此目录');
+      await tester.enterText(input, '/missing');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(use).onPressed, isNull);
+      await _navigationAction(tester, '前往目录');
+      expect(find.textContaining('无法读取此目录'), findsOneWidget);
+      expect(tester.widget<FilledButton>(use).onPressed, isNull);
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads, ['', '/missing', '/missing']);
+      await tester.enterText(input, r'\\?\D:\work');
+      await _navigationAction(tester, '前往目录');
+      await tester.tap(find.text('上一级'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads.last, r'\\?\D:\');
+      await tester.tap(find.text('默认目录'));
+      await tester.pumpAndSettle();
+      expect(node.folderReads.last, '');
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(node.registered, isEmpty);
+      expect(node.createdProjects, isEmpty);
+    },
+  );
+
+  testWidgets('dismissing a pending directory read cannot register a project', (
+    tester,
+  ) async {
+    final gate = Completer<ProjectFolders>();
+    final node = _Node(_catalog())..folderGate = gate;
+    await _show(tester, node);
+    await _navigationAction(tester, '添加项目');
+    await tester.tap(find.text('添加已有目录'));
+    await tester.pumpAndSettle();
+    expect(find.text('正在读取电脑目录…'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    gate.complete((path: '/work', folders: <ProjectFolder>[]));
+    await tester.pumpAndSettle();
+    expect(node.registered, isEmpty);
+    expect(find.text('使用此目录'), findsNothing);
+  });
+
+  testWidgets(
+    'phone drawer adds a computer folder without clearing the welcome draft',
+    (tester) async {
+      _setViewport(tester, const Size(360, 700));
+      final node = _Node(const WorkspaceCatalog(projects: [], sessions: []));
+      final draft = TextEditingController(text: '保留草稿');
+      addTearDown(draft.dispose);
+      await tester.pumpWidget(
+        WorkMobileApp(
+          home: WorkspaceScreen(
+            node: node,
+            welcomeDraft: draft,
+            disconnect: (_) => fail('Unexpected disconnect'),
+            authorizationLost: () => fail('Unexpected authorization loss'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _openDrawer(tester);
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '添加已有目录');
+      await tester.enterText(
+        find.widgetWithText(TextField, '电脑上的目录路径'),
+        '/work/app',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('使用此目录'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+      expect(node.registered, [('app', '/work/app')]);
+      expect(draft.text, '保留草稿');
+      expect(find.text('已选择项目「app」'), findsOneWidget);
+      await _navigationAction(tester, '关闭通知');
+      await _openDrawer(tester);
+      expect(_drawerText('app'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'folder authorization loss closes the picker without registering',
+    (tester) async {
+      final gate = Completer<ProjectFolders>();
+      final node = _Node(_catalog())..folderGate = gate;
+      var lost = 0;
+      await _mount(tester, node, authorizationLost: () => lost++);
+      await tester.pumpAndSettle();
+      await _navigationAction(tester, '添加项目');
+      await _pickPanelAction(tester, '添加已有目录');
+      gate.completeError(const NodeException('Sign-in expired.', status: 401));
+      await tester.pumpAndSettle();
+      expect(lost, 1);
+      expect(node.registered, isEmpty);
+      expect(find.text('使用此目录'), findsNothing);
+    },
+  );
+
   testWidgets('039 creating a project selects the returned project', (
     tester,
   ) async {
@@ -3394,7 +3537,7 @@ void main() {
 
       expect(expired, 1);
       expect(find.textContaining('无法刷新项目和会话'), findsNothing);
-      expect(find.text('节点还没有项目。请先新建项目。'), findsNothing);
+      expect(find.text('节点还没有项目。请先添加项目。'), findsNothing);
     },
   );
 }
@@ -3539,7 +3682,9 @@ Future<void> _navigationAction(WidgetTester tester, String action) async {
 }
 
 Future<void> _beginProject(WidgetTester tester, String name) async {
-  await _navigationAction(tester, '新建项目');
+  await _navigationAction(tester, '添加项目');
+  await tester.tap(find.text('新建项目'));
+  await tester.pumpAndSettle();
   await tester.enterText(find.widgetWithText(TextField, '项目名称'), name);
   await tester.tap(find.text('保存'));
 }
@@ -3681,6 +3826,37 @@ class _Node extends Fake implements WorkNode {
   Future<void>? createGate;
   Future<void>? snapshotGate;
   int catalogCalls = 0;
+  final registered = <(String, String)>[];
+  final folderReads = <String>[];
+  Completer<ProjectFolders>? folderGate;
+
+  @override
+  Future<ProjectFolders> projectFolders(String path) async {
+    folderReads.add(path);
+    if (folderGate case final gate?) return gate.future;
+    if (path == '/missing') throw const NodeException('Missing', status: 404);
+    return (
+      path: path.isEmpty ? '/work/managed' : path,
+      folders: [if (path == '/work') (name: '中文 #1', path: '/work/中文 #1')],
+    );
+  }
+
+  @override
+  Future<WorkProject> registerProject(
+    String name,
+    String path, {
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    registered.add((name, path));
+    final project = WorkProject(id: 'remote', name: name, path: path);
+    data = WorkspaceCatalog(
+      projects: [...data.projects, project],
+      sessions: data.sessions,
+    );
+    return project;
+  }
+
   final createdProjects = <String>[];
   final sessionProjects = <String>[];
   final openedSessions = <String>[];
