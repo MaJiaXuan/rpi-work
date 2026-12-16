@@ -3780,12 +3780,11 @@ impl Shell {
         let page = self.collaboration_page();
         let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
         let locale = self.preferences.locale;
-        if page == Page::Home {
-            rows.push(self.settings_row(
-                Field::StrictSecurityMode,
-                self.download_security_controls(cx),
-            ));
-        }
+        let security_field = if self.settings.target == Some(Field::StrictSecurityMode) {
+            Field::StrictSecurityMode
+        } else {
+            Field::SharingSecurity
+        };
         let mut add = |field, body: Div| rows.push(SettingsRow(field, body.into_any_element()));
         if page != Page::Home {
             add(None, self.collaboration_subheading(cx));
@@ -3795,6 +3794,12 @@ impl Shell {
             && let Some(details) = self.collaboration_node_details(window, cx)
         {
             add(None, details.mb_4());
+        }
+        if page == Page::Home && !local {
+            add(
+                Some(security_field),
+                div().child(self.security_group(false, cx)),
+            );
         }
         match page {
             Page::Home | Page::Local if local => {
@@ -3814,7 +3819,10 @@ impl Shell {
                     add(Some(Field::QuickPhoneLogin), self.quick_phone_login(cx));
                 }
                 add(Some(Field::NearbyDiscovery), self.discovery_group(cx));
-                add(Some(Field::SharingSecurity), self.security_group(cx));
+                add(
+                    Some(security_field),
+                    div().child(self.security_group(true, cx)),
+                );
                 if page == Page::Home {
                     add(None, self.collaboration_purposes(narrow, cx));
                 } else if let Some(row) = self.stop_collaboration_row(cx) {
@@ -4871,7 +4879,9 @@ mod tests {
         });
         cx.run_until_parked();
         for enabled in [true, false] {
+            let group = cx.debug_bounds("sign-in-and-security").unwrap();
             let toggle = cx.debug_bounds("strict-security-mode").unwrap();
+            assert!(group.contains(&toggle.center()));
             cx.simulate_click(toggle.center(), Default::default());
             cx.run_until_parked();
             let settings = NetworkSettings::read_desktop(&path);

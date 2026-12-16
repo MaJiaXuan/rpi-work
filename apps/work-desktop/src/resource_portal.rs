@@ -33,7 +33,7 @@ fn acquisition_detail(error: &work_client::ClientError, chinese: bool) -> String
         work_host::download_tls::REJECTED => "已拒绝连接。服务器证书校验失败，可能存在 HTTPS 拦截或中间人攻击。请核对指定的 CA、主机名和证书有效期。",
         work_host::download_tls::EXTERNAL_DOWNLOAD => "已阻止下载。外部安装程序无法保证只信任指定的 CA。",
         "Exclusive TLS trust requires HTTPS" => "已拒绝明文连接。仅信任指定 CA 时必须使用 HTTPS。",
-        "Exclusive TLS trust requires RPI_CA_BUNDLE_FILE" => "已阻止连接。请在节点的「工作协同」中选择 CA 证书，或配置 RPI_CA_BUNDLE_FILE。",
+        "Exclusive TLS trust requires RPI_CA_BUNDLE_FILE" => "已阻止连接。请在节点的「工作协同 → 登录与安全」中选择 CA 证书，或配置 RPI_CA_BUNDLE_FILE。",
         "portal TLS certificate verification failed" => {
             "资源目录证书校验失败。请检查节点系统信任的根证书或配置 RPI_CA_BUNDLE_FILE。"
         }

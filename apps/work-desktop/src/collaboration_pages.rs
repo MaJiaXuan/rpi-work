@@ -99,7 +99,7 @@ impl Shell {
             .px_4()
     }
 
-    fn access_row(
+    pub(in crate::shell) fn access_row(
         &self,
         image: &'static str,
         title: &'static str,
@@ -311,7 +311,7 @@ impl Shell {
         )
     }
 
-    pub(crate) fn security_group(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn security_group(&self, local: bool, cx: &Context<Self>) -> Stateful<Div> {
         let required = self.local_access().ok().and_then(|s| s.login_code_required);
         let enabled = required == Some(true);
         let toggle = self.setting_switch("toggle-two-factor", enabled);
@@ -357,6 +357,8 @@ impl Shell {
             )
         };
         div()
+            .id("sign-in-and-security")
+            .debug_selector(|| "sign-in-and-security".into())
             .flex()
             .flex_col()
             .gap_2()
@@ -371,29 +373,40 @@ impl Shell {
                     .child(
                         self.collaboration_heading(self.tr("登录与安全", "Sign-in and Security")),
                     )
-                    .child(
-                        self.collaboration_button(
-                            "security-details",
-                            self.tr("地址与证书", "Addresses and Certificate"),
+                    .when(local, |heading| {
+                        heading.child(
+                            self.collaboration_button(
+                                "security-details",
+                                self.tr("地址与证书", "Addresses and Certificate"),
+                            )
+                            .on_click(cx.listener(
+                                |shell, _, window, cx| {
+                                    shell.open_collaboration_modal(Modal::Certificate, window, cx)
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.open_collaboration_modal(Modal::Certificate, window, cx)
-                        })),
-                    ),
+                    }),
             )
             .child(
                 self.access_box()
-                    .child(
-                        self.password_row(cx)
+                    .when(local, |card| {
+                        card.child(
+                            self.password_row(cx)
+                                .border_b_1()
+                                .border_color(self.palette.line),
+                        )
+                        .child(
+                            self.access_row(
+                                "timer",
+                                self.tr("两步验证（2FA）", "Two-Factor Authentication"),
+                                detail,
+                                actions,
+                            )
                             .border_b_1()
                             .border_color(self.palette.line),
-                    )
-                    .child(self.access_row(
-                        "timer",
-                        self.tr("两步验证（2FA）", "Two-Factor Authentication"),
-                        detail,
-                        actions,
-                    )),
+                        )
+                    })
+                    .child(self.download_security_controls(cx)),
             )
             .when_some(self.collaboration.sharing_settings_notice, |body, msg| {
                 body.child(self.text(msg, 12., self.palette.success))

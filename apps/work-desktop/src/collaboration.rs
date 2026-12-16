@@ -3340,7 +3340,7 @@ impl Shell {
             .font_weight(FontWeight::SEMIBOLD)
     }
 
-    fn collaboration_button(
+    pub(in crate::shell) fn collaboration_button(
         &self,
         id: impl Into<gpui::ElementId>,
         label: &'static str,
