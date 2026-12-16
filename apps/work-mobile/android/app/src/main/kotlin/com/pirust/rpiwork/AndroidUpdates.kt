@@ -75,7 +75,17 @@ internal class AndroidUpdates(private val activity: MainActivity) {
             }
             "check" -> run(result) { check() }
             "download" -> run(result) {
-                download()
+                val request = call.arguments as? Number
+                download { stage, received, total ->
+                    if (request != null) activity.runOnUiThread {
+                        if (!activity.isFinishing && !activity.isDestroyed) {
+                            channel.invokeMethod("downloadProgress", mapOf(
+                                "request" to request, "stage" to stage,
+                                "received" to received, "total" to total,
+                            ))
+                        }
+                    }
+                }
                 null
             }
             "install" -> run(result, complete = ::openInstaller) {
@@ -152,7 +162,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         }
     }
 
-    private fun download() {
+    private fun download(progress: (String, Long, Long) -> Unit) {
         val selected = release ?: throw UpdateError("请先检查更新。")
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException()
         val target = File(directory, "v${selected.version}-${selected.name}")
@@ -167,8 +177,14 @@ internal class AndroidUpdates(private val activity: MainActivity) {
             val primary = configuredUrl(source("releases"))
             val fallback = androidUpdateSources(asset(defaultAndroidReleaseBase), cdn, accelerator)
             val candidates = (listOfNotNull(asset(primary).takeIf { sourceOverride("releases").isNotEmpty() || primary != defaultAndroidReleaseBase }) + fallback).distinct()
+            var retry = false
             val verified = tryAndroidUpdateSources(candidates) { source ->
-                verifiedPackage(source, selected, target, partial)
+                // Each source writes a new file from byte zero.
+                progress(if (retry) "retrying" else "preparing", 0L, selected.bytes)
+                retry = true
+                verifiedPackage(source, selected, target, partial) { stage, received ->
+                    progress(stage, received, selected.bytes)
+                }
             }
             if (verified != target && !verified.renameTo(target)) throw IOException()
             prepared = target
@@ -177,20 +193,35 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         }
     }
 
-    private fun verifiedPackage(source: URI, selected: Release, cached: File, partial: File): File {
+    private fun verifiedPackage(
+        source: URI, selected: Release, cached: File, partial: File,
+        progress: (String, Long) -> Unit,
+    ): File {
         val line = readText(URI("$source.sha256"), 1024).trim()
         val expected = Regex("([a-fA-F0-9]{64})[ \\t]+\\*?${Regex.escape(selected.name)}").matchEntire(line)?.groupValues?.get(1)?.lowercase()
             ?: throw UpdateError("发布文件缺少有效的 SHA-256 校验值。")
-        if (cached.isFile && cached.length() == selected.bytes &&
-            cached.inputStream().use { digest(it, selected.bytes) } == expected) {
-            validatePackage(cached, selected)
-            return cached
-        }
-        val checksum = fetch(source) { input ->
-            partial.outputStream().use { output ->
-                digest(input, selected.bytes) { bytes, count -> output.write(bytes, 0, count) }
+        if (cached.isFile && cached.length() == selected.bytes) {
+            progress("verifying", selected.bytes)
+            if (cached.inputStream().use { digest(it, selected.bytes) } == expected) {
+                validatePackage(cached, selected)
+                return cached
             }
         }
+        progress("downloading", 0L)
+        val checksum = fetch(source) { input ->
+            partial.outputStream().use { output ->
+                var lastReport = SystemClock.elapsedRealtime()
+                digest(input, selected.bytes) { bytes, count, received ->
+                    output.write(bytes, 0, count)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastReport >= 200 || received == selected.bytes) {
+                        lastReport = now
+                        progress("downloading", received)
+                    }
+                }
+            }
+        }
+        progress("verifying", partial.length())
         if (partial.length() != selected.bytes || checksum != expected) {
             throw UpdateError("更新包的大小或 SHA-256 校验失败。")
         }
@@ -266,7 +297,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         return output.toByteArray()
     }
 
-    private fun digest(input: InputStream, limit: Long, write: (ByteArray, Int) -> Unit = { _, _ -> }): String {
+    private fun digest(input: InputStream, limit: Long, write: (ByteArray, Int, Long) -> Unit = { _, _, _ -> }): String {
         val sha = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(32 * 1024)
         val deadline = SystemClock.elapsedRealtime() + 5 * 60_000
@@ -278,7 +309,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
             total += count
             if (total > limit) throw UpdateError("下载超出发布文件大小。")
             sha.update(buffer, 0, count)
-            write(buffer, count)
+            write(buffer, count, total)
         }
         return sha.digest().joinToString("") { "%02x".format(it) }
     }

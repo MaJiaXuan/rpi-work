@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // Use the same framework Material widgets as the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -9,6 +11,83 @@ import 'package:work_mobile/src/android_updates.dart';
 const _channel = MethodChannel('rpi_work/android_updates');
 
 void main() {
+  testWidgets(
+    'download progress survives reopening and resets on source fallback',
+    (tester) async {
+      final bridge = _UpdateBridge()..pending = Completer<void>();
+      await _openPanel(tester, bridge);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下载更新'));
+      await tester.pump();
+      expect(find.textContaining('正在准备下载'), findsOneWidget);
+      await bridge.progress(tester, 'downloading', 1);
+      expect(find.textContaining('25%'), findsOneWidget);
+      expect(find.textContaining('1.0 / 4.0 MB'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        0.25,
+      );
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await bridge.progress(tester, 'downloading', 2);
+      await tester.tap(find.text('打开更新设置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('50%'), findsOneWidget);
+      await bridge.progress(tester, 'retrying', 0);
+      expect(find.textContaining('其他下载地址'), findsOneWidget);
+      expect(find.textContaining('50%'), findsNothing);
+      await bridge.progress(tester, 'downloading', 0);
+      expect(find.textContaining('0.0 / 4.0 MB'), findsOneWidget);
+      await bridge.progress(tester, 'downloading', 4);
+      expect(find.textContaining('100%'), findsOneWidget);
+      expect(find.text('安装更新'), findsNothing);
+      await bridge.progress(tester, 'verifying', 4);
+      expect(find.text('正在校验安装包…'), findsOneWidget);
+      expect(find.text('安装更新'), findsNothing);
+      bridge.pending!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('安装更新'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'automatic progress clears on failure and ignores stale events on retry',
+    (tester) async {
+      final bridge = _UpdateBridge()
+        ..pending = Completer<void>()
+        ..failDownload = true;
+      await _openPanel(tester, bridge);
+      await tester.tap(find.text('自动更新'));
+      await tester.pump();
+      await bridge.progress(tester, 'downloading', 3);
+      expect(find.textContaining('75%'), findsOneWidget);
+      final first = bridge.request;
+      bridge.pending!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('签名不匹配。'), findsOneWidget);
+      expect(find.textContaining('75%'), findsNothing);
+      bridge
+        ..pending = Completer<void>()
+        ..failDownload = false;
+      await tester.tap(find.text('下载更新'));
+      await tester.pump();
+      await bridge.progress(tester, 'downloading', 1);
+      await bridge.progress(tester, 'downloading', 5);
+      await bridge.progress(tester, 'verifying', 4, previous: first);
+      expect(find.textContaining('25%'), findsOneWidget);
+      bridge.pending!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('安装更新'), findsOneWidget);
+      expect(bridge.notifications, 0);
+    },
+  );
+
   testWidgets(
     'enabling updates downloads automatically and installation remains explicit',
     (tester) async {
@@ -113,6 +192,29 @@ class _UpdateBridge {
   bool needsPermission = true;
   String status = 'available';
   int notifications = 0;
+  Completer<void>? pending;
+  late int request;
+
+  Future<void> progress(
+    WidgetTester tester,
+    String stage,
+    int megabytes, {
+    int? previous,
+  }) async {
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _channel.name,
+      _channel.codec.encodeMethodCall(
+        MethodCall('downloadProgress', {
+          'request': previous ?? request,
+          'stage': stage,
+          'received': megabytes * 1000000,
+          'total': 4 * 1000000,
+        }),
+      ),
+      null,
+    );
+    await tester.pump();
+  }
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call.method);
@@ -128,6 +230,8 @@ class _UpdateBridge {
           if (status == 'available') 'version': '0.1.27',
         };
       case 'download':
+        request = call.arguments as int;
+        await pending?.future;
         if (failDownload) {
           throw PlatformException(code: 'update', message: '签名不匹配。');
         }

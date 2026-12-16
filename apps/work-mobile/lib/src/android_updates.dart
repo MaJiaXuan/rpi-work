@@ -24,6 +24,11 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
 
   static const _channel = MethodChannel('rpi_work/android_updates');
   static const _interval = Duration(hours: 6);
+  static int _nextRequest = 0;
+  int? _request;
+  String _stage = 'preparing';
+  int _received = 0;
+  int _total = 0;
   final VoidCallback? onAutomaticallyPrepared;
   Timer? _timer;
   DateTime? _lastCheck;
@@ -68,6 +73,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void dispose() {
     _disposed = true;
+    _stopProgress();
     _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -183,13 +189,84 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _stopProgress() {
+    if (_request == null) return;
+    _request = null;
+    _channel.setMethodCallHandler(null);
+  }
+
+  Future<void> _onProgress(MethodCall call) async {
+    if (_disposed ||
+        _phase != _UpdatePhase.downloading ||
+        call.method != 'downloadProgress') {
+      return;
+    }
+    if (call.arguments case {
+      'request': final int request,
+      'stage': final String stage,
+      'received': final int received,
+      'total': final int total,
+    }) {
+      if (request != _request ||
+          total <= 0 ||
+          received < 0 ||
+          received > total ||
+          !const {
+            'preparing',
+            'retrying',
+            'downloading',
+            'verifying',
+          }.contains(stage)) {
+        return;
+      }
+      _stage = stage;
+      _received = received;
+      _total = total;
+      _refresh();
+    }
+  }
+
+  double? get _fraction =>
+      _phase == _UpdatePhase.downloading &&
+          _stage == 'downloading' &&
+          _total > 0
+      ? _received / _total
+      : null;
+
+  String _downloadLabel(BuildContext context) {
+    if (_stage == 'verifying') {
+      return context.tr('正在校验安装包…', 'Verifying update…');
+    }
+    if (_stage == 'retrying') {
+      return context.tr('正在尝试其他下载地址…', 'Trying another download source…');
+    }
+    final fraction = _fraction;
+    if (fraction == null) {
+      return context.tr(
+        '正在准备下载 $_version…',
+        'Preparing to download $_version…',
+      );
+    }
+    final percent = _received * 100 ~/ _total;
+    String size(int bytes) => (bytes / 1000000).toStringAsFixed(1);
+    final amount = '${size(_received)} / ${size(_total)} MB';
+    return context.tr(
+      '正在下载 $_version · $percent%\n$amount',
+      'Downloading $_version · $percent%\n$amount',
+    );
+  }
+
   Future<void> _download() async {
     if (_busy || _disposed || _phase != _UpdatePhase.available) return;
     _phase = _UpdatePhase.downloading;
+    _stage = 'preparing';
+    _received = _total = 0;
+    _request = ++_nextRequest;
+    _channel.setMethodCallHandler(_onProgress);
     _feedback = null;
     _refresh();
     try {
-      await _channel.invokeMethod<void>('download');
+      await _channel.invokeMethod<void>('download', _request);
       _phase = _UpdatePhase.ready;
     } on PlatformException catch (error) {
       _phase = _UpdatePhase.available;
@@ -198,6 +275,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
         'Could not download the update. Try again.',
       ));
     } finally {
+      _stopProgress();
       _refresh();
     }
   }
@@ -260,7 +338,8 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, {
-              for (final key in _sourceLabels.keys) key: draft[key]?.trim() ?? '',
+              for (final key in _sourceLabels.keys)
+                key: draft[key]?.trim() ?? '',
             }),
             child: Text(context.tr('保存', 'Save')),
           ),
@@ -327,11 +406,11 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
           trailing: const Icon(Icons.chevron_right),
           onTap: _busy ? null : () => _editSources(context),
         ),
-      if (_busy) const LinearProgressIndicator(),
+      if (_busy) LinearProgressIndicator(value: _fraction),
       Padding(
         padding: const EdgeInsets.all(10),
         child: Semantics(
-          liveRegion: true,
+          liveRegion: _fraction == null,
           child: Text(switch (_supported) {
             null => context.tr('正在读取更新设置…', 'Loading update settings…'),
             false => context.tr(
@@ -359,10 +438,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
                 '发现新版本 $_version。',
                 'Version $_version is available.',
               ),
-              _UpdatePhase.downloading => context.tr(
-                '正在下载并校验 $_version…',
-                'Downloading and verifying $_version…',
-              ),
+              _UpdatePhase.downloading => _downloadLabel(context),
               _UpdatePhase.ready => context.tr(
                 '$_version 已校验，可以安装。安装会重启应用。',
                 '$_version is verified and ready to install. Installation restarts the app.',
