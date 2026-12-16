@@ -447,7 +447,6 @@ impl Shell {
         (rows.len() >= 32
             && show_live
             && keyboard
-            && !self.transcript.search.open
             && !self.transcript.focus.contains_focused(window, cx)
             && !self.desktop_plugins.has_transcript_outlets()
             && matches!(
@@ -459,6 +458,8 @@ impl Shell {
                 .iter()
                 .enumerate()
                 .map(|(index, row)| match row {
+                    // Search previews add height and only exist on the active hit.
+                    _ if self.transcript.search.active_row() == Some(index) => None,
                     Row::User {
                         durable_key: true,
                         attachments,
@@ -538,7 +539,11 @@ impl Shell {
                     )
                 })
                 .collect();
-            input.first = reading.first_row(page.scroll, &input);
+            if self.transcript.search.open {
+                input.search_jump = self.transcript.search.jump_row();
+            } else {
+                input.first = reading.first_row(page.scroll, &input);
+            }
             Rc::new(input)
         })
     }

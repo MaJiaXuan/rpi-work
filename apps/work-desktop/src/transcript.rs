@@ -434,6 +434,7 @@ pub(super) struct SummaryLayout {
 
 pub(super) struct RowMeasurement {
     pub(super) first: usize,
+    pub(super) search_jump: Option<usize>,
     pub(super) summaries: HashMap<usize, SummaryLayout>,
     history: WeakHistory<Vec<Value>>,
     style: RowStyle,
@@ -448,6 +449,7 @@ impl RowMeasurement {
     ) -> Self {
         Self {
             first: 0,
+            search_jump: None,
             summaries: HashMap::new(),
             history: Arc::downgrade(history),
             style,
@@ -467,7 +469,7 @@ impl MeasuredRows {
         geometry: &Geometry,
         input: &RowMeasurement,
         keys: &[(String, bool)],
-        visible: std::ops::Range<Pixels>,
+        visible: [std::ops::Range<Pixels>; 2],
     ) -> Vec<Option<Pixels>> {
         if self.input.style != input.style {
             return Vec::new();
@@ -506,7 +508,9 @@ impl MeasuredRows {
                 }
                 (previous_key == key
                     && self.input.summaries.get(&previous) == input.summaries.get(&index)
-                    && (*top + height <= visible.start || *top >= visible.end)
+                    && visible.iter().all(|area| {
+                        area.is_empty() || *top + height <= area.start || *top >= area.end
+                    })
                     && row.as_ref()?.matches(previous_row))
                 .then_some(height)
             })
@@ -826,11 +830,24 @@ impl Reading {
         {
             // Keep one interactive viewport beyond each edge while scrolling.
             // Restoring an arbitrary anchor still requires a full measurement.
+            let destination = if let Some(index) = input.search_jump {
+                let Some((key, _)) = keys.get(index) else {
+                    return Vec::new();
+                };
+                let Some((_, _, top)) = geometry.rows.iter().find(|(old, _, _)| old == key) else {
+                    return Vec::new();
+                };
+                // The jump is applied after layout. Mount its neighborhood
+                // together with the current viewport so neither shows gaps.
+                *top - height..*top + height * 2.0
+            } else {
+                px(0.)..px(0.)
+            };
             return measured.reusable_heights(
                 geometry,
                 input,
                 keys,
-                -offset - height..-offset + height * 2.0,
+                [-offset - height..-offset + height * 2.0, destination],
             );
         }
         Vec::new()
@@ -1192,6 +1209,61 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn transcript_search_keeps_far_matches_and_scrollback_virtualized(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = live_window(cx);
+        let mut frame = streaming_frames()("streaming");
+        for i in [6, 54] {
+            Arc::make_mut(&mut frame.history)[i]["content"] = json!("needle");
+        }
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+                shell.show_latest_messages();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_transcript_search(window, cx);
+                shell.transcript.search.input.buffer.replace(None, "needle");
+                shell.refresh_transcript_search(RowChange::None);
+            })
+        });
+        for index in [6, 54, 6] {
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    let t = &shell.transcript;
+                    assert_eq!(t.search.active_row(), Some(index));
+                    assert_eq!(t.search.jump_row(), None);
+                    let viewport = t.reading.viewport.borrow();
+                    let geometry = viewport.geometry.as_ref().unwrap();
+                    let expected = px(8.0).max(geometry.rows[index].2 - geometry.max);
+                    let y = geometry.rows[index].2 + t.scroll.offset().y;
+                    assert!((y - expected).abs() <= px(0.5), "result {index} at {y:?}");
+                    let measured = viewport.measured_rows.as_ref().unwrap();
+                    assert!(measured.input.stable[index].is_none());
+                    assert_eq!(measured.input.first, 0);
+                    let keys = geometry
+                        .rows
+                        .iter()
+                        .map(|(key, durable, _)| (key.clone(), *durable))
+                        .collect::<Vec<_>>();
+                    let heights = t
+                        .reading
+                        .reusable_row_heights(&t.scroll, &measured.input, &keys);
+                    assert!(heights.iter().flatten().count() > 20);
+                    drop(viewport);
+                    shell.step_transcript_search(false, cx);
+                })
+            });
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn scrolling_up_during_reflow_does_not_resume_live_follow(cx: &mut gpui::TestAppContext) {
         let (shell, cx) = live_window(cx);
         let frame = streaming_frames();
@@ -1502,7 +1574,12 @@ mod tests {
             .collect();
         let fresh = input(&history, 400.0, Rc::downgrade(&view));
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0)),
+            measured.reusable_heights(
+                &geometry,
+                &fresh,
+                &keys,
+                [px(250.0)..px(550.0), px(0.)..px(0.)]
+            ),
             [Some(px(75.0)), Some(px(100.0)), None]
         );
 
@@ -1518,7 +1595,7 @@ mod tests {
             input: Rc::new(with_summary),
             heights: vec![px(75.0), px(200.0), px(100.0)],
         };
-        let visible = px(360.0)..px(550.0);
+        let visible = [px(360.0)..px(550.0), px(0.)..px(0.)];
         assert_eq!(
             with_summary.reusable_heights(&geometry, &with_summary.input, &keys, visible.clone())
                 [1],
@@ -1545,7 +1622,12 @@ mod tests {
 
         let changed_keys = vec![keys[1].clone(), keys[0].clone(), keys[2].clone()];
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &changed_keys, px(250.0)..px(550.0)),
+            measured.reusable_heights(
+                &geometry,
+                &fresh,
+                &changed_keys,
+                [px(250.0)..px(550.0), px(0.)..px(0.)]
+            ),
             [None, None, None]
         );
 
@@ -1553,21 +1635,36 @@ mod tests {
             MessageMarkdown::new(work_viewmodel::conversation::markdown::present("changed"));
         let fresh = input(&history, 400.0, Rc::downgrade(&changed_view));
         assert_eq!(
-            measured.reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0)),
+            measured.reusable_heights(
+                &geometry,
+                &fresh,
+                &keys,
+                [px(250.0)..px(550.0), px(0.)..px(0.)]
+            ),
             [Some(px(75.0)), None, None]
         );
 
         let resized = input(&history, 500.0, Rc::downgrade(&view));
         assert!(
             measured
-                .reusable_heights(&geometry, &resized, &keys, px(250.0)..px(550.0))
+                .reusable_heights(
+                    &geometry,
+                    &resized,
+                    &keys,
+                    [px(250.0)..px(550.0), px(0.)..px(0.)]
+                )
                 .is_empty()
         );
         let replaced = Arc::new(history.as_ref().clone());
         let fresh = input(&replaced, 400.0, Rc::downgrade(&view));
         assert!(
             measured
-                .reusable_heights(&geometry, &fresh, &keys, px(250.0)..px(550.0))
+                .reusable_heights(
+                    &geometry,
+                    &fresh,
+                    &keys,
+                    [px(250.0)..px(550.0), px(0.)..px(0.)]
+                )
                 .is_empty()
         );
         let mut earlier = input(&replaced, 400.0, Rc::downgrade(&view));
@@ -1575,7 +1672,12 @@ mod tests {
         let mut prefixed = keys.clone();
         prefixed.insert(0, ("user/earlier".into(), true));
         let reuse = |input: &RowMeasurement, keys: &[(String, bool)]| {
-            measured.reusable_heights(&geometry, input, keys, px(250.0)..px(550.0))
+            measured.reusable_heights(
+                &geometry,
+                input,
+                keys,
+                [px(250.0)..px(550.0), px(0.)..px(0.)],
+            )
         };
         assert_eq!(
             reuse(&earlier, &prefixed),

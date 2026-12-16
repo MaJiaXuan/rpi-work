@@ -222,6 +222,10 @@ impl Find {
         hit.tool_preview.as_deref().filter(|_| hit.row == row)
     }
 
+    pub(super) fn jump_row(&self) -> Option<usize> {
+        self.active_row().filter(|_| self.jump)
+    }
+
     pub(super) fn active_row(&self) -> Option<usize> {
         self.current.map(|index| self.matches[index].row)
     }
