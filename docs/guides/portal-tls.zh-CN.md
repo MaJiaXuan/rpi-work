@@ -1,5 +1,7 @@
 # WorkrPi 下载证书与 HTTPS 拦截防护
 
+[English](portal-tls.md) · **简体中文**
+
 [在线资源目录](portal-resources.zh-CN.md)由执行节点发起 HTTPS 请求。使用远程节点时，请在远程节点上配置证书。桌面内置节点通常继承启动 WorkrPi 时的环境。
 
 ## 严格安全模式
