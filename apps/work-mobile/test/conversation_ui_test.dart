@@ -2658,36 +2658,48 @@ void main() {
     },
   );
 
-  testWidgets(
-    'reconnect indicator rotates in place and respects reduced motion',
-    (t) async {
-      Future<void> render(bool reduce) => t.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(disableAnimations: reduce),
-            child: const Center(child: WorkReconnectIndicator()),
+  testWidgets('connection bars pulse in place and respect reduced motion', (
+    t,
+  ) async {
+    Future<void> render(bool reduce, Brightness brightness) => t.pumpWidget(
+      MaterialApp(
+        theme: workTheme(brightness),
+        themeAnimationDuration: Duration.zero,
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: const Center(
+            child: WorkNodeConnectionIndicator(
+              WorkNodeConnectionStatus.connecting,
+            ),
           ),
         ),
-      );
-      await render(false);
-      final icon = find.byIcon(LucideIcons300.refreshCw);
-      final center = t.getCenter(icon);
-      double angleCosine() => t
-          .widget<Transform>(
-            find.ancestor(of: icon, matching: find.byType(Transform)).first,
-          )
-          .transform
-          .entry(0, 0);
-      await t.pump(const Duration(milliseconds: 375));
-      expect(angleCosine(), closeTo(0, 0.01));
-      expect(t.getCenter(icon), center);
-      await render(true);
-      final stopped = angleCosine();
-      await t.pump(const Duration(milliseconds: 375));
-      expect(angleCosine(), stopped);
+      ),
+    );
+    final bars = find.descendant(
+      of: find.byType(WorkReconnectIndicator),
+      matching: find.byType(DecoratedBox),
+    );
+    List<double> brightnesses() => [
+      for (final bar in t.widgetList<DecoratedBox>(bars))
+        (bar.decoration as BoxDecoration).color!.a,
+    ];
+    for (final brightness in Brightness.values) {
+      await render(false, brightness);
+      expect(find.byTooltip('正在连接节点'), findsOneWidget);
+      expect(find.byIcon(LucideIcons300.refreshCw), findsNothing);
+      expect(bars, findsNWidgets(3));
+      final before = t.getRect(find.byType(WorkReconnectIndicator));
+      expect(before.size, const Size(14, 13));
+      final initial = brightnesses();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(brightnesses(), isNot(initial));
+      expect(t.getRect(find.byType(WorkReconnectIndicator)), before);
+      await render(true, brightness);
+      await t.pump(const Duration(milliseconds: 400));
+      expect(brightnesses(), [1, 1, 1]);
       expect(t.binding.hasScheduledFrame, isFalse);
-    },
-  );
+    }
+  });
 
   testWidgets('053 realtime loss retains the history and draft across retry', (
     t,

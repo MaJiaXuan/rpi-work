@@ -4004,7 +4004,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final (status, statusIcon) = switch (sessionStatus) {
       _ when _syncStep != null && !_online => (
         context.tr(_syncStep!.$1, _syncStep!.$2),
-        LucideIcons300.refreshCw,
+        LucideIcons300.radio,
       ),
       _ when widget.node.keepsHistory && _connectionError != null => (
         context.tr('离线', 'Offline'),

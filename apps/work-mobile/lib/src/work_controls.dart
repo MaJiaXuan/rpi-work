@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math' show pi;
+import 'dart:math' show cos, pi;
 
 // Keep Material for focus, ink, and route behavior.
 // ignore: deprecated_member_use
@@ -210,17 +210,35 @@ class WorkReconnectIndicator extends StatelessWidget {
   const WorkReconnectIndicator({super.key});
 
   @override
-  Widget build(BuildContext context) => RepeatingAnimationBuilder<double>(
-    animatable: Tween(begin: 0.0, end: 2 * pi),
-    duration: const Duration(milliseconds: 1500),
-    paused: MediaQuery.disableAnimationsOf(context),
-    builder: (_, angle, child) => Transform.rotate(angle: angle, child: child),
-    child: Icon(
-      LucideIcons300.refreshCw,
-      size: 16,
-      color: Theme.of(context).colorScheme.onSurfaceVariant,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xff78bcff)
+        : const Color(0xff1769b0);
+    final still = MediaQuery.disableAnimationsOf(context);
+    return RepeatingAnimationBuilder<double>(
+      animatable: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 1200),
+      paused: still,
+      builder: (_, phase, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        spacing: 2.5,
+        children: [
+          for (var i = 0; i < 3; i++)
+            Container(
+              width: 3,
+              height: 5.0 + 4 * i,
+              decoration: BoxDecoration(
+                color: color.withValues(
+                  alpha: still ? 1 : .7 + .3 * cos(2 * pi * (phase - i / 3)),
+                ),
+                borderRadius: BorderRadius.circular(1.5),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class WorkOfflineNotice extends StatelessWidget {

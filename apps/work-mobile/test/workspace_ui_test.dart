@@ -477,7 +477,7 @@ void main() {
         of: progress,
         matching: find.byIcon(LucideIcons300.refreshCw),
       ),
-      findsOneWidget,
+      findsNothing,
     );
     expect(tester.widget<WorkPanelAction>(oldRow).onPressed, isNull);
     expect(next.catalogCalls, 0);
@@ -723,6 +723,15 @@ void main() {
         of: _drawer,
         matching: find.byType(WorkReconnectIndicator),
       ),
+      findsOneWidget,
+    );
+    final refresh = find.descendant(
+      of: _drawer,
+      matching: find.byIcon(LucideIcons300.refreshCw),
+    );
+    expect(refresh, findsOneWidget);
+    expect(
+      find.ancestor(of: refresh, matching: find.byTooltip('刷新会话')),
       findsOneWidget,
     );
     expect(_drawerText('正在连接电脑…'), findsOneWidget);
