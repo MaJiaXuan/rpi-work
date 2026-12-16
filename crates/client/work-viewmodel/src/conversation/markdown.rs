@@ -607,50 +607,59 @@ fn block(node: &Node) -> bool {
 
 fn copy_children(nodes: &[Node]) -> String {
     let mut output = String::new();
+    write_children(nodes, &mut output);
+    output
+}
+
+fn write_children(nodes: &[Node], output: &mut String) {
     for (index, node) in nodes.iter().enumerate() {
         if index > 0 && (block(node) || block(&nodes[index - 1])) {
             output.push_str("\n\n");
         }
-        output.push_str(&copy_node(node));
+        write_node(node, output);
     }
-    output
 }
 
 /// Readable answer text only: no header, author, copy controls or tool output.
 /// Paragraphs use blank lines, lists/rows newlines, table cells tabs. Code-copy
 /// retains the parsed code exactly; answer-copy omits its final block newline.
-fn copy_node(node: &Node) -> String {
+fn write_node(node: &Node, output: &mut String) {
     match node {
-        Node::Text { text } => text.clone(),
+        Node::Text { text } => output.push_str(text),
         Node::Details {
             summary, children, ..
         } => {
-            if children.is_empty() {
-                summary.clone()
-            } else {
-                format!("{summary}\n\n{}", copy_children(children))
+            output.push_str(summary);
+            if !children.is_empty() {
+                output.push_str("\n\n");
+                write_children(children, output);
             }
         }
-        Node::CodeBlock { code, .. } => code.trim_end_matches('\n').to_owned(),
-        Node::Image { alt, .. } => format!("图片（未加载）：{alt}"),
-        Node::Task { checked } => if *checked { "[x] " } else { "[ ] " }.into(),
-        Node::Link { children, .. } => copy_children(children),
+        Node::CodeBlock { code, .. } => output.push_str(code.trim_end_matches('\n')),
+        Node::Image { alt, .. } => {
+            output.push_str("图片（未加载）：");
+            output.push_str(alt);
+        }
+        Node::Task { checked } => output.push_str(if *checked { "[x] " } else { "[ ] " }),
+        Node::Link { children, .. } => write_children(children, output),
         Node::Element { tag, children, .. } => match tag {
-            Element::Br => "\n".into(),
-            Element::Hr => "---".into(),
-            Element::Ul | Element::Ol | Element::Table | Element::Thead | Element::Tbody => {
-                children
-                    .iter()
-                    .map(copy_node)
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            Element::Br => output.push('\n'),
+            Element::Hr => output.push_str("---"),
+            Element::Ul
+            | Element::Ol
+            | Element::Table
+            | Element::Thead
+            | Element::Tbody
+            | Element::Tr => {
+                let separator = if *tag == Element::Tr { '\t' } else { '\n' };
+                for (index, child) in children.iter().enumerate() {
+                    if index != 0 {
+                        output.push(separator);
+                    }
+                    write_node(child, output);
+                }
             }
-            Element::Tr => children
-                .iter()
-                .map(copy_node)
-                .collect::<Vec<_>>()
-                .join("\t"),
-            _ => copy_children(children),
+            _ => write_children(children, output),
         },
     }
 }
