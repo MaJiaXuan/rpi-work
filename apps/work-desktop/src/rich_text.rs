@@ -1256,7 +1256,7 @@ impl Inline {
     ) {
         match node {
             Node::Text { text } if bare_links && !style.code => {
-                self.write_links(text, style, palette)
+                self.write_links(text, style, palette, project_links)
             }
             Node::Text { text } => self.write(text, style),
             Node::Task { checked } => self.write(if *checked { "☑ " } else { "☐ " }, style),
@@ -1330,19 +1330,10 @@ impl Inline {
                         if project_links
                             && bare_links
                             && let [Node::Text { text }] = children.as_slice()
-                            && let Some(file) = FileReference::parse(text)
-                            && file.path.contains('/')
-                            && file.path.rsplit_once('.').is_some_and(|(_, ext)| {
-                                !ext.is_empty() && ext.chars().all(char::is_alphanumeric)
-                            })
-                            && (file.absolute() || !file.path.contains(char::is_whitespace))
+                            && let Some(file) = FileReference::infer(text)
                         {
-                            let start = self.text.len();
-                            style.highlight.color = Some(palette.info);
                             style.highlight.background_color = Some(palette.subtle);
-                            self.write(text, style);
-                            self.links
-                                .push((start..self.text.len(), LinkRef::File(file.target())));
+                            self.write_link(text, style, palette, LinkRef::File(file.target()));
                             return;
                         }
                         style.highlight.background_color =
@@ -1359,7 +1350,13 @@ impl Inline {
         }
     }
 
-    fn write_links(&mut self, text: &str, style: InlineStyle, palette: Palette) {
+    fn write_links(
+        &mut self,
+        text: &str,
+        style: InlineStyle,
+        palette: Palette,
+        project_links: bool,
+    ) {
         let mut end = 0;
         let mut scanned = 0;
         for (start, initial) in text.char_indices() {
@@ -1405,21 +1402,54 @@ impl Inline {
             }) else {
                 continue;
             };
-            self.write(&text[end..start], style);
-            let start_of_link = self.text.len();
-            let mut link_style = style;
-            link_style.highlight.color = Some(palette.info);
-            link_style.highlight.underline = Some(UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(palette.info.opacity(0.65)),
-                ..Default::default()
-            });
-            self.write(address, link_style);
-            self.links
-                .push((start_of_link..self.text.len(), LinkRef::Url(url)));
+            self.write_file_links(&text[end..start], style, palette, project_links);
+            self.write_link(address, style, palette, LinkRef::Url(url));
             end = start + address.len();
         }
-        self.write(&text[end..], style);
+        self.write_file_links(&text[end..], style, palette, project_links);
+    }
+
+    fn write_file_links(
+        &mut self,
+        text: &str,
+        style: InlineStyle,
+        palette: Palette,
+        enabled: bool,
+    ) {
+        let mut written = 0;
+        if enabled && text.contains([':', '#']) {
+            let delimiter = |ch: char| {
+                ch.is_whitespace() || ",;()[]{}<>\"'`。，“”！？；：（）【】「」《》、".contains(ch)
+            };
+            let mut start = 0;
+            for token in text.split_inclusive(delimiter) {
+                let label = token
+                    .trim_end_matches(delimiter)
+                    .trim_end_matches(['.', '!']);
+                if label.contains([':', '#'])
+                    && let Some(file) = FileReference::infer(label)
+                    && file.line.is_some()
+                {
+                    self.write(&text[written..start], style);
+                    self.write_link(label, style, palette, LinkRef::File(file.target()));
+                    written = start + label.len();
+                }
+                start += token.len();
+            }
+        }
+        self.write(&text[written..], style);
+    }
+
+    fn write_link(&mut self, label: &str, mut style: InlineStyle, palette: Palette, link: LinkRef) {
+        let start = self.text.len();
+        style.highlight.color = Some(palette.info);
+        style.highlight.underline = Some(UnderlineStyle {
+            thickness: px(1.0),
+            color: Some(palette.info.opacity(0.65)),
+            ..Default::default()
+        });
+        self.write(label, style);
+        self.links.push((start..self.text.len(), link));
     }
 
     fn write(&mut self, value: &str, style: InlineStyle) {
@@ -1728,7 +1758,7 @@ mod tests {
         let text = "见：https://example.org/a_(b)，也可看(HTTPS://example.net/a_(b))。www.example.com；http://[::1] file:///path";
         let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
         let mut inline = Inline::default();
-        inline.write_links(text, InlineStyle::default(), palette);
+        inline.write_links(text, InlineStyle::default(), palette, false);
         assert_eq!(inline.text, text);
         assert_eq!(
             inline
@@ -1801,6 +1831,42 @@ mod tests {
         assert!(matches!(&inline.links[0].1,LinkRef::File(p) if p=="src/a.rs:5"));
         assert!(matches!(&inline.links[1].1,LinkRef::File(p) if p=="/repo B/src/a.rs:12"));
         assert!(matches!(&inline.links[2].1, LinkRef::Url(_)));
+    }
+
+    #[test]
+    fn message_source_locations_are_clickable_in_prose_and_code_spans() {
+        let view = markdown::present(
+            "入口：src/web/app.js:2696，app.js#L6935。 `README.md:7` \
+             src/file_name.js:9 D:\\repo\\src\\app.js:12 \
+             [src/main.rs:8](https://example.org) ../private.js:1 \
+             src/.env.local:2 https://example.org/app.js:42",
+        );
+        let Node::Element { children, .. } = &view.nodes[0] else {
+            panic!("expected paragraph");
+        };
+        let palette = Palette::from_theme(crate::theme::preset("codex").unwrap(), false, false);
+        let mut inline = Inline::default();
+        for node in children {
+            inline.push(node, InlineStyle::default(), palette, true, true);
+        }
+        let links: Vec<_> = inline
+            .links
+            .iter()
+            .filter_map(|(range, link)| match link {
+                LinkRef::File(path) => Some((&inline.text[range.clone()], path.as_str())),
+                LinkRef::Url(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("src/web/app.js:2696", "src/web/app.js:2696"),
+                ("app.js#L6935", "app.js:6935"),
+                ("README.md:7", "README.md:7"),
+                ("src/file_name.js:9", "src/file_name.js:9"),
+                (r"D:\repo\src\app.js:12", "D:/repo/src/app.js:12"),
+            ]
+        );
     }
 
     #[test]

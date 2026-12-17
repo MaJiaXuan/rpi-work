@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/conversation/transcript.dart';
 import 'package:work_mobile/src/node/work_node.dart';
 import 'package:work_mobile/src/project_browser.dart';
+import 'package:work_mobile/src/work_code_view.dart';
 import 'package:work_mobile/src/work_language.dart';
 
 import 'support/node_tls.dart';
@@ -78,6 +79,10 @@ Future<WorkNode> _browserNode({List<String>? images}) async {
         {'path': path, 'content': 'text preview'},
       'health' => {'sharingEnabled': true, 'nodeId': id},
       'auth' || 'redeem' => {'authenticated': true},
+      'file' when path == 'src/app.js' => {
+        'path': path,
+        'content': '// first line\n// second line\nconst target = 3;\n',
+      },
       'file' => {'path': 'a.txt', 'content': 'from ${uri.pathSegments[3]}'},
       'status' => {
         'isRepository': true,
@@ -129,6 +134,18 @@ void main() {
       projectFileLink('docs/a.png', projectRoot: root)?.path,
       'docs/a.png',
     );
+    expect(projectFileLink('src/app.js:2696'), (
+      path: 'src/app.js',
+      line: 2696,
+    ));
+    expect(
+      projectFileLink(
+        r'D:\work\project\src\app.js:42',
+        projectRoot: r'D:\work\project',
+      ),
+      (path: 'src/app.js', line: 42),
+    );
+    expect(projectFileLink('src/app.js:0'), isNull);
     expect(
       projectFileLink(
         r'D:\work\project\docs\photo.png',
@@ -159,7 +176,7 @@ void main() {
     }
   });
 
-  testWidgets('tapping an absolute reply link previews the project image', (
+  testWidgets('reply links open the source line and the project image', (
     t,
   ) async {
     final images = <String>[];
@@ -177,7 +194,9 @@ void main() {
           {
             'role': 'assistant',
             'content':
-                '1. [争议截图]($root/artifacts/02-payout-proposal.png)\n2. [其他项目]($root-backup/artifacts/02-payout-proposal.png)',
+                '1. [争议截图]($root/artifacts/02-payout-proposal.png)\n'
+                '2. [其他项目]($root-backup/artifacts/02-payout-proposal.png)\n\n'
+                'src/app.js:3',
           },
         ],
       ),
@@ -209,6 +228,21 @@ void main() {
     await t.tap(find.text('其他项目', findRichText: true));
     await t.pumpAndSettle();
     expect(images, isEmpty);
+    await t.runAsync(() async {
+      await t.tap(find.text('src/app.js:3', findRichText: true));
+      for (var i = 0; i < 150; i++) {
+        await t.pump(const Duration(milliseconds: 40));
+        if (find.byType(WorkCodeView).evaluate().isNotEmpty) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await t.pumpAndSettle();
+    final preview = find.byType(WorkCodeView);
+    final source = t.widget<WorkCodeView>(preview);
+    expect(source.path, 'src/app.js');
+    expect(source.targetLine, 3);
+    Navigator.of(t.element(preview)).pop();
+    await t.pumpAndSettle();
     await t.runAsync(() async {
       await t.tap(find.text('争议截图', findRichText: true));
       for (

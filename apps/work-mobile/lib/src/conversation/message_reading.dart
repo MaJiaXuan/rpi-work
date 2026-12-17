@@ -354,6 +354,9 @@ class _ReplyMarkdownState extends State<_ReplyMarkdown> {
   Widget build(BuildContext context) => _body ??= MarkdownBody(
     data: widget.text,
     builders: _builders,
+    inlineSyntaxes: widget.openProjectLink == null
+        ? null
+        : chatFileLinkSyntaxes,
     onTapLink: (_, href, _) {
       if (!_openProjectLink(href)) _openMessageLink(context, href);
     },

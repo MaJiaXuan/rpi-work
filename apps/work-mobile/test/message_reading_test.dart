@@ -243,7 +243,10 @@ void main() {
   ) async {
     final reply = message({
       'role': 'assistant',
-      'content': '[Guide](guide.md)\n\n`lib/main.dart:3`',
+      'content':
+          '[Guide](guide.md)\n\n`lib/main.dart:3`\n\n'
+          'lib/file_name.dart:42\n\n'
+          '[app.js:7](docs/app.js:9)',
     });
     final opened = <String>[];
     Future<void> render(String project) => showContent(
@@ -262,7 +265,14 @@ void main() {
     expect(t.widget<MarkdownBody>(find.byType(MarkdownBody)), same(body));
     await t.tap(find.text('Guide', findRichText: true));
     await t.tap(find.text('lib/main.dart:3'));
-    expect(opened, ['new/guide.md', 'new/lib/main.dart#L3']);
+    await t.tap(find.text('lib/file_name.dart:42', findRichText: true));
+    await t.tap(find.text('app.js:7', findRichText: true));
+    expect(opened, [
+      'new/guide.md',
+      'new/lib/main.dart#L3',
+      'new/lib/file_name.dart#L42',
+      'new/docs/app.js:9',
+    ]);
   });
 
   testWidgets(

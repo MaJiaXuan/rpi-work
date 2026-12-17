@@ -17,6 +17,7 @@ final _projectLineFragment = RegExp(
 );
 final _urlControl = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final _badPercentEscape = RegExp(r'%(?![0-9a-fA-F]{2})');
+final _projectLineSuffix = RegExp(r':([0-9]+)$');
 
 final _windowsDrive = RegExp(r'^[A-Za-z]:/');
 
@@ -33,7 +34,10 @@ final _windowsDrive = RegExp(r'^[A-Za-z]:/');
   }
   final link = href.trim();
   final hash = link.indexOf('#');
-  var rawPath = hash < 0 ? link : link.substring(0, hash);
+  final suffix = hash < 0 ? _projectLineSuffix.firstMatch(link) : null;
+  final lineNumber = suffix == null ? null : int.tryParse(suffix[1]!);
+  if (suffix != null && (lineNumber == null || lineNumber < 1)) return null;
+  var rawPath = link.substring(0, hash >= 0 ? hash : suffix?.start);
   if (rawPath.startsWith('./')) rawPath = rawPath.substring(2);
   if (rawPath.endsWith('/')) {
     rawPath = rawPath.substring(0, rawPath.length - 1);
@@ -70,7 +74,7 @@ final _windowsDrive = RegExp(r'^[A-Za-z]:/');
         : _projectLineFragment
               .firstMatch(Uri.decodeComponent(link.substring(hash + 1)))
               ?.group(1);
-    return (path: path, line: line == null ? null : int.tryParse(line));
+    return (path: path, line: line == null ? lineNumber : int.tryParse(line));
   } on FormatException {
     return null;
   } on ArgumentError {

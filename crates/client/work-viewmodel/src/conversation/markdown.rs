@@ -206,6 +206,26 @@ impl FileReference {
         Some(Self { path, line })
     }
 
+    /// Infer file references from chat text or an inline code span.
+    #[must_use]
+    pub fn infer(value: &str) -> Option<Self> {
+        if value.len() > 512 {
+            return None;
+        }
+        let file = Self::parse(value)?;
+        if !file.absolute() && file.path.contains(char::is_whitespace) {
+            return None;
+        }
+        let name = file.path.rsplit('/').next()?;
+        let file_name = matches!(
+            name,
+            "Makefile" | "Dockerfile" | "Gemfile" | "Rakefile" | "LICENSE"
+        ) || name.rsplit_once('.').is_some_and(|(_, extension)| {
+            !extension.is_empty() && extension.chars().all(char::is_alphanumeric)
+        });
+        (file_name && (file.line.is_some() || file.path.contains('/'))).then_some(file)
+    }
+
     #[must_use]
     pub fn absolute(&self) -> bool {
         self.path.starts_with('/') || self.path.as_bytes().get(1) == Some(&b':')

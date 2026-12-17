@@ -31,17 +31,78 @@ Map<String, MarkdownElementBuilder> chatPreviewBuilders({
   'img': _ChatImageBuilder(loadProjectImage, allowLanImages),
 };
 
-final _inlineFile = RegExp(
-  r'^(\./)?((?:[A-Za-z0-9_.-]+/)*(?:[A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,15}|Makefile|Dockerfile|Gemfile|Rakefile|LICENSE))(?:(?::|#[Ll]?)([1-9][0-9]{0,8}))?$',
-);
+const _relativeFile =
+    r'(?:\./)?(?:[A-Za-z0-9_.-]+/)*(?:[A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,15}|Makefile|Dockerfile|Gemfile|Rakefile|LICENSE)';
+const _fileLine = r'(?::|#[Ll]?)[1-9][0-9]{0,8}';
+final _inlineFile = RegExp('^$_relativeFile(?:$_fileLine)?\$');
+
+final chatFileLinkSyntaxes = <md.InlineSyntax>[
+  _BareFileLinkSyntax(),
+  _ExplicitLinkSyntax(),
+];
+
+class _BareFileLinkSyntax extends md.InlineSyntax {
+  _BareFileLinkSyntax()
+    : super(
+        r'''(?<![^\s(（【\[\{<，、；：,;"'“「])''' +
+            _relativeFile +
+            _fileLine +
+            r'''(?=$|[\s.,;!()\[\]{}<>"'。，、；！？（）【】「」“”])''',
+      );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final text = match[0]!;
+    final href = _inlineProjectHref(text);
+    if (href == null) {
+      parser.addNode(md.Text(text));
+    } else {
+      parser.addNode(
+        md.Element.text('a', text)
+          ..attributes['href'] = href
+          ..attributes['data-project-reference'] = '',
+      );
+    }
+    return true;
+  }
+}
+
+class _ExplicitLinkSyntax extends md.LinkSyntax {
+  @override
+  md.Node createNode(
+    String destination,
+    String? title, {
+    required List<md.Node> Function() getChildren,
+  }) => super.createNode(
+    destination,
+    title,
+    getChildren: () => _explicitLinkLabel(getChildren()),
+  );
+
+  // The link label uses the explicit destination, including labels formatted
+  // as inline code or written as a bare file location.
+  List<md.Node> _explicitLinkLabel(List<md.Node> children) {
+    for (final (index, child) in children.indexed) {
+      if (child is! md.Element) continue;
+      if (child.attributes.containsKey('data-project-reference')) {
+        children[index] = md.Text(child.textContent);
+      } else if (child.tag == 'code') {
+        child.attributes['data-explicit-link'] = '';
+      } else if (child.children case final descendants?) {
+        _explicitLinkLabel(descendants);
+      }
+    }
+    return children;
+  }
+}
 
 String? _inlineProjectHref(String source) {
   if (source.length > 512) return null;
   final match = _inlineFile.firstMatch(source);
   if (match == null || match.end != source.length) return null;
-  final path = match[2]!;
-  if (projectFileLink(path) == null) return null;
-  return match[3] == null ? path : '$path#L${match[3]}';
+  final link = projectFileLink(source);
+  if (link == null) return null;
+  return link.line == null ? link.path : '${link.path}#L${link.line}';
 }
 
 class _ChatCodeBuilder extends MarkdownElementBuilder {
@@ -72,7 +133,10 @@ class _ChatCodeBuilder extends MarkdownElementBuilder {
       return _FencedCode(source: source, showLineNumbers: showLineNumbers);
     }
     final openLink = open;
-    if (openLink == null || codeClass != null) return null;
+    if (openLink == null ||
+        element.attributes.containsKey('data-explicit-link')) {
+      return null;
+    }
     final href = _inlineProjectHref(source);
     if (href == null) return null;
     final color = Theme.of(context).colorScheme.primary;
