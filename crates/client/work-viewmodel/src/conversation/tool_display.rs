@@ -5,8 +5,8 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 fn normalized_name(name: &str) -> Cow<'_, str> {
-    let name = name.trim();
     const PREFIX: &str = "functions.";
+    let name = name.trim();
     let name = if name
         .get(..PREFIX.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))

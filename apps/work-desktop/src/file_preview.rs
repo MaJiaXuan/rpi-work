@@ -492,7 +492,10 @@ mod tests {
         image::RgbaImage::new(12, 8)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
-        let original = png.into_inner();
+        // The preview compacts unused capacity. Start with an exact-length
+        // allocation so the test measures sharing independently of realloc.
+        let original = png.into_inner().into_boxed_slice().into_vec();
+        assert_eq!(original.len(), original.capacity());
         let allocation = original.as_ptr();
         let preview = ImagePreview::decode(original);
         let for_export = Arc::clone(&preview.bytes);
