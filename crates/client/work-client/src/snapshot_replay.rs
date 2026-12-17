@@ -3,7 +3,7 @@ use super::{
     CLIENT_ANONYMOUS_ID, CLIENT_CANONICAL_ID, Snapshot, canonical_entry_id, entry_id, message_role,
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 // Keep persisted slots and order. Event-only rows belong to the projection.
 // Duplicate IDs must continue to use the first body with the same role.
@@ -101,7 +101,7 @@ fn covering_message(messages: &[Value], used: &[bool], incoming: &Value) -> Opti
     })
 }
 
-pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Value]) -> Vec<bool> {
+pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Cow<'_, Value>]) -> Vec<bool> {
     let mut covered = vec![false; snapshot.events.len()];
     let mut used = vec![false; snapshot.messages.len()];
     let mut segment = Vec::new();

@@ -72,9 +72,28 @@ fn coverage(snapshot: &Snapshot) -> Vec<bool> {
     let annotated: Vec<_> = snapshot
         .events
         .iter()
-        .map(|item| identity.annotate(&item.event, Some(item.seq)))
+        .map(|item| identity.annotate_for_replay(&item.event, Some(item.seq)))
         .collect();
     snapshot_replay::covered_events(snapshot, &annotated)
+}
+
+#[test]
+fn snapshot_replay_borrows_tool_payloads_and_keeps_uncovered_updates() {
+    let mut identity = MessageIdentity::default();
+    let update = json!({"type":"tool_execution_update", "toolCallId":"call",
+        "toolName":"read", "partialResult":{"content":[{"type":"text", "text":"progress"}]}});
+    let annotated = identity.annotate_for_replay(&update, Some(2));
+    assert!(std::ptr::eq(annotated.as_ref(), &update));
+    let snapshot = snapshot(
+        vec![],
+        vec![
+            json!({"type":"tool_execution_start", "toolCallId":"call", "toolName":"read"}),
+            update,
+        ],
+    );
+    let projection = projection_from_snapshot(&snapshot).unwrap();
+    assert_eq!(projection.cursor, Some(2));
+    assert!(!projection.blocks.is_empty());
 }
 
 #[test]

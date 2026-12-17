@@ -1681,24 +1681,29 @@ impl MessageIdentity {
     }
 
     fn annotate(&mut self, data: &Value, seq: Option<u64>) -> Value {
-        let mut data = data.clone();
-        let kind = data
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        self.annotate_for_replay(data, seq).into_owned()
+    }
+
+    fn annotate_for_replay<'a>(
+        &mut self,
+        data: &'a Value,
+        seq: Option<u64>,
+    ) -> std::borrow::Cow<'a, Value> {
+        use std::borrow::Cow;
+
+        let kind = data.get("type").and_then(Value::as_str).unwrap_or_default();
         if matches!(
-            kind.as_str(),
+            kind,
             "operation_accepted" | "agent_start" | "agent_end" | "agent_settled"
         ) {
             self.clear_current();
         }
-        if !matches!(
-            kind.as_str(),
-            "message_start" | "message_update" | "message_end"
-        ) {
-            return data;
+        // Tool updates and other unchanged events can carry large payloads.
+        // Keep them borrowed until coverage decides whether replay needs them.
+        if !matches!(kind, "message_start" | "message_update" | "message_end") {
+            return Cow::Borrowed(data);
         }
+        let mut data = Cow::Borrowed(data);
         // Native RPC places the durable entry identity on the event envelope.
         // Its default compact delta omits `message` entirely. Normalize only an
         // internal identity shell, never a synthetic body or an event ID.
@@ -1709,9 +1714,9 @@ impl MessageIdentity {
         if kind == "message_update" && data.get("message").is_none() {
             // Compact message_update is assistant-only in the RPC contract;
             // it must not inherit an unfinished user segment's role.
-            data["message"] = json!({"role":"assistant"});
+            data.to_mut()["message"] = json!({"role":"assistant"});
         }
-        let Some(message) = data.get_mut("message").and_then(Value::as_object_mut) else {
+        let Some(message) = data.get("message").and_then(Value::as_object) else {
             return data;
         };
         let role = message
@@ -1729,6 +1734,13 @@ impl MessageIdentity {
             })
             .unwrap_or("assistant")
             .to_owned();
+        let Some(message) = data
+            .to_mut()
+            .get_mut("message")
+            .and_then(Value::as_object_mut)
+        else {
+            return data;
+        };
         // Downstream live merging and event normalization must agree with the
         // identity tracker even when the host omits role on updates/end.
         message.entry("role").or_insert_with(|| json!(role));
@@ -2787,7 +2799,7 @@ fn replay_snapshot(
     let annotated: Vec<_> = snapshot
         .events
         .iter()
-        .map(|item| identity.annotate(&item.event, Some(item.seq)))
+        .map(|item| identity.annotate_for_replay(&item.event, Some(item.seq)))
         .collect();
     let covered = snapshot_replay::covered_events(snapshot, &annotated);
     // A settled snapshot usually has no uncovered message updates. Copy the
@@ -2796,28 +2808,28 @@ fn replay_snapshot(
     let mut body_sources = std::collections::HashSet::new();
     let mut replayed_settlement = false;
     for (index, (item, data)) in snapshot.events.iter().zip(annotated).enumerate() {
-        let mut event = WireEvent {
-            id: Some(item.seq.to_string()),
-            seq: Some(item.seq),
-            event_type: item
-                .event
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .into(),
-            data,
-        };
-        replayed_settlement |= event.event_type == "agent_settled";
+        let kind = item
+            .event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        replayed_settlement |= kind == "agent_settled";
         // ACP snapshots include prior process generations. Only the current
         // status above and the live subscription can report connectivity.
         if covered[index]
             || matches!(
-                event.event_type.as_str(),
+                kind,
                 "ready" | "connection_online" | "connection_offline" | "connection_reconnecting"
             )
         {
             continue;
         }
+        let mut event = WireEvent {
+            id: Some(item.seq.to_string()),
+            seq: Some(item.seq),
+            event_type: kind.into(),
+            data: data.into_owned(),
+        };
         if let Some(message) = event.data.get("message") {
             if let Some(id) = entry_id(message) {
                 let has_body = message.get("content").is_some_and(|content| {
