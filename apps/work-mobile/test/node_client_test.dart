@@ -1400,6 +1400,39 @@ void main() {
     }
   });
 
+  test(
+    'measures the subscribed node round trip without replaying messages',
+    () async {
+      final fixture = await _Fixture.start();
+      final node = await fixture.connect();
+      final subscribed = Completer<void>();
+      final events = <WireEvent>[];
+      final live = node
+          .events(_sessionId, afterSeq: 1, onSubscribed: subscribed.complete)
+          .listen(events.add);
+      try {
+        await subscribed.future.timeout(const Duration(seconds: 5));
+        expect(
+          await node.recovery.conversationLatency('other-session'),
+          isNull,
+        );
+        fixture.latencyDelay = const Duration(milliseconds: 120);
+        final samples = await Future.wait([
+          node.recovery.conversationLatency(_sessionId),
+          node.recovery.conversationLatency(_sessionId),
+        ]);
+        expect(samples.first!.inMilliseconds, greaterThanOrEqualTo(100));
+        expect(samples.last, samples.first);
+        expect(fixture.latencyPings, 1);
+        expect(events, isEmpty);
+        expect(fixture.sockets, hasLength(1));
+      } finally {
+        await live.cancel();
+      }
+      expect(await node.recovery.conversationLatency(_sessionId), isNull);
+    },
+  );
+
   test('a socket with no matching resume pong cannot enable sends', () async {
     final fixture = await _Fixture.start()
       ..ignoreProbe = true;
@@ -1664,6 +1697,8 @@ class _Fixture {
   final sockets = <WebSocket>[];
   final socketClosed = Completer<void>();
   bool ignoreProbe = false;
+  Duration latencyDelay = Duration.zero;
+  int latencyPings = 0;
   Json? subscription;
   List<int>? speechAudio;
 
@@ -1725,10 +1760,15 @@ class _Fixture {
           },
         }),
       );
-      socket.listen((message) {
+      socket.listen((message) async {
         final frame = jsonDecode(message as String) as Json;
         if (frame['type'] == 'ping') {
           if (ignoreProbe) return;
+          if ((frame['requestId'] as String).startsWith('latency-')) {
+            latencyPings++;
+            await Future<void>.delayed(latencyDelay);
+            if (socket.readyState != WebSocket.open) return;
+          }
           socket.add(
             jsonEncode({
               'type': 'pong',

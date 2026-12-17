@@ -302,6 +302,7 @@ void main() {
             .listen((_) {});
         try {
           await subscribed.future.timeout(const Duration(seconds: 5));
+          expect(await node.recovery.conversationLatency(id), isA<Duration>());
           node.recovery
             ..liveActivity(id, running: false)
             ..suspend();

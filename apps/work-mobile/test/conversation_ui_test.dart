@@ -2573,7 +2573,14 @@ void main() {
     await t.pump();
     expect(_enabled(t, _send), isTrue);
     expect(mark(find.byTooltip('已连接')), findsOneWidget);
-    expect(mark(find.byType(WorkConnectedDot)), findsOneWidget);
+    expect(
+      t
+          .widget<WorkReconnectIndicator>(
+            mark(find.byType(WorkReconnectIndicator)),
+          )
+          .connected,
+      isTrue,
+    );
     expect(mark(find.byIcon(LucideIcons300.circleCheck)), findsNothing);
   });
 
@@ -2623,7 +2630,12 @@ void main() {
     await _open(t, node);
     await t.pumpAndSettle();
     expect(find.byTooltip('本轮已完成'), findsOneWidget);
-    expect(find.byType(WorkConnectedDot), findsOneWidget);
+    expect(
+      t
+          .widget<WorkReconnectIndicator>(find.byType(WorkReconnectIndicator))
+          .connected,
+      isTrue,
+    );
   });
 
   testWidgets(
@@ -2641,6 +2653,14 @@ void main() {
       await t.pump();
       expect(completed.hitTestable(), findsOneWidget);
       expect(find.byTooltip('已连接'), findsNothing);
+      final indicator = find.byType(WorkReconnectIndicator);
+      expect(t.widget<WorkReconnectIndicator>(indicator).connected, isFalse);
+      expect(
+        t
+            .widget<WorkOfflineNotice>(find.byType(WorkOfflineNotice))
+            .showIndicator,
+        isFalse,
+      );
       node.autoSubscribe = false;
       node.recovery.networkChanged('mobile:1');
       await t.pump();
@@ -2965,7 +2985,7 @@ void main() {
       lateSubscription();
       await t.pump();
       expect(find.text('正在恢复对话…'), findsOneWidget);
-      expect(find.byType(WorkReconnectIndicator), findsNWidgets(2));
+      expect(find.byType(WorkReconnectIndicator), findsOneWidget);
       expect(_enabled(t, _send), isFalse);
       expect(node.recovery.recoveries, 0);
       node.subscribe!();
@@ -3020,6 +3040,56 @@ void main() {
     }
   });
 
+  testWidgets(
+    'connected bars are static and change color at latency thresholds',
+    (t) async {
+      Future<Set<Color>> colors(int latency) async {
+        await t.pumpWidget(
+          MaterialApp(
+            theme: workTheme(Brightness.light),
+            home: Center(
+              child: WorkReconnectIndicator(
+                connected: true,
+                latency: Duration(milliseconds: latency),
+              ),
+            ),
+          ),
+        );
+        return t
+            .widgetList<DecoratedBox>(
+              find.descendant(
+                of: find.byType(WorkReconnectIndicator),
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .map((w) => (w.decoration as BoxDecoration).color!)
+            .toSet();
+      }
+
+      final green = await colors(149);
+      expect(green, {const Color(0xff086939)});
+      expect(await colors(150), {const Color(0xff896000)});
+      expect(await colors(399), {const Color(0xff896000)});
+      final red = Theme.of(t.element(find.byType(WorkReconnectIndicator)))
+          .colorScheme
+          .error;
+      expect(await colors(400), {red});
+      await t.pump(const Duration(milliseconds: 400));
+      expect(t.binding.hasScheduledFrame, isFalse);
+    },
+  );
+
+  testWidgets('the header signal opens connection latency details', (t) async {
+    final node = _Node();
+    await _open(t, node);
+    await t.tap(find.byKey(const ValueKey('conversation-link-signal')));
+    await t.pumpAndSettle();
+    expect(find.text('连接延迟'), findsOneWidget);
+    expect(find.text('到电脑的往返延迟'), findsOneWidget);
+    expect(find.text('暂无延迟读数'), findsOneWidget);
+    expect(node.prompts, isEmpty);
+  });
+
   testWidgets('053 realtime loss retains the history and draft across retry', (
     t,
   ) async {
@@ -3054,7 +3124,7 @@ void main() {
     node.autoSubscribe = false;
     snapshot.complete(node.frame);
     await t.pump();
-    expect(find.byType(WorkReconnectIndicator), findsNWidgets(2));
+    expect(find.byType(WorkReconnectIndicator), findsOneWidget);
     expect(find.text('正在恢复对话…'), findsOneWidget);
     expect(offline.hitTestable(), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
@@ -3834,7 +3904,8 @@ void main() {
       await t.pump();
       node.recovery.networkChanged('offline');
       node.promptRequest!.completeError(_unknown);
-      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump();
       final banner = find.byType(WorkOfflineNotice);
       expect(t.widget<WorkOfflineNotice>(banner).compact, isTrue);
       expect(find.text('当前离线，网络恢复后自动连接').hitTestable(), findsOneWidget);
@@ -3882,11 +3953,10 @@ void main() {
       final restored = find.text('连接已恢复');
       expect(restored.hitTestable(), findsOneWidget);
       expect(
-        find.descendant(
-          of: find.byType(WorkOfflineNotice),
-          matching: find.byType(WorkConnectedDot),
-        ),
-        findsOneWidget,
+        t
+            .widget<WorkReconnectIndicator>(find.byType(WorkReconnectIndicator))
+            .connected,
+        isTrue,
       );
       expect(find.byTooltip('连接已恢复'), findsNothing);
       expect(

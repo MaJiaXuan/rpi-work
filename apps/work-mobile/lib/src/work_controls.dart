@@ -237,36 +237,53 @@ String _lastSync(BuildContext context, DateTime date) {
 }
 
 class WorkReconnectIndicator extends StatelessWidget {
-  const WorkReconnectIndicator({super.key});
+  const WorkReconnectIndicator({
+    super.key,
+    this.connected = false,
+    this.latency,
+  });
+
+  final bool connected;
+  final Duration? latency;
 
   @override
   Widget build(BuildContext context) {
-    final color = Theme.of(context).brightness == Brightness.dark
-        ? const Color(0xff78bcff)
-        : const Color(0xff1769b0);
-    final still = MediaQuery.disableAnimationsOf(context);
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final ms = latency?.inMilliseconds;
+    final color = !connected
+        ? (dark ? const Color(0xff78bcff) : const Color(0xff1769b0))
+        : switch (ms) {
+            final int value when value >= 400 => theme.colorScheme.error,
+            final int value when value >= 150 =>
+              dark ? const Color(0xffffd166) : const Color(0xff896000),
+            _ => dark ? const Color(0xff6be59e) : const Color(0xff086939),
+          };
+    Widget bars(double? phase) => Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      spacing: 2.5,
+      children: [
+        for (var i = 0; i < 3; i++)
+          Container(
+            width: 3,
+            height: 5.0 + 4 * i,
+            decoration: BoxDecoration(
+              color: color.withValues(
+                alpha: phase == null
+                    ? 1
+                    : .7 + .3 * cos(2 * pi * (phase - i / 3)),
+              ),
+              borderRadius: BorderRadius.circular(1.5),
+            ),
+          ),
+      ],
+    );
+    if (connected || MediaQuery.disableAnimationsOf(context)) return bars(null);
     return RepeatingAnimationBuilder<double>(
       animatable: Tween(begin: 0.0, end: 1.0),
       duration: const Duration(milliseconds: 1200),
-      paused: still,
-      builder: (_, phase, _) => Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        spacing: 2.5,
-        children: [
-          for (var i = 0; i < 3; i++)
-            Container(
-              width: 3,
-              height: 5.0 + 4 * i,
-              decoration: BoxDecoration(
-                color: color.withValues(
-                  alpha: still ? 1 : .7 + .3 * cos(2 * pi * (phase - i / 3)),
-                ),
-                borderRadius: BorderRadius.circular(1.5),
-              ),
-            ),
-        ],
-      ),
+      builder: (_, phase, _) => bars(phase),
     );
   }
 }
@@ -308,6 +325,7 @@ class WorkOfflineNotice extends StatelessWidget {
     this.blocked = false,
     this.compact = false,
     this.restored = false,
+    this.showIndicator = true,
     required this.label,
     required this.actionLabel,
     required this.onPressed,
@@ -318,6 +336,7 @@ class WorkOfflineNotice extends StatelessWidget {
   final bool blocked;
   final bool compact;
   final bool restored;
+  final bool showIndicator;
   final String label;
   final String? actionLabel;
   final VoidCallback? onPressed;
@@ -338,20 +357,23 @@ class WorkOfflineNotice extends StatelessWidget {
         child: Row(
           spacing: 8,
           children: [
-            SizedBox.square(
-              dimension: 20,
-              child: Center(
-                child: reconnecting
-                    ? const WorkReconnectIndicator()
-                    : restored
-                    ? const WorkConnectedDot()
-                    : Icon(
-                        LucideIcons300.unplug,
-                        size: 16,
-                        color: blocked ? colors.error : colors.onSurfaceVariant,
-                      ),
+            if (showIndicator)
+              SizedBox.square(
+                dimension: 20,
+                child: Center(
+                  child: reconnecting
+                      ? const WorkReconnectIndicator()
+                      : restored
+                      ? const WorkConnectedDot()
+                      : Icon(
+                          LucideIcons300.unplug,
+                          size: 16,
+                          color: blocked
+                              ? colors.error
+                              : colors.onSurfaceVariant,
+                        ),
+                ),
               ),
-            ),
             Expanded(
               child: Semantics(
                 liveRegion: true,

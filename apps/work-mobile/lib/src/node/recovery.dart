@@ -43,6 +43,19 @@ class NodeRecovery {
   Timer? _standbyTimer;
   Stopwatch? _standby;
 
+  /// Round-trip time over the authenticated conversation subscription.
+  Future<Duration?> conversationLatency(String id) async {
+    final probe = _liveProbe;
+    if (!available || blocked != null || probe == null || probe.session != id) {
+      return null;
+    }
+    final measuredRevision = revision;
+    final elapsed = await probe.measureLatency();
+    return measuredRevision == revision && identical(probe, _liveProbe)
+        ? elapsed
+        : null;
+  }
+
   bool get livePaused => _standby != null && _liveProbe != null;
 
   Future<bool>? probeLive(String session) {

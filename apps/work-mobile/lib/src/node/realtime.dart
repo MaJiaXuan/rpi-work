@@ -25,6 +25,57 @@ class _LiveProbe {
   int _serial = 0;
   String get _id => 'resume-$_serial';
 
+  int _latencySerial = 0;
+  ({Completer<Duration?> result, Stopwatch elapsed})? _latency;
+  String get _latencyId => 'latency-$_latencySerial';
+
+  Future<Duration?> measureLatency() async {
+    if (parked || socket.readyState != WebSocket.open) return null;
+    if (_latency case final pending?) return pending.result.future;
+    final result = Completer<Duration?>();
+    _latency = (result: result, elapsed: Stopwatch()..start());
+    _latencySerial++;
+    try {
+      socket.add(
+        jsonEncode({
+          'type': 'ping',
+          'version': _realtimeVersion,
+          'requestId': _latencyId,
+        }),
+      );
+      return await result.future.timeout(
+        const Duration(seconds: 4),
+        onTimeout: () => null,
+      );
+    } on StateError {
+      return null;
+    } on IOException {
+      return null;
+    } finally {
+      if (identical(_latency?.result, result)) _finishLatency();
+    }
+  }
+
+  bool acceptLatency(Object? id) {
+    if (id is! String || !id.startsWith('latency-')) return false;
+    final serial = int.tryParse(id.substring(8));
+    if (serial == null ||
+        serial < 1 ||
+        serial > _latencySerial ||
+        id != 'latency-$serial') {
+      return false;
+    }
+    if (id == _latencyId) _finishLatency(_latency?.elapsed.elapsed);
+    // A delayed measurement must not be treated as a broken event stream.
+    return true;
+  }
+
+  void _finishLatency([Duration? elapsed]) {
+    final pending = _latency;
+    _latency = null;
+    pending?.result.complete(elapsed);
+  }
+
   // Pausing the socket subscription would also stop Dart replying to the
   // server's WebSocket pings. Hold only validated conversation events instead.
   List<WireEvent>? _buffer;
@@ -47,6 +98,7 @@ class _LiveProbe {
     _verified = false;
     _buffer = [];
     _bufferBytes = 0;
+    _finishLatency();
     socket.pingInterval = null;
     heartbeat?.pause();
     return true;
@@ -253,6 +305,11 @@ Stream<WireEvent> _events(
                 }
                 if (phase == _SubscriptionPhase.events &&
                     type == 'pong' &&
+                    probe.acceptLatency(frame['requestId'])) {
+                  return;
+                }
+                if (phase == _SubscriptionPhase.events &&
+                    type == 'pong' &&
                     (probe.accept(frame['requestId']) ||
                         heartbeat?.accept(frame['requestId']) == true)) {
                   responded?.call();
@@ -350,6 +407,7 @@ Stream<WireEvent> _events(
   } finally {
     if (node.recovery._liveProbe == probe) node.recovery._liveProbe = null;
     probe.finish(false);
+    probe._finishLatency();
     node._sockets.remove(socket)?.stop();
     await _closeSocket(socket);
   }

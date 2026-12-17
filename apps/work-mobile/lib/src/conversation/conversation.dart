@@ -549,6 +549,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   Timer? _syncDeadline;
   Timer? _retryUnlock;
   Timer? _restoredNotice;
+  Timer? _latencyTimer;
+  final _latency = ValueNotifier<Duration?>(null);
   _ConversationText? _syncStep;
   bool _showSyncProgress = false;
   bool get _canRefresh => _retryUnlock?.isActive != true;
@@ -713,6 +715,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _draftFocus.dispose();
     _draft.dispose();
     _scroll.dispose();
+    _latency.dispose();
     _replyUpdates.dispose();
     _toolUpdates.dispose();
     for (final updates in _toolRowUpdates.values) {
@@ -821,6 +824,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       if (_active) {
         if (wasHidden && _caughtUp) {
+          unawaited(_sampleLatency());
           _queueUpdates.value++;
           if (_waitingForDelivery &&
               !_submission.sending &&
@@ -908,6 +912,10 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _cancelSyncTimers() {
+    _latencyTimer?.cancel();
+    _latencyTimer = null;
+    // The notifier can have listeners in the currently mounted header.
+    if (_latency.value != null) _latency.value = null;
     _restoredNotice?.cancel();
     _restoredNotice = null;
     _syncStep = null;
@@ -1229,7 +1237,49 @@ class _ConversationScreenState extends State<ConversationScreen>
         });
       });
     }
+    _latencyTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      unawaited(_sampleLatency());
+    });
+    unawaited(_sampleLatency());
     _finishEntry();
+  }
+
+  Future<void> _sampleLatency() async {
+    if (!mounted || _hidden || !_active || !_caughtUp) return;
+    final generation = _generation;
+    final revision = _link.revision;
+    final elapsed = await _link.conversationLatency(_id);
+    if (_current(generation) &&
+        !_hidden &&
+        _caughtUp &&
+        revision == _link.revision) {
+      _latency.value = elapsed;
+    }
+  }
+
+  void _showConnectionLatency() {
+    unawaited(_sampleLatency());
+    showWorkPanel<void>(
+      context,
+      title: '连接延迟',
+      englishTitle: 'Connection latency',
+      builder: (context) => ValueListenableBuilder<Duration?>(
+        valueListenable: _latency,
+        builder: (context, latency, _) => ListTile(
+          title: Text(
+            context.tr('到电脑的往返延迟', 'Round-trip time to the computer'),
+          ),
+          subtitle: Text(
+            latency == null
+                ? context.tr('暂无延迟读数', 'No latency reading yet')
+                : context.tr(
+                    '${latency.inMilliseconds} 毫秒',
+                    '${latency.inMilliseconds} ms',
+                  ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _settledThrough(SessionSnapshot snapshot) {
@@ -1977,14 +2027,16 @@ class _ConversationScreenState extends State<ConversationScreen>
     WorkConnectionIssue? issue, {
     required bool compact,
     required bool restored,
+    required bool showIndicator,
   }) {
     final signIn = issue == WorkConnectionIssue.signIn;
     return WorkOfflineNotice(
       syncedAt: restored ? null : _lastSync,
       compact: compact,
       restored: restored,
+      showIndicator: showIndicator,
       reconnecting:
-          !restored && issue == null && (_syncStep != null || _loading),
+          !restored && !signIn && issue != WorkConnectionIssue.certificate,
       blocked: signIn || issue == WorkConnectionIssue.certificate,
       label: label,
       actionLabel: restored
@@ -4107,27 +4159,36 @@ class _ConversationScreenState extends State<ConversationScreen>
           ? theme.colorScheme.error
           : null,
     );
-    final (linkLabel, linkMark) = switch (connectionLabel) {
-      final label? => (
-        label,
-        issue != null || (_connectionError != null && _syncStep == null)
-            ? mark(LucideIcons300.unplug)
-            : const WorkReconnectIndicator(),
-      ),
-      _ when _loading => (
-        context.tr('正在同步…', 'Syncing…'),
-        const WorkReconnectIndicator(),
-      ),
-      _ when !_online && _active => (
-        context.tr('正在连接…', 'Connecting…'),
-        const WorkReconnectIndicator(),
-      ),
-      _ when !_online => (
-        context.tr('实时连接已暂停', 'Live connection paused'),
-        mark(LucideIcons300.unplug),
-      ),
-      _ => (context.tr('已连接', 'Connected'), const WorkConnectedDot()),
-    };
+    final linkLabel =
+        connectionLabel ??
+        (switch ((_loading, _online, _active)) {
+          (true, _, _) => context.tr('正在同步…', 'Syncing…'),
+          (_, false, true) => context.tr('正在连接…', 'Connecting…'),
+          (_, false, false) => context.tr('实时连接已暂停', 'Live connection paused'),
+          _ => context.tr('已连接', 'Connected'),
+        });
+    final linkBlocked =
+        issue == WorkConnectionIssue.signIn ||
+        issue == WorkConnectionIssue.certificate;
+    final linkConnected = _caughtUp && connectionLabel == null;
+    final showLinkInHeader =
+        _reading || !narrow || width >= leadingCount * 48 + 192;
+    final linkAction = IconButton(
+      key: const ValueKey('conversation-link-signal'),
+      tooltip: linkLabel,
+      onPressed: _showConnectionLatency,
+      constraints: const BoxConstraints.tightFor(width: 38, height: 48),
+      padding: EdgeInsets.zero,
+      icon: linkBlocked
+          ? mark(LucideIcons300.unplug)
+          : ValueListenableBuilder<Duration?>(
+              valueListenable: _latency,
+              builder: (_, latency, _) => WorkReconnectIndicator(
+                connected: linkConnected,
+                latency: latency,
+              ),
+            ),
+    );
     final isActiveSession =
         running || stopping || activeSessionStatusLabel(sessionStatus) != null;
     final (sessionMarkLabel, sessionMark) = switch (sessionStatus) {
@@ -4251,6 +4312,7 @@ class _ConversationScreenState extends State<ConversationScreen>
         ),
     ];
     final readingActions = [
+      linkAction,
       IconButton(
         tooltip: context.tr('退出全屏阅读', 'Exit fullscreen reading'),
         onPressed: _readingEntry?.remove,
@@ -4331,8 +4393,8 @@ class _ConversationScreenState extends State<ConversationScreen>
                     onPressed: _showSessionNode,
                     icon: const Icon(workNodeIcon, size: 19),
                   ),
-                if (!narrow || width >= leadingCount * 48 + 192) ...[
-                  headerMark(linkLabel, linkMark),
+                if (showLinkInHeader) ...[
+                  linkAction,
                   if (sessionMarkLabel != null && sessionMark != null)
                     headerMark(sessionMarkLabel, sessionMark),
                 ],
@@ -4397,6 +4459,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 issue,
                 compact: compact,
                 restored: !showConnection,
+                showIndicator: !showLinkInHeader,
               )
             : null,
         child: Center(

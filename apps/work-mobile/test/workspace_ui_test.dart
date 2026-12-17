@@ -181,6 +181,7 @@ void main() {
     expect(_statusIcon('未读'), findsOneWidget);
     expect(_statusIcon('已完成'), findsOneWidget);
     expect(find.byType(WorkNotice), findsNothing);
+    node.snapshotCursor = 2;
     await t.tap(find.text('Task'));
     await t.pumpAndSettle();
     await t.tap(find.byTooltip('返回'));
@@ -2450,6 +2451,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('会话已完成 · Background work'), findsOneWidget);
     expect(node.openedSessions, ['current']);
+    node.snapshotCursor = 4;
     await tester.tap(find.text('打开会话'));
     await tester.pumpAndSettle();
     expect(node.openedSessions, ['current', 'active']);
@@ -4081,6 +4083,8 @@ class _Node extends Fake implements WorkNode {
     dialogReply: false,
   );
 
+  int snapshotCursor = 0;
+
   @override
   Future<SessionSnapshot> snapshot(String id, {int? limit}) async {
     if (snapshotGate != null) await snapshotGate;
@@ -4091,7 +4095,7 @@ class _Node extends Fake implements WorkNode {
     return SessionSnapshot(
       sessionId: id,
       status: 'idle',
-      lastSeq: 0,
+      lastSeq: snapshotCursor,
       messages: messages,
       events: const [],
       pendingDialogs: dialogs,
