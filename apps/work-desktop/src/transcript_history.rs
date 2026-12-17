@@ -181,7 +181,12 @@ impl History {
         prefix
     }
 
-    fn prepend(&mut self, frame: &SessionFrame, loaded: &[Value], page: MessagePage) -> bool {
+    fn prepend(
+        &mut self,
+        frame: &SessionFrame,
+        loaded: &mut Arc<Vec<Value>>,
+        page: MessagePage,
+    ) -> bool {
         let seen: HashSet<_> = loaded.iter().filter_map(canonical_entry_id).collect();
         let Some(boundary) = frame.history.first().and_then(canonical_entry_id) else {
             return false;
@@ -194,12 +199,26 @@ impl History {
         {
             return false;
         }
+        let reuse_suffix = frame.message_page.has_more
+            && self
+                .source
+                .as_ref()
+                .is_some_and(|source| source.ptr_eq(&Arc::downgrade(&frame.history)));
+        if Arc::ptr_eq(loaded, &self.loaded) {
+            // The transcript is about to rebuild its rows, so its temporary
+            // reference must not force a deep copy of the loaded history.
+            *loaded = Arc::clone(&frame.history);
+        }
         self.has_more = page.has_more;
         self.boundary = Some(boundary.into());
         let count = page.messages.len();
-        self.prefix_mut().splice(..0, page.messages);
+        if reuse_suffix {
+            Arc::make_mut(&mut self.loaded).splice(..0, page.messages);
+        } else {
+            self.prefix_mut().splice(..0, page.messages);
+            self.source = None;
+        }
         self.prefix += count;
-        self.source = None;
         true
     }
 }
@@ -335,7 +354,7 @@ impl Shell {
                 if self
                     .transcript
                     .earlier
-                    .prepend(frame, &self.transcript.history, page)
+                    .prepend(frame, &mut self.transcript.history, page)
                 {
                     self.transcript
                         .reading
@@ -508,12 +527,12 @@ mod tests {
         let mut history = History::default();
         let mut live = frame(&["c", "d"]);
         assert_eq!(history.cursor(&live), Some("c"));
-        assert!(history.prepend(&live, &live.history, page("b", "c", true)));
-        let loaded = history.merge(&live, &live.history);
+        assert!(history.prepend(&live, &mut live.history.clone(), page("b", "c", true)));
+        let mut loaded = history.merge(&live, &live.history);
         assert_eq!(ids(&loaded), ["b", "c", "d"]);
         assert_eq!(history.cursor(&live), Some("b"));
 
-        assert!(history.prepend(&live, &loaded, page("a", "b", false)));
+        assert!(history.prepend(&live, &mut loaded, page("a", "b", false)));
         live = frame(&["c", "d", "e"]);
         let loaded = history.merge(&live, &loaded);
         assert_eq!(ids(&loaded), ["a", "b", "c", "d", "e"]);
@@ -551,7 +570,7 @@ mod tests {
                 Ok(flush)
             );
             if flush {
-                assert!(history.prepend(&live, &loaded, incoming));
+                assert!(history.prepend(&live, &mut loaded, incoming));
                 loaded = history.merge(&live, &loaded);
             }
         }
@@ -565,7 +584,7 @@ mod tests {
         let mut history = History::default();
         let mut live = frame(&["e", "f"]);
         live.projection.connection = ConnectionState::Online;
-        assert!(history.prepend(&live, &live.history, page("d", "e", true)));
+        assert!(history.prepend(&live, &mut live.history.clone(), page("d", "e", true)));
         let loaded = history.merge(&live, &live.history);
         for offline in [false, true] {
             history.scan = Some(Scan {
@@ -612,7 +631,7 @@ mod tests {
     fn duplicate_page_keeps_the_existing_cursor_and_entries() {
         let mut history = History::default();
         let live = frame(&["c", "d"]);
-        assert!(!history.prepend(&live, &live.history, page("d", "c", true)));
+        assert!(!history.prepend(&live, &mut live.history.clone(), page("d", "c", true)));
         assert_eq!(history.cursor(&live), Some("c"));
         assert_eq!(ids(&history.merge(&live, &live.history)), ["c", "d"]);
     }
@@ -621,14 +640,16 @@ mod tests {
     fn merged_history_is_shared_until_either_window_changes() {
         let mut history = History::default();
         let mut live = frame(&["c", "d"]);
-        assert!(history.prepend(&live, &live.history, page("b", "c", true)));
+        assert!(history.prepend(&live, &mut live.history.clone(), page("b", "c", true)));
         let first = history.merge(&live, &live.history);
         assert!(Arc::ptr_eq(&first, &history.loaded));
         assert_eq!(history.prefix, 1);
         assert!(Arc::ptr_eq(&first, &history.merge(&live, &first)));
 
-        assert!(history.prepend(&live, &first, page("a", "b", false)));
-        let second = history.merge(&live, &first);
+        let mut shared = first.clone();
+        assert!(history.prepend(&live, &mut shared, page("a", "b", false)));
+        let second = history.merge(&live, &shared);
+        assert_eq!(ids(&first), ["b", "c", "d"]);
         assert_eq!(ids(&second), ["a", "b", "c", "d"]);
         assert!(!Arc::ptr_eq(&first, &second));
 
@@ -636,5 +657,22 @@ mod tests {
         let third = history.merge(&live, &second);
         assert_eq!(ids(&third), ["a", "b", "c", "d", "e"]);
         assert!(Arc::ptr_eq(&third, &history.merge(&live, &third)));
+    }
+
+    #[test]
+    fn next_page_reuses_the_loaded_message_payloads() {
+        let mut history = History::default();
+        let live = frame(&["c", "d"]);
+        let mut loaded = live.history.clone();
+        assert!(history.prepend(&live, &mut loaded, page("b", "c", true)));
+        loaded = history.merge(&live, &loaded);
+        let older = loaded[0]["content"].as_str().unwrap().as_ptr();
+        let current = loaded[1]["content"].as_str().unwrap().as_ptr();
+
+        assert!(history.prepend(&live, &mut loaded, page("a", "b", false)));
+        loaded = history.merge(&live, &loaded);
+        assert_eq!(ids(&loaded), ["a", "b", "c", "d"]);
+        assert_eq!(loaded[1]["content"].as_str().unwrap().as_ptr(), older);
+        assert_eq!(loaded[2]["content"].as_str().unwrap().as_ptr(), current);
     }
 }
