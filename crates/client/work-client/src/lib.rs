@@ -31,6 +31,7 @@ use thiserror::Error;
 use work_core::api::events::WireEventProjection as _;
 use work_core::api::events::{
     assistant_failure, has_content_text, has_image_content, has_tool_call_content,
+    project_wire_event,
 };
 use work_core::{ApplyResult, ConnectionState, Event, EventKind, RunProjection};
 #[cfg(test)]
@@ -1957,14 +1958,12 @@ impl SessionConnection {
         if wire.event_type == "host_closed" {
             "connection_offline".clone_into(&mut wire.event_type);
         }
-        let normalized = WireEvent {
-            id: wire.id.clone(),
-            seq: wire.seq,
-            event_type: wire.event_type.clone(),
-            data: self.identity.annotate(&wire.data, wire.seq),
-        };
-        let applied =
-            apply_live_message_event(&mut self.messages, &mut self.projection, normalized)?;
+        let applied = apply_annotated_live_event(
+            &mut self.messages,
+            &mut self.projection,
+            &mut self.identity,
+            &wire,
+        )?;
         if applied == ApplyResult::RebuiltForResync
             || (applied == ApplyResult::Applied
                 && self.projection.connection != ConnectionState::Online)
@@ -2027,7 +2026,7 @@ impl SessionConnection {
             event_type: event_type.into(),
             data: json!({"type": event_type, "error": error}),
         };
-        let applied = self.projection.apply(wire.clone().into_core_event()?);
+        let applied = self.projection.apply(project_wire_event(&wire)?);
         Ok(SessionEvent { wire, applied })
     }
 
@@ -2432,6 +2431,32 @@ fn known_live_owner(messages: &mut impl MessageHistory, incoming: &Value) -> Liv
     }
 }
 
+fn is_message_lifecycle(kind: &str) -> bool {
+    matches!(kind, "message_start" | "message_update" | "message_end")
+}
+
+fn apply_annotated_live_event(
+    messages: &mut impl MessageHistory,
+    projection: &mut RunProjection,
+    identity: &mut MessageIdentity,
+    wire: &WireEvent,
+) -> Result<ApplyResult, ClientError> {
+    let data = identity.annotate_for_replay(&wire.data, wire.seq);
+    if matches!(data, std::borrow::Cow::Borrowed(_)) && !is_message_lifecycle(&wire.event_type) {
+        return Ok(projection.apply(project_wire_event(wire)?));
+    }
+    apply_live_message_event(
+        messages,
+        projection,
+        WireEvent {
+            id: wire.id.clone(),
+            seq: wire.seq,
+            event_type: wire.event_type.clone(),
+            data: data.into_owned(),
+        },
+    )
+}
+
 fn apply_live_message_event(
     messages: &mut impl MessageHistory,
     projection: &mut RunProjection,
@@ -2440,10 +2465,7 @@ fn apply_live_message_event(
     // Boundary/summary events (notably native turn_end) also carry `message`,
     // but do not publish another transcript entry. Only the message lifecycle
     // may merge bodies; still apply every event's phase/tool/control semantics.
-    if !matches!(
-        wire.event_type.as_str(),
-        "message_start" | "message_update" | "message_end"
-    ) {
+    if !is_message_lifecycle(&wire.event_type) {
         return Ok(projection.apply(wire.into_core_event()?));
     }
     // An empty start resets only this identity's public historical slots. Keep

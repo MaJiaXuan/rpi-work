@@ -20,17 +20,32 @@ impl WireEventProjection for WireEvent {
     /// # Errors
     /// Returns an error for an invalid required event field.
     fn into_core_event(self) -> Result<Event, EventDecodeError> {
-        let id = self
-            .id
-            .or_else(|| self.seq.map(|seq| format!("seq-{seq}")))
-            .unwrap_or_else(|| {
-                let fingerprint = serde_json::to_string(&self.data).unwrap_or_default();
-                format!("event-{}-{fingerprint}", self.event_type)
-            });
-        let seq = self.seq;
-        let kind = normalize_event(&self.event_type, &self.data)?;
-        Ok(Event { id, seq, kind })
+        project_event(self.id, self.seq, &self.event_type, &self.data)
     }
+}
+
+/// Project an event while retaining its wire payload for the caller.
+///
+/// # Errors
+/// Returns an error for an invalid required event field.
+pub fn project_wire_event(wire: &WireEvent) -> Result<Event, EventDecodeError> {
+    project_event(wire.id.clone(), wire.seq, &wire.event_type, &wire.data)
+}
+
+fn project_event(
+    id: Option<String>,
+    seq: Option<u64>,
+    kind: &str,
+    data: &Value,
+) -> Result<Event, EventDecodeError> {
+    let id = id
+        .or_else(|| seq.map(|seq| format!("seq-{seq}")))
+        .unwrap_or_else(|| {
+            let fingerprint = serde_json::to_string(data).unwrap_or_default();
+            format!("event-{kind}-{fingerprint}")
+        });
+    let kind = normalize_event(kind, data)?;
+    Ok(Event { id, seq, kind })
 }
 
 /// Read the update kind from either the compact or wrapped message event.
