@@ -372,25 +372,31 @@ pub(crate) async fn mutation(
         .map(|(value, _)| value)
 }
 
-async fn mutation_result(
-    client: &WorkClient,
-    session: &str,
-    kind: RealtimeOperationKind,
-    payload: Value,
-) -> Result<(Value, OperationRef), ClientError> {
+fn checked_execute(payload: Value) -> Result<ClientFrame, ClientError> {
     // Check the full envelope before reserving. Use worst-case reference/ID
     // lengths, so reserve never creates a receipt for an oversized command.
-    ClientFrame::Execute {
+    let frame = ClientFrame::Execute {
         version: VERSION,
         request_id: "x".repeat(realtime::MAX_ID_BYTES),
         operation: OperationRef {
             owner_epoch: "x".repeat(realtime::MAX_ID_BYTES),
             operation_id: "x".repeat(realtime::MAX_ID_BYTES),
         },
-        payload: payload.clone(),
-    }
-    .validate()
-    .map_err(|error| realtime_error(error.code))?;
+        payload,
+    };
+    frame
+        .validate()
+        .map_err(|error| realtime_error(error.code))?;
+    Ok(frame)
+}
+
+async fn mutation_result(
+    client: &WorkClient,
+    session: &str,
+    kind: RealtimeOperationKind,
+    payload: Value,
+) -> Result<(Value, OperationRef), ClientError> {
+    let frame = checked_execute(payload)?;
     let handle = client.realtime.get(client).await?;
     let reply = handle
         .request(
@@ -408,6 +414,9 @@ async fn mutation_result(
         ServerFrame::Reserved { operation, .. } => operation,
         ServerFrame::Error { error, .. } => return Err(remote_error(&error)),
         _ => return Err(unavailable()),
+    };
+    let ClientFrame::Execute { payload, .. } = frame else {
+        unreachable!("execute preflight builds an execute frame");
     };
     // From this point every transport/timeout/auth/protocol failure retains the
     // receipt. No new reserve, resend, reconnect execute or HTTP retry occurs.
