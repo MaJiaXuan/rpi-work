@@ -1,4 +1,4 @@
-//! Windows notification-area integration for WorkrPi workbench windows.
+//! Win32 window subclass for the notification area and native IME key routing.
 
 use std::{cell::RefCell, future, mem::size_of};
 
@@ -7,8 +7,9 @@ use gpui::{App, AsyncApp, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         UI::{
+            Input::KeyboardAndMouse::VK_PROCESSKEY,
             Shell::{
                 DefSubclassProc, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD,
                 NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS, NIM_SETVERSION, NIN_BALLOONUSERCLICK,
@@ -17,11 +18,12 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AppendMenuW, CreatePopupMenu, DestroyMenu, GCLP_HICON, GetClassLongPtrW,
-                GetForegroundWindow, HICON, IDI_APPLICATION, IsIconic, LoadIconW, MF_SEPARATOR,
-                MF_STRING, PostMessageW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
-                SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
-                WM_SHOWWINDOW,
+                GetForegroundWindow, GetMessagePos, GetMessageTime, HICON, IDI_APPLICATION,
+                IsIconic, LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+                RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+                ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+                TranslateMessage, WM_APP, WM_CONTEXTMENU, WM_KEYDOWN, WM_LBUTTONUP, WM_NCDESTROY,
+                WM_NULL, WM_SHOWWINDOW,
             },
         },
     },
@@ -357,6 +359,23 @@ unsafe extern "system" fn window_proc(
     // parameters. Keep the subclass chain intact, including during destruction.
     unsafe {
         match message {
+            // GPUI unwraps VK_PROCESSKEY before dispatching shortcuts. An IME
+            // can own a key while keeping preedit text only in its candidate window.
+            WM_KEYDOWN if wparam.0 == usize::from(VK_PROCESSKEY.0) => {
+                let pos = GetMessagePos();
+                let _ = TranslateMessage(&MSG {
+                    hwnd,
+                    message,
+                    wParam: wparam,
+                    lParam: lparam,
+                    time: GetMessageTime() as u32,
+                    pt: POINT {
+                        x: i32::from(pos as i16),
+                        y: i32::from((pos >> 16) as i16),
+                    },
+                });
+                return LRESULT(0);
+            }
             // GPUI's close callback handles the tray preference. Ordinary minimize
             // must keep the taskbar entry and never send a background notification.
             WM_SHOWWINDOW if wparam.0 != 0 => forget_hidden(hwnd),
