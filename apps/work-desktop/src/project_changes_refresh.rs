@@ -435,11 +435,11 @@ mod tests {
         let preview = |patch: &str| {
             Some((
                 diff("x", false),
-                Ok(Contents::Diff(Diff {
+                Ok(Contents::Diff(std::sync::Arc::new(Diff {
                     path: "x".into(),
                     patch: patch.into(),
                     staged: Some(false),
-                })),
+                }))),
             ))
         };
         assert!(panel.apply_preview(preview("first")));

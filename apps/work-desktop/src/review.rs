@@ -1,6 +1,6 @@
 //! Feedback editor for verified node patches and selected page elements.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use work_client::Diff;
@@ -32,7 +32,7 @@ impl Comment {
 
 enum Target {
     Diff {
-        diff: Rc<Diff>,
+        diff: Arc<Diff>,
         staged: bool,
         row: usize,
     },
@@ -43,7 +43,7 @@ enum Target {
 impl Shell {
     pub(super) fn open_comment(
         &mut self,
-        diff: Rc<Diff>,
+        diff: Arc<Diff>,
         staged: bool,
         row: usize,
         location: String,
@@ -130,7 +130,7 @@ impl Shell {
         let (staged, row) = (*staged, *row);
         comment.verifying = true;
         comment.error = None;
-        let observed = Rc::clone(diff);
+        let observed = Arc::clone(diff);
         let revision = comment.input.revision;
         let request = node.read_project(
             self.snapshot.projects[project].id.clone(),
@@ -149,7 +149,7 @@ impl Shell {
                     comment.verifying
                         && matches!(&comment.target,
                         Target::Diff { diff, row: current, staged: scope }
-                            if Rc::ptr_eq(diff, &observed) && *current == row && *scope == staged)
+                            if Arc::ptr_eq(diff, &observed) && *current == row && *scope == staged)
                 }) else {
                     return;
                 };

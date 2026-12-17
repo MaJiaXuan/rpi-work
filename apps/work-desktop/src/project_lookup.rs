@@ -1,6 +1,6 @@
 //! Project search and file-scoped Git history in the original inspector.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, Focusable, Subscription, Task, Window, div,
@@ -35,7 +35,7 @@ pub(super) struct History {
     pub(super) scope: Scope,
     path: String,
     selection: Option<String>,
-    patch: Option<Result<Diff, String>>,
+    patch: Option<Result<Arc<Diff>, String>>,
     request: Option<Task<()>>,
 }
 
@@ -529,7 +529,7 @@ impl Shell {
                 false,
             ),
             Some(Ok(diff)) => {
-                let patch = diff.patch.clone();
+                let patch = Arc::clone(diff);
                 div()
                     .flex()
                     .flex_col()
@@ -545,7 +545,9 @@ impl Shell {
                                 true,
                             )
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(patch.clone()))
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    patch.patch.clone(),
+                                ))
                             }),
                         ),
                     )

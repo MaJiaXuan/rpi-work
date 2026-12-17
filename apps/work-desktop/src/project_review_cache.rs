@@ -6,6 +6,7 @@ use gpui::{
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
 #[derive(Default)]
@@ -68,7 +69,7 @@ pub(super) struct Row {
 
 pub(super) struct Prepared {
     pub(super) layout: Rc<RefCell<Option<Rc<Geometry>>>>,
-    pub(super) original: Rc<Diff>,
+    pub(super) original: Arc<Diff>,
     pub(super) rows: Vec<Row>,
     pub(super) hunks: Rc<[usize]>,
     pub(super) structured: bool,
@@ -77,7 +78,7 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn new(diff: &Diff) -> Self {
+    pub(super) fn new(diff: &Arc<Diff>) -> Self {
         let view = diff_view::present(&diff.patch, &diff.path);
         let mut rows = Vec::with_capacity(view.rows.len());
         let mut hunks = Vec::new();
@@ -105,7 +106,7 @@ impl Prepared {
         }
         Self {
             layout: Default::default(),
-            original: Rc::new(diff.clone()),
+            original: Arc::clone(diff),
             rows,
             hunks: hunks.into(),
             structured: view.structured,
@@ -197,7 +198,9 @@ mod tests {
 
     #[test]
     fn feedback_uses_original_patch_indices_after_filtering_headers() {
-        let view = Prepared::new(&patch());
+        let source = Arc::new(patch());
+        let view = Prepared::new(&source);
+        assert!(Arc::ptr_eq(&view.original, &source));
         assert!(view.structured);
         assert_eq!(&*view.hunks, &[0, 101]);
         let row = view.rows.last().unwrap();
@@ -245,7 +248,7 @@ mod tests {
                     path: "x".into(),
                     staged: false,
                 });
-                shell.files.result = Some(Ok(Contents::Diff(patch())));
+                shell.files.result = Some(Ok(Contents::Diff(Arc::new(patch()))));
                 shell.reveal_inspector(window);
                 shell
             });
@@ -301,7 +304,7 @@ mod tests {
         cx.update(|_, cx| {
             assert!(review.read(cx).renders > initial);
             let prepared = shell.read(cx).files.review_cache.patch.get().unwrap();
-            assert!(Rc::ptr_eq(&prepared.original, &original));
+            assert!(Arc::ptr_eq(&prepared.original, &original));
             let geometry = prepared.geometry(scroll.bounds().size.width, &[]).unwrap();
             let visible = geometry.visible(-scroll.offset().y);
             assert!(visible.contains(&101) && visible.len() < 35, "{visible:?}");

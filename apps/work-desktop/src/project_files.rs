@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -158,14 +159,14 @@ impl Route {
                         "historical diff does not match request".into(),
                     ));
                 }
-                Ok(Contents::Diff(diff))
+                Ok(Contents::Diff(Arc::new(diff)))
             }
             Self::Diff { path, staged } => {
                 let diff = client.diff(id, &path, staged).await?;
                 if diff.path != path || diff.staged.is_some_and(|returned| returned != staged) {
                     return Err(ClientError::Protocol("diff does not match request".into()));
                 }
-                Ok(Contents::Diff(diff))
+                Ok(Contents::Diff(Arc::new(diff)))
             }
         }
     }
@@ -178,7 +179,7 @@ pub(crate) enum Contents {
     Changes(GitStatus),
     Search(ProjectSearchResults),
     FileHistory(GitFileHistory),
-    Diff(Diff),
+    Diff(Arc<Diff>),
 }
 
 pub(crate) async fn read_line_counts(
@@ -1723,7 +1724,7 @@ impl Shell {
         }
         let palette = self.palette;
         let observed = (self.runtime.frame.is_some() && view.feedback_revision.is_some())
-            .then(|| Rc::clone(diff));
+            .then(|| Arc::clone(diff));
         let mut comments = self
             .drafts
             .get(&self.draft_key())
@@ -1874,7 +1875,7 @@ impl Shell {
                     .zip(observed.as_ref())
                     .filter(|_| viewport_width > feedback_width),
                 |line, ((side, number), observed)| {
-                    let observed = Rc::clone(observed);
+                    let observed = Arc::clone(observed);
                     let scope = if staged { "已暂存" } else { "工作区" };
                     line.child(
                         div()
@@ -1898,7 +1899,7 @@ impl Shell {
                                         .focus(|button| button.bg(palette.hover))
                                         .on_click(cx.listener(move |shell, _, window, cx| {
                                             shell.open_comment(
-                                                Rc::clone(&observed),
+                                                Arc::clone(&observed),
                                                 staged,
                                                 index,
                                                 format!(
