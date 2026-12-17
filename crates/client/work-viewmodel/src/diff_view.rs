@@ -121,21 +121,22 @@ impl Mark {
     }
 }
 
-fn validate(rows: &[DiffLine<'_>]) -> Result<Vec<Mark>, &'static str> {
-    let mut marks = Vec::with_capacity(rows.len());
+fn validate<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    mut mark_line: impl FnMut(Mark),
+) -> Result<(), &'static str> {
     let mut active: Option<(Range, Range)> = None;
     let mut headers = 0;
     let mut hunks = 0;
     let mut previous_end = (0, 0);
     let mut last_body: Option<(bool, bool)> = None;
     let mut eof = (false, false);
-    for row in rows {
-        let line = row.line.tokens.first().map_or("", |token| token.text);
+    for line in lines {
         if line == "\\ No newline at end of file" {
             let (old, new) = last_body.take().ok_or("invalid")?;
             eof.0 |= old;
             eof.1 |= new;
-            marks.push(Mark::plain("note"));
+            mark_line(Mark::plain("note"));
             continue;
         }
         last_body = None;
@@ -158,7 +159,7 @@ fn validate(rows: &[DiffLine<'_>]) -> Result<Vec<Mark>, &'static str> {
                     _ => return Err("invalid"),
                 }
                 last_body = Some((mark.old.is_some(), mark.new.is_some()));
-                marks.push(mark);
+                mark_line(mark);
                 continue;
             }
             active = None;
@@ -202,7 +203,7 @@ fn validate(rows: &[DiffLine<'_>]) -> Result<Vec<Mark>, &'static str> {
             active = Some((old, new));
             hunks += 1;
             headers = 3;
-            marks.push(Mark::plain("hunk"));
+            mark_line(Mark::plain("hunk"));
             continue;
         } else if headers != 0
             || ![
@@ -223,7 +224,7 @@ fn validate(rows: &[DiffLine<'_>]) -> Result<Vec<Mark>, &'static str> {
         {
             return Err("unsupported");
         }
-        marks.push(Mark::plain("meta"));
+        mark_line(Mark::plain("meta"));
     }
     if matches!(headers, 1 | 2)
         || active.is_some_and(|(old, new)| old.remaining > 0 || new.remaining > 0)
@@ -233,7 +234,23 @@ fn validate(rows: &[DiffLine<'_>]) -> Result<Vec<Mark>, &'static str> {
     if hunks == 0 {
         return Err("no_hunks");
     }
-    Ok(marks)
+    Ok(())
+}
+
+/// Count complete text hunks without building rows or feedback metadata.
+#[must_use]
+pub fn count_changes(source: &str) -> Option<LineCounts> {
+    if !file_view::can_present_rows(source) {
+        return None;
+    }
+    let mut counts = LineCounts::default();
+    validate(source.lines(), |mark| match mark.kind {
+        "add" => counts.added += 1,
+        "remove" => counts.removed += 1,
+        _ => {}
+    })
+    .ok()?;
+    Some(counts)
 }
 
 /// Validate the complete bounded patch before exposing any line numbers. A bad
@@ -261,8 +278,13 @@ pub fn present<'a>(source: &'a str, path: &str) -> DiffView<'a> {
         view.fallback_reason = Some("limit");
         return view;
     }
-    match validate(&view.rows) {
-        Ok(marks) => {
+    let mut marks = Vec::with_capacity(view.rows.len());
+    let lines = view
+        .rows
+        .iter()
+        .map(|row| row.line.tokens.first().map_or("", |token| token.text));
+    match validate(lines, |mark| marks.push(mark)) {
+        Ok(()) => {
             for (row, mark) in view.rows.iter_mut().zip(marks) {
                 row.line.kind = mark.kind;
                 row.old_number = mark.old;
@@ -382,6 +404,21 @@ pub fn feedback_draft<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn counting_matches_the_validated_preview() {
+        let patch = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n same\n-before\n+after\n";
+        for source in [
+            patch.to_owned(),
+            patch.replace('\n', "\r\n"),
+            patch.trim_end_matches("+after\n").into(),
+            patch.trim_end().into(),
+            "Binary files a/x and b/x differ\n".into(),
+            "\n".repeat(10_000),
+        ] {
+            assert_eq!(count_changes(&source), present(&source, "x").line_counts());
+        }
+    }
+
     #[test]
     fn counts_ignore_headers_and_require_complete_text_hunks() {
         let patch = "--- a/main\n+++ b/main\n@@ -1 +1,2 @@\n---body\n+++body\n+next\n";

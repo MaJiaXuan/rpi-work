@@ -213,8 +213,7 @@ pub(crate) async fn read_line_counts(
                     else {
                         return (file.path, None);
                     };
-                    let Some(scope) = diff_view::present(&diff.patch, &diff.path).line_counts()
-                    else {
+                    let Some(scope) = diff_view::count_changes(&diff.patch) else {
                         return (file.path, None);
                     };
                     counts = counts + scope;

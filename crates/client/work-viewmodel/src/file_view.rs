@@ -10,19 +10,22 @@ pub struct FileLine<'a> {
     pub tokens: Vec<code_tokens::Token<'a>>,
 }
 
+pub(super) fn can_present_rows(source: &str) -> bool {
+    source.len() <= 1024 * 1024
+        && source
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .take(10_000)
+            .count()
+            < 10_000
+}
+
 /// Reuse the bounded full-file lexer and its CRLF-aware row splitting. Keep the
 /// caller's original string separately for exact copying; rows are display only.
 pub fn present<'a>(source: &'a str, path: &str, diff: bool) -> Vec<FileLine<'a>> {
     // Bound rendered row/token work too, not only the lexer. Preserve the full
     // source in one literal text node rather than allocating a million rows.
-    if source.len() > 1024 * 1024
-        || source
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .take(10_000)
-            .count()
-            >= 10_000
-    {
+    if !can_present_rows(source) {
         return vec![FileLine {
             number: None,
             kind: "plain",
