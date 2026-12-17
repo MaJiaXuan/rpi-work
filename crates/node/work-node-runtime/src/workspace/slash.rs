@@ -427,7 +427,7 @@ mod skill_invocation_tests {
             "---\nname: other\nmsg: wrong skill\n---\nPrivate instructions.",
         )
         .unwrap();
-        assert!(catalog_skill_labels(vec![project, global])["review"].is_empty());
+        assert_eq!(catalog_skill_labels(vec![project, global])["review"], "");
         assert_eq!(
             label_from_facts(&json!({"msg":"  说明 ","description":"fallback"})).as_deref(),
             Some("说明")

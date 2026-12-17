@@ -83,7 +83,9 @@ fn snapshot_replay_borrows_tool_payloads_and_keeps_uncovered_updates() {
     let update = json!({"type":"tool_execution_update", "toolCallId":"call",
         "toolName":"read", "partialResult":{"content":[{"type":"text", "text":"progress"}]}});
     let annotated = identity.annotate_for_replay(&update, Some(2));
-    assert!(std::ptr::eq(annotated.as_ref(), &update));
+    assert!(
+        matches!(annotated, std::borrow::Cow::Borrowed(value) if std::ptr::eq(std::ptr::from_ref(value), std::ptr::from_ref(&update)))
+    );
     let snapshot = snapshot(
         vec![],
         vec![
@@ -93,7 +95,7 @@ fn snapshot_replay_borrows_tool_payloads_and_keeps_uncovered_updates() {
     );
     let projection = projection_from_snapshot(&snapshot).unwrap();
     assert_eq!(projection.cursor, Some(2));
-    assert!(!projection.blocks.is_empty());
+    assert_ne!(projection.blocks, []);
 }
 
 #[test]
