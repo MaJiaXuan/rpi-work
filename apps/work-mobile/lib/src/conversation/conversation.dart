@@ -4107,9 +4107,9 @@ class _ConversationScreenState extends State<ConversationScreen>
           ? theme.colorScheme.error
           : null,
     );
-    final (status, statusMark) = switch (sessionStatus) {
-      _ when connectionLabel != null => (
-        connectionLabel,
+    final (linkLabel, linkMark) = switch (connectionLabel) {
+      final label? => (
+        label,
         issue != null || (_connectionError != null && _syncStep == null)
             ? mark(LucideIcons300.unplug)
             : const WorkReconnectIndicator(),
@@ -4126,6 +4126,12 @@ class _ConversationScreenState extends State<ConversationScreen>
         context.tr('实时连接已暂停', 'Live connection paused'),
         mark(LucideIcons300.unplug),
       ),
+      _ => (context.tr('已连接', 'Connected'), const WorkConnectedDot()),
+    };
+    final isActiveSession =
+        running || stopping || activeSessionStatusLabel(sessionStatus) != null;
+    final (sessionMarkLabel, sessionMark) = switch (sessionStatus) {
+      _ when isActiveSession && !_caughtUp => (null, null),
       _ when stopping => (stoppingLabel, mark(LucideIcons300.circleStop)),
       'awaiting_input' ||
       'waiting_for_input' => (sessionLabel!, mark(LucideIcons300.circlePause)),
@@ -4133,7 +4139,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       'starting' => (sessionLabel!, mark(LucideIcons300.clock)),
       'cancelling' ||
       'stopping' => (sessionLabel!, mark(LucideIcons300.circleStop)),
-      'offline' => (sessionLabel!, mark(LucideIcons300.unplug)),
+      'offline' => (null, null),
       'closed' => (sessionLabel!, mark(LucideIcons300.circleX)),
       _ when _pendingResume => (
         SessionIssue.needsResume.localizedLabel(context: context),
@@ -4149,7 +4155,8 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
       _ when running => (runningLabel, const WorkRunningDot()),
       _
-          when pending &&
+          when _caughtUp &&
+              pending &&
               !_submission.unknown &&
               !_submission.queueOutcomeUnknown =>
         (
@@ -4160,8 +4167,20 @@ class _ConversationScreenState extends State<ConversationScreen>
         context.tr('本轮已完成', 'Turn completed'),
         mark(LucideIcons300.circleCheck),
       ),
-      _ => (context.tr('已连接', 'Connected'), const WorkConnectedDot()),
+      _ => (null, null),
     };
+    Widget headerMark(String label, Widget child) => SizedBox.square(
+      dimension: 22,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Semantics(
+          liveRegion: true,
+          label: label,
+          child: Center(child: child),
+        ),
+      ),
+    );
     final runtimeNotice = switch (_submission) {
       _ when _submission._writingRuntimeChoice => context.tr(
         '正在提交并核对会话配置…',
@@ -4312,19 +4331,11 @@ class _ConversationScreenState extends State<ConversationScreen>
                     onPressed: _showSessionNode,
                     icon: const Icon(workNodeIcon, size: 19),
                   ),
-                if (!narrow || width >= leadingCount * 48 + 192)
-                  SizedBox.square(
-                    dimension: narrow ? 24 : 42,
-                    child: Tooltip(
-                      message: status,
-                      excludeFromSemantics: true,
-                      child: Semantics(
-                        liveRegion: true,
-                        label: status,
-                        child: Center(child: statusMark),
-                      ),
-                    ),
-                  ),
+                if (!narrow || width >= leadingCount * 48 + 192) ...[
+                  headerMark(linkLabel, linkMark),
+                  if (sessionMarkLabel != null && sessionMark != null)
+                    headerMark(sessionMarkLabel, sessionMark),
+                ],
                 if (!compactActions) ...[
                   if (hasTools)
                     IconButton(

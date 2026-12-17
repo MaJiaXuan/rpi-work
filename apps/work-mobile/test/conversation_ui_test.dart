@@ -2593,6 +2593,7 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byTooltip('本轮已完成'), findsOneWidget);
       expect(icon(LucideIcons300.circleCheck), findsOneWidget);
+      expect(find.byTooltip('已连接'), findsOneWidget);
 
       node.emit('agent_start', 10);
       await t.pump();
@@ -2622,8 +2623,37 @@ void main() {
     await _open(t, node);
     await t.pumpAndSettle();
     expect(find.byTooltip('本轮已完成'), findsOneWidget);
-    expect(find.byType(WorkConnectedDot), findsNothing);
+    expect(find.byType(WorkConnectedDot), findsOneWidget);
   });
+
+  testWidgets(
+    'a known completion remains visible during a separate reconnect',
+    (t) async {
+      _display(t, const Size(320, 780), scale: 1);
+      final node = _Node()
+        ..frame = _snapshot(latestSettlement: const {'outcome': 'completed'});
+      node.recovery.networkChanged('wifi:1');
+      await _open(t, node, drawer: const Drawer());
+      final completed = find.byTooltip('本轮已完成');
+      expect(completed.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('已连接').hitTestable(), findsOneWidget);
+      node.recovery.networkChanged('offline');
+      await t.pump();
+      expect(completed.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('已连接'), findsNothing);
+      node.autoSubscribe = false;
+      node.recovery.networkChanged('mobile:1');
+      await t.pump();
+      expect(completed.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('正在恢复对话…').hitTestable(), findsOneWidget);
+      node.subscribe!();
+      await t.pumpAndSettle();
+      expect(completed.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('已连接').hitTestable(), findsOneWidget);
+      expect(node.prompts, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'manual reconnect can replace a stalled subscription on a reachable node',
