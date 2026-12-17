@@ -471,6 +471,7 @@ class ConversationScreen extends StatefulWidget {
     this.scaffoldKey,
     this.aggregateTools = true,
     this.sessionStatusChanged,
+    this.turnCompleted,
     this.previewChanged,
     this.openProject,
     this.openProjectLink,
@@ -495,6 +496,7 @@ class ConversationScreen extends StatefulWidget {
   final GlobalKey<ScaffoldState>? scaffoldKey;
   final bool aggregateTools;
   final ValueChanged<String?>? sessionStatusChanged;
+  final VoidCallback? turnCompleted;
   final ValueChanged<String>? previewChanged;
   final VoidCallback? openProject;
   final bool Function(String? href)? openProjectLink;
@@ -1584,6 +1586,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (wasCaughtUp && !_caughtUp) _expectReplay(generation);
     if (!wasCaughtUp && _caughtUp) _caughtUpNow();
     if (event.type == 'agent_settled') {
+      if (live && event.data['outcome'] == 'completed') {
+        widget.turnCompleted?.call();
+      }
       if (widget.node.keepsHistory) {
         widget.node
             .snapshot(

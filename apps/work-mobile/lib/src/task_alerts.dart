@@ -51,16 +51,14 @@ class WorkspaceTaskAlerts {
       final identity = _identity(session.latestSettlement);
       final unseen =
           identity == null || _seenSettlements.add((session.id, identity));
-      if (before == null ||
-          before.archived ||
-          session.archived ||
-          session.id == selectedId) {
+      if (before == null || before.archived || session.archived) {
         continue;
       }
+      final selected = session.id == selectedId;
       final status = catalogSessionStatus(session);
       final oldStatus = catalogSessionStatus(before);
       if (_awaitingInput(status)) {
-        if (enabled && !_awaitingInput(oldStatus)) {
+        if (enabled && !selected && !_awaitingInput(oldStatus)) {
           alerts.add((session, TaskAlertKind.input));
         }
         continue;
@@ -70,7 +68,6 @@ class WorkspaceTaskAlerts {
         continue;
       }
       final oldActive = activeSessionStatusLabel(oldStatus) != null;
-      if (_afterPause && !oldActive) continue;
       final settlement = session.latestSettlement;
       final kind = switch (settlement?['outcome']) {
         'completed' => TaskAlertKind.completed,
@@ -83,8 +80,13 @@ class WorkspaceTaskAlerts {
         continue;
       }
       if (!unseen || (identity == null && !oldActive)) continue;
-      onResult?.call(session, kind);
-      if (enabled) alerts.add((session, kind));
+      // List unread state also tracks the open conversation. Pop-up and
+      // system notifications still require a different conversation.
+      final notify = !selected && (!_afterPause || oldActive);
+      if (notify || kind == TaskAlertKind.completed) {
+        onResult?.call(session, kind);
+      }
+      if (enabled && notify) alerts.add((session, kind));
     }
     _previous = next;
     _afterPause = false;

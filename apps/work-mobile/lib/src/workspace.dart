@@ -593,6 +593,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   Future<void> _refresh({
     bool manual = false,
     bool reconnecting = false,
+    bool afterCompletion = false,
   }) async {
     if (_busy || widget.node == null || !_foreground) return;
     final link = widget.node!.recovery;
@@ -604,7 +605,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     _refreshTimer?.cancel();
     final active = _loading;
     if (active != null) {
-      if (!manual) return active;
+      if (!manual && !afterCompletion) return active;
       await active;
       if (!mounted ||
           _busy ||
@@ -1376,9 +1377,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       final icon? => Icon(
         icon,
         size: 15,
-        color: icon == LucideIcons300.circleAlert
-            ? colors.error
-            : colors.onSurfaceVariant,
+        color: switch (icon) {
+          LucideIcons300.circleAlert => colors.error,
+          LucideIcons300.mail => colors.primary,
+          _ => colors.onSurfaceVariant,
+        },
         semanticLabel: indicator.label,
       ),
       null => Semantics(label: indicator.label, child: const WorkRunningDot()),
@@ -2145,6 +2148,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             aggregateTools: _aggregateTools.value,
             sessionStatusChanged: (status) =>
                 _sessionStatusChanged(selected.id, status),
+            turnCompleted: () => unawaited(_refresh(afterCompletion: true)),
             authorizationLost: widget.authorizationLost,
             authorizationRevision: widget.authorizationRevision,
             reauthorize: widget.reauthorize,
@@ -2822,6 +2826,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       color: colors.onSurfaceVariant,
     );
     final selected = session.id == _lastSessionId;
+    final unread = _sidebar.has('unread:${session.id}');
     final time = compact ? null : _updatedLabel(session.lastSentAt, now);
     void menu([Offset? position]) =>
         _sessionActions(session, position, closeDrawer);
@@ -2915,9 +2920,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                                       style: theme.textTheme.titleSmall
                                           ?.copyWith(
                                             fontSize: 15,
-                                            fontWeight: compact && !selected
+                                            fontWeight:
+                                                compact && !selected && !unread
                                                 ? FontWeight.w500
                                                 : FontWeight.w700,
+                                            color: unread
+                                                ? colors.primary
+                                                : null,
                                           ),
                                     ),
                                   ),

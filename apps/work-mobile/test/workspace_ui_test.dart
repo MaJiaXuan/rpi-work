@@ -189,6 +189,69 @@ void main() {
     expect(_statusIcon('未读'), findsNothing);
   });
 
+  testWidgets(
+    'the open conversation marks completion unread until its row is tapped',
+    (t) async {
+      _setViewport(t, const Size(390, 820));
+      final node = _Node(_catalog(sessions: [_session('a', 'Current work')]));
+      await _show(t, node);
+      await t.tap(find.text('Current work'));
+      await t.pumpAndSettle();
+      final toggle = find.byTooltip('打开会话侧栏');
+      final row = find.descendant(
+        of: _drawer,
+        matching: find.widgetWithText(InkWell, 'Current work'),
+      );
+      final unread = find.descendant(of: row, matching: _statusIcon('未读'));
+      final title = find.descendant(
+        of: row,
+        matching: find.text('Current work'),
+      );
+      node.emit('agent_start', 1);
+      await t.pump();
+      node.data = _catalog(
+        sessions: [
+          _session(
+            'a',
+            'Current work',
+            seq: 2,
+            latestSettlement: const {'outcome': 'completed', 'seq': 2},
+          ),
+        ],
+      );
+      node.snapshotCursor = 2;
+      node.emit('agent_settled', 2, const {'outcome': 'completed'});
+      await t.pumpAndSettle();
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(unread, findsOneWidget);
+      expect(
+        t
+            .widget<Icon>(
+              find.descendant(
+                of: row,
+                matching: find.byIcon(LucideIcons300.mail),
+              ),
+            )
+            .color,
+        Theme.of(t.element(title)).colorScheme.primary,
+      );
+      expect(find.byType(WorkNotice), findsNothing);
+      await t.tap(row);
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 30));
+      await t.pumpAndSettle();
+      await t.tap(toggle);
+      await t.pumpAndSettle();
+      expect(unread, findsNothing);
+      expect(
+        find.descendant(of: row, matching: _statusIcon('已完成')),
+        findsOneWidget,
+      );
+      expect(node.openedSessions, ['a']);
+    },
+  );
+
   testWidgets('hiding a project changes only this device and can be undone', (
     tester,
   ) async {
