@@ -162,12 +162,10 @@ class _ToolDiff {
 Widget _toolDiffPreview(BuildContext context, ThemeData theme, _ToolDiff diff) {
   final dark = theme.brightness == Brightness.dark;
   final code = diff.code;
-  final fontSize = WorkPreferences.of(context).codeFontSize;
-  final lineHeight = WorkPreferences.of(context).messageLineHeight;
-  final rowHeight =
-      MediaQuery.textScalerOf(context).scale(fontSize) * (lineHeight + 0.1) + 2;
-  return _toolSections([
-    Wrap(
+  return WorkCodeView(
+    code: code,
+    lineHeight: WorkPreferences.of(context).messageLineHeight,
+    previewTitle: Wrap(
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 8,
       children: [
@@ -187,16 +185,7 @@ Widget _toolDiffPreview(BuildContext context, ThemeData theme, _ToolDiff diff) {
             style: TextStyle(color: Color(dark ? 0xffffdcd7 : 0xff82071e)),
           ),
         ],
-        if (code.completePatch case final patch?)
-          WorkContentActions(context.tr('补丁操作', 'Patch actions'), [
-            workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),
-          ]).button(),
       ],
     ),
-    SizedBox(
-      // Reserve space for the embedded code viewer toolbar.
-      height: 48 + (rowHeight * code.lines.length).clamp(0.0, 200.0),
-      child: WorkCodeView(code: code, lineHeight: lineHeight),
-    ),
-  ], spacing: 4);
+  );
 }

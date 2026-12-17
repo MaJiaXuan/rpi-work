@@ -933,6 +933,84 @@ void main() {
     expect(_text(patch), findsNothing);
   });
 
+  testWidgets('narrow tool diff keeps its actions beside the title and wraps', (
+    tester,
+  ) async {
+    final removed =
+        '-                ${'read_previous_pixels().zip(expected_pixels) ' * 3}';
+    final added =
+        '+                ${'assert_eq!(actual_pixels, expected_pixels); ' * 3}';
+    const header = '--- a/message_attachments.rs';
+    final patch =
+        '$header\n+++ b/message_attachments.rs\n@@ -2114 +2111 @@\n$removed\n$added\n';
+    final transcript = _snapshot()
+      ..apply(
+        _tool('end', 1, {
+          'toolName': 'edit',
+          'args': {'path': 'message_attachments.rs'},
+          'details': {'patch': patch},
+          'result': 'ok',
+        }),
+      );
+    await _render(tester, transcript, durationLabel: '19 毫秒（已记录）');
+    await tester.tap(_text('edit'));
+    await tester.pumpAndSettle();
+    final title = _text('变更差异').hitTestable();
+    final full = find.byTooltip('全屏').hitTestable();
+    expect(tester.getCenter(full).dy, closeTo(tester.getCenter(title).dy, 1));
+    expect(tester.widget<Text>(find.text(header)).maxLines, 1);
+    final line = find.text(removed);
+    expect(tester.widget<Text>(line).softWrap, isTrue);
+    expect(tester.getSize(line).width, greaterThan(145));
+    final horizontal = find.byWidgetPredicate(
+      (widget) =>
+          widget is SingleChildScrollView &&
+          widget.scrollDirection == Axis.horizontal,
+    );
+    expect(horizontal, findsNothing);
+
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.tap(find.byTooltip('差异操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(_text('复制补丁').hitTestable());
+    await tester.pumpAndSettle();
+    expect(copied, patch);
+    await tester.tap(find.byTooltip('差异操作'));
+    await tester.pumpAndSettle();
+    await tester.tap(_text('关闭自动换行'));
+    await tester.pumpAndSettle();
+    expect(horizontal, findsOneWidget);
+    await tester.tap(full);
+    await tester.pumpAndSettle();
+    expect(find.byType(CloseButton).hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('并排差异'));
+    await tester.pumpAndSettle();
+    Finder fullLine(String text) => find.descendant(
+      of: find
+          .ancestor(
+            of: find.byType(CloseButton),
+            matching: find.byType(Scaffold),
+          )
+          .first,
+      matching: find.text(text),
+    );
+    expect(
+      tester.getTopLeft(fullLine(removed)).dy,
+      tester.getTopLeft(fullLine(added)).dy,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('requested edit preview omits unavailable line numbers', (
     tester,
   ) async {

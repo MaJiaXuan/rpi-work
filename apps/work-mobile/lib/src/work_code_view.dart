@@ -227,6 +227,7 @@ class WorkCodeView extends StatefulWidget {
     this.targetLine,
     this.lineHeight,
     this.onReference,
+    this.previewTitle,
   });
   final WorkCodeContent code;
   final int? targetLine;
@@ -234,6 +235,8 @@ class WorkCodeView extends StatefulWidget {
   final String? originalPath;
   final double? lineHeight;
   final ValueChanged<String>? onReference;
+  // Tool diffs use a bounded, wrapped preview with an integrated toolbar.
+  final Widget? previewTitle;
 
   @override
   State<WorkCodeView> createState() => _WorkCodeViewState();
@@ -315,7 +318,8 @@ class _WorkCodeViewState extends State<WorkCodeView> {
 
   Widget _viewer(BuildContext context, StateSetter? refresh) {
     final prefs = WorkPreferences.of(context);
-    final wrap = _wrap ?? prefs.wrapCode;
+    final previewTitle = refresh == null ? widget.previewTitle : null;
+    final wrap = _wrap ?? (widget.previewTitle != null || prefs.wrapCode);
     final code = widget.code;
     final path = widget.path;
     final update = refresh ?? setState;
@@ -351,6 +355,8 @@ class _WorkCodeViewState extends State<WorkCodeView> {
           label: context.tr('引用文件', 'Reference file'),
           icon: Icons.alternate_email,
         ),
+      if (code.completePatch case final patch? when widget.previewTitle != null)
+        workCopyItem(context, context.tr('复制补丁', 'Copy patch'), patch),
     ];
     final style = Theme.of(context).textTheme.bodySmall!.copyWith(
       fontFamily: 'monospace',
@@ -366,9 +372,11 @@ class _WorkCodeViewState extends State<WorkCodeView> {
     final charWidth = measure.width;
     final height = measure.height.ceilToDouble() + 3;
     measure.dispose();
+    final gutterPadding = previewTitle == null ? 8.0 : 4.0;
     final gutter = code._replacement || !prefs.showCodeLineNumbers
         ? 0.0
-        : (code.numberWidth + 1) * charWidth + 8;
+        : code.numberWidth * charWidth +
+              (previewTitle == null ? charWidth + 8 : 8);
     final pairs = _split ? (_pairs ??= _splitRows(code)) : null;
     final rows = _CodeRows(
       view: widget,
@@ -378,10 +386,43 @@ class _WorkCodeViewState extends State<WorkCodeView> {
       gutter: gutter,
       rowHeight: height,
       charWidth: charWidth,
+      gutterPadding: gutterPadding,
+      shrinkWrap: previewTitle != null,
       onReference: widget.onReference == null ? null : _reference,
+    );
+    Widget button(WorkMenuItem<VoidCallback> tool) => SizedBox.square(
+      dimension: 44,
+      child: IconButton(
+        onPressed: tool.value,
+        tooltip: tool.label,
+        icon: Icon(tool.icon, size: 20),
+      ),
     );
     return LayoutBuilder(
       builder: (context, size) {
+        if (previewTitle != null) {
+          final showFullscreen = size.maxWidth >= 160;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: previewTitle),
+                  if (showFullscreen) button(tools.first),
+                  WorkContentActions(
+                    context.tr('差异操作', 'Diff actions'),
+                    showFullscreen ? tools.sublist(1) : tools,
+                  ).button(),
+                ],
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: rows,
+              ),
+            ],
+          );
+        }
         if (size.maxHeight < 80 || size.maxWidth < tools.length * 44) {
           return Row(
             children: [
@@ -400,17 +441,7 @@ class _WorkCodeViewState extends State<WorkCodeView> {
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                for (final tool in tools)
-                  SizedBox.square(
-                    dimension: 44,
-                    child: IconButton(
-                      onPressed: tool.value,
-                      tooltip: tool.label,
-                      icon: Icon(tool.icon, size: 20),
-                    ),
-                  ),
-              ],
+              children: [for (final tool in tools) button(tool)],
             ),
             Expanded(child: rows),
           ],
@@ -431,13 +462,16 @@ class _CodeRows extends StatelessWidget {
     required this.gutter,
     required this.rowHeight,
     required this.charWidth,
+    required this.gutterPadding,
+    required this.shrinkWrap,
     required this.onReference,
   });
   final WorkCodeView view;
   final bool wrap;
   final List<_Pair>? pairs;
   final TextStyle style;
-  final double gutter, rowHeight, charWidth;
+  final double gutter, rowHeight, charWidth, gutterPadding;
+  final bool shrinkWrap;
   final ValueChanged<String>? onReference;
 
   @override
@@ -454,7 +488,7 @@ class _CodeRows extends StatelessWidget {
     final count = pairs?.length ?? code.lines.length;
     return LayoutBuilder(
       builder: (context, size) {
-        final columns = code.isDiff && pairs == null ? 2 : 1;
+        final columns = code.isDiff && pairs == null && !shrinkWrap ? 2 : 1;
         final sides = pairs == null ? 1 : 2;
         final width = math.max(
           size.maxWidth,
@@ -468,11 +502,17 @@ class _CodeRows extends StatelessWidget {
           if (pair == null ||
               (pair.left == pair.right &&
                   code._row(pair.left)?.oldLine == null)) {
+            final line = pair?.left ?? index;
+            final kind = code._row(line)?.kind;
             return _cell(
               context,
-              index: pair?.left ?? index,
+              index: line,
               side: _Side.unified,
-              span: pair != null,
+              span:
+                  pair != null ||
+                  (shrinkWrap &&
+                      code.isDiff &&
+                      (kind == null || kind == _LineKind.hunk)),
             );
           }
           final row = Row(
@@ -512,7 +552,8 @@ class _CodeRows extends StatelessWidget {
         final list = CustomScrollView(
           key: ValueKey((code, start, wrap, pairs != null)),
           primary: false,
-          center: center,
+          shrinkWrap: shrinkWrap,
+          center: shrinkWrap ? null : center,
           slivers: [
             if (start > 0) sliver(null, start, (i) => start - 1 - i),
             sliver(center, count - start, (i) => i + start),
@@ -618,8 +659,7 @@ class _CodeRows extends StatelessWidget {
     ]);
     Widget number(int? value) => Container(
       width: this.gutter,
-      color: gutter,
-      padding: const EdgeInsets.only(right: 8),
+      padding: EdgeInsets.only(right: gutterPadding),
       child: Text(
         value?.toString() ?? '',
         textAlign: TextAlign.right,
@@ -632,13 +672,18 @@ class _CodeRows extends StatelessWidget {
         ),
       ),
     );
+    // Keep patch headers from taking several rows in a short preview.
+    final previewHeader = shrinkWrap && code.isDiff && span;
+    final wrapLine = wrap && !previewHeader;
     Widget body = Text(
       line.replaceAll('\t', '    '),
       style: lineStyle,
       textDirection: TextDirection.ltr,
-      softWrap: wrap,
-      maxLines: wrap ? null : 1,
-      overflow: TextOverflow.clip,
+      softWrap: wrapLine,
+      maxLines: wrapLine ? null : 1,
+      overflow: previewHeader && wrap
+          ? TextOverflow.ellipsis
+          : TextOverflow.clip,
     );
     // A long line on one side must not push the other side off screen.
     if (pairs != null && !wrap) {
@@ -648,24 +693,44 @@ class _CodeRows extends StatelessWidget {
         child: body,
       );
     }
+    final showNumbers = this.gutter > 0 && !span;
+    final twoNumbers = code.isDiff && side == _Side.unified && !shrinkWrap;
+    final visibleLine = !code.isDiff
+        ? index + 1
+        : old && !twoNumbers
+        ? row?.oldLine
+        : row?.newLine;
+    final content = Row(
+      textDirection: TextDirection.ltr,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showNumbers) ...[
+          if (twoNumbers) number(row?.oldLine),
+          number(visibleLine),
+        ],
+        Expanded(child: body),
+      ],
+    );
     return actions.region(
       context,
       Semantics(
         selected: selected ? true : null,
         child: ColoredBox(
           color: background,
-          child: Row(
-            textDirection: TextDirection.ltr,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (this.gutter > 0 && !span) ...[
-                if (code.isDiff && side != _Side.current) number(row?.oldLine),
-                if (side != _Side.old)
-                  number(code.isDiff ? row?.newLine : index + 1),
-              ],
-              Expanded(child: body),
-            ],
-          ),
+          child: showNumbers && gutter != null
+              ? Stack(
+                  children: [
+                    Positioned(
+                      left: 0,
+                      top: 0,
+                      bottom: 0,
+                      width: this.gutter * (twoNumbers ? 2 : 1),
+                      child: ColoredBox(color: gutter),
+                    ),
+                    content,
+                  ],
+                )
+              : content,
         ),
       ),
     );
