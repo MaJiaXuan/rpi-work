@@ -2547,14 +2547,82 @@ void main() {
   testWidgets('051 subscription handshake displays connecting and gates send', (
     t,
   ) async {
+    _display(t, const Size(320, 780), scale: 1);
     final node = _Node()..autoSubscribe = false;
-    await _open(t, node, draft: '待发送');
-    expect(find.byTooltip('正在恢复对话…'), findsOneWidget);
+    await _open(t, node, draft: '待发送', drawer: const Drawer());
+    final header = find.byType(AppBar);
+    Finder mark(Finder finder) => find.descendant(of: header, matching: finder);
+    expect(mark(find.byTooltip('正在恢复对话…')), findsOneWidget);
+    final bars = mark(
+      find.descendant(
+        of: find.byType(WorkReconnectIndicator),
+        matching: find.byType(DecoratedBox),
+      ),
+    );
+    List<double> opacities() => [
+      for (final bar in t.widgetList<DecoratedBox>(bars))
+        (bar.decoration as BoxDecoration).color!.a,
+    ];
+    expect(bars, findsNWidgets(3));
+    final initial = opacities();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(opacities(), isNot(initial));
     expect(find.byTooltip('实时连接中断'), findsNothing);
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();
     await t.pump();
     expect(_enabled(t, _send), isTrue);
+    expect(mark(find.byTooltip('已连接')), findsOneWidget);
+    expect(mark(find.byType(WorkConnectedDot)), findsOneWidget);
+    expect(mark(find.byIcon(LucideIcons300.circleCheck)), findsNothing);
+  });
+
+  testWidgets(
+    'the conversation marks completion, failure and intentional stop separately',
+    (t) async {
+      final node = _Node();
+      await _open(t, node);
+      final header = find.byType(AppBar);
+      Finder icon(IconData data) =>
+          find.descendant(of: header, matching: find.byIcon(data));
+      expect(find.byTooltip('已连接'), findsOneWidget);
+      expect(find.byTooltip('本轮已完成'), findsNothing);
+
+      node.emit('agent_start', 8);
+      node.emit('agent_settled', 9, {'outcome': 'completed'});
+      await t.pumpAndSettle();
+      expect(find.byTooltip('本轮已完成'), findsOneWidget);
+      expect(icon(LucideIcons300.circleCheck), findsOneWidget);
+
+      node.emit('agent_start', 10);
+      await t.pump();
+      await t.pump();
+      expect(find.byTooltip('本轮已完成'), findsNothing);
+      expect(find.byType(WorkRunningDot), findsOneWidget);
+      node.emit('agent_settled', 11, {'outcome': 'failed', 'error': '运行失败的详情'});
+      await t.pumpAndSettle();
+      expect(find.byTooltip('已中断'), findsOneWidget);
+      final error = t.widget<Icon>(icon(LucideIcons300.circleAlert));
+      expect(error.color, Theme.of(t.element(header)).colorScheme.error);
+
+      node.emit('agent_start', 12);
+      node.emit('agent_settled', 13, {'outcome': 'aborted'});
+      await t.pumpAndSettle();
+      expect(find.byTooltip('已中断'), findsNothing);
+      expect(find.byTooltip('本轮已停止'), findsOneWidget);
+      expect(icon(LucideIcons300.circleStop), findsOneWidget);
+    },
+  );
+
+  testWidgets('reopening a settled conversation restores the completion mark', (
+    t,
+  ) async {
+    final node = _Node()
+      ..frame = _snapshot(latestSettlement: const {'outcome': 'completed'});
+    await _open(t, node);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('本轮已完成'), findsOneWidget);
+    expect(find.byType(WorkConnectedDot), findsNothing);
   });
 
   testWidgets(
@@ -2867,7 +2935,7 @@ void main() {
       lateSubscription();
       await t.pump();
       expect(find.text('正在恢复对话…'), findsOneWidget);
-      expect(find.byType(WorkReconnectIndicator), findsOneWidget);
+      expect(find.byType(WorkReconnectIndicator), findsNWidgets(2));
       expect(_enabled(t, _send), isFalse);
       expect(node.recovery.recoveries, 0);
       node.subscribe!();
@@ -2956,7 +3024,7 @@ void main() {
     node.autoSubscribe = false;
     snapshot.complete(node.frame);
     await t.pump();
-    expect(find.byType(WorkReconnectIndicator), findsOneWidget);
+    expect(find.byType(WorkReconnectIndicator), findsNWidgets(2));
     expect(find.text('正在恢复对话…'), findsOneWidget);
     expect(offline.hitTestable(), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
@@ -3740,7 +3808,7 @@ void main() {
       final banner = find.byType(WorkOfflineNotice);
       expect(t.widget<WorkOfflineNotice>(banner).compact, isTrue);
       expect(find.text('当前离线，网络恢复后自动连接').hitTestable(), findsOneWidget);
-      expect(find.byTooltip('当前离线，网络恢复后自动连接'), findsNothing);
+      expect(find.byTooltip('当前离线，网络恢复后自动连接'), findsOneWidget);
       expect(
         t.getTopLeft(banner).dy,
         closeTo(t.getBottomLeft(find.byType(AppBar)).dy, 1),
@@ -3783,6 +3851,13 @@ void main() {
       await t.pumpAndSettle();
       final restored = find.text('连接已恢复');
       expect(restored.hitTestable(), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(WorkOfflineNotice),
+          matching: find.byType(WorkConnectedDot),
+        ),
+        findsOneWidget,
+      );
       expect(find.byTooltip('连接已恢复'), findsNothing);
       expect(
         t.getBottomLeft(restored).dy,
@@ -4915,6 +4990,7 @@ SessionSnapshot _snapshot({
   List<Json> messages = const [],
   List<Json> dialogs = const [],
   bool hasMore = false,
+  Json? latestSettlement,
 }) => SessionSnapshot(
   sessionId: 'conversation',
   status: status,
@@ -4923,6 +4999,7 @@ SessionSnapshot _snapshot({
   events: const [],
   pendingDialogs: dialogs,
   hasMore: hasMore,
+  latestSettlement: latestSettlement,
 );
 
 Json _toolResult(String id, String tool, {bool failed = false}) => {

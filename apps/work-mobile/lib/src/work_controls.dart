@@ -114,13 +114,7 @@ class WorkNodeConnectionIndicator extends StatelessWidget {
           null => context.tr('节点已连接', 'Node connected'),
           _ => context.tr('节点已连接 · 漫游连接', 'Node connected · Roaming'),
         },
-        Icon(
-          Icons.circle,
-          size: 9,
-          color: theme.brightness == Brightness.dark
-              ? const Color(0xff6be59e)
-              : const Color(0xff086939),
-        ),
+        const WorkConnectedDot(),
       ),
       WorkNodeConnectionStatus.disconnected => (
         context.tr('节点未连接', 'Node disconnected'),
@@ -136,6 +130,19 @@ class WorkNodeConnectionIndicator extends StatelessWidget {
       child: SizedBox.square(dimension: 20, child: Center(child: child)),
     );
   }
+}
+
+class WorkConnectedDot extends StatelessWidget {
+  const WorkConnectedDot({super.key});
+
+  @override
+  Widget build(BuildContext context) => Icon(
+    Icons.circle,
+    size: 9,
+    color: Theme.of(context).brightness == Brightness.dark
+        ? const Color(0xff6be59e)
+        : const Color(0xff086939),
+  );
 }
 
 /// The arrow points in the direction the message will move on tap.
@@ -336,10 +343,10 @@ class WorkOfflineNotice extends StatelessWidget {
               child: Center(
                 child: reconnecting
                     ? const WorkReconnectIndicator()
+                    : restored
+                    ? const WorkConnectedDot()
                     : Icon(
-                        restored
-                            ? LucideIcons300.circleCheck
-                            : LucideIcons300.unplug,
+                        LucideIcons300.unplug,
                         size: 16,
                         color: blocked ? colors.error : colors.onSurfaceVariant,
                       ),

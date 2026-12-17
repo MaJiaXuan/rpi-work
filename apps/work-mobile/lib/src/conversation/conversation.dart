@@ -1282,6 +1282,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   String? _timingEntry;
   bool _completedTurn = false;
+  String? _settlementOutcome;
 
   Future<void> _readTurnTiming(int generation) async {
     final transcript = _transcript;
@@ -1315,6 +1316,7 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   void _setSettlement(Json? settlement) {
     final outcome = settlement?['outcome'];
+    _settlementOutcome = outcome is String ? outcome : null;
     _completedTurn =
         outcome == 'completed' ||
         (outcome == null &&
@@ -4098,51 +4100,67 @@ class _ConversationScreenState extends State<ConversationScreen>
             _showSyncProgress ||
             _online);
     final showRestored = _restoredNotice?.isActive == true;
-    final (status, statusIcon) = switch (sessionStatus) {
+    Widget mark(IconData icon) => Icon(
+      icon,
+      size: 19,
+      color: icon == LucideIcons300.circleAlert
+          ? theme.colorScheme.error
+          : null,
+    );
+    final (status, statusMark) = switch (sessionStatus) {
       _ when connectionLabel != null => (
         connectionLabel,
         issue != null || (_connectionError != null && _syncStep == null)
-            ? LucideIcons300.unplug
-            : LucideIcons300.radio,
+            ? mark(LucideIcons300.unplug)
+            : const WorkReconnectIndicator(),
       ),
       _ when _loading => (
         context.tr('正在同步…', 'Syncing…'),
-        LucideIcons300.clock,
+        const WorkReconnectIndicator(),
       ),
       _ when !_online && _active => (
         context.tr('正在连接…', 'Connecting…'),
-        LucideIcons300.clock,
+        const WorkReconnectIndicator(),
       ),
       _ when !_online => (
         context.tr('实时连接已暂停', 'Live connection paused'),
-        LucideIcons300.unplug,
+        mark(LucideIcons300.unplug),
       ),
-      _ when stopping => (stoppingLabel, LucideIcons300.circleStop),
+      _ when stopping => (stoppingLabel, mark(LucideIcons300.circleStop)),
       'awaiting_input' ||
-      'waiting_for_input' => (sessionLabel!, LucideIcons300.circlePause),
-      'running' => (sessionLabel!, null),
-      'starting' => (sessionLabel!, LucideIcons300.clock),
-      'cancelling' || 'stopping' => (sessionLabel!, LucideIcons300.circleStop),
-      'offline' => (sessionLabel!, LucideIcons300.unplug),
-      'closed' => (sessionLabel!, LucideIcons300.circleX),
+      'waiting_for_input' => (sessionLabel!, mark(LucideIcons300.circlePause)),
+      'running' => (sessionLabel!, const WorkRunningDot()),
+      'starting' => (sessionLabel!, mark(LucideIcons300.clock)),
+      'cancelling' ||
+      'stopping' => (sessionLabel!, mark(LucideIcons300.circleStop)),
+      'offline' => (sessionLabel!, mark(LucideIcons300.unplug)),
+      'closed' => (sessionLabel!, mark(LucideIcons300.circleX)),
       _ when _pendingResume => (
         SessionIssue.needsResume.localizedLabel(context: context),
-        LucideIcons300.circlePause,
+        mark(LucideIcons300.circlePause),
       ),
+      _
+          when _settlementOutcome == 'aborted' ||
+              _settlementOutcome == 'cancelled' =>
+        (context.tr('本轮已停止', 'Turn stopped'), mark(LucideIcons300.circleStop)),
       _ when _canContinueRun => (
         SessionIssue.interrupted.localizedLabel(context: context),
-        LucideIcons300.circleAlert,
+        mark(LucideIcons300.circleAlert),
       ),
-      _ when running => (runningLabel, null),
+      _ when running => (runningLabel, const WorkRunningDot()),
       _
           when pending &&
               !_submission.unknown &&
               !_submission.queueOutcomeUnknown =>
         (
           context.tr('等待节点处理', 'Waiting for the node to process the request'),
-          LucideIcons300.clock,
+          mark(LucideIcons300.clock),
         ),
-      _ => (context.tr('已连接', 'Connected'), LucideIcons300.circleCheck),
+      _ when _settlementOutcome == 'completed' => (
+        context.tr('本轮已完成', 'Turn completed'),
+        mark(LucideIcons300.circleCheck),
+      ),
+      _ => (context.tr('已连接', 'Connected'), const WorkConnectedDot()),
     };
     final runtimeNotice = switch (_submission) {
       _ when _submission._writingRuntimeChoice => context.tr(
@@ -4294,18 +4312,16 @@ class _ConversationScreenState extends State<ConversationScreen>
                     onPressed: _showSessionNode,
                     icon: const Icon(workNodeIcon, size: 19),
                   ),
-                if (!narrow)
+                if (!narrow || width >= leadingCount * 48 + 192)
                   SizedBox.square(
-                    dimension: 42,
+                    dimension: narrow ? 24 : 42,
                     child: Tooltip(
                       message: status,
                       excludeFromSemantics: true,
                       child: Semantics(
                         liveRegion: true,
                         label: status,
-                        child: statusIcon == null
-                            ? const WorkRunningDot()
-                            : Icon(statusIcon, size: 19),
+                        child: Center(child: statusMark),
                       ),
                     ),
                   ),
