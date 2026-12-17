@@ -376,10 +376,12 @@ impl Shell {
         // clamps the offset before prepaint, which would look like the user
         // scrolled back to the live edge. Keep just enough height for the
         // current view and one pixel of separation until the reply grows.
+        // A disclosure click needs the real height so the hidden area closes.
         let distance = scroll.max_offset().height + scroll.offset().y;
         let column = if show_live
             && !page.tail_finished
             && has_messages
+            && !reading.disclosure_changed()
             && distance > px(0.)
             && scroll.offset().y < px(0.)
             && let Some(previous) = scroll.bounds_for_item(0)

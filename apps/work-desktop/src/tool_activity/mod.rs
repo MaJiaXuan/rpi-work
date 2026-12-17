@@ -106,6 +106,7 @@ impl Shell {
                     .reading
                     .set_open(shell.session, key.clone(), !open);
                 shell.schedule_reading_save(cx);
+                shell.repaint_transcript(cx);
                 cx.notify();
             }))
     }
