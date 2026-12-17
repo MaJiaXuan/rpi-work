@@ -2108,12 +2108,9 @@ mod tests {
             let actual = scaled_raster(png.get_ref(), ImageFormat::Png, 16).unwrap();
             assert_eq!(actual.size(0).width.0 as u32, expected.width());
             assert_eq!(actual.size(0).height.0 as u32, expected.height());
-            for (bgra, rgba) in actual
-                .as_bytes(0)
-                .unwrap()
-                .chunks_exact(4)
-                .zip(expected.pixels())
-            {
+            let (pixels, remainder) = actual.as_bytes(0).unwrap().as_chunks::<4>();
+            assert!(remainder.is_empty());
+            for (&bgra, rgba) in pixels.iter().zip(expected.pixels()) {
                 let [r, g, b, a] = rgba.0;
                 assert_eq!(bgra, [b, g, r, if transparent { a } else { 255 }]);
             }
