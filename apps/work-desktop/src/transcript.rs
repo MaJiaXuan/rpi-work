@@ -328,6 +328,7 @@ struct Viewport {
     active_user: Option<String>,
     jumped_user: Option<String>,
     revision: u64,
+    disclosure_changed: bool,
 }
 
 #[derive(Clone)]
@@ -679,7 +680,12 @@ impl Reading {
         if let Some(session) = session {
             self.open.entry(session).or_default().insert(key, open);
             self.invalidate_activity();
+            self.viewport.borrow_mut().disclosure_changed = true;
         }
+    }
+
+    pub(super) fn disclosure_changed(&self) -> bool {
+        self.viewport.borrow().disclosure_changed
     }
 
     fn invalidate_activity(&mut self) {
@@ -903,11 +909,12 @@ impl Reading {
             }
         }
         move |bounds, window, cx| {
+            let mut state = viewport.borrow_mut();
+            state.disclosure_changed = false;
             if keys.is_empty() {
-                viewport.borrow_mut().measured_rows = None;
+                state.measured_rows = None;
                 return;
             }
-            let mut state = viewport.borrow_mut();
             let current = scroll.offset().y;
             // Scroll jumps and dynamic row sizes can move a placeholder into
             // the viewport during prepaint. Invalidate before reusing it again.
@@ -1386,6 +1393,69 @@ mod tests {
         cx.run_until_parked();
         reply.push_str("- 继续生成\n");
         send(&reply, cx);
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn collapsing_long_reasoning_during_streaming_reclaims_its_height(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = live_window(cx);
+        let mut frame = streaming_frames()("Still generating");
+        frame.projection.blocks.insert(
+            0,
+            work_core::MessageBlock::Thinking {
+                id: "reasoning".into(),
+                text: "A long reasoning paragraph.\n\n".repeat(80),
+            },
+        );
+        let key = cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.expand_tool_activity = false;
+                shell.apply_frame(shell.session.unwrap(), frame, cx);
+                let Row::Activity { items, .. } = &shell.transcript.rows[64] else {
+                    panic!("expected the reasoning row before the live reply");
+                };
+                let [
+                    work_viewmodel::conversation::transcript_view::ActivityItem::Note {
+                        key, ..
+                    },
+                ] = items.as_slice()
+                else {
+                    panic!("expected one reasoning section");
+                };
+                format!("activity/{key}")
+            })
+        });
+        cx.run_until_parked();
+        let scroll = cx.update(|_, cx| shell.read(cx).transcript.scroll.clone());
+        let collapsed = scroll.max_offset().height;
+        let set_open = |open, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell
+                        .transcript
+                        .reading
+                        .set_open(shell.session, key.clone(), open);
+                    shell.repaint_transcript(cx);
+                });
+            });
+            cx.run_until_parked();
+        };
+        set_open(true, cx);
+        assert!(scroll.max_offset().height > collapsed + px(1000.));
+        let position = scroll.bounds().center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(28.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(scroll.offset().y > -scroll.max_offset().height);
+        set_open(false, cx);
+        assert!((scroll.max_offset().height - collapsed).abs() <= px(0.5));
         assert_eq!(scroll.offset().y, -scroll.max_offset().height);
     }
 
