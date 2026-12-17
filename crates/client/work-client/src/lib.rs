@@ -2541,27 +2541,24 @@ fn apply_live_message_event(
         .get("contentIndex")
         .and_then(Value::as_u64)
         .unwrap_or(0);
-    let retained_text = owner.as_deref().and_then(|owner| {
+    let retained_text = |owner: &str| {
         let content = messages
             .entries()
             .iter()
             .find(|item| entry_id(item) == Some(owner))?
             .get("content")?;
-        content
-            .as_str()
-            .or_else(|| {
-                let item = content
-                    .as_array()?
-                    .get(usize::try_from(block_index).ok()?)?;
-                matches!(
-                    item["type"].as_str(),
-                    Some("text" | "input_text" | "output_text")
-                )
-                .then(|| item.get("text").and_then(Value::as_str))
-                .flatten()
-            })
-            .map(str::to_owned)
-    });
+        content.as_str().or_else(|| {
+            let item = content
+                .as_array()?
+                .get(usize::try_from(block_index).ok()?)?;
+            matches!(
+                item["type"].as_str(),
+                Some("text" | "input_text" | "output_text")
+            )
+            .then(|| item.get("text").and_then(Value::as_str))
+            .flatten()
+        })
+    };
     let full_text_body = wire
         .data
         .get("message")
@@ -2582,11 +2579,16 @@ fn apply_live_message_event(
         EventKind::TextSnapshot { block_id, .. } if full_text_body => Some(block_id.clone()),
         _ => None,
     };
-    if let (Some(block_id), Some(text)) = (retained_block, retained_text) {
+    if let Some(block_id) = retained_block
+        && let Some(text) = owner.as_deref().and_then(retained_text)
+    {
         // Keep each structured text part separate and the hidden projection in
         // sync with its retained row. Empty starts still reset the stream, so
         // replay cannot append a delta twice to an already persisted body.
-        event.kind = EventKind::TextSnapshot { block_id, text };
+        event.kind = EventKind::TextSnapshot {
+            block_id,
+            text: text.to_owned(),
+        };
     }
     Ok(projection.apply(event))
 }
