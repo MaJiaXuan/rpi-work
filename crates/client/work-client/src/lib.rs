@@ -2301,22 +2301,24 @@ fn retained_text_delta(
                 })
             })
     });
-    if let Some(text) = existing.get("content").and_then(Value::as_str) {
-        let mut patched = existing.clone();
-        for (key, value) in message.as_object()? {
-            patched[key] = value.clone();
-        }
-        let text = projected.unwrap_or_else(|| {
-            if message[CLIENT_STREAM_STARTED] == true {
-                ""
-            } else {
-                text
-            }
-        });
-        patched["content"] = json!(format!("{text}{delta}"));
-        return Some(patched);
+    let previous_content = existing.get("content")?;
+    let existing = existing.as_object()?;
+    let message = message.as_object()?;
+    // The retained content will be replaced below. Copy only the metadata
+    // that survives, with the incoming event taking precedence.
+    let mut patched: serde_json::Map<_, _> = existing
+        .iter()
+        .filter(|(key, _)| key.as_str() != "content" && !message.contains_key(*key))
+        .chain(message.iter().filter(|(key, _)| key.as_str() != "content"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let stream_started = message.get(CLIENT_STREAM_STARTED) == Some(&Value::Bool(true));
+    if let Some(text) = previous_content.as_str() {
+        let text = projected.unwrap_or(if stream_started { "" } else { text });
+        patched.insert("content".into(), Value::String(format!("{text}{delta}")));
+        return Some(Value::Object(patched));
     }
-    let mut content = existing.get("content")?.as_array()?.clone();
+    let mut content = previous_content.as_array()?.clone();
     let index = data
         .get("contentIndex")
         .and_then(Value::as_u64)
@@ -2335,13 +2337,7 @@ fn retained_text_delta(
     }) {
         let retained = item.get("text").and_then(Value::as_str).unwrap_or_default();
         let mut text = if index as u64 == block_index {
-            projected.unwrap_or_else(|| {
-                if message[CLIENT_STREAM_STARTED] == true {
-                    ""
-                } else {
-                    retained
-                }
-            })
+            projected.unwrap_or(if stream_started { "" } else { retained })
         } else {
             retained
         }
@@ -2351,12 +2347,8 @@ fn retained_text_delta(
     } else {
         content.push(json!({"type":"text","text":delta}));
     }
-    let mut patched = existing.clone();
-    for (key, value) in message.as_object()? {
-        patched[key] = value.clone();
-    }
-    patched["content"] = json!(content);
-    Some(patched)
+    patched.insert("content".into(), Value::Array(content));
+    Some(Value::Object(patched))
 }
 
 /// A proven identity transfer, not a text/timestamp-based display filter.
