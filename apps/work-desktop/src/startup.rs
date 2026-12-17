@@ -24,10 +24,7 @@ pub(crate) fn open(cx: &mut App) -> gpui::Result<()> {
     cx.open_window(crate::window_options(cx), |window, cx| {
         let view = cx.new(|cx| Shell::new(Snapshot::disconnected(), None, window.appearance(), cx));
         crate::prepare_workbench(&view, window, cx, false);
-        view.update(cx, |shell, cx| {
-            shell.show_startup_changelog(window, cx);
-            shell.start_runtime(setup, window, cx);
-        });
+        view.update(cx, |shell, cx| shell.start_runtime(setup, window, cx));
         cx.new(|cx| Workbench::root(view, window, cx))
     })?;
     Ok(())
@@ -176,7 +173,7 @@ impl Shell {
                 }
             }
         });
-        self.startup = Some(Setup {
+        let mut setup = Setup {
             status: owner.snapshot(),
             owner,
             focus: cx.focus_handle(),
@@ -192,16 +189,9 @@ impl Shell {
             loading: false,
             read_error: None,
             _updates: task,
-        });
-        if self.changelog.is_none() {
-            self.begin_automatic_runtime();
-        }
-    }
-
-    pub(super) fn begin_automatic_runtime(&mut self) {
-        if let Some(setup) = &mut self.startup {
-            setup.begin(Selection::AutomaticInstall);
-        }
+        };
+        setup.begin(Selection::AutomaticInstall);
+        self.startup = Some(setup);
     }
 
     pub(super) fn runtime_dialog_open(&self) -> bool {
@@ -308,6 +298,7 @@ impl Shell {
             if active && collaboration_open {
                 shell.open_collaboration_settings(window, cx);
             }
+            shell.show_startup_changelog(window, cx);
         });
     }
 
