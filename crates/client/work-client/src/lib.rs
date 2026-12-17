@@ -2213,11 +2213,11 @@ fn reconcile_messages(
     let mut failures_between_matches = Vec::new();
     let mut remaining_matches = matches.iter().flatten().copied().peekable();
     let mut previous_match = None;
-    for (index, live) in messages.iter().enumerate() {
+    for (index, live) in std::mem::take(messages).into_iter().enumerate() {
         let owner = matches[index].map(|candidate| &canonical[candidate]);
         if let Some(owner) = owner {
             previous_match = remaining_matches.next();
-            if let (Some(old), Some(new)) = (entry_id(live), entry_id(owner)) {
+            if let (Some(old), Some(new)) = (entry_id(&live), entry_id(owner)) {
                 for block in &mut projection.blocks {
                     let id = match block {
                         work_core::MessageBlock::Text { id, .. }
@@ -2238,18 +2238,18 @@ fn reconcile_messages(
                 }
             }
         } else if index < boundary {
-            prefix.push(live.clone());
-        } else if message_role(live) == Some("assistant")
-            && assistant_failure(live).is_some()
+            prefix.push(live);
+        } else if message_role(&live) == Some("assistant")
+            && assistant_failure(&live).is_some()
             && let Some(&successor) = remaining_matches.peek()
             && previous_match.is_none_or(|previous| previous < successor)
         {
             // A failure missing from the snapshot still precedes the next
             // matched message. Keep it there when restoring a later reply.
-            failures_between_matches.push((successor, live.clone()));
+            failures_between_matches.push((successor, live));
         } else {
             // Older nodes may omit a just-finished live message from snapshots.
-            canonical.push(live.clone());
+            canonical.push(live);
         }
     }
     failures_between_matches.sort_by_key(|(successor, _)| *successor);
