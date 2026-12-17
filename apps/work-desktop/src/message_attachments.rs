@@ -13,6 +13,7 @@ use gpui::{
     Stateful, Task, Window, div, img, prelude::*, px,
 };
 use image::{ImageDecoder, ImageFormat, ImageReader};
+use ring::digest::{self, SHA256};
 use rpi_extcore::prompt::PromptBlock;
 use serde_json::Value;
 use work_viewmodel::conversation::{
@@ -467,6 +468,15 @@ impl<Source: Clone + Send + 'static> ImageLoad<Source> {
         load: impl FnOnce(Source) -> Option<Arc<RenderImage>> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let input = source.clone();
+        Self::start(source, move || load(input), cx)
+    }
+
+    fn start(
+        source: Source,
+        decode: impl FnOnce() -> Option<Arc<RenderImage>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Decoded thumbnails are unique to this keyed row. GPUI's atlas
         // otherwise keeps their texture after the last element is released.
         cx.on_release(|state, cx| {
@@ -475,8 +485,7 @@ impl<Source: Clone + Send + 'static> ImageLoad<Source> {
             }
         })
         .detach();
-        let input = source.clone();
-        let decode = cx.background_spawn(async move { load(input) });
+        let decode = cx.background_spawn(async move { decode() });
         let task = cx.spawn(async move |this, cx| {
             let result = decode.await;
             let _ = this.update(cx, |state, cx| {
@@ -530,8 +539,22 @@ impl ImageOrigin {
 #[derive(Clone)]
 struct ThumbnailSource {
     origin: ImageOrigin,
-    encoded: Arc<str>,
+    digest: digest::Digest,
     format: Option<ImageFormat>,
+}
+
+impl ThumbnailSource {
+    fn new(block: &Block, encoded: &str, format: Option<ImageFormat>) -> Self {
+        Self {
+            origin: ImageOrigin::from_block(block),
+            digest: digest::digest(&SHA256, encoded.as_bytes()),
+            format,
+        }
+    }
+
+    fn same_image(&self, other: &Self) -> bool {
+        self.format == other.format && self.digest.as_ref() == other.digest.as_ref()
+    }
 }
 
 fn encoded_thumbnail(
@@ -547,28 +570,26 @@ fn encoded_thumbnail(
     let Some(format) = preview_format(mime) else {
         return Some(None);
     };
-    let load = |cx: &mut Context<ImageLoad<ThumbnailSource>>| {
-        ImageLoad::new(
-            ThumbnailSource {
-                origin: ImageOrigin::from_block(block),
-                encoded: Arc::from(encoded),
-                format,
-            },
-            |source| decode_image(&source.encoded, source.format, PREVIEW_IMAGE_SIDE),
+    let load = |source, cx: &mut Context<ImageLoad<ThumbnailSource>>| {
+        // Only the decode task needs a copy of the encoded input. Keep a
+        // digest in the row state to reuse the thumbnail across snapshots.
+        let encoded = encoded.to_owned();
+        ImageLoad::start(
+            source,
+            move || decode_image(&encoded, format, PREVIEW_IMAGE_SIDE),
             cx,
         )
     };
-    let state = window.use_keyed_state("image-thumbnail", cx, |_, cx| load(cx));
+    let state = window.use_keyed_state("image-thumbnail", cx, |_, cx| {
+        load(ThumbnailSource::new(block, encoded, format), cx)
+    });
     let previous = &state.read(cx).source;
     if previous.format != format || !previous.origin.matches(block) {
-        // A streamed block may replace the image at the same location. Compare
-        // once on a new snapshot, then bind the existing decode to its owner.
-        if previous.format == format && previous.encoded.as_ref() == encoded {
-            state.update(cx, |state, _| {
-                state.source.origin = ImageOrigin::from_block(block)
-            });
+        let source = ThumbnailSource::new(block, encoded, format);
+        if previous.same_image(&source) {
+            state.update(cx, |state, _| state.source = source);
         } else {
-            state.update(cx, |state, cx| *state = load(cx));
+            state.update(cx, |state, cx| *state = load(source, cx));
         }
     }
     state.read(cx).result.clone()
@@ -2120,6 +2141,19 @@ mod tests {
         let owner = ImageOrigin::from_block(&inline);
         assert!(owner.matches(&inline.clone()));
         assert!(!owner.matches(&Block::Inline(Arc::new(json!({"data":"DDDD"})))));
+    }
+
+    #[test]
+    fn thumbnail_reuses_encoded_contents_across_snapshot_owners() {
+        let source = |encoded: &str, format| {
+            let block = Block::Inline(Arc::new(json!({"data":encoded})));
+            ThumbnailSource::new(&block, encoded, format)
+        };
+        let previous = source("AAAA", Some(ImageFormat::Png));
+        let next = source("AAAA", Some(ImageFormat::Png));
+        assert!(previous.same_image(&next));
+        assert!(!previous.same_image(&source("AAAB", Some(ImageFormat::Png))));
+        assert!(!previous.same_image(&source("AAAA", Some(ImageFormat::Jpeg))));
     }
 
     #[test]

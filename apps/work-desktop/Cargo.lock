@@ -10270,6 +10270,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest",
  "resvg",
+ "ring",
  "rpi-extcore 0.2.27",
  "rpi-mess",
  "serde",
