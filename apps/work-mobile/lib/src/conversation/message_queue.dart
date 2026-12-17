@@ -436,10 +436,8 @@ class _MessageQueuePanelState extends State<MessageQueuePanel> {
     final count = widget.priority.length + _items.length;
     final error = _readError;
     final notice = _notice;
-    if (count == 0 &&
-        !widget.pendingResume &&
-        error == null &&
-        notice == null) {
+    // A failed background read alone should not open an empty queue panel.
+    if (count == 0 && !widget.pendingResume && notice == null) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
