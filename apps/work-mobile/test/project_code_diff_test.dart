@@ -15,7 +15,10 @@ import 'support/node_tls.dart';
 
 const _bundle = 'dist/WorkrPi-rpi-agent-flow.app';
 
-Future<WorkNode> _browserNode({List<String>? images}) async {
+Future<WorkNode> _browserNode({
+  List<String>? images,
+  List<String?>? folderPages,
+}) async {
   const id = 'browser-test';
   final tls = await NodeTls.start();
   addTearDown(() => tls.server.close(force: true));
@@ -60,16 +63,38 @@ Future<WorkNode> _browserNode({List<String>? images}) async {
       return;
     }
     final value = switch (uri.pathSegments.last) {
+      'files' when path == 'gallery' && folderPages != null => () {
+        final cursor = uri.queryParameters['cursor'];
+        folderPages.add(cursor);
+        final first = cursor == null;
+        return {
+          'path': path,
+          'entries': [
+            for (final (name, kind)
+                in first
+                    ? [('first.txt', 'file'), ('subfolder', 'directory')]
+                    : [('photo.png', 'file'), ('last.txt', 'file')])
+              {'name': name, 'path': '$path/$name', 'kind': kind, 'size': 0},
+          ],
+          'pagination': {'complete': !first, if (first) 'nextCursor': 'page-2'},
+        };
+      }(),
       'files' => {
         'path': path,
         'entries': [
           for (final (parent, name, kind) in [
+            if (folderPages != null) ('', 'gallery', 'directory'),
             ('dist', 'WorkrPi-rpi-agent-flow.app', 'directory'),
             (_bundle, 'Contents', 'directory'),
             ('$_bundle/Contents', 'Info.plist', 'file'),
           ])
-            if (path == parent)
-              {'name': name, 'path': '$parent/$name', 'kind': kind, 'size': 0},
+            if ((path ?? '') == parent)
+              {
+                'name': name,
+                'path': parent.isEmpty ? name : '$parent/$name',
+                'kind': kind,
+                'size': 0,
+              },
         ],
         'pagination': {'complete': true},
       },
@@ -82,6 +107,10 @@ Future<WorkNode> _browserNode({List<String>? images}) async {
       'file' when path == 'src/app.js' => {
         'path': path,
         'content': '// first line\n// second line\nconst target = 3;\n',
+      },
+      'file' when path?.startsWith('gallery/') == true => {
+        'path': path,
+        'content': 'preview of ${path!.split('/').last}',
       },
       'file' => {'path': 'a.txt', 'content': 'from ${uri.pathSegments[3]}'},
       'status' => {
@@ -259,6 +288,108 @@ void main() {
     expect(find.byType(InteractiveViewer), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  for (final direct in [false, true]) {
+    testWidgets('swipe files in directory order (direct link: $direct)', (
+      t,
+    ) async {
+      final pages = <String?>[];
+      final images = <String>[];
+      final node = (await t.runAsync(
+        () => _browserNode(images: images, folderPages: pages),
+      ))!;
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(390, 820);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showProjectBrowser(
+                  context,
+                  node,
+                  'one',
+                  initialPath: direct ? 'gallery/photo.png' : null,
+                ),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<void> waitFor(
+        Future<void> Function() action,
+        Finder target,
+      ) async {
+        await t.runAsync(() async {
+          await action();
+          for (var i = 0; i < 150; i++) {
+            await t.pump(const Duration(milliseconds: 40));
+            if (target.evaluate().isNotEmpty) return;
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          expect(target, findsOneWidget);
+        });
+        await t.pumpAndSettle();
+      }
+
+      final first = find.text('preview of first.txt');
+      final last = find.text('preview of last.txt');
+      final image = find.byType(InteractiveViewer);
+      final next = find.widgetWithIcon(IconButton, Icons.chevron_right);
+      final previous = find.widgetWithIcon(IconButton, Icons.chevron_left);
+      if (direct) {
+        await waitFor(() => t.tap(find.text('Open')), image);
+        await waitFor(() async {}, next);
+        await waitFor(() => t.drag(image, const Offset(220, 0)), first);
+        expect(pages, [null, 'page-2']);
+      } else {
+        await waitFor(() => t.tap(find.text('Open')), find.text('gallery'));
+        await waitFor(
+          () => t.tap(find.text('gallery')),
+          find.text('first.txt'),
+        );
+        await waitFor(() => t.tap(find.text('first.txt')), first);
+        expect(pages, [null]);
+      }
+      expect(t.widget<IconButton>(previous).onPressed, isNull);
+      await t.drag(find.byType(WorkCodeView), const Offset(210, 0));
+      await t.pumpAndSettle();
+      expect(first, findsOneWidget);
+      await waitFor(
+        () => t.drag(find.byType(WorkCodeView), const Offset(-220, 0)),
+        image,
+      );
+      expect(pages, [null, 'page-2']);
+      expect(images.last, 'gallery/photo.png');
+
+      final transform = t
+          .widget<InteractiveViewer>(image)
+          .transformationController!;
+      transform.value = Matrix4.diagonal3Values(2, 2, 1);
+      await t.pump();
+      await t.drag(image, const Offset(-180, 0));
+      await t.pumpAndSettle();
+      expect(image, findsOneWidget);
+      expect(last, findsNothing);
+      transform.value = Matrix4.identity();
+      await t.pump();
+      await waitFor(() => t.drag(image, const Offset(-200, 0)), last);
+      expect(t.widget<IconButton>(next).onPressed, isNull);
+      await waitFor(() => t.tap(previous), image);
+      await waitFor(() => t.tap(next), last);
+      await waitFor(
+        () => t.tap(find.byTooltip('返回上一级')),
+        find.text('subfolder'),
+      );
+      expect(find.text('first.txt'), findsOneWidget);
+      expect(find.text('last.txt'), findsOneWidget);
+      expect(pages, [null, 'page-2']);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   test('Git preview preserves only known node rejection reasons', () async {
     final node = await _browserNode();

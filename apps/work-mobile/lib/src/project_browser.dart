@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -185,11 +186,37 @@ class _ProjectBrowser extends StatefulWidget {
   State<_ProjectBrowser> createState() => _ProjectBrowserState();
 }
 
+class _FolderListing {
+  _FolderListing(this.path);
+
+  final String path;
+  final entries = <ProjectEntry>[];
+  final files = <String>[];
+  final _seenPaths = <String>{};
+  final _seenCursors = <String>{};
+  String? cursor;
+  Object? error;
+  bool loading = false;
+
+  void append(ProjectDirectoryPage page) {
+    final next = page.nextCursor;
+    if (next != null && !_seenCursors.add(next)) {
+      throw const NodeException('节点返回了重复的目录游标。');
+    }
+    for (final entry in page.entries) {
+      if (!_seenPaths.add(entry.path)) continue;
+      entries.add(entry);
+      if (!entry.isDirectory) files.add(entry.path);
+    }
+    cursor = next;
+  }
+}
+
 class _ProjectBrowserState extends State<_ProjectBrowser> {
   late String? _file = widget.initialPath;
   late int? _line = widget.line;
-  late String _directory = _parentPath(
-    isProjectRelativePath(widget.initialPath ?? '') ? widget.initialPath! : '',
+  late _FolderListing _folder = _FolderListing(
+    _parentPath(isProjectRelativePath(_file ?? '') ? _file! : ''),
   );
   late bool _visitedDirectory = _file == null;
   bool _visitedChanges = false;
@@ -197,6 +224,73 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   int _tab = 0;
   ProjectChange? _change;
   bool _staged = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadFolder(until: _file));
+  }
+
+  Future<void> _loadFolder({String? until, int? nextIndex}) async {
+    final folder = _folder;
+    if (folder.loading || _reportedAuthorizationLoss) return;
+    setState(() {
+      folder.loading = true;
+      folder.error = null;
+    });
+    try {
+      do {
+        final page = await _read(
+          () => widget.node.projectDirectory(
+            widget.projectId,
+            folder.path,
+            cursor: folder.cursor,
+          ),
+        );
+        if (!mounted || !identical(folder, _folder)) return;
+        folder.append(page);
+      } while (folder.cursor != null &&
+          ((until != null && _file == until && !folder.files.contains(until)) ||
+              (nextIndex != null && nextIndex >= folder.files.length)));
+    } catch (error) {
+      folder.error = error;
+    } finally {
+      if (mounted && identical(folder, _folder)) {
+        setState(() => folder.loading = false);
+      }
+    }
+  }
+
+  void _openFolder(String path) {
+    setState(() {
+      _folder = _FolderListing(path);
+      _visitedDirectory = true;
+      _file = null;
+      _line = null;
+    });
+    unawaited(_loadFolder());
+  }
+
+  Future<void> _moveFile(String from, int step) async {
+    final folder = _folder;
+    final current = folder.files.indexOf(from);
+    final next = current + step;
+    if (from != _file || current < 0 || next < 0) return;
+    if (next >= folder.files.length && folder.cursor != null) {
+      await _loadFolder(nextIndex: next);
+    }
+    if (!mounted ||
+        _tab != 0 ||
+        !identical(folder, _folder) ||
+        _file != from ||
+        next >= folder.files.length) {
+      return;
+    }
+    setState(() {
+      _file = folder.files[next];
+      _line = null;
+    });
+  }
 
   Future<T> _read<T>(Future<T> Function() load, {String? previewPath}) async {
     try {
@@ -208,12 +302,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       if (error is ProjectNotFile &&
           previewPath != null &&
           _file == previewPath) {
-        setState(() {
-          _directory = previewPath;
-          _visitedDirectory = true;
-          _file = null;
-          _line = null;
-        });
+        _openFolder(previewPath);
       }
       final notify = widget.authorizationLost;
       if (error.authorizationLost &&
@@ -231,20 +320,20 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   }
 
   bool get _canGoUp =>
-      _tab == 0 ? _file != null || _directory.isNotEmpty : _change != null;
+      _tab == 0 ? _file != null || _folder.path.isNotEmpty : _change != null;
 
   void _goUp() {
-    setState(() {
-      if (_tab == 1) {
-        _change = null;
-      } else if (_file != null) {
+    if (_tab == 1) {
+      setState(() => _change = null);
+    } else if (_file != null) {
+      setState(() {
         _file = null;
         _line = null;
         _visitedDirectory = true;
-      } else {
-        _directory = _parentPath(_directory);
-      }
-    });
+      });
+    } else {
+      _openFolder(_parentPath(_folder.path));
+    }
   }
 
   @override
@@ -349,49 +438,88 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       children: [
         if (_visitedDirectory)
           _DirectoryView(
-            key: ValueKey(_directory),
+            key: ValueKey(_folder.path),
+            folder: _folder,
             onReference: widget.onReference,
-            path: _directory,
-            load: (path, cursor) => _read(
-              () => widget.node.projectDirectory(
-                widget.projectId,
-                path,
-                cursor: cursor,
-              ),
-            ),
-            open: (entry) => setState(() {
+            loadMore: _loadFolder,
+            refresh: () => _openFolder(_folder.path),
+            open: (entry) {
               if (entry.isDirectory) {
-                _directory = entry.path;
+                _openFolder(entry.path);
               } else {
-                _file = entry.path;
-                _line = null;
+                setState(() {
+                  _file = entry.path;
+                  _line = null;
+                });
               }
-            }),
-            goUp: _directory.isEmpty ? null : _goUp,
+            },
+            goUp: _folder.path.isEmpty ? null : _goUp,
           )
         else
           const SizedBox.expand(),
-        if (file != null)
-          Column(
-            key: ValueKey('file:$file'),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _BrowserHeader(
-                path: file,
-                copyPath: true,
-                onReference: widget.onReference,
-                subtitle: context.tr('只读预览', 'Read-only preview'),
-                goUp: _goUp,
-              ),
-              Expanded(child: _filePreview(file)),
-            ],
-          ),
+        if (file != null) _filePage(file),
       ],
     );
   }
 
-  Widget _filePreview(String path) {
-    if (_isRaster(path)) {
+  Widget _filePage(String file) {
+    final index = _folder.files.indexOf(file);
+    final previous = index > 0;
+    final next =
+        index >= 0 &&
+        (index + 1 < _folder.files.length || _folder.cursor != null);
+    void swipe(Offset travel) {
+      if (travel.dx.abs() < 56 || travel.dx.abs() <= travel.dy.abs() * 1.4) {
+        return;
+      }
+      if (travel.dx > 0 && previous) unawaited(_moveFile(file, -1));
+      if (travel.dx < 0 && next) unawaited(_moveFile(file, 1));
+    }
+
+    final raster = _isRaster(file);
+    final preview = _filePreview(file, raster, swipe);
+    return Column(
+      key: ValueKey('file:$file'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _FileSwipe(
+          swipe: swipe,
+          child: _BrowserHeader(
+            path: file,
+            copyPath: true,
+            onReference: widget.onReference,
+            subtitle: context.tr('只读预览', 'Read-only preview'),
+            goUp: _goUp,
+            navigation: previous || next
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: context.tr('上一个文件', 'Previous file'),
+                        onPressed: previous ? () => _moveFile(file, -1) : null,
+                        icon: const Icon(Icons.chevron_left),
+                      ),
+                      IconButton(
+                        tooltip: context.tr('下一个文件', 'Next file'),
+                        onPressed: next && !_folder.loading
+                            ? () => _moveFile(file, 1)
+                            : null,
+                        icon: const Icon(Icons.chevron_right),
+                      ),
+                    ],
+                  )
+                : null,
+          ),
+        ),
+        Expanded(
+          child: raster ? preview : _FileSwipe(swipe: swipe, child: preview),
+        ),
+      ],
+    );
+  }
+
+  Widget _filePreview(String path, bool raster, ValueChanged<Offset> swipe) {
+    if (raster) {
       return _ReadView<Uint8List>(
         load: () async {
           final bytes = await _read(
@@ -402,7 +530,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
           return bytes;
         },
         content: (bytes, retry) =>
-            _ImagePreview(bytes: bytes, path: path, retry: retry),
+            _ImagePreview(bytes: bytes, path: path, retry: retry, swipe: swipe),
       );
     }
     return _ReadView<WorkCodeContent>(
@@ -563,6 +691,7 @@ class _BrowserHeader extends StatelessWidget {
     this.onReference,
     this.goUp,
     this.refresh,
+    this.navigation,
   });
 
   final String path;
@@ -571,6 +700,7 @@ class _BrowserHeader extends StatelessWidget {
   final ValueChanged<String>? onReference;
   final VoidCallback? goUp;
   final VoidCallback? refresh;
+  final Widget? navigation;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -588,7 +718,7 @@ class _BrowserHeader extends StatelessWidget {
           message: path,
           child: Text(path, maxLines: 2, overflow: TextOverflow.ellipsis),
         ),
-        subtitle: subtitle == null ? null : Text(subtitle!),
+        subtitle: navigation ?? (subtitle == null ? null : Text(subtitle!)),
         trailing: copyPath && isProjectRelativePath(path)
             ? _pathActions(context, path, onReference: onReference).button()
             : refresh == null
@@ -604,110 +734,68 @@ class _BrowserHeader extends StatelessWidget {
   );
 }
 
-class _DirectoryView extends StatefulWidget {
+class _FileSwipe extends StatelessWidget {
+  const _FileSwipe({required this.swipe, required this.child});
+
+  final ValueChanged<Offset> swipe;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    var distance = 0.0;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: (_) => distance = 0,
+      onHorizontalDragUpdate: (details) => distance += details.delta.dx,
+      onHorizontalDragEnd: (_) => swipe(Offset(distance, 0)),
+      child: child,
+    );
+  }
+}
+
+class _DirectoryView extends StatelessWidget {
   const _DirectoryView({
     super.key,
-    required this.path,
-    required this.load,
+    required this.folder,
+    required this.loadMore,
+    required this.refresh,
     required this.open,
     this.onReference,
     this.goUp,
   });
 
-  final String path;
-  final Future<ProjectDirectoryPage> Function(String path, String? cursor) load;
+  final _FolderListing folder;
+  final VoidCallback loadMore;
+  final VoidCallback refresh;
   final ValueChanged<ProjectEntry> open;
   final ValueChanged<String>? onReference;
   final VoidCallback? goUp;
 
-  @override
-  State<_DirectoryView> createState() => _DirectoryViewState();
-}
-
-class _DirectoryViewState extends State<_DirectoryView> {
-  final _entries = <ProjectEntry>[];
-  final _seenCursors = <String>{};
-  final _seenPaths = <String>{};
-  String? _cursor;
-  Object? _error;
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    try {
-      final page = await widget.load(widget.path, _cursor);
-      if (!mounted) return;
-      final next = page.nextCursor;
-      if (next != null && !_seenCursors.add(next)) {
-        throw const NodeException('节点返回了重复的目录游标。');
-      }
-      setState(() {
-        _entries.addAll(
-          page.entries.where((entry) => _seenPaths.add(entry.path)),
-        );
-        _cursor = next;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error;
-        _loading = false;
-      });
-    }
-  }
-
-  void _start({bool refresh = false}) {
-    if (_loading) return;
-    setState(() {
-      if (refresh) {
-        _entries.clear();
-        _seenCursors.clear();
-        _seenPaths.clear();
-        _cursor = null;
-      }
-      _error = null;
-      _loading = true;
-    });
-    _load();
-  }
-
-  bool get _directoryChanged => switch (_error) {
-    NodeException(status: 409) => true,
-    _ => false,
-  };
-
-  Widget _footer() {
-    final error = _error;
-    if (_loading) return const _BrowserLoading();
+  Widget _footer(BuildContext context) {
+    final error = folder.error;
+    final changed = error is NodeException && error.status == 409;
+    if (folder.loading) return const _BrowserLoading();
     if (error != null) {
       return _BrowserNotice(
-        _directoryChanged
+        changed
             ? context.tr(
                 '目录内容已变化，请刷新。',
                 'This folder has changed. Refresh it to continue.',
               )
             : _readError(context, error),
-        retry: () => _start(refresh: _directoryChanged),
-        retryLabel: _directoryChanged
-            ? context.tr('刷新目录', 'Refresh folder')
-            : null,
+        retry: changed ? refresh : loadMore,
+        retryLabel: changed ? context.tr('刷新目录', 'Refresh folder') : null,
       );
     }
-    if (_cursor != null) {
+    if (folder.cursor != null) {
       return Center(
         child: TextButton(
-          onPressed: _start,
+          onPressed: loadMore,
           child: Text(context.tr('加载更多', 'Load more')),
         ),
       );
     }
-    return _entries.isEmpty
+    return folder.entries.isEmpty
         ? _BrowserNotice(context.tr('此目录为空。', 'This folder is empty.'))
         : const SizedBox.shrink();
   }
@@ -716,24 +804,24 @@ class _DirectoryViewState extends State<_DirectoryView> {
   Widget build(BuildContext context) => Column(
     children: [
       _BrowserHeader(
-        path: widget.path.isEmpty
+        path: folder.path.isEmpty
             ? context.tr('项目根目录', 'Project root')
-            : widget.path,
-        goUp: widget.goUp,
-        refresh: _loading ? null : () => _start(refresh: true),
+            : folder.path,
+        goUp: goUp,
+        refresh: folder.loading ? null : refresh,
       ),
       Expanded(
         child: ListView.builder(
           primary: false,
-          itemCount: _entries.length + 1,
+          itemCount: folder.entries.length + 1,
           itemBuilder: (_, index) {
-            if (index == _entries.length) return _footer();
-            final entry = _entries[index];
+            if (index == folder.entries.length) return _footer(context);
+            final entry = folder.entries[index];
             final actions = _pathActions(
               context,
               entry.path,
-              open: () => widget.open(entry),
-              onReference: entry.isDirectory ? null : widget.onReference,
+              open: () => open(entry),
+              onReference: entry.isDirectory ? null : onReference,
             );
             return WorkHoverAction(
               item: actions.items.last,
@@ -752,7 +840,7 @@ class _DirectoryViewState extends State<_DirectoryView> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   trailing: actions.button(),
-                  onTap: () => widget.open(entry),
+                  onTap: () => open(entry),
                 ),
               ),
             );
@@ -975,34 +1063,68 @@ Future<void> _checkImageDimensions(Uint8List bytes) async {
   }
 }
 
-class _ImagePreview extends StatelessWidget {
+class _ImagePreview extends StatefulWidget {
   const _ImagePreview({
     required this.bytes,
     required this.path,
     required this.retry,
+    required this.swipe,
   });
 
   final Uint8List bytes;
   final String path;
   final VoidCallback retry;
+  final ValueChanged<Offset> swipe;
+
+  @override
+  State<_ImagePreview> createState() => _ImagePreviewState();
+}
+
+class _ImagePreviewState extends State<_ImagePreview> {
+  final _transform = TransformationController();
+  Offset? _start;
+  Offset _travel = Offset.zero;
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.all(12),
     child: InteractiveViewer(
+      transformationController: _transform,
       maxScale: 4,
+      onInteractionStart: (details) {
+        _travel = Offset.zero;
+        _start =
+            details.pointerCount == 1 &&
+                _transform.value.getMaxScaleOnAxis() <= 1.001
+            ? details.focalPoint
+            : null;
+      },
+      onInteractionUpdate: (details) {
+        if (details.pointerCount != 1 || details.scale != 1) _start = null;
+        if (_start case final start?) _travel = details.focalPoint - start;
+      },
+      onInteractionEnd: (_) {
+        if (_start != null) widget.swipe(_travel);
+        _start = null;
+      },
       child: Image(
         image: ResizeImage(
-          MemoryImage(bytes),
+          MemoryImage(widget.bytes),
           width: 1600,
           height: 1600,
           policy: ResizeImagePolicy.fit,
         ),
         fit: BoxFit.contain,
-        semanticLabel: path,
+        semanticLabel: widget.path,
         errorBuilder: (context, _, _) => _BrowserNotice(
           context.tr('无法显示此图片。', 'Could not display this image.'),
-          retry: retry,
+          retry: widget.retry,
         ),
       ),
     ),
