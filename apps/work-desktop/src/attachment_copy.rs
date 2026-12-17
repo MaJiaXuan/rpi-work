@@ -118,7 +118,9 @@ fn image_payload(bytes: &[u8]) -> Result<Payload> {
         .filter(|&f| supports_raster(f))
         .ok_or(ErrorKind::InvalidData)?;
     Ok(Payload::Image(
-        decode_raster(bytes, format).ok_or(ErrorKind::InvalidData)?,
+        decode_raster(bytes, format)
+            .ok_or(ErrorKind::InvalidData)?
+            .into_rgba8(),
     ))
 }
 

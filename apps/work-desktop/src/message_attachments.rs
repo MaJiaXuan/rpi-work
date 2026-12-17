@@ -420,7 +420,7 @@ pub(super) fn preview_raster(bytes: &[u8], format: ImageFormat) -> Option<Arc<Re
     scaled_raster(bytes, format, PREVIEW_IMAGE_SIDE)
 }
 
-fn decode_raster(bytes: &[u8], format: ImageFormat) -> Option<image::RgbaImage> {
+fn decode_raster(bytes: &[u8], format: ImageFormat) -> Option<image::DynamicImage> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -432,21 +432,23 @@ fn decode_raster(bytes: &[u8], format: ImageFormat) -> Option<image::RgbaImage> 
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 16_000_000 {
         return None;
     }
-    Some(
-        image::DynamicImage::from_decoder(decoder)
-            .ok()?
-            .into_rgba8(),
-    )
+    image::DynamicImage::from_decoder(decoder).ok()
 }
 
 fn scaled_raster(bytes: &[u8], format: ImageFormat, side: u32) -> Option<Arc<RenderImage>> {
-    let mut pixels = decode_raster(bytes, format)?;
-    let (width, height) = pixels.dimensions();
-    if width > side || height > side {
-        pixels = image::DynamicImage::ImageRgba8(pixels)
-            .thumbnail(side, side)
-            .into_rgba8();
-    }
+    use image::DynamicImage;
+    let decoded = decode_raster(bytes, format)?;
+    // Opaque RGB8 can shrink before expanding to four channels. Keep the
+    // existing RGBA8 sampling for alpha and higher precision input formats.
+    let decoded = match decoded {
+        DynamicImage::ImageRgb8(_) => decoded,
+        other => DynamicImage::ImageRgba8(other.into_rgba8()),
+    };
+    let mut pixels = if decoded.width() > side || decoded.height() > side {
+        decoded.thumbnail(side, side).into_rgba8()
+    } else {
+        decoded.into_rgba8()
+    };
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
@@ -2050,6 +2052,40 @@ mod tests {
         assert!(staged_raster(directory.path(), "../sample.bmp").is_none());
         let format = image_format("image/bmp").unwrap();
         assert!(decode_image(&STANDARD.encode(bytes), Some(format), PREVIEW_IMAGE_SIDE).is_some());
+    }
+
+    #[test]
+    fn scaled_preview_preserves_color_and_transparency() {
+        for transparent in [false, true] {
+            let color = |x, y| [(x * 17) as u8, (y * 29) as u8, ((x + y) * 9) as u8];
+            let original = if transparent {
+                image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(101, 27, |x, y| {
+                    let [r, g, b] = color(x, y);
+                    image::Rgba([r, g, b, (x * y) as u8])
+                }))
+            } else {
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(101, 27, |x, y| {
+                    image::Rgb(color(x, y))
+                }))
+            };
+            let mut png = Cursor::new(Vec::new());
+            original.write_to(&mut png, ImageFormat::Png).unwrap();
+            let expected = image::DynamicImage::ImageRgba8(original.into_rgba8())
+                .thumbnail(16, 16)
+                .into_rgba8();
+            let actual = scaled_raster(png.get_ref(), ImageFormat::Png, 16).unwrap();
+            assert_eq!(actual.size(0).width.0 as u32, expected.width());
+            assert_eq!(actual.size(0).height.0 as u32, expected.height());
+            for (bgra, rgba) in actual
+                .as_bytes(0)
+                .unwrap()
+                .chunks_exact(4)
+                .zip(expected.pixels())
+            {
+                let [r, g, b, a] = rgba.0;
+                assert_eq!(bgra, [b, g, r, if transparent { a } else { 255 }]);
+            }
+        }
     }
 
     #[test]
