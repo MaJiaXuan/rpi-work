@@ -3811,6 +3811,115 @@ void main() {
     expect(find.byTooltip('重新发送'), findsOneWidget);
   });
 
+  for (final lostReceipt in [false, true]) {
+    testWidgets(
+      'slow send hides text attachments and restores them if unsent ($lostReceipt)',
+      (t) async {
+        _display(t, const Size(390, 780), scale: 1);
+        final writer = _TestWriter();
+        final node = _Node()..promptRequest = Completer<void>();
+        node.recovery.networkChanged('wifi:1');
+        await _open(t, node, draft: '检查', writer: writer);
+        _picker('notes.md', '# 备注');
+        await t.tap(_icon('添加附件'));
+        await t.pumpAndSettle();
+        await t.tap(find.text('选择文件'));
+        await t.pumpAndSettle();
+        expect(find.text('notes.md'), findsOneWidget);
+
+        await t.tap(_send);
+        await t.pump(const Duration(seconds: 4));
+        expect(_editor(t).controller.text, isEmpty);
+        expect(find.text('notes.md'), findsNothing);
+        expect(_enabled(t, _icon('添加附件')), isFalse);
+        expect(writer.latest.text, '检查');
+        expect(writer.latest.files.single.name, 'notes.md');
+        expect(writer.latest.unconfirmed, isTrue);
+        expect(node.prompts, ['检查\n[附件：notes.md]\n# 备注']);
+
+        t.view.viewInsets = const FakeViewPadding(bottom: 535);
+        await t.pump();
+        final badge = find.descendant(
+          of: _icon('添加附件'),
+          matching: find.byType(Badge),
+        );
+        expect(badge, findsNothing);
+        if (lostReceipt) {
+          node.recovery.networkChanged('offline');
+          node.promptRequest!.completeError(_unknown);
+          await t.pump();
+          expect(find.byTooltip('重连后核对发送结果'), findsOneWidget);
+          expect(_editor(t).controller.text, isEmpty);
+          expect(badge, findsNothing);
+          node.frame = _snapshot(seq: 8);
+          node.recovery.networkChanged('mobile:1');
+          await t.pumpAndSettle();
+          await t.pump(const Duration(seconds: 1));
+        } else {
+          node.promptRequest!.completeError(const NodeException('rejected'));
+        }
+        await t.pumpAndSettle();
+        expect(_editor(t).controller.text, '检查');
+        expect(badge, findsOneWidget);
+        expect(writer.latest.files.single.name, 'notes.md');
+        expect(writer.latest.unconfirmed, lostReceipt);
+        expect(node.prompts, hasLength(1));
+        t.view.viewInsets = const FakeViewPadding();
+        await t.pumpAndSettle();
+        expect(find.text('notes.md'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('slow image receipt keeps the sent image out of a newer draft', (
+    t,
+  ) async {
+    final writer = _TestWriter();
+    final node = _Node()
+      ..imagePrompts = true
+      ..promptRequest = Completer<void>();
+    await _open(t, node, writer: writer);
+    _clipboard(
+      t,
+      () => [
+        {'name': 'clip.png', 'bytes': base64Decode(_pixel)},
+      ],
+    );
+    await _pasteImage(t, shortcut: true);
+    expect(find.text('clip.png'), findsOneWidget);
+    await t.tap(_send);
+    await t.pump();
+    expect(_editor(t).controller.text, isEmpty);
+    expect(find.text('clip.png'), findsNothing);
+    expect(writer.latest.files.single.name, 'clip.png');
+
+    await t.enterText(_input, '下一条草稿');
+    await t.pump();
+    expect(find.text('clip.png'), findsNothing);
+    final (text, images) = node.imageRequests.single;
+    expect(text, isEmpty);
+    expect(images.single['data'], _pixel);
+    final bubbleImage = find.descendant(
+      of: find.byType(ChatMessageTile),
+      matching: find.byType(Image),
+    );
+    expect(bubbleImage, findsOneWidget);
+
+    node.emit('agent_start', 8);
+    node.emit('message_end', 9, {
+      'message': {'role': 'user', 'entryId': 'sent-image', 'content': images},
+    });
+    await t.pump();
+    expect(bubbleImage, findsOneWidget);
+    expect(find.text('clip.png'), findsNothing);
+    expect(_editor(t).controller.text, '下一条草稿');
+    expect(writer.latest.files, isEmpty);
+    node.promptRequest!.completeError(_unknown);
+    await t.pumpAndSettle();
+    expect(node.imageRequests, hasLength(1));
+    expect(_editor(t).controller.text, '下一条草稿');
+  });
+
   testWidgets(
     'slow receipt yields to a matching live echo and cannot unlock a later send',
     (t) async {
@@ -5472,6 +5581,8 @@ class _Node extends Fake implements WorkNode {
     List<Json> images,
   ) async {
     imageRequests.add((text, images));
+    await promptRequest?.future;
+    if (promptFailure case final error?) throw error;
   }
 
   @override

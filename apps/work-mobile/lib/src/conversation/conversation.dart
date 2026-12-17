@@ -293,6 +293,18 @@ class SessionSubmission extends ChangeNotifier {
 
   String get _editorText => _draftInTimeline ? '' : draft;
 
+  List<DraftAttachment> get _editorAttachments {
+    // These files still belong to the pending message if the user starts
+    // typing a new draft before the receipt arrives.
+    final pending = _localPrompts.lastOrNull;
+    if (pending == null || pending.accepted || pending.draftFiles.isEmpty) {
+      return _attachments;
+    }
+    return _attachments
+        .where((file) => !pending.draftFiles.contains(file))
+        .toList();
+  }
+
   void changeDraft(String value) {
     // Typing the same words again in a cleared editor is a new revision.
     if (draft == value && !_draftInTimeline) return;
@@ -348,6 +360,7 @@ class _PendingPrompt {
   bool accepted = false;
   bool steer = false;
   int? draftRevision;
+  List<DraftAttachment> draftFiles = const [];
   VoidCallback? consumeDraft;
   final receipt = Completer<bool>();
 
@@ -2350,6 +2363,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     }
     final pending = _showSentPrompt(text, images)
       ..draftRevision = revision
+      ..draftFiles = files
       ..consumeDraft = () => submission._consume(revision, files);
     _syncDraftEditor();
     try {
@@ -4305,7 +4319,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     };
     final notices = [
       if (running &&
-          _submission._attachments.isNotEmpty &&
+          _submission._editorAttachments.isNotEmpty &&
           !_canQueue &&
           !_submission._savingFollowUp)
         context.tr(
@@ -5287,7 +5301,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           run: () => _showRuntime(RuntimePicker.model),
         ),
     ];
-    final files = _submission._attachments;
+    final files = _submission._editorAttachments;
     const paperclip = Icon(LucideIcons300.paperclip, size: 19);
     final attach = IconButton(
       tooltip: context.tr('添加附件', 'Add attachment'),
@@ -5440,7 +5454,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       listenable: _submission,
       builder: (context, _) {
         final theme = Theme.of(context);
-        final files = _submission._attachments;
+        final files = _submission._editorAttachments;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
