@@ -207,6 +207,45 @@ src/main.ts:99
     });
   }
 
+  testWidgets('flowchart previews quoted and unquoted dotted edge labels', (
+    tester,
+  ) async {
+    const source = """
+flowchart TD
+  R["Root · 平台超管"] --> T["租户 A · 租户管理员"]
+  R --> T2["租户 B · 独立数据"]
+  T --> C1["渠道一 · 可指定渠道管理员"]
+  T --> C2["渠道二 · 可指定渠道管理员"]
+  C1 --> A["甲公司 · 公司管理员"]
+  C1 --> B["乙公司 · 公司管理员"]
+  C2 --> C["丙公司 · 公司管理员"]
+  L["客户公司列表"] -. "同步公司档案" .-> A
+  L -. "同步公司档案" .-> B
+  L -. "同步公司档案" .-> C
+  U["员工张三 · 同一个 userId"] -. "公司成员" .-> A
+  U -. 公司成员 .-> B
+""";
+    final semantics = tester.ensureSemantics();
+    try {
+      await _show(tester, _fence(source));
+      expect(find.text('此 Mermaid 图表无法预览'), findsNothing);
+      expect(
+        find.bySemanticsLabel(RegExp('客户公司列表 → 丙公司 · 公司管理员 同步公司档案')),
+        findsOneWidget,
+      );
+      expect(
+        find.bySemanticsLabel(RegExp('员工张三 · 同一个 userId → 乙公司 · 公司管理员 公司成员')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('放大查看 Mermaid 图表'));
+      await tester.pumpAndSettle();
+      expect(find.byType(InteractiveViewer), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
   testWidgets(
     'unsupported Mermaid shows source and copies whitespace verbatim',
     (tester) async {

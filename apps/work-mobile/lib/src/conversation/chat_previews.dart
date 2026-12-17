@@ -529,7 +529,11 @@ final _flowNode = RegExp(
   '($_id)(?:\\[\\[([^\\[\\]]+)\\]\\]|\\[([^\\[\\]]+)\\]|'
   r'\(\(([^()]+)\)\)|\(([^()]+)\)|\{([^{}]+)\})?',
 );
-final _flowEdge = RegExp(r'\s*(-->|---|-\.->|==>)(?:\s*\|([^|]+)\|)?\s*');
+// Mermaid also allows a label between the two halves of a dotted arrow.
+final _flowEdge = RegExp(
+  r'\s*(?:(-->|---|-\.->|==>)(?:\s*\|([^|]+)\|)?|'
+  r'-\.\s+(?:"([^"]+)"|([^"|<>]+?))\s+\.->)\s*',
+);
 final _stateDeclaration = RegExp('^state\\s+"([^"\n]+)"\\s+as\\s+($_id)\$');
 final _stateDescription = RegExp('^($_id)\\s*:\\s*(.+)\$');
 final _stateEdge = RegExp(
@@ -690,8 +694,8 @@ void _parseFlowLine(_Diagram diagram, String line) {
     diagram.edge(
       from,
       to,
-      label: edge[2] ?? '',
-      dashed: edge[1] == '-.->',
+      label: edge[2] ?? edge[3] ?? edge[4] ?? '',
+      dashed: edge[1] == null || edge[1] == '-.->',
       thick: edge[1] == '==>',
       head: edge[1] == '---' ? _ArrowHead.none : _ArrowHead.arrow,
     );
@@ -901,21 +905,38 @@ class _GraphLayout {
         ];
       } else if (backEdges.contains((edge.from, edge.to)) ||
           (ranks[edge.to]! - ranks[edge.from]!).abs() > 1) {
-        // Give return edges and edges spanning several ranks room outside the nodes.
-        final lane = 12.0 + (routes.length % 4) * 5;
-        points = horizontal
-            ? [
-                from.topCenter,
-                Offset(fromCenter.dx, lane),
-                Offset(toCenter.dx, lane),
-                to.topCenter,
-              ]
-            : [
-                from.centerLeft,
-                Offset(lane, fromCenter.dy),
-                Offset(lane, toCenter.dy),
-                to.centerLeft,
-              ];
+        // Leave the source row and enter the destination row through their
+        // neighboring gaps, so the gutter route cannot cross unrelated nodes.
+        final laneIndex = routes.length % 6;
+        final lane = 10.0 + laneIndex * 5;
+        final gap = 10.0 + laneIndex * 6;
+        if (horizontal) {
+          final forward = fromCenter.dx < toCenter.dx;
+          final start = forward ? from.centerRight : from.centerLeft;
+          final end = forward ? to.centerLeft : to.centerRight;
+          final offset = forward ? gap : -gap;
+          points = [
+            start,
+            start + Offset(offset, 0),
+            Offset(start.dx + offset, lane),
+            Offset(end.dx - offset, lane),
+            end - Offset(offset, 0),
+            end,
+          ];
+        } else {
+          final forward = fromCenter.dy < toCenter.dy;
+          final start = forward ? from.bottomCenter : from.topCenter;
+          final end = forward ? to.topCenter : to.bottomCenter;
+          final offset = forward ? gap : -gap;
+          points = [
+            start,
+            start + Offset(0, offset),
+            Offset(lane, start.dy + offset),
+            Offset(lane, end.dy - offset),
+            end - Offset(0, offset),
+            end,
+          ];
+        }
       } else {
         points = horizontal
             ? (fromCenter.dx < toCenter.dx
@@ -953,26 +974,55 @@ class _DiagramPainter extends CustomPainter {
       final edge = diagram.edges[i];
       _arrow(canvas, graph.routes[i], edge);
     }
+    final occupied = graph.centers.values.toList();
     for (var i = 0; i < diagram.edges.length; i++) {
       final label = diagram.edges[i].label;
       if (label.isEmpty) continue;
       final points = graph.routes[i];
       final middle = points.length ~/ 2;
-      final center = Offset.lerp(points[middle - 1], points[middle], 0.5)!;
-      _label(
-        canvas,
-        label,
-        Offset(
-          center.dx.clamp(61.0, size.width - 61),
-          center.dy.clamp(18.0, size.height - 18),
-        ),
-        width: 112,
-        background: true,
-      );
+      final from = points[middle - 1];
+      final to = points[middle];
+      final center = _edgeLabelCenter(from, to, size, occupied);
+      _label(canvas, label, center, width: 112, background: true);
     }
     for (final entry in graph.centers.entries) {
       _node(canvas, entry.value, diagram.nodes[entry.key]!);
     }
+  }
+
+  Offset _edgeLabelCenter(
+    Offset from,
+    Offset to,
+    Size size,
+    List<Rect> occupied,
+  ) {
+    Offset bounded(Offset center) => Offset(
+      center.dx.clamp(61.0, size.width - 61),
+      center.dy.clamp(18.0, size.height - 18),
+    );
+    Rect bounds(Offset center) =>
+        Rect.fromCenter(center: center, width: 120, height: 36);
+
+    final segment = to - from;
+    final distance = segment.distance;
+    final middle = Offset.lerp(from, to, 0.5)!;
+    var center = bounded(middle);
+    // Routed edges sharing a gutter can have identical midpoints. Look along
+    // the same segment for room before placing a label over another one.
+    const step = 38.0;
+    for (
+      var offset = step;
+      occupied.any(bounds(center).overlaps) &&
+          offset + step / 2 <= distance / 2;
+      offset += step
+    ) {
+      final shift = segment * (offset / distance);
+      center = bounded(middle - shift);
+      if (!occupied.any(bounds(center).overlaps)) break;
+      center = bounded(middle + shift);
+    }
+    occupied.add(bounds(center));
+    return center;
   }
 
   void _paintSequence(Canvas canvas, Size size, _Diagram diagram) {
