@@ -9,7 +9,7 @@ use work_node_api::api::SnapshotEvent;
 // cumulative assistant frame at that boundary even when get_messages only
 // returns committed entries. Never replay an isolated delta as a whole reply.
 pub(super) fn remote_events(history: Vec<BufferedEvent>, through: u64) -> Vec<SnapshotEvent> {
-    live_events(history, through)
+    retained_events(history, through, false)
         .into_iter()
         .filter(|frame| {
             let event = &frame.event;
@@ -39,6 +39,14 @@ struct ActiveTool {
 }
 
 pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<SnapshotEvent> {
+    retained_events(history, through, true)
+}
+
+fn retained_events(
+    history: Vec<BufferedEvent>,
+    through: u64,
+    include_tools: bool,
+) -> Vec<SnapshotEvent> {
     let mut assistant = None;
     let mut assistant_finished = false;
     let mut compaction = None;
@@ -68,7 +76,9 @@ pub(super) fn live_events(history: Vec<BufferedEvent>, through: u64) -> Vec<Snap
                     assistant = Some(event);
                 }
             }
-            Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end") => {
+            Some("tool_execution_start" | "tool_execution_update" | "tool_execution_end")
+                if include_tools =>
+            {
                 if let Some(id) = event.value["toolCallId"].as_str() {
                     let active = tools.entry(id.to_owned()).or_insert_with(|| {
                         (kind != Some("tool_execution_end")).then(ActiveTool::default)
