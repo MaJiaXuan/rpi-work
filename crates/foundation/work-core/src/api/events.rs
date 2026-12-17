@@ -461,29 +461,34 @@ fn tool_result_text(value: &Value) -> String {
 }
 
 fn display_text(value: &Value) -> String {
+    let mut text = String::new();
+    append_display_text(value, &mut text);
+    text
+}
+
+fn append_display_text(value: &Value, text: &mut String) {
     match value {
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items.iter().map(display_text).collect(),
+        Value::String(value) => text.push_str(value),
+        Value::Array(items) => {
+            for item in items {
+                append_display_text(item, text);
+            }
+        }
         Value::Object(object)
             if object.contains_key("thinking")
                 || matches!(
                     object.get("type").and_then(Value::as_str),
                     Some("thinking" | "reasoning")
-                ) =>
-        {
-            String::new()
-        }
-        Value::Object(_) if is_image_content(value) => String::new(),
+                ) => {}
+        Value::Object(_) if is_image_content(value) => {}
         Value::Object(object) if object.contains_key("content") || object.contains_key("text") => {
-            object
-                .get("content")
-                .or_else(|| object.get("text"))
-                .map(display_text)
-                .unwrap_or_default()
+            if let Some(value) = object.get("content").or_else(|| object.get("text")) {
+                append_display_text(value, text);
+            }
         }
         Value::Object(_) | Value::Number(_) | Value::Bool(_) => {
-            serde_json::to_string(value).unwrap_or_default()
+            text.push_str(&serde_json::to_string(value).unwrap_or_default());
         }
-        Value::Null => String::new(),
+        Value::Null => {}
     }
 }
