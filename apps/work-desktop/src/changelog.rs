@@ -48,7 +48,6 @@ pub(super) struct Dialog {
     focus: FocusHandle,
     reading: FocusHandle,
     back: Option<FocusHandle>,
-    automatic: bool,
 }
 
 impl Shell {
@@ -61,21 +60,15 @@ impl Shell {
             eprintln!("could not record the changelog display for {VERSION}: {error}");
             true
         }) {
-            self.open_changelog(true, window, cx);
+            self.open_changelog(window, cx);
         }
     }
 
-    pub(super) fn open_changelog(
-        &mut self,
-        automatic: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_changelog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = Dialog {
             focus: cx.focus_handle(),
             reading: cx.focus_handle().tab_stop(true),
             back: window.focused(cx),
-            automatic,
         };
         dialog.reading.focus(window);
         self.changelog = Some(dialog);
@@ -90,9 +83,6 @@ impl Shell {
             back.focus(window);
         } else {
             self.focus_composer(window);
-        }
-        if dialog.automatic {
-            self.begin_automatic_runtime();
         }
         cx.notify();
     }

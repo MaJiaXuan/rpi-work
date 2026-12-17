@@ -3630,9 +3630,7 @@ impl Shell {
                         self.tr("更新日志", "Changelog"),
                         false,
                     )
-                    .on_click(
-                        cx.listener(|shell, _, window, cx| shell.open_changelog(false, window, cx)),
-                    ),
+                    .on_click(cx.listener(|shell, _, window, cx| shell.open_changelog(window, cx))),
                 );
         SettingsRow(
             Some(Field::AppUpdate),
