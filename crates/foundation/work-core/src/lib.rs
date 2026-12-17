@@ -214,6 +214,7 @@ pub struct RunProjection {
     pub compaction_active: Option<bool>,
     tool_progress: HashMap<String, DelegateProgress>,
     seen_event_ids: HashSet<String>,
+    seen_numeric_event_ids: HashSet<u64>,
 }
 
 impl RunProjection {
@@ -230,6 +231,7 @@ impl RunProjection {
             compaction_active: None,
             tool_progress: HashMap::new(),
             seen_event_ids: HashSet::new(),
+            seen_numeric_event_ids: HashSet::new(),
         }
     }
 
@@ -249,6 +251,7 @@ impl RunProjection {
             compaction_active: self.compaction_active,
             tool_progress: self.tool_progress.clone(),
             seen_event_ids: HashSet::new(),
+            seen_numeric_event_ids: HashSet::new(),
         }
     }
 
@@ -284,10 +287,22 @@ impl RunProjection {
             self.usage = None;
             self.settlement_error = None;
             self.seen_event_ids.clear();
+            self.seen_numeric_event_ids.clear();
             return ApplyResult::RebuiltForResync;
         }
 
-        if self.seen_event_ids.contains(&event.id) {
+        // Preserve byte-for-byte identity while storing common decimal IDs
+        // without a separate heap allocation per event.
+        let numeric = match event.id.as_bytes() {
+            b"0" => Some(0),
+            [b'1'..=b'9', ..] => event.id.parse::<u64>().ok(),
+            _ => None,
+        };
+        let duplicate = match numeric {
+            Some(id) => self.seen_numeric_event_ids.contains(&id),
+            None => self.seen_event_ids.contains(&event.id),
+        };
+        if duplicate {
             return ApplyResult::IgnoredDuplicate;
         }
         if let (Some(previous), Some(current)) = (self.cursor, event.seq) {
@@ -296,7 +311,11 @@ impl RunProjection {
             }
         }
 
-        self.seen_event_ids.insert(event.id);
+        if let Some(id) = numeric {
+            self.seen_numeric_event_ids.insert(id);
+        } else {
+            self.seen_event_ids.insert(event.id);
+        }
         if let Some(seq) = event.seq {
             self.cursor = Some(seq);
         }
@@ -645,6 +664,53 @@ mod tests {
         assert_eq!(snapshot.blocks, run.blocks);
         assert!(snapshot.seen_event_ids.is_empty());
         assert_eq!(run.apply(delta), ApplyResult::IgnoredDuplicate);
+    }
+
+    #[test]
+    fn decimal_event_ids_keep_exact_spelling_and_duplicate_precedence() {
+        let mut run = RunProjection::new("run");
+        for (seq, id) in [
+            "7",
+            "07",
+            "+7",
+            "18446744073709551615",
+            "18446744073709551616",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let entry = event(seq as u64 + 1, id, EventKind::Ignored);
+            assert_eq!(run.apply(entry.clone()), ApplyResult::Applied);
+            assert_eq!(run.apply(entry), ApplyResult::IgnoredDuplicate);
+        }
+        let snapshot = run.display_snapshot();
+        assert!(snapshot.seen_numeric_event_ids.is_empty());
+        assert_eq!(
+            run.apply(event(1, "unused", EventKind::Ignored)),
+            ApplyResult::IgnoredStale
+        );
+        assert_eq!(
+            run.apply(Event {
+                id: "7".into(),
+                seq: None,
+                kind: EventKind::Ignored
+            }),
+            ApplyResult::IgnoredDuplicate
+        );
+        assert_eq!(
+            run.apply(event(
+                6,
+                "resync",
+                EventKind::ResyncRequired {
+                    reason: "fixture".into()
+                }
+            )),
+            ApplyResult::RebuiltForResync
+        );
+        assert_eq!(
+            run.apply(event(1, "7", EventKind::Ignored)),
+            ApplyResult::Applied
+        );
     }
 
     #[test]
