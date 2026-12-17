@@ -145,7 +145,7 @@ class WorkConnectedDot extends StatelessWidget {
   );
 }
 
-/// The arrow points in the direction the message will move on tap.
+/// A collapsed section points right and an expanded section points down.
 class WorkDisclosureChevron extends StatelessWidget {
   const WorkDisclosureChevron({super.key, this.expanded});
 
@@ -155,7 +155,7 @@ class WorkDisclosureChevron extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget arrow(bool open) => Icon(
-      open ? LucideIcons300.chevronUp : LucideIcons300.chevronDown,
+      open ? LucideIcons300.chevronDown : LucideIcons300.chevronRight,
       size: 15,
       color: Theme.of(context).colorScheme.onSurfaceVariant,
     );

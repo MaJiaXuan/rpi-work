@@ -223,8 +223,8 @@ void main() {
           _update(1, {'eventType': 'thinking_delta', 'delta': 'Checking'}),
         );
       await _show(t, tr);
-      final collapsed = find.byIcon(LucideIcons300.chevronDown);
-      final expanded = find.byIcon(LucideIcons300.chevronUp);
+      final collapsed = find.byIcon(LucideIcons300.chevronRight);
+      final expanded = find.byIcon(LucideIcons300.chevronDown);
       final leading = find.byIcon(LucideIcons300.listChecks);
       expect(expanded, findsOneWidget);
       expect(find.text('Checking'), findsOneWidget);

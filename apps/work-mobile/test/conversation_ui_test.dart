@@ -1400,11 +1400,25 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(title);
     await t.pumpAndSettle();
-    final folded = find.text('展开回复');
+    final folded = find.widgetWithText(TextButton, '展开回复');
     expect(folded.hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(
+        of: folded,
+        matching: find.byIcon(LucideIcons300.chevronRight),
+      ),
+      findsOneWidget,
+    );
     await t.tap(folded);
     await t.pumpAndSettle();
     expect(title.hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(TextButton, '折叠回复'),
+        matching: find.byIcon(LucideIcons300.chevronDown),
+      ),
+      findsOneWidget,
+    );
     expect(
       t.getBottomLeft(title).dy,
       lessThan(t.getTopLeft(find.byType(ListView)).dy + 80),
@@ -1473,21 +1487,21 @@ void main() {
     final tile = find.ancestor(of: title, matching: find.byType(ExpansionTile));
     Finder arrow(IconData icon) =>
         find.descendant(of: tile, matching: find.byIcon(icon));
-    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronRight), findsOneWidget);
     final top = t.getTopLeft(title).dy;
     await t.tap(title);
     await t.pump();
     await t.pump();
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
-    expect(arrow(LucideIcons300.chevronUp), findsOneWidget);
-    expect(arrow(LucideIcons300.chevronDown), findsNothing);
+    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronRight), findsNothing);
     expect(detail.hitTestable(), findsOneWidget);
     expect(t.getTopLeft(detail).dy, greaterThan(t.getBottomLeft(title).dy));
     await t.tap(title);
     await t.pump();
     await t.pump();
     expect(detail, findsNothing);
-    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronRight), findsOneWidget);
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
   });
 
@@ -1616,13 +1630,13 @@ void main() {
     );
     Finder arrow(IconData icon) =>
         find.descendant(of: groupArrow, matching: find.byIcon(icon));
-    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronRight), findsOneWidget);
     final top = t.getTopLeft(title).dy;
     await t.tap(title);
     await t.pumpAndSettle();
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
-    expect(arrow(LucideIcons300.chevronUp), findsOneWidget);
-    expect(arrow(LucideIcons300.chevronDown), findsNothing);
+    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronRight), findsNothing);
     final list = find.text('ls');
     final edit = find.text('edit');
     expect(list.hitTestable(), findsOneWidget);

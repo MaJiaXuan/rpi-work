@@ -238,7 +238,7 @@ class _FoldableReplyState extends State<_FoldableReply> {
             widget.onExpansionChanged?.call(context, collapsed);
             setState(() => collapsed = !collapsed);
           },
-          icon: Icon(collapsed ? Icons.expand_more : Icons.expand_less),
+          icon: WorkDisclosureChevron(expanded: !collapsed),
           label: Text(
             collapsed
                 ? context.tr('展开回复', 'Expand reply')
