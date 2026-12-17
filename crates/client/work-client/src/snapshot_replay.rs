@@ -2,7 +2,7 @@
 use super::{
     CLIENT_ANONYMOUS_ID, CLIENT_CANONICAL_ID, Snapshot, canonical_entry_id, entry_id, message_role,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{borrow::Cow, collections::HashSet};
 
 // Keep persisted slots and order. Event-only rows belong to the projection.
@@ -77,11 +77,17 @@ fn same_message_structure(left: &Value, right: &Value) -> bool {
     matched == right.keys().filter(|key| !ignored(key)).count()
 }
 
-fn covering_message(messages: &[Value], used: &[bool], incoming: &Value) -> Option<usize> {
+fn covering_message(
+    messages: &[Value],
+    used: &[bool],
+    incoming: &Value,
+    canonical_id: Option<&str>,
+) -> Option<usize> {
+    let incoming_id = canonical_id.or_else(|| entry_id(incoming));
     let eligible = |index: usize, message: &Value| {
         !used[index] && message_role(message) == message_role(incoming)
     };
-    if let Some(id) = entry_id(incoming) {
+    if let Some(id) = incoming_id {
         if let Some(index) = messages
             .iter()
             .enumerate()
@@ -95,7 +101,7 @@ fn covering_message(messages: &[Value], used: &[bool], incoming: &Value) -> Opti
         .filter(|value| value.as_f64().is_some_and(f64::is_finite))?;
     messages.iter().enumerate().position(|(index, message)| {
         eligible(index, message)
-            && !(entry_id(message).is_some() && entry_id(incoming).is_some())
+            && !(entry_id(message).is_some() && incoming_id.is_some())
             && message.get("timestamp") == Some(timestamp)
             && same_message_structure(message, incoming)
     })
@@ -179,16 +185,15 @@ pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Cow<'_, Value>]) 
         if kind == "message_end" {
             // The envelope carries the durable entry ID in native RPC;
             // annotate also preserves an ID seen earlier in this segment.
-            let mut complete = message.clone();
-            if let Some(id) = canonical_entry_id(&annotated[index]["message"]) {
-                complete["entryId"] = json!(id);
-            }
-            if let Some(history_index) = covering_message(&snapshot.messages, &used, &complete) {
+            let canonical_id = canonical_entry_id(&annotated[index]["message"]);
+            if let Some(history_index) =
+                covering_message(&snapshot.messages, &used, message, canonical_id)
+            {
                 used[history_index] = true;
                 for &segment_index in &segment {
                     // The persisted row may predate the failure metadata.
                     covered[segment_index] = segment_index != index
-                        || work_core::api::events::assistant_failure(&complete).is_none()
+                        || work_core::api::events::assistant_failure(message).is_none()
                         || work_core::api::events::assistant_failure(
                             &snapshot.messages[history_index],
                         )
