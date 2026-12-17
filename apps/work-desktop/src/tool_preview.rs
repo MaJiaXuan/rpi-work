@@ -23,13 +23,13 @@ struct ChangeLine {
     kind: ChangeKind,
     old: Option<u32>,
     new: Option<u32>,
-    text: String,
+    text: SharedString,
 }
 
 pub(super) struct ToolDiff {
     rows: Vec<ChangeLine>,
     applied: bool,
-    source: String,
+    source: SharedString,
     digits: usize,
     added: usize,
     removed: usize,
@@ -80,14 +80,14 @@ impl ToolDiff {
                     kind,
                     old: row.old_number,
                     new: row.new_number,
-                    text,
+                    text: text.to_owned().into(),
                 })
             })
             .collect();
         Some(Self {
             rows,
             applied: true,
-            source: patch.to_owned(),
+            source: patch.to_owned().into(),
             digits: diff.gutter_digits,
             added: counts.added,
             removed: counts.removed,
@@ -136,7 +136,7 @@ impl ToolDiff {
                         kind,
                         old: None,
                         new: None,
-                        text: text.to_owned(),
+                        text: text.to_owned().into(),
                     });
                     source.push(marker);
                     source.push_str(text);
@@ -147,7 +147,7 @@ impl ToolDiff {
         (!rows.is_empty()).then_some(Self {
             rows,
             applied: false,
-            source,
+            source: source.into(),
             digits: 0,
             added,
             removed,
@@ -220,7 +220,7 @@ impl Shell {
                         .when(row.kind == ChangeKind::Header, |line| {
                             line.pl_2().text_color(accent)
                         })
-                        .child(SharedString::from(row.text.clone())),
+                        .child(row.text.clone()),
                 )
         });
         div()
@@ -259,7 +259,7 @@ impl Shell {
                     )
                     .child(self.tool_diff_counts(diff))
                     .child(CopyCode {
-                        code: diff.source.clone().into(),
+                        code: diff.source.clone(),
                         label: self.tr("复制差异", "Copy Diff"),
                         icon_only: true,
                         keyboard,
