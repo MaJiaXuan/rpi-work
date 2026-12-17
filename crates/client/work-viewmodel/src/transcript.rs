@@ -361,15 +361,22 @@ fn reconcile_canonical_order(
     history: &[Value],
     optimistic: &HashSet<u64>,
 ) {
+    let is_canonical = |index: usize, key: u64| {
+        index < history.len()
+            && history[index]["__rpiPendingUser"] != true
+            && !optimistic.contains(&key)
+    };
+    if ordered
+        .iter()
+        .filter_map(|&(index, key)| is_canonical(index, key).then_some(index))
+        .is_sorted()
+    {
+        return;
+    }
     let positions: Vec<_> = ordered
         .iter()
         .enumerate()
-        .filter(|(_, (index, key))| {
-            *index < history.len()
-                && history[*index]["__rpiPendingUser"] != true
-                && !optimistic.contains(key)
-        })
-        .map(|(position, _)| position)
+        .filter_map(|(position, &(index, key))| is_canonical(index, key).then_some(position))
         .collect();
     let mut canonical: Vec<_> = positions
         .iter()
