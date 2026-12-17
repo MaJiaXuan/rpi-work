@@ -138,7 +138,10 @@ impl TranscriptOrder {
             .iter()
             .map(|id| projection_indices.get(id.as_str()).copied().flatten())
             .collect();
-        let claimed: HashSet<_> = relocated.iter().flatten().copied().collect();
+        let mut claimed = vec![false; blocks.len()];
+        for &index in relocated.iter().flatten() {
+            claimed[index] = true;
+        }
 
         let mut history_candidates = HashMap::new();
         for (index, candidate) in candidates.iter().enumerate() {
@@ -166,8 +169,9 @@ impl TranscriptOrder {
                     slot.projections.iter().find_map(|&index| {
                         // A canonical ID can replace a temporary ID in place.
                         // Reserve positions of surviving IDs before using that fallback.
-                        let current = relocated[index]
-                            .or_else(|| (!claimed.contains(&index)).then_some(index))?;
+                        let current = relocated[index].or_else(|| {
+                            (!claimed.get(index).copied().unwrap_or(false)).then_some(index)
+                        })?;
                         projection_candidates.get(current).copied()
                     })
                 });
