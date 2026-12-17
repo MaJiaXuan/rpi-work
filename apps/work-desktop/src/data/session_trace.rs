@@ -105,6 +105,20 @@ fn langfuse_error(error: ClientError) -> String {
     }
 }
 
+#[derive(Default)]
+struct TraceSize(usize);
+
+impl std::io::Write for TraceSize {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn project_page(
     messages: &[Value],
     leaf_id: Option<String>,
@@ -117,10 +131,9 @@ fn project_page(
     for (index, message) in messages.iter().enumerate().rev() {
         let id = canonical_entry_id(message);
         if let Some(entry) = project_message(message, id, index) {
-            bytes += serde_json::to_vec(&entry)
-                .map_err(|error| error.to_string())?
-                .len()
-                + 1;
+            let mut entry_size = TraceSize::default();
+            serde_json::to_writer(&mut entry_size, &entry).map_err(|error| error.to_string())?;
+            bytes += entry_size.0 + 1;
             if bytes > budget {
                 if first_id.is_none() {
                     return Err("A session trace entry exceeds the inspector size limit".into());
