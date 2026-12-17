@@ -324,8 +324,22 @@ class WorkNode {
 
   Future<void> _verifyConnection() async {
     final transport = _transport;
-    final actual = await _readPublicIdentity();
-    _requireTransport(transport);
+    final revision = recovery.revision;
+    void report(NodeVerificationStep step) {
+      _requireTransport(transport, revision: revision);
+      recovery._verificationStep(step);
+    }
+
+    Future<void> renew(_DevicePairing device) {
+      report(NodeVerificationStep.renewingLogin);
+      return _renewDevice(device, transport);
+    }
+
+    report(NodeVerificationStep.connecting);
+    final actual = await _readPublicIdentity(
+      onConnectionOpened: () => report(NodeVerificationStep.checkingIdentity),
+    );
+    _requireTransport(transport, revision: revision);
     if (actual.nodeId != nodeId) {
       throw const NodeException(
         'The address belongs to a different node.',
@@ -333,7 +347,8 @@ class WorkNode {
       );
     }
     final device = _device;
-    if (device != null && !_confirmed) return _renewDevice(device, transport);
+    if (device != null && !_confirmed) return renew(device);
+    report(NodeVerificationStep.checkingLogin);
     try {
       await _request(
         'GET',
@@ -346,9 +361,9 @@ class WorkNode {
       if (device == null || error.status != 401) rethrow;
       _requireTransport(transport);
       _confirmed = false;
-      return _renewDevice(device, transport);
+      return renew(device);
     }
-    _requireTransport(transport);
+    _requireTransport(transport, revision: revision);
   }
 
   static Future<({String nodeId, String? deviceName})> probeNearby(
@@ -388,11 +403,14 @@ class WorkNode {
     }
   }
 
-  Future<({String nodeId, String? deviceName})> _readPublicIdentity() async {
+  Future<({String nodeId, String? deviceName})> _readPublicIdentity({
+    void Function()? onConnectionOpened,
+  }) async {
     final health = await _request(
       'GET',
       ['health'],
       authenticated: false,
+      onConnectionOpened: onConnectionOpened,
       timeout: const Duration(seconds: 4),
       decode: _object,
     );
@@ -1471,6 +1489,7 @@ class WorkNode {
     bool verifyConnection = true,
     bool recoverCookie = true,
     bool Function()? isCurrent,
+    void Function()? onConnectionOpened,
     Duration timeout = _timeout,
     required T Function(Object?) decode,
   }) async {
@@ -1508,6 +1527,7 @@ class WorkNode {
         request.abort();
         throw const NodeException('Request cancelled.');
       }
+      onConnectionOpened?.call();
       request
         ..followRedirects = false
         ..headers.set('x-rpi-web', '1')

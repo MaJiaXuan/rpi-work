@@ -2552,7 +2552,7 @@ void main() {
     await _open(t, node, draft: '待发送', drawer: const Drawer());
     final header = find.byType(AppBar);
     Finder mark(Finder finder) => find.descendant(of: header, matching: finder);
-    expect(mark(find.byTooltip('正在恢复对话…')), findsOneWidget);
+    expect(mark(find.byTooltip('正在握手并恢复实时消息…')), findsOneWidget);
     final bars = mark(
       find.descendant(
         of: find.byType(WorkReconnectIndicator),
@@ -2665,13 +2665,52 @@ void main() {
       node.recovery.networkChanged('mobile:1');
       await t.pump();
       expect(completed.hitTestable(), findsOneWidget);
-      expect(find.byTooltip('正在恢复对话…').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('正在握手并恢复实时消息…').hitTestable(), findsOneWidget);
       node.subscribe!();
       await t.pumpAndSettle();
       expect(completed.hitTestable(), findsOneWidget);
       expect(find.byTooltip('已连接').hitTestable(), findsOneWidget);
       expect(node.prompts, isEmpty);
       expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'reconnect reports permissions, handshake and message progress in order',
+    (t) async {
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      node.recovery
+        ..networkChanged('wifi:1')
+        ..ownerEpoch = 'same';
+      await _open(t, node, draft: '保留');
+      final access = node.pendingAccess = Completer<SessionAccess>();
+      node.autoSubscribe = false;
+      node.recovery.networkChanged('mobile:2');
+      await t.pump();
+      final banner = find.byType(WorkOfflineNotice);
+      expect(find.text('正在恢复会话权限…').hitTestable(), findsOneWidget);
+      expect(_enabled(t, _send), isFalse);
+      access.complete(
+        SessionAccess(
+          commands: node.commands,
+          snapshotLimit: true,
+          dialogReply: true,
+        ),
+      );
+      await t.pump();
+      expect(find.text('正在握手并恢复实时消息…').hitTestable(), findsOneWidget);
+      final summary = node.pendingSummary = Completer<SessionSummary>();
+      node.subscribe!();
+      await t.pump();
+      expect(find.text('握手成功，正在核对消息进度…').hitTestable(), findsOneWidget);
+      expect(_enabled(t, _send), isFalse);
+      summary.complete(node.summary);
+      await t.pumpAndSettle();
+      expect(find.text('连接已恢复').hitTestable(), findsOneWidget);
+      expect(_enabled(t, _send), isTrue);
+      await t.pump(const Duration(seconds: 2));
+      expect(banner, findsNothing);
+      expect(node.prompts, isEmpty);
     },
   );
 
@@ -2735,8 +2774,8 @@ void main() {
         final obsolete = node.summary;
         node.recovery.verified();
         final label = find.text(switch (phase) {
-          'subscription' => '正在恢复对话…',
-          'summary' => '正在查看最新进度…',
+          'subscription' => '正在握手并恢复实时消息…',
+          'summary' => '握手成功，正在核对消息进度…',
           _ => '正在加载聊天记录…',
         });
         expect(label.hitTestable(), findsOneWidget);
@@ -2953,7 +2992,7 @@ void main() {
       await t.tap(reconnect);
       await t.pump();
       expect(node.afterSequences, [7, 7]);
-      expect(find.text('正在恢复对话…'), findsOneWidget);
+      expect(find.text('正在握手并恢复实时消息…'), findsOneWidget);
       expect(t.widget<TextButton>(reconnect).onPressed, isNull);
       expect(_enabled(t, _send), isFalse);
       node.subscribe!();
@@ -2984,7 +3023,7 @@ void main() {
       await t.pump();
       lateSubscription();
       await t.pump();
-      expect(find.text('正在恢复对话…'), findsOneWidget);
+      expect(find.text('正在握手并恢复实时消息…'), findsOneWidget);
       expect(find.byType(WorkReconnectIndicator), findsOneWidget);
       expect(_enabled(t, _send), isFalse);
       expect(node.recovery.recoveries, 0);
@@ -3125,7 +3164,7 @@ void main() {
     snapshot.complete(node.frame);
     await t.pump();
     expect(find.byType(WorkReconnectIndicator), findsOneWidget);
-    expect(find.text('正在恢复对话…'), findsOneWidget);
+    expect(find.text('正在握手并恢复实时消息…'), findsOneWidget);
     expect(offline.hitTestable(), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();
@@ -5208,6 +5247,7 @@ class _Node extends Fake implements WorkNode {
   final replies = <(String, Object?, bool)>[];
   int aborts = 0;
   Completer<SessionSummary>? pendingSummary;
+  Completer<SessionAccess>? pendingAccess;
   int? summarySeq;
   Set<String> commands = {'prompt', 'abort'};
   bool canReply = true;
@@ -5328,12 +5368,14 @@ class _Node extends Fake implements WorkNode {
       pendingSummary?.future ?? summary;
 
   @override
-  Future<SessionAccess> access(String id) async => SessionAccess(
-    commands: commands,
-    snapshotLimit: true,
-    dialogReply: canReply,
-    imagePrompts: imagePrompts,
-  );
+  Future<SessionAccess> access(String id) async =>
+      pendingAccess?.future ??
+      SessionAccess(
+        commands: commands,
+        snapshotLimit: true,
+        dialogReply: canReply,
+        imagePrompts: imagePrompts,
+      );
 
   @override
   Future<SessionSnapshot> snapshot(String id, {int? limit}) async {

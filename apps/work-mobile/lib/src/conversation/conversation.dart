@@ -991,8 +991,8 @@ class _ConversationScreenState extends State<ConversationScreen>
         : null;
     _showSyncProgress = manual || resume;
     _syncStep = probe != null
-        ? ('正在查看最新进度…', 'Checking for updates…')
-        : ('正在打开对话…', 'Opening conversation…');
+        ? ('正在检查上次连接…', 'Checking the previous connection…')
+        : ('正在连接电脑…', 'Connecting to the computer…');
     _expectSyncProgress(generation, const Duration(seconds: 35));
     _retryUnlock = Timer(const Duration(seconds: 3), () {
       if (!_current(generation) || _caughtUp) return;
@@ -1019,6 +1019,38 @@ class _ConversationScreenState extends State<ConversationScreen>
       }
       if (!_incremental) _nodeSupportsFork = false;
     });
+    final link = _link;
+    var checkingNode = true;
+    void reportVerification(NodeVerificationStep step) {
+      if (!checkingNode || !_current(generation)) return;
+      final secure = widget.node.origin.scheme == 'https';
+      _setSyncStep(switch (step) {
+        NodeVerificationStep.connecting =>
+          widget.node.origin.scheme == 'https'
+              ? ('正在连接电脑并验证证书…', 'Connecting and verifying the certificate…')
+              : ('正在连接电脑…', 'Connecting to the computer…'),
+        NodeVerificationStep.checkingIdentity =>
+          secure
+              ? (
+                  '证书已验证，正在核对电脑身份…',
+                  'Certificate verified. Checking computer identity…',
+                )
+              : (
+                  '连接已建立，正在核对电脑身份…',
+                  'Connection open. Checking computer identity…',
+                ),
+        NodeVerificationStep.checkingLogin => (
+          '电脑身份已确认，正在验证登录…',
+          'Computer verified. Checking sign-in…',
+        ),
+        NodeVerificationStep.renewingLogin => (
+          '电脑身份已确认，正在续签设备登录…',
+          'Computer verified. Renewing device sign-in…',
+        ),
+      });
+    }
+
+    link.listenVerification(reportVerification);
     try {
       if (probe != null) {
         await _resumeLive(generation, current!, probe);
@@ -1057,7 +1089,7 @@ class _ConversationScreenState extends State<ConversationScreen>
       SessionAccess? access;
       if (openError == null) {
         try {
-          _setSyncStep(('正在确认访问权限…', 'Checking access…'));
+          _setSyncStep(('正在恢复会话权限…', 'Restoring conversation access…'));
           access = await widget.node.access(_id);
         } on NodeException catch (error) {
           if (error.authorizationLost ||
@@ -1068,6 +1100,7 @@ class _ConversationScreenState extends State<ConversationScreen>
           openError = error;
         }
       }
+      checkingNode = false;
       if (!_current(generation)) return;
       if (openError != null &&
           widget.node.keepsHistory &&
@@ -1151,11 +1184,13 @@ class _ConversationScreenState extends State<ConversationScreen>
       _subscribe(generation, projection);
     } on NodeException catch (error) {
       _liveFailed(generation, error);
+    } finally {
+      link.removeVerification(reportVerification);
     }
   }
 
   void _subscribe(int generation, Transcript projection) {
-    _setSyncStep(('正在恢复对话…', 'Resuming conversation…'));
+    _setSyncStep(('正在握手并恢复实时消息…', 'Handshaking and restoring live messages…'));
     _expectSyncProgress(generation, const Duration(seconds: 15));
     _link.liveActivity(_id, running: projection.running);
     final cursor = projection.cursor;
@@ -1197,6 +1232,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       _freshSnapshot(reopen: true);
       return;
     }
+    _setSyncStep((
+      '会话权限已确认，正在检查实时连接…',
+      'Access verified. Checking the live connection…',
+    ));
     final connected = await probe;
     if (!_current(generation)) return;
     _access = access;
@@ -1557,7 +1596,10 @@ class _ConversationScreenState extends State<ConversationScreen>
       _freshSnapshot(reopen: true);
       return;
     }
-    _setSyncStep(('正在查看最新进度…', 'Checking for updates…'));
+    _setSyncStep((
+      '握手成功，正在核对消息进度…',
+      'Handshake complete. Checking message progress…',
+    ));
     try {
       final summary = await widget.node.getSession(_id);
       if (!_current(generation) || _live == null) return;

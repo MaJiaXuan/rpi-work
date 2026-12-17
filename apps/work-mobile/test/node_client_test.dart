@@ -934,8 +934,16 @@ void main() {
     () async {
       final fixture = await _Fixture.start();
       final node = await fixture.connect();
+      final steps = <NodeVerificationStep>[];
+      node.recovery.listenVerification(steps.add);
       final start = fixture.requests.length;
       await node.checkConnection();
+      expect(steps, [
+        NodeVerificationStep.connecting,
+        NodeVerificationStep.checkingIdentity,
+        NodeVerificationStep.checkingLogin,
+      ]);
+      steps.clear();
       expect(fixture.requests.skip(start).map((request) => request.path), [
         '/api/v1/health',
         '/api/v1/auth',
@@ -943,6 +951,11 @@ void main() {
       fixture.healthNodeId = 'replacement-node';
       final replaced = fixture.requests.length;
       await expectLater(node.checkConnection(), throwsA(isA<NodeException>()));
+      expect(steps, [
+        NodeVerificationStep.connecting,
+        NodeVerificationStep.checkingIdentity,
+      ]);
+      node.recovery.removeVerification(steps.add);
       expect(
         fixture.requests
             .skip(replaced)

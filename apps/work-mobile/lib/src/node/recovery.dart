@@ -4,6 +4,14 @@ part of 'work_node.dart';
 /// A path hint never grants access or proves that a node is reachable.
 enum LinkEvent { offline, lost, retry, blocked, verified }
 
+/// Milestones from the node identity and login checks, before loading a session.
+enum NodeVerificationStep {
+  connecting,
+  checkingIdentity,
+  checkingLogin,
+  renewingLogin,
+}
+
 enum LinkFailure {
   network,
   timeout,
@@ -27,6 +35,20 @@ extension WorkNodeRecovery on WorkNode {
 class NodeRecovery {
   static final Stream<dynamic> _paths = const EventChannel('rpi_work/network')
       .receiveBroadcastStream();
+  final _verificationListeners = <void Function(NodeVerificationStep)>{};
+
+  void listenVerification(void Function(NodeVerificationStep) listener) =>
+      _verificationListeners.add(listener);
+
+  void removeVerification(void Function(NodeVerificationStep) listener) =>
+      _verificationListeners.remove(listener);
+
+  void _verificationStep(NodeVerificationStep step) {
+    for (final listener in _verificationListeners.toList()) {
+      if (_verificationListeners.contains(listener)) listener(step);
+    }
+  }
+
   final _listeners = <void Function(LinkEvent)>{};
   StreamSubscription<dynamic>? _monitor;
   final p2p = P2pPath();
@@ -397,5 +419,6 @@ class NodeRecovery {
     _cancelTimers();
     _monitor?.cancel().ignore();
     _listeners.clear();
+    _verificationListeners.clear();
   }
 }
