@@ -5017,11 +5017,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                   else if (running)
                     runningIcon(),
                   _ActivityElapsed(trace: _trace, ids: ids, running: running),
-                  Icon(
-                    open
-                        ? LucideIcons300.chevronDown
-                        : LucideIcons300.chevronRight,
-                  ),
+                  WorkDisclosureChevron(expanded: open),
                 ],
               ),
             ),

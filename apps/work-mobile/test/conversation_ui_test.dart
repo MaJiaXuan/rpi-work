@@ -1470,17 +1470,24 @@ void main() {
     final title = find.text('read');
     final detail = find.text('工具输出 a');
     expect(title.hitTestable(), findsOneWidget);
+    final tile = find.ancestor(of: title, matching: find.byType(ExpansionTile));
+    Finder arrow(IconData icon) =>
+        find.descendant(of: tile, matching: find.byIcon(icon));
+    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
     final top = t.getTopLeft(title).dy;
     await t.tap(title);
     await t.pump();
     await t.pump();
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
+    expect(arrow(LucideIcons300.chevronUp), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronDown), findsNothing);
     expect(detail.hitTestable(), findsOneWidget);
     expect(t.getTopLeft(detail).dy, greaterThan(t.getBottomLeft(title).dy));
     await t.tap(title);
     await t.pump();
     await t.pump();
     expect(detail, findsNothing);
+    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
   });
 
@@ -1604,10 +1611,18 @@ void main() {
     await t.pumpAndSettle();
     final title = find.text('列出文件 1 次 · 编辑文件 1 次');
     expect(title.hitTestable(), findsOneWidget);
+    final groupArrow = find.byWidgetPredicate(
+      (widget) => widget is WorkDisclosureChevron && widget.expanded != null,
+    );
+    Finder arrow(IconData icon) =>
+        find.descendant(of: groupArrow, matching: find.byIcon(icon));
+    expect(arrow(LucideIcons300.chevronDown), findsOneWidget);
     final top = t.getTopLeft(title).dy;
     await t.tap(title);
     await t.pumpAndSettle();
     expect(t.getTopLeft(title).dy, closeTo(top, 1));
+    expect(arrow(LucideIcons300.chevronUp), findsOneWidget);
+    expect(arrow(LucideIcons300.chevronDown), findsNothing);
     final list = find.text('ls');
     final edit = find.text('edit');
     expect(list.hitTestable(), findsOneWidget);

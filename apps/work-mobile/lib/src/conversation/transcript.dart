@@ -1230,6 +1230,7 @@ class ChatMessageTile extends StatelessWidget {
         child: details.isEmpty
             ? ListTile(title: title, subtitle: subtitle)
             : ExpansionTile(
+                trailing: const WorkDisclosureChevron(),
                 expansionAnimationStyle: AnimationStyle.noAnimation,
                 onExpansionChanged: (open) =>
                     onToolExpansionChanged?.call(context, open),
@@ -1556,6 +1557,7 @@ class ChatMessageTile extends StatelessWidget {
         onExpansionChanged: onToolExpansionChanged == null
             ? null
             : (expanded) => onToolExpansionChanged!(context, expanded),
+        trailing: const WorkDisclosureChevron(),
         expansionAnimationStyle: AnimationStyle.noAnimation,
         minTileHeight: 48,
         tilePadding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1675,6 +1677,7 @@ class ChatMessageTile extends StatelessWidget {
               if (diff != null) _toolDiffPreview(context, theme, diff),
               if (earlierTodoUpdates.isNotEmpty)
                 ExpansionTile(
+                  trailing: const WorkDisclosureChevron(),
                   expansionAnimationStyle: AnimationStyle.noAnimation,
                   tilePadding: EdgeInsets.zero,
                   title: Text(
@@ -1687,6 +1690,7 @@ class ChatMessageTile extends StatelessWidget {
                   children: [
                     for (final (index, update) in earlierTodoUpdates.indexed)
                       ExpansionTile(
+                        trailing: const WorkDisclosureChevron(),
                         expansionAnimationStyle: AnimationStyle.noAnimation,
                         key: ValueKey(update.id),
                         leading: ToolStatusIcon(
@@ -1863,6 +1867,7 @@ class _ToolRawDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) => structured
       ? ExpansionTile(
+          trailing: const WorkDisclosureChevron(),
           expansionAnimationStyle: AnimationStyle.noAnimation,
           title: Text(context.tr('原始参数和结果', 'Raw arguments and results')),
           tilePadding: EdgeInsets.zero,

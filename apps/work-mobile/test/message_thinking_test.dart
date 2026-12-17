@@ -223,27 +223,27 @@ void main() {
           _update(1, {'eventType': 'thinking_delta', 'delta': 'Checking'}),
         );
       await _show(t, tr);
-      final right = find.byIcon(LucideIcons300.chevronRight);
-      final down = find.byIcon(LucideIcons300.chevronDown);
+      final collapsed = find.byIcon(LucideIcons300.chevronDown);
+      final expanded = find.byIcon(LucideIcons300.chevronUp);
       final leading = find.byIcon(LucideIcons300.listChecks);
-      expect(down, findsOneWidget);
+      expect(expanded, findsOneWidget);
       expect(find.text('Checking'), findsOneWidget);
-      await t.tap(down);
+      await t.tap(expanded);
       await t.pumpAndSettle();
-      final center = t.getCenter(right);
-      expect(t.getSize(right), const Size.square(15));
+      final center = t.getCenter(collapsed);
+      expect(t.getSize(collapsed), const Size.square(15));
       expect(center.dy, closeTo(t.getCenter(leading).dy, 0.5));
       expect(
         center.dx,
         closeTo(t.getRect(find.byType(ExpansionTile)).right - 8 - 7.5, 0.5),
       );
-      expect(down, findsNothing);
-      await t.tap(right);
+      expect(expanded, findsNothing);
+      await t.tap(collapsed);
       await t.pumpAndSettle();
-      expect(right, findsNothing);
-      expect(t.getCenter(down), center);
-      expect(t.getSize(down), const Size.square(15));
-      expect(t.widget<Icon>(down).color, t.widget<Icon>(leading).color);
+      expect(collapsed, findsNothing);
+      expect(t.getCenter(expanded), center);
+      expect(t.getSize(expanded), const Size.square(15));
+      expect(t.widget<Icon>(expanded).color, t.widget<Icon>(leading).color);
       tr.apply(
         _update(2, {
           'eventType': 'text_delta',
@@ -252,12 +252,12 @@ void main() {
         }),
       );
       await _show(t, tr);
-      expect(down, findsOneWidget);
+      expect(expanded, findsOneWidget);
       expect(find.text('Checking'), findsOneWidget);
       await t.tap(header);
       await t.pumpAndSettle();
-      expect(right, findsOneWidget);
-      expect(down, findsNothing);
+      expect(collapsed, findsOneWidget);
+      expect(expanded, findsNothing);
       expect(find.text('Checking'), findsNothing);
     },
   );

@@ -199,7 +199,7 @@ class _GoalSection extends StatelessWidget {
                 collapsedShape: const Border(),
                 leading: icon,
                 title: title,
-                trailing: const _NoticeChevron(),
+                trailing: const WorkDisclosureChevron(),
                 expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
                 childrenPadding: const EdgeInsetsDirectional.fromSTEB(
                   32,

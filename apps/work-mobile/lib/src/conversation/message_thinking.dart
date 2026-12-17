@@ -138,7 +138,7 @@ class _ThinkingSection extends StatelessWidget {
         collapsedShape: const RoundedRectangleBorder(
           borderRadius: workControlRadius,
         ),
-        trailing: const _NoticeChevron(),
+        trailing: const WorkDisclosureChevron(),
         leading: Icon(LucideIcons300.listChecks, size: 16, color: muted),
         title: Text(
           context.tr('思考过程', 'Reasoning'),
@@ -156,25 +156,6 @@ class _ThinkingSection extends StatelessWidget {
             child: _NoticeMarkdown(message),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _NoticeChevron extends StatelessWidget {
-  const _NoticeChevron();
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = ExpansibleController.of(context);
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (_, _) => Icon(
-        controller.isExpanded
-            ? LucideIcons300.chevronDown
-            : LucideIcons300.chevronRight,
-        size: 15,
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),
     );
   }

@@ -138,6 +138,29 @@ class WorkNodeConnectionIndicator extends StatelessWidget {
   }
 }
 
+/// The arrow points in the direction the message will move on tap.
+class WorkDisclosureChevron extends StatelessWidget {
+  const WorkDisclosureChevron({super.key, this.expanded});
+
+  /// Omit when the arrow is the trailing widget of an ExpansionTile.
+  final bool? expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget arrow(bool open) => Icon(
+      open ? LucideIcons300.chevronUp : LucideIcons300.chevronDown,
+      size: 15,
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    );
+    if (expanded case final open?) return arrow(open);
+    final controller = ExpansibleController.of(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (_, _) => arrow(controller.isExpanded),
+    );
+  }
+}
+
 class WorkRunningDot extends StatefulWidget {
   const WorkRunningDot({super.key});
 
