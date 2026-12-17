@@ -229,12 +229,24 @@ fn encode_bounded(mut image: DynamicImage, format: image::ImageFormat) -> Result
         }
         let mut output = buffer.as_mut_slice();
         let result = if format == image::ImageFormat::Jpeg {
-            JpegEncoder::new_with_quality(&mut output, 88).encode_image(&image.to_rgb8())
+            let mut encoder = JpegEncoder::new_with_quality(&mut output, 88);
+            if let Some(rgb) = image.as_rgb8() {
+                encoder.encode_image(rgb)
+            } else {
+                encoder.encode_image(&image.to_rgb8())
+            }
         } else {
+            let converted;
+            let rgba = if let Some(rgba) = image.as_rgba8() {
+                rgba
+            } else {
+                converted = image.to_rgba8();
+                &converted
+            };
             PngEncoder::new(&mut output).write_image(
-                &image.to_rgba8(),
-                image.width(),
-                image.height(),
+                rgba,
+                rgba.width(),
+                rgba.height(),
                 image::ExtendedColorType::Rgba8,
             )
         };
@@ -864,6 +876,32 @@ mod tests {
         let picture = image::load_from_memory(&bytes).unwrap();
         assert!(picture.width() < 1024);
         assert_eq!(picture.width() / 2, picture.height());
+    }
+
+    #[test]
+    fn bounded_encoding_uses_the_same_rgb_and_rgba_bytes() {
+        let rgb = image::RgbImage::from_fn(71, 37, |x, y| {
+            image::Rgb([x as u8 * 2, y as u8 * 3, (x + y) as u8])
+        });
+        let rgba = RgbaImage::from_fn(71, 37, |x, y| {
+            image::Rgba([x as u8 * 2, y as u8 * 3, (x + y) as u8, (x * y) as u8])
+        });
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 88)
+            .encode_image(&rgb)
+            .unwrap();
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&rgba, 71, 37, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        assert_eq!(
+            encode_bounded(DynamicImage::ImageRgb8(rgb), image::ImageFormat::Jpeg).unwrap(),
+            jpeg
+        );
+        assert_eq!(
+            encode_bounded(DynamicImage::ImageRgba8(rgba), image::ImageFormat::Png).unwrap(),
+            png
+        );
     }
 
     fn test_image(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
