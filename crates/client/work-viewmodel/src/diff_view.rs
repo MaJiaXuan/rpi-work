@@ -290,7 +290,9 @@ pub fn present<'a>(source: &'a str, path: &str) -> DiffView<'a> {
                 row.old_number = mark.old;
                 row.new_number = mark.new;
                 for number in [mark.old, mark.new].into_iter().flatten() {
-                    view.gutter_digits = view.gutter_digits.max(number.to_string().len());
+                    view.gutter_digits = view
+                        .gutter_digits
+                        .max(number.checked_ilog10().unwrap_or(0) as usize + 1);
                 }
             }
             view.structured = true;
