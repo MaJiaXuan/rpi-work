@@ -30,7 +30,7 @@ use std::time::Duration;
 use thiserror::Error;
 use work_core::api::events::WireEventProjection as _;
 use work_core::api::events::{
-    assistant_failure, content_text, has_image_content, has_tool_call_content,
+    assistant_failure, has_content_text, has_image_content, has_tool_call_content,
 };
 use work_core::{ApplyResult, ConnectionState, Event, EventKind, RunProjection};
 #[cfg(test)]
@@ -2540,7 +2540,7 @@ fn apply_live_message_event(
         .data
         .get("message")
         .and_then(|message| message.get("content"))
-        .is_some_and(|content| !content_text(content).is_empty());
+        .is_some_and(has_content_text);
     let mut event = wire.into_core_event()?;
     if let Some((message_id, snapshots)) = reset_slots {
         event.kind = EventKind::TextSnapshots {
@@ -2606,7 +2606,7 @@ fn merge_message_data(
         && !(data["type"] == "message_end"
             && data.get("message").and_then(assistant_failure).is_some())
         && message.get("content").is_none_or(|content| {
-            content_text(content).is_empty()
+            !has_content_text(content)
                 && !has_image_content(content)
                 && !has_tool_call_content(content)
         })
@@ -2825,7 +2825,7 @@ fn replay_snapshot(
         if let Some(message) = event.data.get("message") {
             if let Some(id) = entry_id(message) {
                 let has_body = message.get("content").is_some_and(|content| {
-                    !content_text(content).is_empty()
+                    has_content_text(content)
                         || has_image_content(content)
                         || has_tool_call_content(content)
                 });
@@ -4244,7 +4244,10 @@ mod tests {
                 }
                 merge_live_message(&mut messages, &event, None);
             }
-            assert_eq!(content_text(&messages[0]["content"]), "caption");
+            assert_eq!(
+                work_core::api::events::content_text(&messages[0]["content"]),
+                "caption"
+            );
             assert!(has_image_content(&messages[0]["content"]));
             assert_eq!(messages.len(), 1);
             merge_live_message(
@@ -4252,7 +4255,10 @@ mod tests {
                 &json!({"eventType":"thinking_delta","delta":"private","message":{"entryId":"image","role":"assistant"}}),
                 None,
             );
-            assert_eq!(content_text(&messages[0]["content"]), "caption");
+            assert_eq!(
+                work_core::api::events::content_text(&messages[0]["content"]),
+                "caption"
+            );
         }
     }
 

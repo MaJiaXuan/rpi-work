@@ -384,6 +384,20 @@ pub fn append_content_text(value: &Value, text: &mut String) {
     }
 }
 
+/// Test for nonempty public text with the same rules as [`content_text`].
+#[must_use]
+pub fn has_content_text(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => items.iter().any(has_content_text),
+        Value::Object(object) if is_public_text_content(value) => object
+            .get("content")
+            .or_else(|| object.get("text"))
+            .is_some_and(has_content_text),
+        _ => false,
+    }
+}
+
 fn is_public_text_content(value: &Value) -> bool {
     match value {
         Value::String(_) | Value::Array(_) => true,
