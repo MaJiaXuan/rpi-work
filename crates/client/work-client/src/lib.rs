@@ -2217,7 +2217,9 @@ fn reconcile_messages(
         let owner = matches[index].map(|candidate| &canonical[candidate]);
         if let Some(owner) = owner {
             previous_match = remaining_matches.next();
-            if let (Some(old), Some(new)) = (entry_id(&live), entry_id(owner)) {
+            if let (Some(old), Some(new)) = (entry_id(&live), entry_id(owner))
+                && old != new
+            {
                 for block in &mut projection.blocks {
                     let id = match block {
                         work_core::MessageBlock::Text { id, .. }
@@ -2226,14 +2228,16 @@ fn reconcile_messages(
                         | work_core::MessageBlock::ToolCall { id, .. }
                         | work_core::MessageBlock::PublicSummary { id, .. } => id,
                     };
-                    if id == old {
+                    let Some(suffix) = id.strip_prefix(old) else {
+                        continue;
+                    };
+                    if suffix.is_empty() {
                         new.clone_into(id);
-                    } else if let Some(suffix) = id.strip_prefix(&format!("{old}-text-")) {
-                        *id = format!("{new}-text-{suffix}");
-                    } else if *id == format!("{old}-failure") {
-                        *id = format!("{new}-failure");
-                    } else if let Some(suffix) = id.strip_prefix(&format!("{old}-thinking-")) {
-                        *id = format!("{new}-thinking-{suffix}");
+                    } else if suffix.starts_with("-text-")
+                        || suffix.starts_with("-thinking-")
+                        || suffix == "-failure"
+                    {
+                        *id = format!("{new}{suffix}");
                     }
                 }
             }
