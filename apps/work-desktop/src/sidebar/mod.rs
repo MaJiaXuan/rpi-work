@@ -552,6 +552,7 @@ impl Shell {
                 },
                 index,
             ))
+            .debug_selector(|| format!("sidebar-session-{nested}-{index}"))
             .flex()
             .items_center()
             .min_w_0()
@@ -627,13 +628,15 @@ impl Shell {
                 gpui::App::notify(cx, shell.sidebar_cache.id());
             }
         }))
-        .on_mouse_down(
-            gpui::MouseButton::Right,
-            cx.listener(move |shell, event: &gpui::MouseDownEvent, window, cx| {
-                shell.open_session_menu(index, nested, event.position, window, cx);
-                cx.stop_propagation();
-            }),
-        )
+        .capture_any_mouse_down(cx.listener(
+            move |shell, event: &gpui::MouseDownEvent, window, cx| {
+                if event.button == gpui::MouseButton::Right && shell.navigation_keyboard_enabled() {
+                    shell.open_session_menu(index, nested, event.position, window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            },
+        ))
     }
 
     fn session_indicators(

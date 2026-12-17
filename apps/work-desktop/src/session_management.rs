@@ -117,19 +117,46 @@ impl Request {
     }
 
     async fn delete(&self, client: &WorkspaceClient, verify_only: bool) -> Outcome {
-        match bounded("核对会话状态", client.get_session(&self.id)).await {
+        let session = match bounded("核对会话状态", client.get_session(&self.id)).await {
             Err(error) if session_not_found(&error) => return Outcome::Deleted,
             Err(error) if verify_only => return Outcome::Unverified(error.to_string()),
             Err(error) => return Outcome::Rejected(format!("无法核对会话状态：{error}")),
             Ok(_) if verify_only => {
                 return Outcome::Rejected("节点仍保留此会话。可重新确认永久删除。".into());
             }
-            Ok(session)
-                if session.session_id == self.id
-                    && session.project_id.as_deref() == Some(self.project.as_str())
-                    && !session.pending_resume
-                    && reported_activity(&session) == SessionActivity::Inactive => {}
-            Ok(_) => return Outcome::Rejected("只能永久删除未运行且无需继续的会话。".into()),
+            Ok(session) => session,
+        };
+        let blocker = if session.session_id != self.id
+            || session.project_id.as_deref() != Some(self.project.as_str())
+        {
+            Some((
+                "节点返回的会话或项目与待删除的会话不一致。",
+                "The node returned a different conversation or project.",
+            ))
+        } else if session.pending_resume {
+            Some((
+                "此会话有待继续的运行。请继续运行并等待结束后删除。",
+                "This conversation has a run waiting to resume. Resume it and let it finish before deleting.",
+            ))
+        } else {
+            match reported_activity(&session) {
+                SessionActivity::Inactive => None,
+                SessionActivity::Running => Some((
+                    "会话正在运行。请停止运行或等待结束后删除。",
+                    "This conversation is running. Stop the run or let it finish before deleting.",
+                )),
+                SessionActivity::AwaitingApproval => Some((
+                    "会话正在等待审批或回复。请先处理待办或停止运行。",
+                    "This conversation is waiting for input. Respond or stop the run before deleting.",
+                )),
+                SessionActivity::Unknown => Some((
+                    "节点暂时无法确认会话状态。请稍后重试。",
+                    "The node could not confirm the conversation status. Try again shortly.",
+                )),
+            }
+        };
+        if let Some((chinese, english)) = blocker {
+            return Outcome::DeleteBlocked { chinese, english };
         }
         match bounded("永久删除会话", client.delete_session(&self.id)).await {
             Ok(()) => Outcome::Deleted,
@@ -325,7 +352,7 @@ impl Shell {
         self.open_session_management(Dialog::Status(index), window, cx);
     }
 
-    pub(super) fn can_delete_session(&self, index: usize) -> bool {
+    pub(super) fn session_retirement_available(&self, index: usize) -> bool {
         self.node.is_some()
             && !self.session_management.has_request()
             && !self.creation.in_flight()
@@ -333,17 +360,28 @@ impl Shell {
             && !self
                 .drafts
                 .loading_attachments(super::DraftKey::Session(index))
-            && self.snapshot.sessions.get(index).is_some_and(|session| {
-                !session.deleted
-                    && if self.session == Some(index) {
-                        self.session_idle_for_history_change()
-                    } else {
-                        !matches!(
-                            session.activity,
-                            Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
-                        )
-                    }
-            })
+            && self
+                .snapshot
+                .sessions
+                .get(index)
+                .is_some_and(|session| !session.deleted && !session.project_removed)
+    }
+
+    pub(super) fn can_delete_session(&self, index: usize) -> bool {
+        if !self.session_retirement_available(index) {
+            return false;
+        }
+        // The delete request checks node activity even when the transcript is still loading.
+        let pending = self.pending_for(Some(index));
+        !pending.submitting
+            && !pending.awaiting_reply
+            && !pending.cancelling
+            && !pending.uncertain
+            && !self
+                .runtime
+                .actions
+                .get(&index)
+                .is_some_and(|action| action.locked())
     }
 
     pub(super) fn confirm_session_deletion(
@@ -1521,6 +1559,57 @@ mod tests {
             body.len()
         );
         stream.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_checks_fresh_node_activity_even_without_a_live_transcript() {
+        use super::{Edit, Outcome, Request, WorkspaceClient};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            WorkspaceClient::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let request = Request {
+            index: 0,
+            id: "original".into(),
+            project: "project".into(),
+            edit: Edit::Delete,
+            quick: false,
+            check_idle: false,
+        };
+        for (status, pending, project, reason) in [
+            ("offline", false, "project", None),
+            ("offline", true, "project", Some("待继续")),
+            ("running", false, "project", Some("正在运行")),
+            ("awaiting_input", false, "project", Some("等待审批或回复")),
+            ("unknown", false, "project", Some("无法确认")),
+            ("offline", false, "other", Some("不一致")),
+        ] {
+            let record = serde_json::json!({
+                "sessionId": "original",
+                "projectId": project,
+                "status": status,
+                "pendingResume": pending,
+                "createdAt": 1,
+                "updatedAt": 2,
+                "lastSeq": 0,
+            });
+            let serve = async {
+                session_reply(&listener, "GET", "200 OK", &record.to_string()).await;
+                if reason.is_none() {
+                    session_reply(&listener, "DELETE", "204 No Content", "").await;
+                }
+            };
+            let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(request.run(&client, false), serve)
+            })
+            .await
+            .unwrap();
+            match reason {
+                Some(reason) => assert!(
+                    matches!(outcome, Outcome::DeleteBlocked { chinese, .. } if chinese.contains(reason))
+                ),
+                None => assert!(matches!(outcome, Outcome::Deleted)),
+            }
+        }
     }
 
     #[tokio::test]

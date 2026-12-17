@@ -922,6 +922,73 @@ impl Shell {
 
 #[cfg(all(test, feature = "ui-tests"))]
 #[gpui::test]
+fn right_click_across_a_session_row_can_open_offline_history_deletion(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::updates::Updates::initialize(vec![], cx);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut shell = Shell::new(
+                crate::data::Snapshot::fixture(),
+                None,
+                window.appearance(),
+                cx,
+            );
+            shell.preferences.locale = Locale::ZhCn;
+            shell.node = Some(crate::data::Node::column_test_node());
+            shell.session = Some(1);
+            shell.runtime.frame = None;
+            shell.snapshot.sessions[1].activity = Some(SessionActivity::Running);
+            shell
+        });
+        crate::prepare_node_view(&view, window, cx, false);
+        Workbench::root(view, window, cx)
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    let view = cx.update(|window, cx| {
+        Workbench::from_window(window, cx)
+            .unwrap()
+            .read(cx)
+            .active()
+    });
+    let row = cx.debug_bounds("sidebar-session-false-1").unwrap();
+    for x in [row.left() + px(3.), row.center().x, row.right() - px(16.)] {
+        let position = point(x, row.center().y);
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Right,
+            position,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let shell = view.read(cx);
+            let menu = shell.navigation.session_menu.as_ref().unwrap();
+            assert_eq!(menu.session_id, "architecture");
+            assert!(shell.session_menu_enabled(menu.index, Action::Delete));
+        });
+        let delete = cx.debug_bounds("session-menu-永久删除会话").unwrap();
+        cx.simulate_click(delete.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(view.read(cx).session_management.open()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[gpui::test]
 fn session_management_submenu_targets_the_clicked_conversation(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);

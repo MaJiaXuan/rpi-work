@@ -3,7 +3,7 @@ use super::Shell;
 use crate::data::AbortRead;
 use gpui::{Context, Div, FocusHandle, Stateful, Task, Window, div, prelude::*, px};
 use std::time::Duration;
-use work_core::api::SavedConversation;
+use work_core::api::{SavedConversation, SessionActivity};
 
 pub(super) struct Panel {
     project: String,
@@ -25,7 +25,15 @@ impl Shell {
             && !pending.uncertain
             && !pending.configuring
             && self.closing_agent.is_none()
-            && self.can_delete_session(index)
+            && self.session_retirement_available(index)
+            && (if self.session == Some(index) {
+                self.session_idle_for_history_change()
+            } else {
+                !matches!(
+                    self.snapshot.sessions[index].activity,
+                    Some(SessionActivity::Running | SessionActivity::AwaitingApproval)
+                )
+            })
             && !self.queue.has_deferred(index)
             && !self.queue.operation_pending(index)
             && !self
