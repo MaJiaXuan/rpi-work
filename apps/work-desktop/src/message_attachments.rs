@@ -1035,20 +1035,35 @@ fn staged_thumbnail(
     state.read(cx).result.clone()
 }
 
-fn encoded_preview(block: &Block, extension: Option<&str>) -> std::io::Result<OpenAttachment> {
-    let bytes = block
+fn write_encoded_file(block: &Block, file: &mut std::fs::File) -> std::io::Result<()> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    let encoded = block
         .encoded()
-        .and_then(|encoded| decode(encoded, MAX_FILE_BYTES))
-        .ok_or(std::io::ErrorKind::InvalidData)?;
+        .filter(|data| !data.is_empty() && data.len() <= MAX_FILE_BYTES.div_ceil(3) * 4)
+        .ok_or_else(invalid)?;
+    let decoder = base64::read::DecoderReader::new(encoded.as_bytes(), &STANDARD);
+    let mut output = std::io::BufWriter::with_capacity(64 * 1024, file);
+    let written = std::io::copy(&mut decoder.take((MAX_FILE_BYTES + 1) as u64), &mut output)?;
+    if written > MAX_FILE_BYTES as u64 {
+        return Err(invalid());
+    }
+    output.flush()
+}
+
+fn encoded_preview(block: &Block, extension: Option<&str>) -> std::io::Result<OpenAttachment> {
     if let Some(extension) = extension {
         let suffix = format!(".{extension}");
         let mut file = tempfile::Builder::new()
             .prefix("workrpi-attachment-")
             .suffix(&suffix)
             .tempfile()?;
-        file.write_all(&bytes)?;
+        write_encoded_file(block, file.as_file_mut())?;
         Ok(OpenAttachment::Temporary(Arc::new(file.into_temp_path())))
     } else {
+        let bytes = block
+            .encoded()
+            .and_then(|encoded| decode(encoded, MAX_FILE_BYTES))
+            .ok_or(std::io::ErrorKind::InvalidData)?;
         Ok(OpenAttachment::Preview(preview_bytes(&bytes, None)))
     }
 }
@@ -1064,11 +1079,7 @@ fn save_file(path: &Path, block: &Block, text: bool) -> std::io::Result<()> {
             .ok_or_else(invalid)?;
         file.write_all(text.as_bytes())?;
     } else {
-        let bytes = block
-            .encoded()
-            .and_then(|data| decode(data, MAX_FILE_BYTES))
-            .ok_or_else(invalid)?;
-        file.write_all(&bytes)?;
+        write_encoded_file(block, file.as_file_mut())?;
     }
     file.persist(path)?;
     Ok(())
@@ -2154,6 +2165,20 @@ mod tests {
         assert!(previous.same_image(&next));
         assert!(!previous.same_image(&source("AAAB", Some(ImageFormat::Png))));
         assert!(!previous.same_image(&source("AAAA", Some(ImageFormat::Jpeg))));
+    }
+
+    #[test]
+    fn invalid_attachment_at_the_end_leaves_the_destination_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("existing.pdf");
+        std::fs::write(&path, b"existing").unwrap();
+        for ending in ["AB==", "AA=A", "AA", "YQ==AAAA"] {
+            let encoded = format!("{}{ending}", "YWJj".repeat(32_768));
+            let block = Block::Inline(Arc::new(json!({"data": encoded})));
+            assert!(save_file(&path, &block, false).is_err(), "{ending}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        }
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
