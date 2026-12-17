@@ -546,7 +546,7 @@ impl Shell {
                 ));
             }
         }
-        if skill_filter.is_some()
+        if (skill_filter.is_some() || name.is_empty())
             && let Some(catalog) = &self.composer.slash_catalog.result
         {
             options.extend(
@@ -979,7 +979,7 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn skill_menu_uses_node_labels_without_changing_the_invocation(cx: &mut gpui::TestAppContext) {
-        use super::{Command, SessionSlashCommands, Shell};
+        use super::{Command, Menu, SessionSlashCommands, Shell};
         use gpui::AppContext as _;
         use serde_json::json;
         cx.update(|cx| {
@@ -1025,8 +1025,27 @@ mod tests {
                     shell.drafts.get(&shell.draft_key()).unwrap().input.text,
                     "/skill:review "
                 );
+                let key = shell.draft_key();
+                shell.drafts.edit(key).input.clear_after_send();
+                shell.composer.commands = Menu::default();
+                shell.focus_composer(window);
+                cx.notify();
             })
         });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.simulate_input("/");
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let (_, options) = shell.read(cx).command_options().unwrap();
+                assert!(options.iter().any(|option| option.1 == "/skill:review"));
+            });
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(shell.read(cx).command_options().is_none()));
+            cx.simulate_keystrokes("backspace");
+            cx.run_until_parked();
+        }
     }
 
     #[test]

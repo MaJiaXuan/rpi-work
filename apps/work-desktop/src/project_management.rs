@@ -158,8 +158,14 @@ impl Form {
 }
 
 pub(crate) enum Registration {
-    Register { name: String, path: String },
-    Scratch { name: String },
+    Register {
+        name: String,
+        path: String,
+    },
+    Scratch {
+        name: String,
+        path: std::path::PathBuf,
+    },
     Verify(Lookup),
 }
 
@@ -179,13 +185,11 @@ impl Registration {
     pub(crate) async fn run(self, client: &WorkspaceClient) -> ResultState {
         let (name, path) = match self {
             Self::Register { name, path } => (name, path),
-            Self::Scratch { name } => {
-                let Some(root) =
-                    work_client::native_config_directory().filter(|_| client.is_local())
-                else {
+            Self::Scratch { name, path } => {
+                if !client.is_local() {
                     return ResultState::Rejected("Local workbench directory unavailable".into());
-                };
-                match super::help::scratch_directory(&root) {
+                }
+                match super::help::scratch_directory(&path) {
                     Ok(path) => (name, path),
                     Err(error) => return ResultState::Rejected(error.to_string()),
                 }

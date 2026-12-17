@@ -105,7 +105,6 @@ impl Shell {
     fn sync_panel_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_session_management_focus(window, cx);
         self.sync_question_dialog(window, cx);
-        self.sync_composer_commands(window);
         self.sync_file_references(window, cx);
         let transcript_visible = self.transcript_search_visible();
         self.sync_transcript_search(
@@ -673,6 +672,8 @@ impl Shell {
             navigation,
             ..
         } = *geometry;
+        // Both the workbench and independently repainted columns render a composer here.
+        self.sync_composer_commands(window);
         // Keep tabs outside the welcome page's scrolling and vertical padding.
         let tabs = (!in_column).then(|| self.session_tab_strip(cx)).flatten();
         let centered = welcome && !in_column && tabs.is_none();

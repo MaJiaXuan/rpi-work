@@ -275,6 +275,8 @@ impl Shell {
         self.dismiss_drawer(window);
         if let Some(project) = self.project {
             self.open_project_welcome(project, window, cx);
+        } else if self.node.as_ref().is_some_and(crate::data::Node::is_local) {
+            self.choose_conversation_directory(super::SessionCreation::New, window, cx);
         } else {
             self.focus_composer(window);
             cx.notify();

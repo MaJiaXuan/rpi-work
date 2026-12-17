@@ -215,6 +215,7 @@ pub(super) struct Preferences {
     pub(super) code_numbers: bool,
     pub(super) show_context: bool,
     pub(super) open_sessions_in_new_tabs: bool,
+    pub(super) scratch_project_directory: Option<String>,
     pub(super) close_to_tray: bool,
     pub(super) follow_source_in_tree: bool,
     pub(super) git_panel: GitPanelPreferences,
@@ -250,6 +251,7 @@ impl Default for Preferences {
             code_numbers: true,
             show_context: true,
             open_sessions_in_new_tabs: false,
+            scratch_project_directory: None,
             close_to_tray: !cfg!(target_os = "linux"),
             follow_source_in_tree: true,
             git_panel: GitPanelPreferences {
@@ -337,6 +339,7 @@ impl Preferences {
                     .unwrap_or_default(),
             },
             open_sessions_in_new_tabs: value["openSessionsInNewTabs"].as_bool().unwrap_or_default(),
+            scratch_project_directory: value["scratchProjectDirectory"].as_str().map(str::to_owned),
             close_to_tray: value["closeToTray"]
                 .as_bool()
                 .unwrap_or(default.close_to_tray),
@@ -383,6 +386,7 @@ impl Preferences {
             "codeNumbers": self.code_numbers,
             "showContext": self.show_context,
             "openSessionsInNewTabs": self.open_sessions_in_new_tabs,
+            "scratchProjectDirectory": self.scratch_project_directory,
             "closeToTray": self.close_to_tray,
             "followSourceInTree": self.follow_source_in_tree,
             "gitPanel": {
@@ -724,6 +728,16 @@ settings_fields! {
         ),
         terms: "会话标签 新标签页 切换会话 conversation session tabs",
         control: "settings-session-tabs",
+    },
+    ScratchDirectory {
+        section: General,
+        labels: ("临时对话目录", "Scratch Conversation Directory"),
+        description: (
+            "本机新对话和使用帮助时建议使用的临时项目目录。已有会话继续使用原目录。",
+            "Default scratch project folder for new local conversations and Help. Existing conversations keep their original folder.",
+        ),
+        terms: "临时目录 临时项目 会话存储 scratch temporary folder storage directory",
+        control: "settings-scratch-directory",
     },
     ProjectGrouping {
         section: General,
@@ -1175,6 +1189,7 @@ pub(super) struct Panel {
     save_status: SaveStatus,
     notification_check: Option<Task<()>>,
     notification_status: Option<Delivery>,
+    scratch_directory_picker: Option<Task<()>>,
     git_draft: git_draft::Controls,
     agent_backends: Result<Vec<AgentBackendOption>, String>,
     agent_backends_request: Option<Task<()>>,
@@ -1267,6 +1282,7 @@ impl Panel {
             save_status: SaveStatus::Idle,
             notification_check: None,
             notification_status: None,
+            scratch_directory_picker: None,
             git_draft: Default::default(),
             agent_backends: Ok(Vec::new()),
             agent_backends_request: None,
@@ -3406,6 +3422,121 @@ impl Shell {
         });
     }
 
+    fn save_scratch_directory(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let previous = std::mem::replace(&mut self.preferences.scratch_project_directory, path);
+        self.save_device_preferences();
+        if self.device_preferences_save_failed() {
+            self.preferences.scratch_project_directory = previous;
+        }
+        cx.notify();
+    }
+
+    fn choose_scratch_directory(&mut self, cx: &mut Context<Self>) {
+        if self.settings.scratch_directory_picker.is_some() {
+            return;
+        }
+        let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                self.tr("选择临时对话目录", "Choose a Scratch Conversation Folder")
+                    .into(),
+            ),
+        });
+        self.settings.scratch_directory_picker = Some(cx.spawn(async move |this, cx| {
+            let result = prompt.await;
+            let _ = this.update(cx, |shell, cx| {
+                shell.settings.scratch_directory_picker = None;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths
+                            .first()
+                            .and_then(|path| path.to_str())
+                            .filter(|path| super::help::valid_directory_path(path))
+                        {
+                            shell.save_scratch_directory(Some(path.to_owned()), cx);
+                        } else {
+                            shell.show_workbench_notice(
+                                shell.tr(
+                                    "所选目录路径无效。",
+                                    "The selected folder path is invalid.",
+                                ),
+                                Duration::from_secs(5),
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(Ok(None)) => (),
+                    _ => shell.show_workbench_notice(
+                        shell.tr(
+                            "无法打开文件夹选择器。",
+                            "Could not open the folder picker.",
+                        ),
+                        Duration::from_secs(5),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn scratch_directory_controls(&self, cx: &Context<Self>) -> Div {
+        let busy = self.settings.scratch_directory_picker.is_some();
+        let path = self
+            .scratch_project_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| {
+                self.tr(
+                    "本机配置目录不可用",
+                    "Local configuration folder unavailable",
+                )
+                .into()
+            });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.text(path, 12.0, self.palette.muted).w_full())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.setting_choice(
+                            "settings-scratch-directory",
+                            self.tr("选择文件夹…", "Choose Folder…"),
+                            false,
+                        )
+                        .when(busy, |button| button.opacity(0.6).cursor_default())
+                        .when(!busy, |button| {
+                            button.on_click(
+                                cx.listener(|shell, _, _, cx| shell.choose_scratch_directory(cx)),
+                            )
+                        }),
+                    )
+                    .when(
+                        !busy && self.preferences.scratch_project_directory.is_some(),
+                        |row| {
+                            row.child(
+                                self.setting_choice(
+                                    "settings-scratch-directory-reset",
+                                    self.tr("恢复默认", "Reset to Default"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, _, cx| shell.save_scratch_directory(None, cx),
+                                )),
+                            )
+                        },
+                    ),
+            )
+    }
+
     fn general_settings(&self, cx: &mut Context<Self>) -> Vec<SettingsRow> {
         let mut rows = vec![
             self.language_setting(cx),
@@ -3433,6 +3564,7 @@ impl Shell {
                 })),
             ),
             self.settings_heading(self.tr("工作区", "Workspace"), true),
+            self.settings_row(Field::ScratchDirectory, self.scratch_directory_controls(cx)),
             self.settings_row(
                 Field::ProjectGrouping,
                 div()
@@ -4616,6 +4748,7 @@ impl Shell {
             Field::Theme
                 | Field::TestNotification
                 | Field::AgentBackend
+                | Field::ScratchDirectory
                 | Field::GitCommitInstructions
                 | Field::GitCommitModel
         ) || (self.settings.compact

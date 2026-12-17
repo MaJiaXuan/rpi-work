@@ -51,7 +51,10 @@ impl Shell {
     fn sidebar_conversation_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let checking = self.creation.readback_project().is_some();
-        let enabled = !self.creation.in_flight() && (!checking || self.can_create_session());
+        let local = self.node.as_ref().is_some_and(crate::data::Node::is_local);
+        let enabled = !self.directory_pending
+            && !self.creation.in_flight()
+            && (!checking || self.can_create_session());
         let label = if self.creation.in_flight() {
             self.tr("正在读取…", "Loading…")
         } else if checking {
@@ -64,35 +67,41 @@ impl Shell {
             .justify_end()
             .gap(px(4.0))
             .flex_none()
-            .when(self.node.is_some() && self.project.is_some(), |row| {
-                let project = self.creation.readback_project().or(self.project);
-                let hint = project
-                    .and_then(|i| self.snapshot.projects.get(i))
-                    .map_or_else(
-                        || label.to_owned(),
-                        |p| format!("{label} · {}", self.project_target_label(&p.id)),
-                    );
-                row.child(
-                    self.navigation_tooltip(
-                        self.navigation_control(self.button("new-session", ""), enabled)
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .justify_start()
-                            .gap(px(8.0))
-                            .h(px(30.0))
-                            .child(icon("compose", 15.0, palette.text))
-                            .child(
-                                self.text(label, 12.0, palette.text)
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .when(enabled, |button| {
-                                button.on_click(cx.listener(Self::create_sidebar_conversation))
-                            })
-                            .when(!enabled, |button| button.opacity(0.6).cursor_default()),
-                        hint,
-                    ),
-                )
-            })
+            .when(
+                self.node.is_some() && (local || self.project.is_some()),
+                |row| {
+                    let project = self
+                        .creation
+                        .readback_project()
+                        .or(self.project.filter(|_| !local));
+                    let hint = project
+                        .and_then(|i| self.snapshot.projects.get(i))
+                        .map_or_else(
+                            || label.to_owned(),
+                            |p| format!("{label} · {}", self.project_target_label(&p.id)),
+                        );
+                    row.child(
+                        self.navigation_tooltip(
+                            self.navigation_control(self.button("new-session", ""), enabled)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .justify_start()
+                                .gap(px(8.0))
+                                .h(px(30.0))
+                                .child(icon("compose", 15.0, palette.text))
+                                .child(
+                                    self.text(label, 12.0, palette.text)
+                                        .font_weight(FontWeight::MEDIUM),
+                                )
+                                .when(enabled, |button| {
+                                    button.on_click(cx.listener(Self::create_sidebar_conversation))
+                                })
+                                .when(!enabled, |button| button.opacity(0.6).cursor_default()),
+                            hint,
+                        ),
+                    )
+                },
+            )
             .when(self.node.is_some(), |row| {
                 row.child(self.sidebar_help_button(cx))
             })
@@ -108,6 +117,9 @@ impl Shell {
             self.close_resource_catalog();
             self.dismiss_drawer(window);
             self.focus_composer(window);
+        } else if self.node.as_ref().is_some_and(crate::data::Node::is_local) {
+            self.choose_conversation_directory(SessionCreation::New, window, cx);
+            return;
         } else {
             self.open_new_conversation(window, cx);
         }

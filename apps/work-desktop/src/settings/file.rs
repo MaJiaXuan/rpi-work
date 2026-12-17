@@ -244,6 +244,14 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
     {
         return Err(invalid("agentCliPaths 必须是后端 ID 到绝对路径的映射。"));
     }
+    if object.get("scratchProjectDirectory").is_some_and(|path| {
+        !path.is_null()
+            && !path
+                .as_str()
+                .is_some_and(super::super::help::valid_directory_path)
+    }) {
+        return Err(invalid("scratchProjectDirectory 必须是绝对路径或 null。"));
+    }
     one_of(
         value,
         "messageWidth",
@@ -835,6 +843,31 @@ mod tests {
             codex.to_str()
         );
         assert!(validate(&json!({"agentCliPaths": {"codex": "./codex-acp"}})).is_err());
+    }
+
+    #[test]
+    fn scratch_directory_persists_and_can_be_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = root.path().join("settings.json");
+        let scratch = root.path().join("another drive").join("Scratch");
+        let (mut file, mut preferences) = SettingsFile::load(Some(settings.clone()));
+        assert!(preferences.scratch_project_directory.is_none());
+        preferences.scratch_project_directory = Some(scratch.to_str().unwrap().into());
+        file.save(&mut preferences).unwrap();
+        let (mut file, mut preferences) = SettingsFile::load(Some(settings.clone()));
+        assert_eq!(
+            preferences.scratch_project_directory.as_deref(),
+            scratch.to_str()
+        );
+        preferences.scratch_project_directory = None;
+        file.save(&mut preferences).unwrap();
+        assert!(
+            SettingsFile::load(Some(settings))
+                .1
+                .scratch_project_directory
+                .is_none()
+        );
+        assert!(validate(&json!({"scratchProjectDirectory": "relative/folder"})).is_err());
     }
 
     #[test]

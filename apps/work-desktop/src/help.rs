@@ -1,8 +1,11 @@
-//! Help is a regular local conversation in a reusable scratch project.
+//! Choose a local working directory for new and Help conversations.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use gpui::{Context, Window, prelude::*};
+use gpui::{Context, PathPromptOptions, PromptButton, PromptLevel, Window, prelude::*};
 
 use super::{
     SessionCreation, Shell,
@@ -11,25 +14,37 @@ use super::{
     workbench::Workbench,
 };
 
-// Register only this child directory. Never use a project name to identify it:
-// another project may have the same name, and the user can rename this one.
-pub(super) fn scratch_directory(root: &Path) -> std::io::Result<String> {
-    let path = root.join("scratch");
-    std::fs::create_dir_all(&path)?;
+pub(super) fn default_scratch_directory() -> Option<PathBuf> {
+    work_client::native_config_directory().map(|root| root.join("scratch"))
+}
+
+pub(super) fn valid_directory_path(path: &str) -> bool {
+    Path::new(path).is_absolute() && !path.chars().any(char::is_control)
+}
+
+pub(super) fn scratch_directory(path: &Path) -> std::io::Result<String> {
+    let text = path
+        .to_str()
+        .filter(|path| valid_directory_path(path))
+        .ok_or_else(|| std::io::Error::other("Invalid scratch project path"))?;
+    std::fs::create_dir_all(path)?;
     if !path.symlink_metadata()?.is_dir() {
         return Err(std::io::Error::other("Invalid scratch project directory"));
     }
-    path.into_os_string().into_string().map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Invalid scratch project path",
-        )
-    })
+    Ok(text.to_owned())
 }
 
 impl Shell {
+    pub(super) fn scratch_project_path(&self) -> Option<PathBuf> {
+        self.preferences
+            .scratch_project_directory
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(default_scratch_directory)
+    }
+
     pub(super) fn sidebar_help_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let enabled = !self.help_pending && !self.creation.in_flight();
+        let enabled = !self.directory_pending && !self.creation.in_flight();
         self.navigation_tooltip(
             self.navigation_control(
                 self.icon_button("desktop-help", "circle-help", 30.0),
@@ -40,26 +55,21 @@ impl Shell {
                 button.on_click(cx.listener(|shell, _, window, cx| shell.open_help(window, cx)))
             })
             .when(!enabled, |button| button.opacity(0.6).cursor_default()),
-            format!(
-                "{} · {}",
-                self.tr("使用帮助", "Help"),
-                self.tr(
-                    "在本机临时项目中新建并保留对话",
-                    "Start a saved conversation in the local scratch project",
-                )
-            ),
+            self.tr("使用帮助", "Help"),
         )
     }
 
     fn open_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.node.as_ref().is_some_and(crate::data::Node::is_local) {
-            self.start_local_help(window, cx);
+            self.choose_conversation_directory(SessionCreation::Help, window, cx);
         } else if let Some(local) = other_nodes(window, Some(cx.entity_id()), cx)
             .into_iter()
             .find(|node| node.local)
         {
             self.dismiss_drawer(window);
-            Workbench::switch_to(local.view, window, cx, Self::start_local_help);
+            Workbench::switch_to(local.view, window, cx, |shell, window, cx| {
+                shell.choose_conversation_directory(SessionCreation::Help, window, cx);
+            });
         } else {
             self.show_workbench_notice(
                 self.tr(
@@ -72,52 +82,185 @@ impl Shell {
         }
     }
 
-    fn start_local_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help_pending || !self.navigation_keyboard_enabled() {
+    pub(super) fn choose_conversation_directory(
+        &mut self,
+        source: SessionCreation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.directory_pending || !self.navigation_keyboard_enabled() {
             return;
         }
         if let Some(reason) = self.project_registration_blocker() {
             self.show_workbench_notice(reason, Duration::from_secs(5), cx);
             return;
         }
-        let Some(node) = self
-            .node
-            .as_ref()
-            .filter(|node| node.is_local() && !self.local_node_unavailable())
-        else {
+        if !self.node.as_ref().is_some_and(crate::data::Node::is_local)
+            || self.local_node_unavailable()
+        {
             self.show_workbench_notice(
                 self.tr("本机节点不可用。", "Local node unavailable."),
                 Duration::from_secs(5),
                 cx,
             );
             return;
-        };
+        }
+        self.exit_inspector_fullscreen(window);
+        self.dismiss_drawer(window);
         let revision = self.navigation_revision;
-        let work = node.register_project(Registration::Scratch {
-            name: self.tr("临时项目", "Scratch Project").into(),
+        let scratch = self.scratch_project_path();
+        let project = self
+            .project
+            .and_then(|index| self.snapshot.projects.get(index))
+            .filter(|project| !project.removed);
+        let current_project = project.map(|project| project.id.clone());
+        let mut choices = Vec::new();
+        let mut detail = String::new();
+        let scratch_choice = scratch.as_ref().map(|path| {
+            detail = format!(
+                "{}\n{}",
+                self.tr("临时目录", "Scratch directory"),
+                path.display()
+            );
+            choices.push(PromptButton::ok(
+                self.tr("使用临时目录", "Use Scratch Directory"),
+            ));
+            choices.len() - 1
         });
-        self.help_pending = true;
+        let other_choice = choices.len();
+        choices.push(PromptButton::new(
+            self.tr("选择其他目录…", "Choose Another Folder…"),
+        ));
+        let current_choice = project.map(|project| {
+            if !detail.is_empty() {
+                detail.push_str("\n\n");
+            }
+            detail.push_str(&format!(
+                "{}\n{}",
+                self.tr("当前项目", "Current project"),
+                project.path
+            ));
+            choices.push(PromptButton::new(
+                self.tr("使用当前项目目录", "Use Current Project Folder"),
+            ));
+            choices.len() - 1
+        });
+        choices.push(PromptButton::cancel(self.tr("取消", "Cancel")));
+        let prompt = window.prompt(
+            PromptLevel::Info,
+            self.tr(
+                "选择对话使用的目录",
+                "Choose a Folder for This Conversation",
+            ),
+            Some(&detail),
+            &choices,
+            cx,
+        );
+        let picker_title = self.tr("选择对话目录", "Choose a Conversation Folder");
+        self.directory_pending = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
+            let choice = prompt.await.ok();
+            let mut picker_failed = false;
+            let folder = if choice == Some(other_choice) {
+                let picker = this.update_in(cx, |shell, window, cx| {
+                    shell
+                        .can_follow_directory_choice(revision, window, cx)
+                        .then(|| {
+                            cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                prompt: Some(picker_title.into()),
+                            })
+                        })
+                });
+                match picker {
+                    Ok(Some(picker)) => match picker.await {
+                        Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+                        _ => {
+                            picker_failed = true;
+                            None
+                        }
+                    },
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let work = this.update_in(cx, |shell, window, cx| {
+                shell.directory_pending = false;
+                cx.notify();
+                if !shell.can_follow_directory_choice(revision, window, cx) {
+                    return None;
+                }
+                if choice.is_some() && choice == current_choice {
+                    if let Some(index) = shell.snapshot.projects.iter().position(|project| {
+                        !project.removed && Some(&project.id) == current_project.as_ref()
+                    }) {
+                        shell.create_project_session(index, source, window, cx);
+                    }
+                    return None;
+                }
+                let registration = if choice.is_some() && choice == scratch_choice {
+                    Registration::Scratch {
+                        name: shell.tr("临时项目", "Scratch Project").into(),
+                        path: scratch?,
+                    }
+                } else if let Some(folder) = folder {
+                    let Some(path) = folder.to_str().filter(|path| valid_directory_path(path))
+                    else {
+                        shell.show_workbench_notice(
+                            shell.tr("所选目录路径无效。", "The selected folder path is invalid."),
+                            Duration::from_secs(5),
+                            cx,
+                        );
+                        return None;
+                    };
+                    Registration::Register {
+                        name: folder
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .map(|name| name.chars().take(50).collect::<String>())
+                            .unwrap_or_else(|| shell.tr("对话目录", "Conversation Folder").into()),
+                        path: path.to_owned(),
+                    }
+                } else {
+                    if picker_failed {
+                        shell.show_workbench_notice(
+                            shell.tr(
+                                "无法打开文件夹选择器。",
+                                "Could not open the folder picker.",
+                            ),
+                            Duration::from_secs(5),
+                            cx,
+                        );
+                    }
+                    return None;
+                };
+                let node = shell.node.as_ref()?;
+                shell.directory_pending = true;
+                Some((source, node.register_project(registration)))
+            });
+            let Ok(Some((source, work))) = work else {
+                return;
+            };
             let result = work.await;
             let _ = this.update_in(cx, |shell, window, cx| {
-                shell.help_pending = false;
+                shell.directory_pending = false;
                 cx.notify();
-                let follow = Workbench::shows(cx.entity_id(), window, cx)
-                    && shell.navigation_revision == revision
-                    && shell.navigation_keyboard_enabled();
+                let follow = shell.can_follow_directory_choice(revision, window, cx);
                 let failure = match result {
                     Ok(ResultState::Registered(project)) => {
                         let index = shell.upsert_project(project.into());
-                        if follow && shell.project_registration_blocker().is_none() {
+                        if follow {
                             let id = shell.snapshot.projects[index].id.clone();
                             let node = shell.navigation_node_key();
                             if shell.preferences.navigation.archived(&node, &id) {
                                 shell.set_project_archived(node, &id, false, cx);
                             }
-                            shell.exit_inspector_fullscreen(window);
                             shell.reveal_project_navigation(index);
-                            shell.create_project_session(index, SessionCreation::Help, window, cx);
+                            shell.create_project_session(index, source, window, cx);
                         }
                         return;
                     }
@@ -133,7 +276,8 @@ impl Shell {
                     Err(error) => error.to_string(),
                 };
                 if follow {
-                    let title = shell.tr("无法打开临时项目", "Could not open the scratch project");
+                    let title =
+                        shell.tr("无法打开对话目录", "Could not open the conversation folder");
                     shell.show_workbench_notice(
                         format!("{title} · {failure}"),
                         Duration::from_secs(6),
@@ -144,6 +288,20 @@ impl Shell {
         })
         .detach();
     }
+
+    fn can_follow_directory_choice(
+        &self,
+        revision: u64,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> bool {
+        Workbench::shows(cx.entity_id(), window, cx)
+            && self.navigation_revision == revision
+            && self.navigation_keyboard_enabled()
+            && self.project_registration_blocker().is_none()
+            && self.node.as_ref().is_some_and(crate::data::Node::is_local)
+            && !self.local_node_unavailable()
+    }
 }
 
 #[cfg(test)]
@@ -151,14 +309,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn help_reuses_its_own_project_without_clearing_files() {
+    fn scratch_reuses_the_configured_directory_without_clearing_files() {
         let root = tempfile::tempdir().unwrap();
-        let first = scratch_directory(root.path()).unwrap();
-        assert_eq!(Path::new(&first).parent(), Some(root.path()));
-        let file = Path::new(&first).join("note.txt");
+        let path = root.path().join("new location").join("sessions");
+        let first = scratch_directory(&path).unwrap();
+        assert_eq!(Path::new(&first), path);
+        let file = path.join("note.txt");
         std::fs::write(&file, "saved").unwrap();
-        assert_eq!(scratch_directory(root.path()).unwrap(), first);
+        assert_eq!(scratch_directory(&path).unwrap(), first);
         assert_eq!(std::fs::read_to_string(file).unwrap(), "saved");
+        assert!(scratch_directory(Path::new("relative")).is_err());
     }
 
     #[test]
@@ -168,6 +328,7 @@ mod tests {
         let executable = std::path::PathBuf::from(std::env::var_os("RPI_WORK_SMOKE_BIN").unwrap());
         let root = tempfile::tempdir_in(std::env::var_os("RPI_WORK_CONFIG_DIR").unwrap()).unwrap();
         let data = root.path().join("node");
+        let path = root.path().join("custom scratch");
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -178,6 +339,7 @@ mod tests {
                 for _ in 0..2 {
                     let request = Registration::Scratch {
                         name: "Scratch Project".into(),
+                        path: path.clone(),
                     };
                     let ResultState::Registered(project) = request.run(&client).await else {
                         panic!("scratch registration failed");
@@ -190,10 +352,12 @@ mod tests {
                     );
                 }
                 assert_ne!(ids[0], ids[1]);
+                client.shutdown().await;
                 drop(client);
                 let reopened = WorkspaceClient::local_rpc(executable, data).unwrap();
                 let projects = reopened.projects().await.unwrap();
                 assert_eq!(projects.len(), 1);
+                assert!(path.join(".rpi/sessions").is_dir());
                 for id in ids {
                     let summary = reopened.open_session(&id).await.unwrap();
                     assert_eq!(summary.project_id.as_deref(), Some(projects[0].id.as_str()));
@@ -205,14 +369,16 @@ mod tests {
                         );
                     }
                 }
+                reopened.shutdown().await;
             });
     }
 
     #[cfg(unix)]
     #[test]
-    fn help_does_not_register_a_redirected_folder() {
+    fn scratch_does_not_register_a_redirected_folder() {
         let root = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(root.path(), root.path().join("scratch")).unwrap();
-        assert!(scratch_directory(root.path()).is_err());
+        let link = root.path().join("scratch");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        assert!(scratch_directory(&link).is_err());
     }
 }
