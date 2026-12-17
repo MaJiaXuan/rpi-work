@@ -184,20 +184,33 @@ pub fn icon(name: &str) -> &'static str {
     }
 }
 
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+fn append_display_value(value: &Value, output: &mut String) {
+    match value {
+        Value::String(text) => {
+            let mut words = text.split_whitespace();
+            if let Some(first) = words.next() {
+                if !output.is_empty() {
+                    output.push_str(", ");
+                }
+                output.push_str(first);
+                for word in words {
+                    output.push(' ');
+                    output.push_str(word);
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                append_display_value(value, output);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn display_value(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::String(text) => collapse(text),
-        Value::Array(values) => values
-            .iter()
-            .filter_map(display_value)
-            .collect::<Vec<_>>()
-            .join(", "),
-        _ => return None,
-    };
+    let mut text = String::new();
+    append_display_value(value, &mut text);
     (!text.is_empty()).then_some(text)
 }
 
