@@ -4564,6 +4564,56 @@ void main() {
     expect(node.prompts, ['原文']);
   });
 
+  for (final hasQueuedMessage in [false, true]) {
+    testWidgets(
+      'queue read failure during disconnect only shows known work ($hasQueuedMessage)',
+      (t) async {
+        const text = '已在节点排队';
+        final node = _Node()
+          ..commands = {'prompt', 'get_queue', 'cancel_queued'}
+          ..frame = _snapshot(status: 'running')
+          ..queueItems = [if (hasQueuedMessage) _QueueItem('q1', text)];
+        await _open(t, node);
+        await t.pumpAndSettle();
+        final heading = find.text('后续消息');
+        final reload = _icon('重新读取队列');
+        final visible = hasQueuedMessage ? findsOneWidget : findsNothing;
+        expect(heading, visible);
+
+        final read = node.pendingQueueRead = Completer<List<QueuedMessage>>();
+        node.frame = _snapshot(seq: 8, status: 'running');
+        node.emit('agent_start', 8);
+        await t.pump();
+        node.stream!.addError(const NodeException('连接已断开'));
+        await t.pump();
+        expect(find.byType(WorkOfflineNotice), findsOneWidget);
+        read.completeError(
+          const TransportFailure(
+            'The connection to the node failed.',
+            LinkFailure.network,
+          ),
+        );
+        await t.pump();
+        expect(heading, visible);
+        expect(reload, visible);
+        expect(find.text('无法连接到节点。'), visible);
+        if (hasQueuedMessage) {
+          expect(find.text(text), findsOneWidget);
+          expect(_enabled(t, _icon('移除')), isFalse);
+        }
+
+        node.pendingQueueRead = null;
+        node.queueItems = [if (!hasQueuedMessage) _QueueItem('q2', text)];
+        await t.tap(find.widgetWithText(TextButton, '重连'));
+        await t.pumpAndSettle();
+        expect(heading, hasQueuedMessage ? findsNothing : findsOneWidget);
+        expect(reload, findsNothing);
+        expect(node.queuedTexts, isEmpty);
+        expect(node.cancelledEntries, isEmpty);
+      },
+    );
+  }
+
   for (final width in [320.0, 420.0, 800.0]) {
     testWidgets('queue chevron stays at the end of the heading at $width', (
       t,
