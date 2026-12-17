@@ -1891,7 +1891,10 @@ mod tests {
         input.replace(None, "🌊");
         assert_eq!(input.text, "🌊");
         assert_eq!(input.selection(), 4..4);
-        input.marked = Some(usize::MAX..1);
+        input.marked = Some(Range {
+            start: usize::MAX,
+            end: 1,
+        });
         input.compose(None, "拼", Some(0..1));
         assert_eq!(input.text, "🌊拼");
         assert_eq!(input.marked_range(), Some(4..7));
