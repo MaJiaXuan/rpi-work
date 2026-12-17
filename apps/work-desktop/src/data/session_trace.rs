@@ -153,11 +153,12 @@ fn project_page(
         }),
         _ => None,
     };
-    Ok(json!({
-        "messages": projected,
+    let mut page = json!({
         "olderUnavailable": has_more && next_cursor.is_none(),
         "nextCursor": next_cursor,
-    }))
+    });
+    page["messages"] = Value::Array(projected);
+    Ok(page)
 }
 
 fn project_message(message: &Value, id: Option<&str>, index: usize) -> Option<Value> {
