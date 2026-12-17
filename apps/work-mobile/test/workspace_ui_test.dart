@@ -2693,7 +2693,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(node.registered, [('Alias', '/work/中文 #1')]);
       expect(node.createdProjects, isEmpty);
-      expect(find.byTooltip('筛选会话 · Alias'), findsOneWidget);
+      expect(find.byTooltip('筛选会话'), findsOneWidget);
+      expect(find.byKey(const ValueKey('project-remote')), findsOneWidget);
     },
   );
 
@@ -2906,19 +2907,24 @@ void main() {
     },
   );
 
-  testWidgets('039 creating a project selects the returned project', (
-    tester,
-  ) async {
-    final node = _Node(_catalog(sessions: [_session('a', 'Existing work')]));
-    await _show(tester, node);
+  testWidgets(
+    '039 creating a project keeps other projects and sessions visible',
+    (tester) async {
+      final node = _Node(_catalog(sessions: [_session('a', 'Existing work')]));
+      await _show(tester, node);
 
-    await _beginProject(tester, '  Gamma  ');
-    await tester.pumpAndSettle();
-    expect(node.createdProjects, ['Gamma']);
-    expect(find.byTooltip('筛选会话 · Gamma'), findsOneWidget);
-    expect(find.text('Existing work'), findsNothing);
-    expect(node.catalogCalls, 2);
-  });
+      await _beginProject(tester, '  Gamma  ');
+      await tester.pumpAndSettle();
+      expect(node.createdProjects, ['Gamma']);
+      expect(find.byTooltip('筛选会话'), findsOneWidget);
+      expect(find.text('Existing work'), findsOneWidget);
+      for (final id in ['alpha', 'beta', 'gamma']) {
+        expect(find.byKey(ValueKey('project-$id')), findsOneWidget);
+      }
+      expect(find.text('此目录暂无会话。'), findsOneWidget);
+      expect(node.catalogCalls, 2);
+    },
+  );
 
   testWidgets(
     '040 project picker paths disambiguate new-session destinations',
@@ -3519,16 +3525,18 @@ void main() {
       await tester.pump();
       expect(node.catalogCalls, 2);
 
-      final selectedProject = find.byTooltip('筛选会话 · Gamma');
+      final newProject = find.byKey(const ValueKey('project-gamma'));
       final fresh = Completer<WorkspaceCatalog>();
       node.nextCatalog = () => fresh.future;
       creating.complete();
       await tester.pump();
-      expect(selectedProject, findsOneWidget);
+      expect(newProject, findsOneWidget);
+      expect(find.text('Existing work'), findsOneWidget);
       expect(node.catalogCalls, 3);
       fresh.complete(node.data);
       await tester.pumpAndSettle();
-      expect(selectedProject, findsOneWidget);
+      expect(newProject, findsOneWidget);
+      expect(find.text('Existing work'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
     },
   );

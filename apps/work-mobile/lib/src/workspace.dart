@@ -1143,7 +1143,6 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
           ],
           sessions: _catalog?.sessions ?? const [],
         );
-        _projectId = project.id;
         _welcomeProjectId = project.id;
         if (_welcomeSelections.remove(null) case final selection?) {
           _welcomeSelections[project.id] = selection;
