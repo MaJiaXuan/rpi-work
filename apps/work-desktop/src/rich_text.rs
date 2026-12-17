@@ -1123,10 +1123,12 @@ impl RenderOnce for ReadingScroll {
                     let mut next = current + delta;
                     next.x = next.x.clamp(-max.width, px(0.0));
                     next.y = next.y.clamp(-max.height, px(0.0));
-                    // Pass wheel events to the containing scroller at the edge.
                     if next != current {
                         scroll.set_offset(next);
                         window.refresh();
+                    }
+                    // Active previews keep wheel events at their edges.
+                    if self.click_to_scroll || next != current {
                         cx.stop_propagation();
                     }
                 }
@@ -1604,7 +1606,7 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn tool_output_scrolls_after_click_and_releases_the_wheel(cx: &mut gpui::TestAppContext) {
+    fn active_tool_output_keeps_the_wheel_at_both_edges(cx: &mut gpui::TestAppContext) {
         struct Conversation(ScrollHandle);
         impl gpui::Render for Conversation {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1670,13 +1672,18 @@ mod tests {
 
         wheel(cx, 20.0);
         wheel(cx, 20.0);
-        assert_eq!(transcript.offset().y, px(0.0));
-        assert_eq!(inner_offset(cx), px(0.0));
-
-        cx.simulate_click(gpui::point(px(8.0), px(8.0)), Default::default());
-        wheel(cx, -20.0);
         assert_eq!(transcript.offset().y, px(-20.0));
         assert_eq!(inner_offset(cx), px(0.0));
+
+        wheel(cx, -400.0);
+        wheel(cx, -20.0);
+        assert_eq!(transcript.offset().y, px(-20.0));
+        assert_eq!(inner_offset(cx), px(-300.0));
+
+        cx.simulate_click(gpui::point(px(8.0), px(8.0)), Default::default());
+        wheel(cx, 20.0);
+        assert_eq!(transcript.offset().y, px(0.0));
+        assert_eq!(inner_offset(cx), px(-300.0));
     }
 
     #[test]
