@@ -2,10 +2,24 @@
 //! returned strings are plain text, not trusted HTML or executable commands.
 
 use serde_json::Value;
+use std::borrow::Cow;
 
-fn normalized_name(name: &str) -> String {
-    let name = name.trim().to_ascii_lowercase();
-    name.strip_prefix("functions.").unwrap_or(&name).to_owned()
+fn normalized_name(name: &str) -> Cow<'_, str> {
+    let name = name.trim();
+    const PREFIX: &str = "functions.";
+    let name = if name
+        .get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+    {
+        &name[PREFIX.len()..]
+    } else {
+        name
+    };
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 fn shell_name(name: &str) -> bool {
@@ -170,12 +184,12 @@ pub fn icon(name: &str) -> &'static str {
         "search"
     } else if fetch_name(&name) {
         "globe"
-    } else if matches!(name.as_str(), "ask" | "ask_user" | "ask_user_question") {
+    } else if matches!(name.as_ref(), "ask" | "ask_user" | "ask_user_question") {
         "ask"
-    } else if matches!(name.as_str(), "delegate_task" | "subagent") {
+    } else if matches!(name.as_ref(), "delegate_task" | "subagent") {
         "branch"
     } else if matches!(
-        name.as_str(),
+        name.as_ref(),
         "todo" | "plan" | "durable" | "update_plan" | "todowrite" | "todo_write"
     ) {
         "plan"
@@ -255,14 +269,14 @@ pub fn target(name: &str, args: &str) -> String {
     if read_name(&name)
         || list_name(&name)
         || edit_name(&name)
-        || matches!(name.as_str(), "write" | "write_file" | "apply_patch")
+        || matches!(name.as_ref(), "write" | "write_file" | "apply_patch")
     {
         return field(&value, PATH_KEYS).unwrap_or_default();
     }
     if fetch_name(&name) {
         return field(&value, &["url"]).unwrap_or_default();
     }
-    if matches!(name.as_str(), "delegate_task" | "subagent")
+    if matches!(name.as_ref(), "delegate_task" | "subagent")
         && let Some(task) = field(&value, &["task", "prompt"])
     {
         return task;
