@@ -171,10 +171,7 @@ pub(super) fn covered_events(snapshot: &Snapshot, annotated: &[Cow<'_, Value>]) 
         if !matches!(role, "assistant" | "user") {
             continue;
         }
-        let key = (
-            role.to_owned(),
-            entry_id(&annotated[index]["message"]).map(str::to_owned),
-        );
+        let key = (role, entry_id(&annotated[index]["message"]));
         if kind == "message_start" || identity.as_ref() != Some(&key) {
             segment.clear();
         }
