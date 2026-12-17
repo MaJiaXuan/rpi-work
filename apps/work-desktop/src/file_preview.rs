@@ -80,21 +80,22 @@ fn document_image_path(document: &str, source: &str) -> Option<String> {
 }
 
 pub(crate) struct ImagePreview {
-    pub(super) bytes: Arc<[u8]>,
+    pub(super) bytes: Arc<Vec<u8>>,
     raster: Option<Arc<RenderImage>>,
 }
 
 impl ImagePreview {
-    pub(in crate::shell) fn into_parts(self) -> Option<(Arc<RenderImage>, Arc<[u8]>)> {
+    pub(in crate::shell) fn into_parts(self) -> Option<(Arc<RenderImage>, Arc<Vec<u8>>)> {
         Some((self.raster?, self.bytes))
     }
 
-    pub(super) fn decode(bytes: Vec<u8>) -> Self {
+    pub(super) fn decode(mut bytes: Vec<u8>) -> Self {
+        bytes.shrink_to_fit();
         let raster = image::guess_format(&bytes)
             .ok()
             .and_then(|format| crate::shell::message_attachments::preview_raster(&bytes, format));
         Self {
-            bytes: bytes.into(),
+            bytes: Arc::new(bytes),
             raster,
         }
     }
@@ -354,9 +355,11 @@ impl Shell {
         if !matches!(self.files.route.as_ref(), Some(Route::Source(open)) if open == path) {
             return;
         }
-        let bytes: Arc<[u8]> = match self.files.result.as_ref() {
+        let bytes: Arc<Vec<u8>> = match self.files.result.as_ref() {
             Some(Ok(Contents::Image(image))) => image.bytes.clone(),
-            Some(Ok(Contents::Source(file))) => self.current_file_text(file).as_bytes().into(),
+            Some(Ok(Contents::Source(file))) => {
+                Arc::new(self.current_file_text(file).as_bytes().to_vec())
+            }
             _ => return,
         };
         let directory = std::env::current_dir().unwrap_or_default();
@@ -484,6 +487,21 @@ mod tests {
     }
 
     #[test]
+    fn image_preview_shares_the_read_buffer_with_copy_and_export() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(12, 8)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let original = png.into_inner();
+        let allocation = original.as_ptr();
+        let preview = ImagePreview::decode(original);
+        let for_export = Arc::clone(&preview.bytes);
+        let (_, for_copy) = preview.into_parts().unwrap();
+        assert!(Arc::ptr_eq(&for_copy, &for_export));
+        assert_eq!(for_copy.as_ptr(), allocation);
+    }
+
+    #[test]
     fn relative_image_uses_the_project_reader_and_decodes_a_raster() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("project");
@@ -516,7 +534,7 @@ mod tests {
                 let (image, original) = preview.into_parts().unwrap();
                 assert_eq!((image.size(0).width.0, image.size(0).height.0), (12, 8));
                 assert_eq!(
-                    original.as_ref(),
+                    original.as_slice(),
                     std::fs::read(folder.join("assets/demo.png")).unwrap()
                 );
             });

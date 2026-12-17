@@ -13,7 +13,7 @@ use std::{
 #[derive(Clone)]
 struct Picture {
     image: Arc<RenderImage>,
-    original: Arc<[u8]>,
+    original: Arc<Vec<u8>>,
 }
 
 type Load = Shared<Task<Option<Picture>>>;
@@ -160,7 +160,7 @@ async fn fetch(source: String, local: bool) -> Option<Picture> {
     .ok()?
 }
 
-async fn download(source: &str, local: bool) -> Option<Arc<[u8]>> {
+async fn download(source: &str, local: bool) -> Option<Arc<Vec<u8>>> {
     let mut url = Url::parse(&markdown::safe_href(source)?).ok()?;
     for hop in 0..=3 {
         let client = client_for(&url, local && hop == 0).await?;
@@ -198,7 +198,8 @@ async fn download(source: &str, local: bool) -> Option<Arc<[u8]>> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        return Some(bytes.into());
+        bytes.shrink_to_fit();
+        return Some(Arc::new(bytes));
     }
     None
 }
@@ -508,7 +509,7 @@ mod tests {
             .build()
             .unwrap();
         let picture = runtime.block_on(check_share(ip, &png));
-        assert_eq!(picture.original.as_ref(), png);
+        assert_eq!(picture.original.as_slice(), png);
         let pixels = picture.image.as_bytes(0).unwrap();
         let gray = image::GrayImage::from_fn(side, side, |x, y| {
             image::Luma([pixels[((y * side + x) * 4) as usize]])

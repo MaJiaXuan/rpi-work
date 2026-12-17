@@ -45,7 +45,7 @@ impl Payload {
 
 #[derive(Clone)]
 enum Source {
-    Image(Arc<[u8]>),
+    Image(Arc<Vec<u8>>),
     Attachment {
         block: Block,
         project: Option<Arc<Path>>,
@@ -145,7 +145,7 @@ impl CopyButton {
         }
     }
 
-    pub(super) fn image(bytes: Arc<[u8]>, palette: Palette, keyboard: bool) -> Self {
+    pub(super) fn image(bytes: Arc<Vec<u8>>, palette: Palette, keyboard: bool) -> Self {
         Self {
             source: Source::Image(bytes),
             palette,
