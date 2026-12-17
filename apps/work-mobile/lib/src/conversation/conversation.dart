@@ -548,6 +548,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   StreamSubscription<WireEvent>? _live;
   Timer? _syncDeadline;
   Timer? _retryUnlock;
+  Timer? _restoredNotice;
   _ConversationText? _syncStep;
   bool _showSyncProgress = false;
   bool get _canRefresh => _retryUnlock?.isActive != true;
@@ -907,6 +908,8 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _cancelSyncTimers() {
+    _restoredNotice?.cancel();
+    _restoredNotice = null;
     _syncStep = null;
     _showSyncProgress = false;
     _syncDeadline?.cancel();
@@ -978,7 +981,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     final probe = _incremental && _live != null && _epoch == _link.ownerEpoch
         ? _link.probeLive(_id)
         : null;
-    _showSyncProgress = manual || (resume && probe == null);
+    _showSyncProgress = manual || resume;
     _syncStep = probe != null
         ? ('正在查看最新进度…', 'Checking for updates…')
         : ('正在打开对话…', 'Opening conversation…');
@@ -1217,7 +1220,15 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (!_caughtUp) return;
     _cancelSyncTimers();
     _incremental = false;
+    final recoveries = _link.recoveries;
     _link.verified(live: true);
+    if (_link.recoveries > recoveries) {
+      setState(() {
+        _restoredNotice = Timer(const Duration(seconds: 2), () {
+          if (mounted) setState(() => _restoredNotice = null);
+        });
+      });
+    }
     _finishEntry();
   }
 
@@ -1959,17 +1970,29 @@ class _ConversationScreenState extends State<ConversationScreen>
 
   WorkConnectionIssue? get _connectionIssue => WorkConnectionIssue.of(_link);
 
-  Widget _offlineNotice(String label, WorkConnectionIssue? issue) {
+  Widget _connectionNotice(
+    String label,
+    WorkConnectionIssue? issue, {
+    required bool compact,
+    required bool restored,
+  }) {
     final signIn = issue == WorkConnectionIssue.signIn;
     return WorkOfflineNotice(
-      syncedAt: _lastSync,
-      reconnecting: issue == null && (_syncStep != null || _loading),
+      syncedAt: restored ? null : _lastSync,
+      compact: compact,
+      restored: restored,
+      reconnecting:
+          !restored && issue == null && (_syncStep != null || _loading),
       blocked: signIn || issue == WorkConnectionIssue.certificate,
       label: label,
-      actionLabel: signIn
+      actionLabel: restored
+          ? null
+          : signIn
           ? context.tr('重新登录', 'Sign in again')
           : context.tr('重连', 'Reconnect'),
-      onPressed: signIn
+      onPressed: restored
+          ? null
+          : signIn
           ? widget.reauthorize
           : (_canRefresh ? _manualSync : null),
     );
@@ -4068,6 +4091,13 @@ class _ConversationScreenState extends State<ConversationScreen>
       ),
       _ => null,
     };
+    final showConnection =
+        connectionLabel != null &&
+        (issue != null ||
+            _connectionError != null ||
+            _showSyncProgress ||
+            _online);
+    final showRestored = _restoredNotice?.isActive == true;
     final (status, statusIcon) = switch (sessionStatus) {
       _ when connectionLabel != null => (
         connectionLabel,
@@ -4332,6 +4362,16 @@ class _ConversationScreenState extends State<ConversationScreen>
               ],
       ),
       body: _sessionLayout(
+        connectionNotice: showConnection || showRestored
+            ? (compact) => _connectionNotice(
+                showConnection
+                    ? connectionLabel
+                    : context.tr('连接已恢复', 'Connection restored'),
+                issue,
+                compact: compact,
+                restored: !showConnection,
+              )
+            : null,
         child: Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -4342,14 +4382,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                 final tight = constraints.maxHeight < 180;
                 return Column(
                   children: [
-                    if (!tight &&
-                        connectionLabel != null &&
-                        (issue != null ||
-                            _connectionError != null ||
-                            _showSyncProgress ||
-                            _online))
-                      _offlineNotice(connectionLabel, issue)
-                    else if (_loading && transcript != null)
+                    if (!showConnection && _loading && transcript != null)
                       const LinearProgressIndicator(),
                     ..._timelineWithQueue(
                       timeline: Stack(
@@ -4364,22 +4397,6 @@ class _ConversationScreenState extends State<ConversationScreen>
                             },
                             child: _timeline(transcript, dialogs, tight: tight),
                           ),
-                          if (tight && connectionLabel != null)
-                            Align(
-                              alignment: Alignment.topCenter,
-                              child: ColoredBox(
-                                color: theme.colorScheme.surface,
-                                child: Semantics(
-                                  liveRegion: true,
-                                  child: Text(
-                                    status,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall,
-                                  ),
-                                ),
-                              ),
-                            ),
                           if (_showLatest &&
                               (_submission._localPrompts.isNotEmpty ||
                                   transcript?.messages.isNotEmpty == true ||
@@ -4510,24 +4527,31 @@ class _ConversationScreenState extends State<ConversationScreen>
     ];
   }
 
-  Widget _sessionLayout({required Widget child}) => SafeArea(
-    child: Column(
-      children: [
-        if (!_reading && widget.sessionTabs != null) widget.sessionTabs!,
-        Expanded(
-          child: WorkSplitView(
-            projectPane: _reading ? null : widget.projectPane,
-            sidebar: _reading ? null : widget.sidebar,
-            child: ExternalAttachmentDrop(
-              enabled: !_reading && _canAddAttachments,
-              onDrop: (read) async {
-                await _loadAttachments(read);
-              },
-              child: child,
+  Widget _sessionLayout({
+    required Widget child,
+    Widget Function(bool compact)? connectionNotice,
+  }) => SafeArea(
+    child: LayoutBuilder(
+      builder: (_, bounds) => Column(
+        children: [
+          if (connectionNotice != null)
+            connectionNotice(bounds.maxHeight < 180),
+          if (!_reading && widget.sessionTabs != null) widget.sessionTabs!,
+          Expanded(
+            child: WorkSplitView(
+              projectPane: _reading ? null : widget.projectPane,
+              sidebar: _reading ? null : widget.sidebar,
+              child: ExternalAttachmentDrop(
+                enabled: !_reading && _canAddAttachments,
+                onDrop: (read) async {
+                  await _loadAttachments(read);
+                },
+                child: child,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
   );
 

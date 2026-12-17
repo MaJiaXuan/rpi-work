@@ -299,6 +299,8 @@ class WorkOfflineNotice extends StatelessWidget {
     this.syncedAt,
     this.reconnecting = false,
     this.blocked = false,
+    this.compact = false,
+    this.restored = false,
     required this.label,
     required this.actionLabel,
     required this.onPressed,
@@ -307,8 +309,10 @@ class WorkOfflineNotice extends StatelessWidget {
   final DateTime? syncedAt;
   final bool reconnecting;
   final bool blocked;
+  final bool compact;
+  final bool restored;
   final String label;
-  final String actionLabel;
+  final String? actionLabel;
   final VoidCallback? onPressed;
 
   @override
@@ -333,7 +337,9 @@ class WorkOfflineNotice extends StatelessWidget {
                 child: reconnecting
                     ? const WorkReconnectIndicator()
                     : Icon(
-                        LucideIcons300.unplug,
+                        restored
+                            ? LucideIcons300.circleCheck
+                            : LucideIcons300.unplug,
                         size: 16,
                         color: blocked ? colors.error : colors.onSurfaceVariant,
                       ),
@@ -346,8 +352,15 @@ class WorkOfflineNotice extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(label, style: theme.textTheme.bodySmall),
-                    if (syncedAt case final date?)
+                    Text(
+                      label,
+                      maxLines: compact ? 2 : null,
+                      overflow: compact ? TextOverflow.ellipsis : null,
+                      style: compact
+                          ? theme.textTheme.labelSmall
+                          : theme.textTheme.bodySmall,
+                    ),
+                    if (syncedAt case final DateTime date when !compact)
                       Text(
                         _lastSync(context, date),
                         style: theme.textTheme.labelSmall?.copyWith(
@@ -358,7 +371,27 @@ class WorkOfflineNotice extends StatelessWidget {
                 ),
               ),
             ),
-            TextButton(onPressed: onPressed, child: Text(actionLabel)),
+            if (actionLabel case final action?)
+              if (compact)
+                IconButton(
+                  tooltip: action,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 44,
+                    height: 36,
+                  ),
+                  padding: EdgeInsets.zero,
+                  onPressed: onPressed,
+                  icon: Icon(
+                    blocked
+                        ? LucideIcons300.circleAlert
+                        : LucideIcons300.refreshCw,
+                    size: 16,
+                  ),
+                )
+              else
+                TextButton(onPressed: onPressed, child: Text(action))
+            else
+              SizedBox(height: compact ? 28 : 48),
           ],
         ),
       ),

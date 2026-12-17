@@ -2584,6 +2584,8 @@ void main() {
       expect(_enabled(t, _send), isFalse);
       node.subscribe!();
       await t.pumpAndSettle();
+      expect(find.text('连接已恢复').hitTestable(), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
       expect(find.byType(WorkOfflineNotice), findsNothing);
       expect(submission.draft, '保留');
       expect(node.prompts, isEmpty);
@@ -2839,6 +2841,8 @@ void main() {
       node.subscribe!();
       await t.pumpAndSettle();
       expect(node.recovery.recoveries, 1);
+      expect(find.text('连接已恢复').hitTestable(), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
       expect(find.byType(WorkOfflineNotice), findsNothing);
       expect(submission.draft, '保留');
       expect(node.prompts, isEmpty);
@@ -2958,6 +2962,8 @@ void main() {
     expect(_enabled(t, _send), isFalse);
     node.subscribe!();
     await t.pumpAndSettle();
+    expect(find.text('连接已恢复').hitTestable(), findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
     expect(offline, findsNothing);
     expect(node.afterSequences, [7, 9]);
     expect(node.prompts, isEmpty);
@@ -3715,10 +3721,15 @@ void main() {
   testWidgets(
     'a short timeline shows disconnection and keeps the send receipt separate',
     (t) async {
-      _display(t, const Size(390, 780), scale: 1);
+      _display(t, const Size(320, 780), scale: 2);
       final node = _Node()..promptRequest = Completer<void>();
       node.recovery.networkChanged('wifi:1');
-      final submission = await _open(t, node, draft: '弱网发送');
+      final submission = await _open(
+        t,
+        node,
+        draft: '弱网发送',
+        drawer: const Drawer(),
+      );
       t.view.viewInsets = const FakeViewPadding(bottom: 560);
       await t.pump();
       await t.tap(_send);
@@ -3726,8 +3737,15 @@ void main() {
       node.recovery.networkChanged('offline');
       node.promptRequest!.completeError(_unknown);
       await t.pumpAndSettle();
-      expect(find.byType(WorkOfflineNotice), findsNothing);
-      expect(find.text('当前离线，网络恢复后自动连接'), findsOneWidget);
+      final banner = find.byType(WorkOfflineNotice);
+      expect(t.widget<WorkOfflineNotice>(banner).compact, isTrue);
+      expect(find.text('当前离线，网络恢复后自动连接').hitTestable(), findsOneWidget);
+      expect(find.byTooltip('当前离线，网络恢复后自动连接'), findsNothing);
+      expect(
+        t.getTopLeft(banner).dy,
+        closeTo(t.getBottomLeft(find.byType(AppBar)).dy, 1),
+      );
+      expect(t.getBottomLeft(banner).dy, lessThan(t.getTopLeft(_input).dy));
       expect(find.byTooltip('重连后核对发送结果'), findsOneWidget);
       expect(find.byTooltip('正在核对发送结果…'), findsNothing);
       expect(_enabled(t, _send), isFalse);
@@ -3740,8 +3758,43 @@ void main() {
       node.recovery.networkChanged('mobile:1');
       await t.pumpAndSettle();
       expect(find.byTooltip('重连后核对发送结果'), findsNothing);
+      expect(find.text('连接已恢复').hitTestable(), findsOneWidget);
+      await t.pump(const Duration(seconds: 2));
+      expect(banner, findsNothing);
       expect(submission.draft, isEmpty);
       expect(node.prompts, ['弱网发送']);
+    },
+  );
+
+  testWidgets(
+    'fullscreen reading shows a fast network switch above the history',
+    (t) async {
+      _display(t, const Size(320, 700), scale: 1);
+      final node = _Node()..frame = _snapshot(messages: [_saved]);
+      node.recovery.networkChanged('wifi:1');
+      await _open(t, node, drawer: const Drawer());
+      await t.pumpAndSettle();
+      await t.tap(_icon('全屏阅读'));
+      await t.pumpAndSettle();
+      expect(find.byType(WorkOfflineNotice), findsNothing);
+      node.recovery
+        ..networkChanged('offline')
+        ..networkChanged('mobile:1');
+      await t.pumpAndSettle();
+      final restored = find.text('连接已恢复');
+      expect(restored.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('连接已恢复'), findsNothing);
+      expect(
+        t.getBottomLeft(restored).dy,
+        lessThan(t.getTopLeft(find.text('已保存的消息')).dy),
+      );
+      expect(_input, findsNothing);
+      node.recovery.networkChanged('offline');
+      await t.pump(const Duration(seconds: 3));
+      expect(restored, findsNothing);
+      expect(find.text('当前离线，网络恢复后自动连接').hitTestable(), findsOneWidget);
+      expect(node.prompts, isEmpty);
+      expect(t.takeException(), isNull);
     },
   );
 
@@ -4816,6 +4869,7 @@ Future<SessionSubmission> _open(
   WidgetTester t,
   _Node node, {
   String draft = '',
+  Widget? drawer,
   ValueNotifier<bool>? aggregateTools,
   DraftWriter? writer,
   bool restore = false,
@@ -4844,6 +4898,7 @@ Future<SessionSubmission> _open(
           session: node.summary,
           submission: submission,
           close: () {},
+          drawer: drawer,
           aggregateTools: aggregate,
           authorizationLost: () => fail('Unexpected authorization loss'),
         ),
