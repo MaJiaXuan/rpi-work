@@ -43,7 +43,16 @@ pub(crate) struct Buffer {
 
 impl Buffer {
     fn selection(&self) -> Range<usize> {
-        self.anchor.min(self.head)..self.anchor.max(self.head)
+        self.clamp_range(self.anchor.min(self.head)..self.anchor.max(self.head))
+    }
+
+    fn marked_range(&self) -> Option<Range<usize>> {
+        self.marked.clone().map(|range| self.clamp_range(range))
+    }
+
+    fn clamp_range(&self, range: Range<usize>) -> Range<usize> {
+        let start = char_boundary(&self.text, range.start);
+        start..char_boundary(&self.text, range.end).max(start)
     }
 
     fn select(&mut self, head: usize, extend: bool) {
@@ -102,7 +111,8 @@ impl Buffer {
     }
 
     pub(super) fn completion_text(&self) -> Option<(&str, usize)> {
-        (self.is_committed() && self.selection().is_empty()).then_some((&self.text, self.head))
+        let selection = self.selection();
+        (self.is_committed() && selection.is_empty()).then_some((&self.text, selection.start))
     }
 
     pub(super) fn replace_completion(&mut self, range: Range<usize>, value: &str) {
@@ -143,7 +153,7 @@ impl Buffer {
     fn replace_range(&mut self, utf16: Option<Range<usize>>, value: &str) -> Range<usize> {
         let range = utf16
             .map(|range| from_utf16(&self.text, range))
-            .or_else(|| self.marked.clone())
+            .or_else(|| self.marked_range())
             .unwrap_or_else(|| self.selection());
         if self.text[range.clone()] != *value {
             self.text.replace_range(range.clone(), value);
@@ -156,11 +166,7 @@ impl Buffer {
 }
 
 fn char_boundary(text: &str, offset: usize) -> usize {
-    let offset = offset.min(text.len());
-    (0..=offset)
-        .rev()
-        .find(|&byte| text.is_char_boundary(byte))
-        .unwrap_or(0)
+    text.floor_char_boundary(offset)
 }
 
 fn from_utf16(text: &str, range: Range<usize>) -> Range<usize> {
@@ -936,6 +942,13 @@ impl Shell {
         let find = field == InputField::TranscriptFind;
         let secret = self.input_is_masked(field);
         if self.input_is_marked(field) {
+            // GPUI's Linux backends can insert key_char after dispatch. The
+            // input method commits through its separate text callback.
+            #[cfg(target_os = "linux")]
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         if matches!(
@@ -1181,7 +1194,7 @@ impl EntityInputHandler for Shell {
         _: &mut Context<Self>,
     ) -> Option<Range<usize>> {
         let buffer = self.buffer(self.focused_input_field(window))?;
-        Some(to_utf16(&buffer.text, buffer.marked.clone()?))
+        Some(to_utf16(&buffer.text, buffer.marked_range()?))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1518,7 +1531,7 @@ impl Element for InputElement {
             buffer.text.clone().into()
         };
         let selected = buffer.selection();
-        let marked = buffer.marked.clone().unwrap_or(0..0);
+        let marked = buffer.marked_range().unwrap_or(0..0);
         let json_editor = self.field == InputField::SettingsJson;
         let mut runs = Vec::new();
         let mut add_runs = |range: Range<usize>, color| {
@@ -1647,7 +1660,7 @@ impl Element for InputElement {
             scroll: px(0.0),
             horizontal_scroll: px(0.0),
             revision: buffer.revision,
-            head: buffer.head,
+            head: char_boundary(&buffer.text, buffer.head),
         };
         let previous = shell.input_layout(self.field);
         let max_horizontal_scroll = if horizontal_scroll {
@@ -1858,6 +1871,81 @@ mod tests {
         input.replace(None, "输入法");
         assert_eq!(input.text, "🌊前输入法后");
         assert!(input.can_send());
+    }
+
+    #[test]
+    fn stale_marked_and_selected_ranges_stay_on_utf8_boundaries() {
+        let mut input = Buffer {
+            text: "前🌊后".into(),
+            marked: Some(4..usize::MAX),
+            ..Buffer::default()
+        };
+        assert_eq!(input.marked_range(), Some(3..10));
+        input.replace(None, "中");
+        assert_eq!(input.text, "前中");
+        assert_eq!(input.selection(), 6..6);
+        assert!(input.is_committed());
+
+        input.anchor = usize::MAX;
+        input.head = 1;
+        input.replace(None, "🌊");
+        assert_eq!(input.text, "🌊");
+        assert_eq!(input.selection(), 4..4);
+        input.marked = Some(usize::MAX..1);
+        input.compose(None, "拼", Some(0..1));
+        assert_eq!(input.text, "🌊拼");
+        assert_eq!(input.marked_range(), Some(4..7));
+    }
+
+    #[cfg(all(feature = "ui-tests", target_os = "linux"))]
+    #[gpui::test]
+    fn candidate_space_cannot_replace_preedit_before_the_ime_commits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        let shell = cx.update(|_, cx| {
+            crate::Workbench::from_root(root.read(cx))
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.focus_composer(window);
+                shell.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert_eq!(shell.marked_text_range(window, cx), Some(0..2));
+                assert_eq!(shell.buffer(InputField::Composer).unwrap().text, "ni");
+                shell.replace_text_in_range(None, "你", window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.update(|_, cx| {
+            let buffer = shell.read(cx).buffer(InputField::Composer).unwrap();
+            assert_eq!(buffer.text, "你 ");
+            assert!(buffer.is_committed());
+        });
     }
 
     #[test]
