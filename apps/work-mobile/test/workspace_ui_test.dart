@@ -614,11 +614,9 @@ void main() {
     });
     expect(find.text('Cached reply'), findsOneWidget);
     expect(find.textContaining(RegExp('上次同步 .*10:12')), findsOneWidget);
-    expect(find.byTooltip('离线'), findsOneWidget);
+    expect(find.byTooltip('登录已失效'), findsOneWidget);
     expect(
-      find
-          .widgetWithText(WorkOfflineNotice, 'workstation.example:13031 的登录已失效')
-          .hitTestable(),
+      find.widgetWithText(WorkOfflineNotice, '登录已失效').hitTestable(),
       findsOneWidget,
     );
   });
@@ -688,7 +686,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final notice = find.widgetWithText(WorkOfflineNotice, '节点离线');
+    final notice = find.widgetWithText(WorkOfflineNotice, '连接已断开');
     final connections = find.byTooltip('节点连接');
     expect(
       _nodeStatus(tester, connections),

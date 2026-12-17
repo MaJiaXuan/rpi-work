@@ -2710,6 +2710,7 @@ void main() {
       expect(find.text('当前离线，网络恢复后自动连接'), findsOneWidget);
       await t.enterText(_input, '接着写');
       await t.pump(const Duration(minutes: 2));
+      expect(find.byTooltip('草稿未发送'), findsOneWidget);
       expect(node.afterSequences, [7]);
       node.summarySeq = 10;
       node.recovery.networkChanged('mobile:2');
@@ -2746,6 +2747,7 @@ void main() {
         seq: reason == 'rollback' ? 3 : 10,
         messages: [_saved],
       );
+      final fresh = node.snapshotRequest = Completer<SessionSnapshot>();
       if (reason == 'restart') node.recovery.ownerEpoch = 'two';
       node.recovery.networkChanged('wifi:2');
       await t.pump();
@@ -2753,6 +2755,13 @@ void main() {
         node.emit('agent_settled', 10);
         await t.pump();
       }
+      expect(
+        find.widgetWithText(WorkOfflineNotice, '正在加载聊天记录…'),
+        findsOneWidget,
+      );
+      expect(_enabled(t, _send), isFalse);
+      fresh.complete(node.frame);
+      await t.pumpAndSettle();
       expect(node.snapshotLimits, [80, 80]);
       expect(node.afterSequences, [7, 7, node.frame.lastSeq]);
       expect(find.text('已保存的消息'), findsOneWidget);
@@ -2904,7 +2913,7 @@ void main() {
     expect(find.byType(WorkRunningDot), findsOneWidget);
     node.stream!.addError(const NodeException('连接已断开'));
     await t.pump();
-    expect(find.byTooltip('实时连接中断'), findsOneWidget);
+    expect(find.byTooltip('连接中断，稍后自动重连'), findsOneWidget);
     final offline = find.byType(WorkOfflineNotice);
     final reconnect = find.widgetWithText(TextButton, '重连');
     expect(
@@ -3008,7 +3017,7 @@ void main() {
     node.promptRequest!.complete();
     await t.pumpAndSettle();
     expect(submission.draft, isEmpty);
-    expect(find.byTooltip('等待节点确认'), findsOneWidget);
+    expect(find.byTooltip('等待节点处理'), findsOneWidget);
   });
 
   testWidgets('sending returns to the latest message before and after echo', (
@@ -3688,6 +3697,39 @@ void main() {
     expect(node.prompts, ['first']);
   });
 
+  testWidgets(
+    'a short timeline shows disconnection and keeps the send receipt separate',
+    (t) async {
+      _display(t, const Size(390, 780), scale: 1);
+      final node = _Node()..promptRequest = Completer<void>();
+      node.recovery.networkChanged('wifi:1');
+      final submission = await _open(t, node, draft: '弱网发送');
+      t.view.viewInsets = const FakeViewPadding(bottom: 560);
+      await t.pump();
+      await t.tap(_send);
+      await t.pump();
+      node.recovery.networkChanged('offline');
+      node.promptRequest!.completeError(_unknown);
+      await t.pumpAndSettle();
+      expect(find.byType(WorkOfflineNotice), findsNothing);
+      expect(find.text('当前离线，网络恢复后自动连接'), findsOneWidget);
+      expect(find.byTooltip('重连后核对发送结果'), findsOneWidget);
+      expect(find.byTooltip('正在核对发送结果…'), findsNothing);
+      expect(_enabled(t, _send), isFalse);
+      node.frame = _snapshot(
+        seq: 9,
+        messages: const [
+          {'role': 'user', 'entryId': 'sent', 'content': '弱网发送'},
+        ],
+      );
+      node.recovery.networkChanged('mobile:1');
+      await t.pumpAndSettle();
+      expect(find.byTooltip('重连后核对发送结果'), findsNothing);
+      expect(submission.draft, isEmpty);
+      expect(node.prompts, ['弱网发送']);
+    },
+  );
+
   testWidgets('064 sends once and confirms a lost receipt from the snapshot', (
     t,
   ) async {
@@ -3700,7 +3742,7 @@ void main() {
     final submission = await _open(t, node, draft: text);
     await t.tap(_send);
     await t.pumpAndSettle();
-    expect(find.byTooltip('正在确认消息…'), findsOneWidget);
+    expect(find.byTooltip('正在核对发送结果…'), findsOneWidget);
     expect(_enabled(t, _send), isFalse);
     expect(_editor(t).controller.text, isEmpty);
     expect(submission.draft, text);

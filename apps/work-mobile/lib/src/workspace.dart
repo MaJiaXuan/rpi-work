@@ -1955,16 +1955,20 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                     listenable: _welcomeFocus,
                     builder: (context, _) {
                       final node = widget.node;
+                      final issue = node == null
+                          ? null
+                          : WorkConnectionIssue.of(
+                              node.recovery,
+                              signIn: _error?.authorizationLost == true,
+                            );
                       if (node != null &&
-                          (_connectionStatus.value ==
-                                  WorkNodeConnectionStatus.connecting ||
-                              node.recovery.waiting)) {
+                          (issue != null ||
+                              _connectionStatus.value ==
+                                  WorkNodeConnectionStatus.connecting)) {
                         return Semantics(
                           liveRegion: true,
                           child: Text(
-                            node.recovery.waiting
-                                ? context.tr('稍后自动重连', 'Retrying soon…')
-                                : _connectionStep(context),
+                            issue?.label(context) ?? _connectionStep(context),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall,
@@ -2254,7 +2258,13 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
   Widget _navigationList({bool compact = false, VoidCallback? closeDrawer}) {
     final catalog = _catalog;
-    final authorizationExpired = _error?.authorizationLost == true;
+    final connectionIssue = widget.node == null
+        ? null
+        : WorkConnectionIssue.of(
+            widget.node!.recovery,
+            signIn: _error?.authorizationLost == true,
+          );
+    final authorizationExpired = connectionIssue == WorkConnectionIssue.signIn;
     final reconnecting =
         _connectionStatus.value == WorkNodeConnectionStatus.connecting;
     final projects = _sidebar.orderedProjects(
@@ -2592,20 +2602,11 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 blocked:
                     authorizationExpired ||
                     widget.node!.recovery.blocked != null,
-                label: authorizationExpired
-                    ? context.tr('登录已失效', 'Sign-in expired')
-                    : widget.node!.recovery.offline
-                    ? context.tr(
-                        '当前离线，网络恢复后自动连接',
-                        'Offline. Reconnects automatically.',
-                      )
-                    : widget.node!.recovery.blocked == LinkFailure.certificate
-                    ? context.tr('节点证书验证失败', 'Certificate verification failed')
-                    : reconnecting
-                    ? _connectionStep(context)
-                    : widget.node!.recovery.waiting
-                    ? context.tr('连接中断，稍后自动重连', 'Disconnected. Retrying soon…')
-                    : context.tr('节点离线', 'Node offline'),
+                label:
+                    connectionIssue?.label(context) ??
+                    (reconnecting
+                        ? _connectionStep(context)
+                        : WorkConnectionIssue.disconnected.label(context)),
                 actionLabel: authorizationExpired
                     ? context.tr('重新登录', 'Sign in again')
                     : context.tr('重连', 'Reconnect'),

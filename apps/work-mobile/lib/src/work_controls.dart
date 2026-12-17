@@ -241,6 +241,35 @@ class WorkReconnectIndicator extends StatelessWidget {
   }
 }
 
+enum WorkConnectionIssue {
+  signIn,
+  certificate,
+  offline,
+  retrying,
+  disconnected;
+
+  static WorkConnectionIssue? of(NodeRecovery recovery, {bool signIn = false}) {
+    if (signIn || recovery.blocked == LinkFailure.authorization) {
+      return WorkConnectionIssue.signIn;
+    }
+    if (recovery.blocked == LinkFailure.certificate) return certificate;
+    if (recovery.offline) return offline;
+    if (recovery.waiting) return retrying;
+    return null;
+  }
+
+  String label(BuildContext context) => switch (this) {
+    signIn => context.tr('登录已失效', 'Sign-in expired'),
+    certificate => context.tr('节点证书验证失败', 'Certificate verification failed'),
+    offline => context.tr(
+      '当前离线，网络恢复后自动连接',
+      'Offline. Reconnects automatically.',
+    ),
+    retrying => context.tr('连接中断，稍后自动重连', 'Disconnected. Retrying soon…'),
+    disconnected => context.tr('连接已断开', 'Connection lost'),
+  };
+}
+
 class WorkOfflineNotice extends StatelessWidget {
   const WorkOfflineNotice({
     super.key,
@@ -456,7 +485,15 @@ class WorkComposerFrame extends StatelessWidget {
   }
 }
 
-enum DraftDelivery { waiting, sending, failed, unconfirmed }
+enum DraftDelivery {
+  waiting,
+  sending,
+  waitingToCheck,
+  checking,
+  offlineDraft,
+  failed,
+  unconfirmed,
+}
 
 /// Keep delivery feedback beside the editable draft, including image-only sends.
 class WorkDraftStatus extends StatelessWidget {
@@ -473,28 +510,36 @@ class WorkDraftStatus extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final waiting =
-        delivery == DraftDelivery.waiting || delivery == DraftDelivery.sending;
+    final pending = switch (delivery) {
+      DraftDelivery.failed || DraftDelivery.unconfirmed => false,
+      _ => true,
+    };
     final label = switch (delivery) {
       DraftDelivery.waiting => context.tr('等待发送中', 'Waiting to send'),
       DraftDelivery.sending => context.tr('发送中', 'Sending'),
+      DraftDelivery.waitingToCheck => context.tr(
+        '重连后核对发送结果',
+        'Check delivery after reconnecting',
+      ),
+      DraftDelivery.checking => context.tr('正在核对发送结果…', 'Checking delivery…'),
+      DraftDelivery.offlineDraft => context.tr('草稿未发送', 'Draft not sent'),
       DraftDelivery.failed => context.tr('发送失败，点击重发', 'Failed. Tap to retry'),
       DraftDelivery.unconfirmed => context.tr('结果未确认，点击核对', 'Check delivery'),
     };
     final colors = Theme.of(context).colorScheme;
-    final color = waiting ? colors.onSurfaceVariant : colors.error;
+    final color = pending ? colors.onSurfaceVariant : colors.error;
     final icon = Icon(
-      waiting ? LucideIcons300.clock : LucideIcons300.circleAlert,
+      pending ? LucideIcons300.clock : LucideIcons300.circleAlert,
       color: color,
       size: 18,
     );
-    final tooltip = waiting ? label : context.tr('重新发送', 'Retry send');
+    final tooltip = pending ? label : context.tr('重新发送', 'Retry send');
     return Semantics(
       liveRegion: true,
       child: Tooltip(
         message: tooltip,
         child: TextButton(
-          onPressed: waiting ? null : retry,
+          onPressed: pending ? null : retry,
           style: TextButton.styleFrom(
             minimumSize: const Size(48, 48),
             padding: const EdgeInsets.symmetric(horizontal: 6),

@@ -1210,7 +1210,7 @@ class _ConversationScreenState extends State<ConversationScreen>
     _epoch = null;
     if (reopen) _opened = false;
     _trace.interrupt();
-    unawaited(_sync());
+    unawaited(_sync(resume: true));
   }
 
   void _caughtUpNow() {
@@ -1957,36 +1957,21 @@ class _ConversationScreenState extends State<ConversationScreen>
     return pending.receipt.future;
   }
 
-  Widget _offlineNotice() {
-    final reauthorize =
-        widget.reauthorize != null && widget.node.needsAuthorization
-        ? widget.reauthorize
-        : null;
-    final step = _syncStep;
+  WorkConnectionIssue? get _connectionIssue => WorkConnectionIssue.of(_link);
+
+  Widget _offlineNotice(String label, WorkConnectionIssue? issue) {
+    final signIn = issue == WorkConnectionIssue.signIn;
     return WorkOfflineNotice(
       syncedAt: _lastSync,
-      reconnecting: step != null && _link.available && _link.blocked == null,
-      blocked: reauthorize != null || _link.blocked != null,
-      label: reauthorize != null
-          ? context.tr(
-              '${widget.node.origin.authority} 的登录已失效',
-              'Sign-in expired for ${widget.node.origin.authority}',
-            )
-          : _link.offline
-          ? context.tr('当前离线，网络恢复后自动连接', 'Offline. Reconnects automatically.')
-          : _link.blocked == LinkFailure.certificate
-          ? context.tr('节点证书验证失败', 'Certificate verification failed')
-          : step != null
-          ? context.tr(step.$1, step.$2)
-          : _loading
-          ? context.tr('正在重连…', 'Reconnecting…')
-          : _link.waiting
-          ? context.tr('连接中断，稍后自动重连', 'Disconnected. Retrying soon…')
-          : context.tr('连接已断开', 'Connection lost'),
-      actionLabel: reauthorize != null
+      reconnecting: issue == null && (_syncStep != null || _loading),
+      blocked: signIn || issue == WorkConnectionIssue.certificate,
+      label: label,
+      actionLabel: signIn
           ? context.tr('重新登录', 'Sign in again')
           : context.tr('重连', 'Reconnect'),
-      onPressed: _canRefresh ? reauthorize ?? _manualSync : null,
+      onPressed: signIn
+          ? widget.reauthorize
+          : (_canRefresh ? _manualSync : null),
     );
   }
 
@@ -2000,6 +1985,11 @@ class _ConversationScreenState extends State<ConversationScreen>
           ? context.tr(
               '请重新登录节点后再发送。',
               'Sign in to the node again to send messages.',
+            )
+          : _online && !_caughtUp
+          ? context.tr(
+              '消息补齐后就可以发送。',
+              'You can send once the conversation has caught up.',
             )
           : context.tr(
               '节点尚未连接，请连接后再发送。',
@@ -2025,27 +2015,32 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   DraftDelivery? get _deliveryStatus {
+    if (_submission.unknown || _submission.queueOutcomeUnknown) {
+      return _caughtUp ? DraftDelivery.checking : DraftDelivery.waitingToCheck;
+    }
     final revision = _submission.draftRevision;
     if (!_submission._hasContent) return null;
     if (_submission._draftInTimeline) {
-      return _submission.unknown ? null : DraftDelivery.sending;
+      return DraftDelivery.sending;
     }
     if (_firstPromptRevision == revision ||
         _submission._sendingRevision == revision) {
       return DraftDelivery.waiting;
     }
-    if (_submission._failedRevision == revision && !_submission.unknown) {
+    if (_submission._failedRevision == revision) {
       return _submission._checkDelivery
           ? DraftDelivery.unconfirmed
           : DraftDelivery.failed;
     }
-    return null;
+    return _link.offline && !_submission.sending && !_submission._checkDelivery
+        ? DraftDelivery.offlineDraft
+        : null;
   }
 
   void _retryDraft() {
-    if (_deliveryStatus == null ||
-        _deliveryStatus == DraftDelivery.waiting ||
-        _deliveryStatus == DraftDelivery.sending ||
+    final delivery = _deliveryStatus;
+    if ((delivery != DraftDelivery.failed &&
+            delivery != DraftDelivery.unconfirmed) ||
         _submission.sending ||
         _submission.unknown ||
         _submission.queueOutcomeUnknown) {
@@ -4057,22 +4052,32 @@ class _ConversationScreenState extends State<ConversationScreen>
     final sessionLabel = sessionStatusLabel(sessionStatus, context: context);
     final stoppingLabel = context.tr('正在停止…', 'Stopping…');
     final runningLabel = context.tr('执行中', 'Running');
-    final (status, statusIcon) = switch (sessionStatus) {
-      _ when _syncStep != null && !_online => (
-        context.tr(_syncStep!.$1, _syncStep!.$2),
-        LucideIcons300.radio,
+    final issue = _connectionIssue;
+    final connectionLabel = switch (issue) {
+      final problem? => problem.label(context),
+      _ when !_online && _syncStep != null => context.tr(
+        _syncStep!.$1,
+        _syncStep!.$2,
       ),
-      _ when widget.node.keepsHistory && _connectionError != null => (
-        context.tr('离线', 'Offline'),
-        LucideIcons300.unplug,
+      _ when _connectionError != null => WorkConnectionIssue.disconnected.label(
+        context,
+      ),
+      _ when _online && !_caughtUp => context.tr(
+        '正在补齐消息…',
+        'Catching up on messages…',
+      ),
+      _ => null,
+    };
+    final (status, statusIcon) = switch (sessionStatus) {
+      _ when connectionLabel != null => (
+        connectionLabel,
+        issue != null || (_connectionError != null && _syncStep == null)
+            ? LucideIcons300.unplug
+            : LucideIcons300.radio,
       ),
       _ when _loading => (
         context.tr('正在同步…', 'Syncing…'),
         LucideIcons300.clock,
-      ),
-      _ when _connectionError != null => (
-        context.tr('实时连接中断', 'Live connection interrupted'),
-        LucideIcons300.unplug,
       ),
       _ when !_online && _active => (
         context.tr('正在连接…', 'Connecting…'),
@@ -4081,10 +4086,6 @@ class _ConversationScreenState extends State<ConversationScreen>
       _ when !_online => (
         context.tr('实时连接已暂停', 'Live connection paused'),
         LucideIcons300.unplug,
-      ),
-      _ when !_caughtUp => (
-        context.tr('正在补齐消息…', 'Catching up on messages…'),
-        LucideIcons300.clock,
       ),
       _ when stopping => (stoppingLabel, LucideIcons300.circleStop),
       'awaiting_input' ||
@@ -4103,14 +4104,14 @@ class _ConversationScreenState extends State<ConversationScreen>
         LucideIcons300.circleAlert,
       ),
       _ when running => (runningLabel, null),
-      _ when _submission.unknown || _submission.queueOutcomeUnknown => (
-        context.tr('正在确认消息…', 'Checking message delivery…'),
-        LucideIcons300.clock,
-      ),
-      _ when pending => (
-        context.tr('等待节点确认', 'Waiting for node confirmation'),
-        LucideIcons300.clock,
-      ),
+      _
+          when pending &&
+              !_submission.unknown &&
+              !_submission.queueOutcomeUnknown =>
+        (
+          context.tr('等待节点处理', 'Waiting for the node to process the request'),
+          LucideIcons300.clock,
+        ),
       _ => (context.tr('已连接', 'Connected'), LucideIcons300.circleCheck),
     };
     final runtimeNotice = switch (_submission) {
@@ -4146,7 +4147,9 @@ class _ConversationScreenState extends State<ConversationScreen>
           '部分草稿附件未能恢复，请重新添加。',
           'Some draft attachments are missing. Please add them again.',
         ),
-      if (_submission._checkDelivery)
+      if (_submission._checkDelivery &&
+          !_submission.unknown &&
+          !_submission.queueOutcomeUnknown)
         context.tr(
           '上次发送结果未确认，请先核对会话和消息队列。',
           'Check the conversation and queue before resending.',
@@ -4339,21 +4342,13 @@ class _ConversationScreenState extends State<ConversationScreen>
                 final tight = constraints.maxHeight < 180;
                 return Column(
                   children: [
-                    if ((_connectionError != null ||
-                            (_showSyncProgress && !_online)) &&
-                        !tight)
-                      _offlineNotice()
-                    else if (_online && !_caughtUp && !tight)
-                      WorkOfflineNotice(
-                        syncedAt: _lastSync,
-                        label: context.tr(
-                          '正在补齐消息…',
-                          'Catching up on messages…',
-                        ),
-                        actionLabel: context.tr('重连', 'Reconnect'),
-                        onPressed: _canRefresh ? _manualSync : null,
-                        reconnecting: true,
-                      )
+                    if (!tight &&
+                        connectionLabel != null &&
+                        (issue != null ||
+                            _connectionError != null ||
+                            _showSyncProgress ||
+                            _online))
+                      _offlineNotice(connectionLabel, issue)
                     else if (_loading && transcript != null)
                       const LinearProgressIndicator(),
                     ..._timelineWithQueue(
@@ -4369,7 +4364,7 @@ class _ConversationScreenState extends State<ConversationScreen>
                             },
                             child: _timeline(transcript, dialogs, tight: tight),
                           ),
-                          if (tight && _syncStep != null && !_caughtUp)
+                          if (tight && connectionLabel != null)
                             Align(
                               alignment: Alignment.topCenter,
                               child: ColoredBox(
