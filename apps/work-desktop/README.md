@@ -56,7 +56,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 - Press **⌘K** (Ctrl+K on Windows/Linux) to search projects and sessions across connected nodes. Type `>` for actions. Use **⌘F** or **Ctrl+F** for loaded messages, then **Search all history** for older messages or **Include tool output** for tool results. Enter and Shift+Enter move between matches.
 - Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
 - Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
-- On the local node, **New Conversation** and **Help** let you use the scratch folder, pick another folder, or use the current project folder. Set the shared default in **Settings → General → Scratch Conversation Directory**. The folder and conversation history persist. Help opens a regular rpi session with the tools available to its project.
+- On the local node, **New Conversation** and **Help** let you use the **Scratch Project** folder, pick another folder, or use the current project folder. Set the shared default in **Settings → General → Scratch Conversation Directory**. The folder and conversation history persist. Help opens a regular rpi session with the tools available to its project.
 
 ### Keyboard navigation and session details
 
