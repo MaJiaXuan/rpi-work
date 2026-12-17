@@ -41,7 +41,7 @@ struct History {
 impl History {
     fn from_page(
         mut page: ConversationPreviewPage,
-        newer: Option<&Self>,
+        newer: Option<&mut Self>,
         session: &str,
     ) -> Option<Self> {
         if let Some(newer) = newer {
@@ -58,7 +58,8 @@ impl History {
             {
                 return None;
             }
-            page.messages.extend(newer.messages.iter().cloned());
+            page.messages
+                .extend(Arc::unwrap_or_clone(std::mem::take(&mut newer.messages)));
         }
         let mut rows = present_rows(
             &mut Default::default(),
@@ -230,7 +231,7 @@ impl Shell {
                 };
                 preview.pending = None;
                 let history = page.and_then(|page| {
-                    let newer = preview.history.as_ref().filter(|_| earlier);
+                    let newer = preview.history.as_mut().filter(|_| earlier);
                     History::from_page(page, newer, &preview.session)
                 });
                 preview.failed = history.is_none();
@@ -586,7 +587,7 @@ mod tests {
     #[test]
     fn prepending_a_page_keeps_message_order_and_attachment_references() {
         let image = json!({"type":"image","mimeType":"image/png","data":"image-bytes"});
-        let latest = History::from_page(
+        let mut latest = History::from_page(
             ConversationPreviewPage {
                 messages: vec![json!({
                     "entryId":"reply","role":"assistant","content":[
@@ -599,6 +600,15 @@ mod tests {
             "test",
         )
         .unwrap();
+        let original = latest.messages[0]["content"][1]["data"]
+            .as_str()
+            .unwrap()
+            .as_ptr();
+        let overlapping = ConversationPreviewPage {
+            messages: latest.messages.as_ref().clone(),
+            before: None,
+        };
+        assert!(History::from_page(overlapping, Some(&mut latest), "test").is_none());
         let all = History::from_page(
             ConversationPreviewPage {
                 messages: vec![
@@ -606,7 +616,7 @@ mod tests {
                 ],
                 before: None,
             },
-            Some(&latest),
+            Some(&mut latest),
             "test",
         )
         .unwrap();
@@ -622,10 +632,12 @@ mod tests {
         assert_eq!(attachments[0].get(&all.messages), Some(&image));
         assert!(all.before.is_none());
 
-        let overlapping = ConversationPreviewPage {
-            messages: latest.messages.as_ref().clone(),
-            before: None,
-        };
-        assert!(History::from_page(overlapping, Some(&latest), "test").is_none());
+        assert_eq!(
+            attachments[0].get(&all.messages).unwrap()["data"]
+                .as_str()
+                .unwrap()
+                .as_ptr(),
+            original
+        );
     }
 }
