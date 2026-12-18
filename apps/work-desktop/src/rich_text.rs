@@ -779,9 +779,9 @@ impl Markdown<'_> {
                 gpui::transparent_black()
             },
             viewport: div()
+                .debug_selector(|| "markdown-code-viewport".into())
                 .flex()
                 .items_start()
-                .max_h(px(560.0))
                 .rounded_b(px(9.0))
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -802,12 +802,17 @@ impl Markdown<'_> {
                             .child(StyledText::new(numbers)),
                     )
                 })
-                .child(div().flex_none().child(SelectableCode {
-                    text: display,
-                    block: TextBlock::Code,
-                    highlights,
-                    fragments: self.fragments.clone(),
-                })),
+                .child(
+                    div()
+                        .debug_selector(|| "markdown-code-content".into())
+                        .flex_none()
+                        .child(SelectableCode {
+                            text: display,
+                            block: TextBlock::Code,
+                            highlights,
+                            fragments: self.fragments.clone(),
+                        }),
+                ),
         };
         if language.eq_ignore_ascii_case("mermaid")
             && let Some(locale) = self.diagram_locale
@@ -1488,6 +1493,76 @@ impl Inline {
 mod tests {
     use super::*;
     use work_viewmodel::conversation::markdown;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn long_code_blocks_scroll_vertically_with_the_conversation(cx: &mut gpui::TestAppContext) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, size};
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let code = format!(
+            "{}\n{}最后一行\n",
+            "println!(\"long line\");".repeat(40),
+            "// 注释\n".repeat(74)
+        );
+        let mut snapshot = crate::data::Snapshot::fixture();
+        snapshot.blocks = vec![work_core::MessageBlock::Text {
+            id: "long-code".into(),
+            text: format!("```rust\n{code}```\n\n代码块之后的正文"),
+        }];
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                shell.preferences = Default::default();
+                shell.preferences.code_numbers = true;
+                shell
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(size(px(1080.), px(760.)));
+        cx.run_until_parked();
+        let transcript = cx.update(|window, cx| {
+            let shell = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            shell.read(cx).transcript.scroll.clone()
+        });
+        let bounds =
+            |cx: &mut gpui::VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
+        let viewport = bounds(cx, "markdown-code-viewport");
+        let content = bounds(cx, "markdown-code-content");
+        assert!(content.size.height > px(560.));
+        assert!(content.bottom() <= viewport.bottom());
+        assert!(content.size.width > viewport.size.width);
+        assert!(bounds(cx, "markdown-block-1").top() >= viewport.bottom());
+
+        let visible = viewport.intersect(&transcript.bounds());
+        let position = visible.center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        let wheel = |cx: &mut gpui::VisualTestContext, x, y| {
+            cx.simulate_event(ScrollWheelEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let initial = transcript.offset();
+        wheel(cx, -60., 0.);
+        assert_eq!(transcript.offset(), initial);
+        assert!(bounds(cx, "markdown-code-content").left() < content.left());
+        let dy = if initial.y < px(0.) { 25. } else { -25. };
+        wheel(cx, 0., dy);
+        assert_ne!(transcript.offset().y, initial.y);
+        let content = bounds(cx, "markdown-code-content");
+        let viewport = bounds(cx, "markdown-code-viewport");
+        assert!(content.bottom() <= viewport.bottom());
+    }
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
