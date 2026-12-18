@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, future, mem::size_of};
 
-use crate::background::Labels;
+use crate::{background::Labels, windows_instance};
 use gpui::{App, AsyncApp, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::{
@@ -44,6 +44,7 @@ thread_local! {
         hidden: Vec::new(),
         icon: None,
         taskbar_created: 0,
+        activation_message: 0,
         labels: Labels::DEFAULT,
     }) };
 }
@@ -54,15 +55,17 @@ struct Tray {
     hidden: Vec<HWND>,
     icon: Option<HWND>,
     taskbar_created: u32,
+    activation_message: u32,
     labels: Labels,
 }
 
-pub(crate) fn initialize(cx: &App) {
+pub(crate) fn initialize(activation_message: u32, cx: &App) {
     // SAFETY: Registration takes a static, NUL-terminated string.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     TRAY.with_borrow_mut(|tray| {
         tray.app = Some(cx.to_async());
         tray.taskbar_created = taskbar_created;
+        tray.activation_message = activation_message;
     });
     cx.on_app_quit(|_| {
         let icon = TRAY.with_borrow_mut(|tray| {
@@ -114,7 +117,16 @@ pub(crate) fn install(window: &Window) {
     }
     // SAFETY: GPUI owns the HWND on this thread. The subclass uses no borrowed data.
     if unsafe { SetWindowSubclass(hwnd, Some(window_proc), 1, 0) }.as_bool() {
-        TRAY.with_borrow_mut(|tray| tray.windows.push(hwnd));
+        let activation_message = TRAY.with_borrow_mut(|tray| {
+            tray.windows.push(hwnd);
+            tray.activation_message
+        });
+        if activation_message != 0
+            && let Err(error) =
+                windows_instance::publish_window(hwnd, windows_instance::INSTANCE_NAME)
+        {
+            work_host::report_error(&format!("[workrpi] {error}"));
+        }
         ensure_icon();
     }
 }
@@ -390,6 +402,7 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             WM_NCDESTROY => {
+                windows_instance::unpublish_window(hwnd, windows_instance::INSTANCE_NAME);
                 forget_hidden(hwnd);
                 let owned_icon = TRAY.with_borrow_mut(|tray| {
                     tray.windows.retain(|&window| window != hwnd);
@@ -406,6 +419,14 @@ unsafe extern "system" fn window_proc(
                         restore_workbenches();
                     }
                 }
+            }
+            other
+                if TRAY.with_borrow(|tray| {
+                    tray.activation_message != 0 && tray.activation_message == other
+                }) =>
+            {
+                restore_workbenches();
+                return LRESULT(0);
             }
             other
                 if TRAY.with_borrow(|tray| {
