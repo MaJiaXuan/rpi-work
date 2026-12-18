@@ -21,6 +21,8 @@ mod shell;
 mod theme;
 mod updates;
 #[cfg(target_os = "windows")]
+mod windows_instance;
+#[cfg(target_os = "windows")]
 mod windows_tray;
 
 use gpui::{
@@ -99,6 +101,18 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // Hold the Windows instance mutex through startup and the GUI event loop.
+    #[cfg(target_os = "windows")]
+    let instance = match windows_instance::Instance::claim() {
+        Ok(Some(instance)) => instance,
+        Ok(None) => return,
+        Err(error) => {
+            work_host::report_error(&format!("[workrpi] {error}"));
+            std::process::exit(1);
+        }
+    };
+    #[cfg(target_os = "windows")]
+    let activation_message = instance.activation_message;
     let workspace = match target {
         Target::Local => None,
         Target::Fixture => Some((data::Snapshot::fixture(), None)),
@@ -128,7 +142,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         macos::install_app_menu(cx);
         #[cfg(target_os = "windows")]
-        windows_tray::initialize(cx);
+        windows_tray::initialize(activation_message, cx);
         #[cfg(target_os = "linux")]
         linux_tray::initialize(cx);
         updates::Updates::initialize(arguments, cx);
