@@ -16,7 +16,8 @@ pub(crate) use work_http_runtime::security;
 pub use work_http_runtime::security::PasswordVerifier;
 pub use work_http_runtime::totp::Totp;
 pub use work_http_runtime::{
-    DeviceRegistry, QrAuthorization, SharingControl, public_address, random_secret,
+    DeviceRegistry, InvitationBridge, InvitationEndpoint, InvitationRequest, QrAuthorization,
+    SharingControl, public_address, random_secret,
 };
 
 #[derive(Clone)]
@@ -529,6 +530,34 @@ impl HttpServer {
     /// Enable durable signing devices on the owner-selected roaming App TLS listener.
     pub fn set_device_registry(&self, registry: Arc<DeviceRegistry>) {
         self.pairing.set_device_registry(registry);
+    }
+
+    pub fn configure_invitations(
+        &self,
+        endpoint: InvitationEndpoint,
+    ) -> impl Fn(InvitationRequest) -> Result<serde_json::Value, String> + Send + Sync + 'static + use<>
+    {
+        self.pairing.set_invitation_endpoint(endpoint);
+        let pairing = self.pairing.clone();
+        let sharing = self.sharing.clone();
+        let shutdown = self.shutdown.subscribe();
+        move |request| {
+            let creates_invitation = matches!(request, InvitationRequest::Create { .. });
+            let manage = || {
+                pairing
+                    .manage_invitations(None, request)
+                    .map_err(|status| status.to_string())
+            };
+            if *shutdown.borrow() {
+                return Err("App TLS server is shutting down".into());
+            }
+            if !creates_invitation {
+                return manage();
+            }
+            sharing
+                .while_current(sharing.snapshot(), manage)
+                .unwrap_or_else(|| Err("请先开启这台电脑的共享".into()))
+        }
     }
 
     /// Configure credential issuance on the dedicated App TLS entrance.

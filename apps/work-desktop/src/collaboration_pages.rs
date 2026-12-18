@@ -181,7 +181,21 @@ impl Shell {
             true,
         );
         let button = if let Some(reason) = reason {
-            self.unavailable_control(button, reason)
+            if self.sharing_access() == Ok(false) && self.is_local_workbench() {
+                self.dialog_button(
+                    "manage-paused-invitations",
+                    self.tr("管理分享邀请", "Manage Invitations"),
+                    true,
+                    false,
+                )
+                .tab_index(0)
+                .track_focus(&self.node_share.trigger.clone().tab_stop(true))
+                .on_click(cx.listener(|shell, _, window, cx| {
+                    shell.open_share_invitations(window, cx);
+                }))
+            } else {
+                self.unavailable_control(button, reason)
+            }
         } else {
             button
                 .tab_index(0)
@@ -193,8 +207,8 @@ impl Shell {
                 }))
         };
         let detail = self.tr(
-            "用手机 WorkrPi 扫码登录本机。二维码仅限使用一次，两分钟内有效。",
-            "Scan with WorkrPi on your phone. The single-use code expires within two minutes.",
+            "用手机扫码登录，或创建可自定义有效期的分享邀请。",
+            "Sign in by scanning a QR code, or create a share invitation with a custom expiry.",
         );
         self.access_box().mt_3().child(self.access_row(
             "qr-image",

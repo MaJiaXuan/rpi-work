@@ -7,11 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
+};
+
+mod invitations;
+use invitations::{invitation_id, now_seconds, Invitation};
+pub use invitations::{
+    InvitationBridge, InvitationDurations, InvitationEndpoint, InvitationRequest,
 };
 
 const FILE_NAME: &str = "signing-devices-v1.json";
@@ -25,6 +31,12 @@ struct Device {
     public_key: String,
     device_name: String,
     issued_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    invited: bool,
     relay_ids: Vec<String>,
     #[serde(skip)]
     sessions: Vec<Weak<SessionEntry>>,
@@ -40,7 +52,24 @@ struct Challenge {
 #[derive(Default)]
 struct State {
     devices: BTreeMap<String, Device>,
+    invitations: BTreeMap<String, Invitation>,
     challenges: HashMap<String, Challenge>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredRegistry {
+    Current {
+        devices: BTreeMap<String, Device>,
+        invitations: BTreeMap<String, Invitation>,
+    },
+    Legacy(BTreeMap<String, Device>),
+}
+
+#[derive(Serialize)]
+struct RegistrySnapshot<'a> {
+    devices: &'a BTreeMap<String, Device>,
+    invitations: &'a BTreeMap<String, Invitation>,
 }
 
 /// One registry per owner directory. Shared listeners revoke the same live leases.
@@ -64,6 +93,11 @@ pub(crate) enum Proof<'a> {
         key: &'a str,
         name: &'a str,
         easy_tier: bool,
+    },
+    Invite {
+        ticket: &'a str,
+        key: &'a str,
+        name: &'a str,
     },
     Renew(&'a Renewal),
 }
@@ -98,9 +132,17 @@ impl DeviceRegistry {
             .open(directory.join("signing-devices-v1.lock"))
             .map_err(|e| e.to_string())?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|e| e.to_string())?;
-        let devices: BTreeMap<String, Device> = match fs::read(directory.join(FILE_NAME)) {
-            Ok(data) => serde_json::from_slice(&data).map_err(|_| UNAVAILABLE)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        let (devices, invitations) = match fs::read(directory.join(FILE_NAME)) {
+            Ok(data) => match serde_json::from_slice(&data).map_err(|_| UNAVAILABLE)? {
+                StoredRegistry::Current {
+                    devices,
+                    invitations,
+                } => (devices, invitations),
+                StoredRegistry::Legacy(devices) => (devices, BTreeMap::new()),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (BTreeMap::new(), BTreeMap::new())
+            }
             Err(e) => return Err(e.to_string()),
         };
         for (id, device) in &devices {
@@ -113,6 +155,7 @@ impl DeviceRegistry {
             _lock: lock,
             state: Mutex::new(State {
                 devices,
+                invitations,
                 ..State::default()
             }),
         });
@@ -120,9 +163,24 @@ impl DeviceRegistry {
         Ok(registry)
     }
 
-    fn save(&self, devices: &BTreeMap<String, Device>) -> Result<(), String> {
+    fn save(
+        &self,
+        devices: &BTreeMap<String, Device>,
+        invitations: &BTreeMap<String, Invitation>,
+    ) -> Result<(), String> {
         let temp = tempfile::NamedTempFile::new_in(&self.directory).map_err(|e| e.to_string())?;
-        serde_json::to_writer(temp.as_file(), devices).map_err(|e| e.to_string())?;
+        if invitations.is_empty() && !devices.values().any(|device| device.invited) {
+            serde_json::to_writer(temp.as_file(), devices)
+        } else {
+            serde_json::to_writer(
+                temp.as_file(),
+                &RegistrySnapshot {
+                    devices,
+                    invitations,
+                },
+            )
+        }
+        .map_err(|e| e.to_string())?;
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         temp.persist(self.directory.join(FILE_NAME))
             .map_err(|e| e.to_string())?;
@@ -164,12 +222,38 @@ impl DeviceRegistry {
 
     fn revoke(&self, id: Option<&str>) -> Result<Vec<String>, String> {
         let mut state = self.state.lock().map_err(|_| UNAVAILABLE)?;
+        self.revoke_locked(&mut state, id)
+    }
+
+    fn revoke_locked(&self, state: &mut State, id: Option<&str>) -> Result<Vec<String>, String> {
         let mut remaining = state.devices.clone();
         remaining.retain(|key, _| id.is_some_and(|id| key != id));
-        if remaining.len() == state.devices.len() {
+        loop {
+            let before = remaining.len();
+            let remaining_ids: BTreeSet<_> = remaining.keys().cloned().collect();
+            remaining.retain(|_, device| {
+                device
+                    .issuer
+                    .as_ref()
+                    .is_none_or(|id| remaining_ids.contains(id))
+            });
+            if remaining.len() == before {
+                break;
+            }
+        }
+        let mut invitations = state.invitations.clone();
+        invitations.retain(|_, invite| {
+            id.is_some()
+                && invite
+                    .issuer
+                    .as_ref()
+                    .is_none_or(|id| remaining.contains_key(id))
+        });
+        if remaining.len() == state.devices.len() && invitations.len() == state.invitations.len() {
             return Ok(Vec::new());
         }
-        self.save(&remaining)?;
+        self.save(&remaining, &invitations)?;
+        state.invitations = invitations;
         let mut ids = Vec::new();
         state
             .challenges
@@ -196,9 +280,7 @@ impl DeviceRegistry {
             .state
             .lock()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if !state.devices.contains_key(&id) {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+        state.issuer_expiry(Some(&id), now_seconds()?)?;
         let now = Instant::now();
         let listener = Arc::downgrade(listener);
         state.challenges.retain(|_, c| {
@@ -242,8 +324,37 @@ impl DeviceRegistry {
             .state
             .lock()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let enrolling = matches!(proof, Proof::Enroll { .. });
+        let now = now_seconds()?;
+        let enrolling = !matches!(proof, Proof::Renew(_));
+        let mut redeemed = None;
         let (id, mut device, easy_tier) = match proof {
+            Proof::Invite { ticket, key, name } => {
+                let invite_id = invitation_id(ticket).ok_or(StatusCode::UNAUTHORIZED)?;
+                let invite = state
+                    .invitations
+                    .get(&invite_id)
+                    .ok_or(StatusCode::UNAUTHORIZED)?;
+                let expires_at = state.invitation_expiry(invite, now)?;
+                let (id, _) = public_key(key).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+                if state.devices.contains_key(&id) || state.devices.len() >= CAPACITY {
+                    return Err(StatusCode::CONFLICT);
+                }
+                redeemed = Some(invite_id);
+                (
+                    id,
+                    Device {
+                        public_key: key.to_owned(),
+                        device_name: name.to_owned(),
+                        issued_at: now,
+                        issuer: invite.issuer.clone(),
+                        expires_at,
+                        invited: true,
+                        relay_ids: Vec::new(),
+                        sessions: Vec::new(),
+                    },
+                    false,
+                )
+            }
             Proof::Enroll {
                 key,
                 name,
@@ -251,13 +362,18 @@ impl DeviceRegistry {
             } => {
                 let (id, _) = public_key(key).ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
                 let previous = state.devices.get(&id);
+                if previous.is_some_and(|device| device.invited)
+                    || (previous.is_none() && state.devices.len() >= CAPACITY)
+                {
+                    return Err(StatusCode::CONFLICT);
+                }
                 let device = Device {
                     public_key: key.to_owned(),
                     device_name: name.to_owned(),
-                    issued_at: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                        .as_secs(),
+                    issued_at: now,
+                    issuer: None,
+                    expires_at: None,
+                    invited: false,
                     relay_ids: previous.map(|d| d.relay_ids.clone()).unwrap_or_default(),
                     sessions: Vec::new(),
                 };
@@ -275,6 +391,7 @@ impl DeviceRegistry {
                 {
                     return Err(StatusCode::UNAUTHORIZED);
                 }
+                state.issuer_expiry(Some(&request.device_id), now)?;
                 let device = state
                     .devices
                     .get(&request.device_id)
@@ -297,7 +414,7 @@ impl DeviceRegistry {
                 (request.device_id.clone(), device.clone(), request.easy_tier)
             }
         };
-        let relay = if easy_tier {
+        let relay = if easy_tier && !device.invited {
             server.pairing.issue_relay(Some(&device.device_name))
         } else {
             None
@@ -313,9 +430,16 @@ impl DeviceRegistry {
         }
         // Reconnects rotate the cookie. Otherwise switching networks can exhaust
         // the shared login quota before the old cookies expire.
+        session.bind_device(id.clone(), device.invited, device.expires_at);
         device.sessions = vec![Arc::downgrade(session)];
         let previous = state.devices.insert(id.clone(), device);
-        if (enrolling || relay.is_some()) && self.save(&state.devices).is_err() {
+        let redeemed =
+            redeemed.and_then(|id| state.invitations.remove(&id).map(|invite| (id, invite)));
+        if (enrolling || relay.is_some()) && self.save(&state.devices, &state.invitations).is_err()
+        {
+            if let Some((id, invite)) = redeemed {
+                state.invitations.insert(id, invite);
+            }
             if let Some(previous) = previous {
                 state.devices.insert(id, previous);
             } else {
@@ -390,6 +514,126 @@ mod tests {
             signature: crate::hex(&key.sign(message.as_bytes()).to_bytes()),
             easy_tier: true,
         }
+    }
+
+    #[test]
+    fn invitations_persist_cap_descendants_and_revoke_the_entire_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = crate::InvitationEndpoint {
+            address: "https://node.test".into(),
+            certificate_sha256: "d".repeat(64),
+            bridge: crate::InvitationBridge {
+                url: "wss://bridge.test/workrpi".into(),
+                channel: "b".repeat(64),
+            },
+        };
+        let server = server();
+        let access = server.sharing.snapshot();
+        let create = |registry: &DeviceRegistry, issuer: Option<&str>, seconds| {
+            let response = registry
+                .manage_invitations(
+                    &endpoint,
+                    "node",
+                    issuer,
+                    InvitationRequest::Create {
+                        invite_seconds: None,
+                        access_seconds: seconds,
+                    },
+                )
+                .unwrap();
+            let encoded = response["link"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("workrpi://pair#")
+                .unwrap();
+            let payload: Value = serde_json::from_slice(
+                &data_encoding::BASE64URL_NOPAD
+                    .decode(encoded.as_bytes())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_ne!(payload["bridge"]["channel"], endpoint.bridge.channel);
+            assert_eq!(payload["expiresAt"], response["inviteExpiresAt"]);
+            (
+                response["id"].as_str().unwrap().to_owned(),
+                payload["ticket"].as_str().unwrap().to_owned(),
+            )
+        };
+        let redeem = |registry: &DeviceRegistry, ticket: &str, seed| {
+            let key = crate::hex(
+                SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .as_bytes(),
+            );
+            let session = session(access);
+            registry
+                .authorize(
+                    &server,
+                    access,
+                    Proof::Invite {
+                        ticket,
+                        key: &key,
+                        name: "Invited phone",
+                    },
+                    &session,
+                )
+                .map(|grant| (grant.id, session))
+        };
+        let registry = DeviceRegistry::open(dir.path()).unwrap();
+        let (_, first_ticket) = create(&registry, None, Some(3_600));
+        let snapshot = fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+        assert!(!snapshot.contains(&first_ticket));
+        assert_eq!(registry.invitation_channels().len(), 1);
+        drop(registry);
+        let registry = DeviceRegistry::open(dir.path()).unwrap();
+        assert_eq!(registry.invitation_channels().len(), 1);
+        let (a, a_session) = redeem(&registry, &first_ticket, 42).unwrap();
+        assert_eq!(
+            redeem(&registry, &first_ticket, 43).err(),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        let (_, next_ticket) = create(&registry, Some(&a), None);
+        let (b, b_session) = redeem(&registry, &next_ticket, 43).unwrap();
+        let (pending_id, pending_ticket) = create(&registry, Some(&b), Some(7_200));
+        let unrelated = enroll(&registry, &server, &SigningKey::from_bytes(&[44; 32]));
+        assert_eq!(
+            registry.manage_invitations(
+                &endpoint,
+                "node",
+                Some(&unrelated),
+                InvitationRequest::RevokeInvite {
+                    id: pending_id.clone()
+                }
+            ),
+            Err(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(
+            registry.manage_invitations(
+                &endpoint,
+                "node",
+                Some(&unrelated),
+                InvitationRequest::RevokeDevice { id: a.clone() }
+            ),
+            Err(StatusCode::NOT_FOUND)
+        );
+        {
+            let state = registry.state.lock().unwrap();
+            assert!(state.devices[&a].expires_at.is_some());
+            assert_eq!(state.devices[&b].expires_at, state.devices[&a].expires_at);
+            assert_eq!(
+                state.invitations[&pending_id].expires_at,
+                state.devices[&a].expires_at
+            );
+        }
+        assert!(a_session.is_live() && b_session.is_live());
+        registry.revoke_device(&a).unwrap();
+        assert!(!a_session.is_live() && !b_session.is_live());
+        assert_eq!(
+            redeem(&registry, &pending_ticket, 45).err(),
+            Some(StatusCode::UNAUTHORIZED)
+        );
+        assert!(registry.challenge(&server.pairing, access, b).is_err());
+        assert_eq!(registry.devices(None).unwrap()[0]["id"], unrelated);
     }
 
     #[test]

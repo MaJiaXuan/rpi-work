@@ -25,6 +25,11 @@ const _expiredMessage = _ConnectError(
   'The authorization code has expired. Generate a new QR code on your computer.',
 );
 
+const _expiredInvitation = _ConnectError(
+  '邀请已过期，请向分享者索取新邀请。',
+  'The invitation has expired. Ask the sender for a new invitation.',
+);
+
 class _ConnectError {
   const _ConnectError(this.chinese, this.english, {this.detail});
 
@@ -57,6 +62,7 @@ class ConnectScreen extends StatefulWidget {
     this.discover,
     this.expectedNodeId,
     this.pairingLabel,
+    this.initialLink,
     this.onConnected,
   });
 
@@ -74,6 +80,7 @@ class ConnectScreen extends StatefulWidget {
   final Future<List<NearbyNode>> Function()? discover;
   final String? expectedNodeId;
   final String? pairingLabel;
+  final String? initialLink;
   final VoidCallback? onConnected;
 
   @override
@@ -104,6 +111,7 @@ class _ConnectScreenState extends State<ConnectScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.initialLink case final link?) _acceptText(link);
     unawaited(_discover());
   }
 
@@ -182,34 +190,88 @@ class _ConnectScreenState extends State<ConnectScreen>
       );
       return;
     }
+    _acceptText(hits.single);
+  }
+
+  Future<void> _pasteLink() async {
+    var link = '';
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => WorkDialog(
+        title: context.tr('粘贴邀请链接', 'Paste invitation link'),
+        content: TextField(
+          autofocus: true,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enableSuggestions: false,
+          maxLength: 8192,
+          decoration: const InputDecoration(
+            hintText: PairingCode.invitationPrefix,
+          ),
+          onChanged: (value) => link = value,
+          onSubmitted: (value) => Navigator.pop(context, value),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.tr('取消', 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, link),
+            child: Text(context.tr('核对邀请', 'Review invitation')),
+          ),
+        ],
+      ),
+    );
+    if (mounted && result != null) _acceptText(result);
+  }
+
+  void _acceptText(String text) {
+    _reset();
+    final isInvitation = text.trimLeft().startsWith(
+      PairingCode.invitationPrefix,
+    );
+    final expiredMessage = isInvitation ? _expiredInvitation : _expiredMessage;
     try {
-      final code = PairingCode.parse(hits.single);
+      final code = PairingCode.parse(text);
       if (widget.expectedNodeId case final expected?
           when code.nodeId != expected) {
         setState(
-          () => _error = const _ConnectError(
-            '此二维码属于其他节点，请扫描所选节点的授权码。',
-            'This QR code belongs to another node. Scan the selected node’s authorization code.',
-          ),
+          () => _error = isInvitation
+              ? const _ConnectError(
+                  '此邀请属于其他节点。',
+                  'This invitation belongs to another node.',
+                )
+              : const _ConnectError(
+                  '此二维码属于其他节点，请扫描所选节点的授权码。',
+                  'This QR code belongs to another node. Scan the selected node’s authorization code.',
+                ),
         );
         return;
       }
       setState(() => _code = code);
-      _expiry = Timer(code.expiresAt.difference(DateTime.now()), () {
-        if (!mounted || _code != code || _connecting) return;
-        setState(() {
-          _code = null;
-          _error = _expiredMessage;
+      if (code.expiresAt case final expiry?) {
+        _expiry = Timer(expiry.difference(DateTime.now()), () {
+          if (!mounted || _code != code || _connecting) return;
+          setState(() {
+            _code = null;
+            _error = expiredMessage;
+          });
         });
-      });
+      }
     } on ExpiredPairingCode {
-      setState(() => _error = _expiredMessage);
+      setState(() => _error = expiredMessage);
     } on FormatException {
       setState(
-        () => _error = const _ConnectError(
-          '请使用电脑生成的有效 WorkrPi 授权二维码。',
-          'Use a valid WorkrPi authorization QR code generated on your computer.',
-        ),
+        () => _error = isInvitation
+            ? const _ConnectError(
+                '请使用有效的 WorkrPi 邀请链接。',
+                'Use a valid WorkrPi invitation link.',
+              )
+            : const _ConnectError(
+                '请使用电脑生成的有效 WorkrPi 授权二维码。',
+                'Use a valid WorkrPi authorization QR code generated on your computer.',
+              ),
       );
     }
   }
@@ -347,10 +409,20 @@ class _ConnectScreenState extends State<ConnectScreen>
     } on NodeException catch (error) {
       if (isCurrent()) {
         setState(
-          () => _error = error.outcomeUnknown
+          () => _error = error.outcomeUnknown && code.isInvitation
+              ? const _ConnectError(
+                  '邀请的授权结果未知，请向分享者确认设备是否已授权。',
+                  'Could not confirm authorization. Ask the sender to check whether your device was granted access.',
+                )
+              : error.outcomeUnknown
               ? const _ConnectError(
                   '授权结果未知，请在电脑上生成新二维码后重试。',
                   'Authorization could not be confirmed. Generate a new QR code on your computer and try again.',
+                )
+              : code.isInvitation && error.status == 401
+              ? const _ConnectError(
+                  '此邀请已被领取、过期或撤销。请向分享者索取新邀请。',
+                  'This invitation was claimed, expired, or revoked. Ask the sender for a new invitation.',
                 )
               : _ConnectError('连接失败。', 'Connection failed. ', detail: error),
         );
@@ -781,21 +853,24 @@ class _ConnectScreenState extends State<ConnectScreen>
               ],
             ),
             const SizedBox(height: 10),
-            Text(
-              context.tr(
-                '在电脑「工作协同」首页点「显示本机二维码」，扫码后核对电脑信息。',
-                'In Collaboration on your computer, select Show QR Code. Scan it and verify the computer details.',
+            if (code == null)
+              Text(
+                context.tr(
+                  '扫描电脑或分享者提供的二维码，也可以粘贴邀请链接。',
+                  'Scan a QR code from the computer or sender, or paste an invitation link.',
+                ),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: colors.onSurfaceVariant,
-              ),
-            ),
             if (code != null) ...[
               const SizedBox(height: 14),
               Semantics(
                 header: true,
                 child: Text(
-                  code.bindsDevice
+                  code.isInvitation
+                      ? context.tr('确认工作空间邀请', 'Review workspace invitation')
+                      : code.bindsDevice
                       ? context.tr('绑定设备并登录', 'Bind device and sign in')
                       : context.tr('确认一次性授权', 'Confirm one-time authorization'),
                   style: theme.textTheme.titleSmall,
@@ -824,7 +899,12 @@ class _ConnectScreenState extends State<ConnectScreen>
               ),
               const SizedBox(height: 6),
               Text(
-                code.longTerm
+                code.isInvitation
+                    ? context.tr(
+                        '请核对电脑地址。接受邀请后，此设备可访问工作空间，并在授权有效期内自动登录。',
+                        'Check the computer address. After you accept, this device can access the workspace and sign in automatically while access remains valid.',
+                      )
+                    : code.longTerm
                     ? context.tr(
                         '请核对电脑地址。确认后，本机会安全保存设备密钥，允许跨网连接并自动续登，直到你在电脑上撤销配对。',
                         'Check the computer address. This phone will securely save a device key for remote access and automatic sign-in until you revoke pairing on the computer.',
@@ -866,7 +946,12 @@ class _ConnectScreenState extends State<ConnectScreen>
                     onPressed: busy ? null : _reset,
                     child: Text(context.tr('取消', 'Cancel')),
                   )
-                else
+                else ...[
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : _pasteLink,
+                    icon: const Icon(LucideIcons300.link),
+                    label: Text(context.tr('粘贴邀请链接', 'Paste invitation link')),
+                  ),
                   OutlinedButton.icon(
                     onPressed: busy ? null : _pick,
                     icon: const Icon(LucideIcons300.image),
@@ -876,6 +961,7 @@ class _ConnectScreenState extends State<ConnectScreen>
                           : context.tr('从相册选取', 'Choose photo'),
                     ),
                   ),
+                ],
                 FilledButton.icon(
                   onPressed: busy
                       ? null
@@ -895,7 +981,9 @@ class _ConnectScreenState extends State<ConnectScreen>
                     _connecting
                         ? context.tr('正在授权…', 'Authorizing…')
                         : code != null
-                        ? code.bindsDevice
+                        ? code.isInvitation
+                              ? context.tr('接受邀请', 'Accept invitation')
+                              : code.bindsDevice
                               ? context.tr('确认绑定并登录', 'Bind and sign in')
                               : context.tr('授权并打开', 'Authorize and open')
                         : context.tr('打开相机', 'Open camera'),

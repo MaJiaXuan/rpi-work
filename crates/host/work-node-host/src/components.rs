@@ -64,6 +64,9 @@ impl work_http_component::RemoteAccessOwner for RemoteAccess {
     fn qr_receipt(&self, id: &str) -> Result<serde_json::Value, String> {
         crate::http::qr_receipt(id)
     }
+    fn sharing_invitations(&self, request: serde_json::Value) -> Result<serde_json::Value, String> {
+        crate::http::manage_invitations(request)
+    }
     fn relay_credentials(&self, revoke: Option<&str>) -> Result<serde_json::Value, String> {
         crate::http::relay_credentials(revoke)
     }

@@ -1,10 +1,10 @@
 use crate::{
     device::{Grant, Proof, Renewal},
     sharing::{Access, SharingControl},
-    AccessState as ServerState,
+    AccessState as ServerState, InvitationDurations, InvitationRequest,
 };
 use axum::{
-    extract::{Request, State},
+    extract::{Extension, Path, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -15,8 +15,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock},
-    time::{Duration, Instant},
+    sync::{Arc, OnceLock, RwLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{watch, Mutex};
@@ -28,7 +28,15 @@ pub(crate) struct SessionEntry {
     expires_at: Option<Instant>,
     access: Access,
     revoked: watch::Sender<bool>,
+    device: OnceLock<DeviceSession>,
 }
+
+struct DeviceSession {
+    id: String,
+    invited: bool,
+    expires_at: Option<Instant>,
+}
+
 impl SessionEntry {
     pub(crate) fn new(token: &str, expires_at: Instant, access: Access) -> Self {
         let (revoked, _) = watch::channel(false);
@@ -39,10 +47,34 @@ impl SessionEntry {
             expires_at: Some(expires_at),
             access,
             revoked,
+            device: OnceLock::new(),
         }
     }
-    fn is_live(&self) -> bool {
-        !*self.revoked.borrow() && self.expires_at.is_none_or(|at| at > Instant::now())
+    pub(crate) fn bind_device(&self, id: String, invited: bool, expires_at: Option<u64>) {
+        let monotonic_now = Instant::now();
+        let expires_at = expires_at.map(|seconds| {
+            let remaining = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(Duration::ZERO, |now| {
+                    Duration::from_secs(seconds).saturating_sub(now)
+                });
+            monotonic_now + remaining.min(Duration::from_secs(SESSION_SECONDS))
+        });
+        let _ = self.device.set(DeviceSession {
+            id,
+            invited,
+            expires_at,
+        });
+    }
+    fn deadline(&self) -> Option<Instant> {
+        let device = self.device.get().and_then(|session| session.expires_at);
+        match (self.expires_at, device) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+    pub(crate) fn is_live(&self) -> bool {
+        !*self.revoked.borrow() && self.deadline().is_none_or(|at| at > Instant::now())
     }
     pub(crate) fn revoke(&self) {
         self.revoked.send_replace(true);
@@ -79,7 +111,7 @@ impl AuthLease {
             return;
         }
         let deadline = async {
-            if let Some(at) = self.entry.expires_at {
+            if let Some(at) = self.entry.deadline() {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
             } else {
                 std::future::pending::<()>().await;
@@ -222,7 +254,7 @@ impl Security {
         let now = Instant::now();
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, entry| {
-            let keep = entry.expires_at.is_none_or(|at| at > now);
+            let keep = entry.deadline().is_none_or(|at| at > now);
             if !keep {
                 entry.revoke();
             }
@@ -257,7 +289,7 @@ impl Security {
                 // Registry revocation may come from a different listener. Hold the
                 // watch read guard through the commit, as we do for sharing.
                 let revoked = entry.revoked.borrow();
-                if *revoked || entry.expires_at.is_some_and(|at| at <= Instant::now()) {
+                if *revoked || entry.deadline().is_some_and(|at| at <= Instant::now()) {
                     return None;
                 }
                 Some(commit())
@@ -347,6 +379,7 @@ async fn checked_guard(
                 "/api/v1/auth"
                     | "/api/v1/health"
                     | "/api/v1/auth/qr/redeem"
+                    | "/api/v1/auth/invitations/redeem"
                     | "/api/v1/auth/device/challenge"
                     | "/api/v1/auth/device/renew"
             );
@@ -540,6 +573,16 @@ fn session_response_with_relay(
     relay: Option<serde_json::Value>,
     device_id: Option<String>,
 ) -> Response {
+    session_response_with_bridge(security, token, relay, device_id, None)
+}
+
+fn session_response_with_bridge(
+    security: &Security,
+    token: &str,
+    relay: Option<serde_json::Value>,
+    device_id: Option<String>,
+    bridge: Option<&crate::InvitationBridge>,
+) -> Response {
     let value = format!(
         "{}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}",
         security.cookie_name
@@ -550,6 +593,9 @@ fn session_response_with_relay(
     }
     if let Some(relay) = relay {
         body["easyTier"] = relay;
+    }
+    if let Some(bridge) = bridge {
+        body["bridge"] = json!(bridge);
     }
     (
         [
@@ -563,8 +609,19 @@ fn session_response_with_relay(
 pub async fn issue_qr(
     State(state): State<Arc<ServerState>>,
     axum::extract::Extension(access): axum::extract::Extension<Access>,
+    axum::extract::Extension(lease): axum::extract::Extension<AuthLease>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    // Upgrading a managed device session to a standalone cookie would bypass
+    // its deadline and create a session that cannot be revoked with the device.
+    if lease
+        .entry
+        .device
+        .get()
+        .is_some_and(|device| device.invited)
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if !body.as_object().is_some_and(serde_json::Map::is_empty) {
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
     }
@@ -600,11 +657,7 @@ pub async fn redeem_qr(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let mut sessions = state.security.sessions.lock().await;
-    let model = headers
-        .get("x-work-device-model")
-        .and_then(|h| h.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control));
+    let model = device_model(&headers);
     if let Some(key) = body.device_key.as_deref() {
         let result =
             state
@@ -635,6 +688,112 @@ pub async fn redeem_qr(
         Ok(((), relay)) => session_response_with_relay(&state.security, &token, relay, None),
         Err(StatusCode::FORBIDDEN) => sharing_disabled(),
         Err(status) => status.into_response(),
+    }
+}
+
+fn device_model(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get("x-work-device-model")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control))
+}
+
+async fn manage_invitations(
+    state: &ServerState,
+    lease: &AuthLease,
+    request: InvitationRequest,
+) -> Response {
+    let Some(device) = lease.entry.device.get() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    // Keep logout and renewal serialized with this commit. The registry itself
+    // checks the issuer under its lock, including revocations from the desktop.
+    let _sessions = state.security.sessions.lock().await;
+    if !lease.entry.is_live() || *state.shutdown.borrow() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.sharing.while_current(lease.access(), || {
+        state.pairing.manage_invitations(Some(&device.id), request)
+    }) {
+        Some(Ok(result)) => Json(result).into_response(),
+        Some(Err(status)) => status.into_response(),
+        None => sharing_disabled(),
+    }
+}
+
+pub(crate) async fn list_invitations(
+    State(state): State<Arc<ServerState>>,
+    Extension(lease): Extension<AuthLease>,
+) -> Response {
+    manage_invitations(&state, &lease, InvitationRequest::List).await
+}
+
+pub(crate) async fn create_invitation(
+    State(state): State<Arc<ServerState>>,
+    Extension(lease): Extension<AuthLease>,
+    Json(body): Json<InvitationDurations>,
+) -> Response {
+    manage_invitations(
+        &state,
+        &lease,
+        InvitationRequest::Create {
+            invite_seconds: body.invite_seconds,
+            access_seconds: body.access_seconds,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn revoke_invitation(
+    State(state): State<Arc<ServerState>>,
+    Extension(lease): Extension<AuthLease>,
+    Path(id): Path<String>,
+) -> Response {
+    manage_invitations(&state, &lease, InvitationRequest::RevokeInvite { id }).await
+}
+
+pub(crate) async fn revoke_invited_device(
+    State(state): State<Arc<ServerState>>,
+    Extension(lease): Extension<AuthLease>,
+    Path(id): Path<String>,
+) -> Response {
+    manage_invitations(&state, &lease, InvitationRequest::RevokeDevice { id }).await
+}
+
+pub(crate) async fn redeem_invitation(
+    headers: HeaderMap,
+    State(state): State<Arc<ServerState>>,
+    Extension(access): Extension<Access>,
+    Json(body): Json<Redeem>,
+) -> Response {
+    let Some(endpoint) = state.pairing.invitation_endpoint.get() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(key) = body.device_key.as_deref().filter(|_| !body.easy_tier) else {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    };
+    let Ok(token) = crate::random_secret() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut sessions = state.security.sessions.lock().await;
+    let proof = Proof::Invite {
+        ticket: &body.ticket,
+        key,
+        name: device_model(&headers).unwrap_or("WorkrPi"),
+    };
+    match state.sharing.while_current(access, || {
+        issue_device_session(&state, &mut sessions, &token, access, proof)
+    }) {
+        Some(Ok(grant)) => session_response_with_bridge(
+            &state.security,
+            &token,
+            None,
+            Some(grant.id),
+            Some(&endpoint.bridge),
+        ),
+        Some(Err(status)) => status.into_response(),
+        None => sharing_disabled(),
     }
 }
 

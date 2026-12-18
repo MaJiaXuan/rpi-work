@@ -8,12 +8,14 @@ final class PairingCode {
     this._ticket,
     this._certSha256,
     this._allowRelay,
-    this._bridge,
-  );
+    this._bridge, {
+    this.isInvitation = false,
+  });
 
   final Uri origin;
   final String nodeId;
-  final DateTime expiresAt;
+  final DateTime? expiresAt;
+  final bool isInvitation;
   final String _ticket;
   final String _certSha256;
   final bool _allowRelay;
@@ -25,12 +27,21 @@ final class PairingCode {
   bool get bindsDevice => longTerm || (_allowRelay && Platform.isAndroid);
   bool get offersRemoteDiscovery => _allowRelay;
 
+  static const invitationPrefix = 'workrpi://pair#';
+
   static PairingCode parse(String raw, {DateTime? now}) {
     final text = raw.trim();
     if (text.length > 8192 || utf8.encode(text).length > 8192) {
       throw const FormatException('Pairing code is too long.');
     }
     try {
+      final current = now ?? DateTime.now();
+      if (text.startsWith(invitationPrefix)) {
+        return _parseInvitation(
+          text.substring(invitationPrefix.length),
+          current,
+        );
+      }
       var payload = _object(jsonDecode(text));
       if (payload['type'] == 'rpi-work-qr') {
         payload = _object(jsonDecode(_openPairingEnvelope(payload)));
@@ -51,7 +62,7 @@ final class PairingCode {
       final nodeId = _string(payload['nodeId']);
       final certSha256 = _string(payload['certSha256']);
       final seconds = _integer(payload['expiresAt']);
-      final nowSeconds = (now ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000;
+      final nowSeconds = current.millisecondsSinceEpoch ~/ 1000;
       if (!_secretPattern.hasMatch(ticket) ||
           !_secretPattern.hasMatch(certSha256) ||
           !_validRealtimeId(nodeId)) {
@@ -75,6 +86,42 @@ final class PairingCode {
       // JSON and URI exceptions can include the original credential-bearing text.
       throw const FormatException('Invalid WorkrPi authorization code.');
     }
+  }
+
+  static PairingCode _parseInvitation(String fragment, DateTime now) {
+    final payload = _object(
+      jsonDecode(utf8.decode(_decodePairingField(fragment))),
+    );
+    if (payload['v'] is! int ||
+        payload['v'] != 1 ||
+        payload['type'] != 'workrpi-invitation' ||
+        payload.length != 8) {
+      throw const FormatException();
+    }
+    final ticket = _string(payload['ticket']);
+    final nodeId = _string(payload['nodeId']);
+    final pin = _string(payload['certSha256']);
+    final origin = _normalizeNodeOrigin(_string(payload['address']));
+    final bridge = _Bridge.parse(payload['bridge']);
+    final expiresAt = _invitationDate(payload, 'expiresAt');
+    if (!_secretPattern.hasMatch(ticket) ||
+        !_secretPattern.hasMatch(pin) ||
+        !_validRealtimeId(nodeId)) {
+      throw const FormatException();
+    }
+    if (expiresAt != null && !expiresAt.isAfter(now)) {
+      throw const ExpiredPairingCode();
+    }
+    return PairingCode._(
+      origin,
+      nodeId,
+      expiresAt,
+      ticket,
+      pin,
+      false,
+      bridge,
+      isInvitation: true,
+    );
   }
 }
 

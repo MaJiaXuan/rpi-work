@@ -87,7 +87,57 @@ class _Pairing {
   }
 }
 
+String _invitation() {
+  final data = jsonDecode(_code(90)) as Map<String, dynamic>;
+  data.addAll({
+    'v': 1,
+    'type': 'workrpi-invitation',
+    'expiresAt': null,
+    'bridge': {'url': 'wss://bridge.example/session', 'channel': 'ab' * 32},
+  });
+  final encoded = base64Url
+      .encode(utf8.encode(jsonEncode(data)))
+      .replaceAll('=', '');
+  return '${PairingCode.invitationPrefix}$encoded';
+}
+
 void main() {
+  testWidgets('a pasted invitation requires confirmation', (tester) async {
+    final flow = _Pairing(tester);
+    await flow.open();
+    await tester.tap(find.text('粘贴邀请链接'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), _invitation());
+    await tester.tap(find.text('核对邀请'));
+    await tester.pumpAndSettle();
+    expect(find.text(_origin), findsOneWidget);
+    expect(flow.connects, 0);
+    await tester.tap(find.text('接受邀请'));
+    await tester.pumpAndSettle();
+    expect(flow.connects, 1);
+    expect(flow.submitted?.isInvitation, isTrue);
+  });
+
+  testWidgets('initial and warm links open invitation confirmation', (
+    tester,
+  ) async {
+    final links = StreamController<String>();
+    addTearDown(links.close);
+    links.add(_invitation());
+    await tester.pumpWidget(
+      WorkMobileApp(
+        home: WorkHome(invitationLinks: links.stream, discover: () async => []),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('接受邀请'), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+    await tester.pumpAndSettle();
+    links.add(_invitation());
+    await tester.pumpAndSettle();
+    expect(find.text('接受邀请'), findsOneWidget);
+  });
+
   testWidgets('v5 needs one explicit confirmation for persistent access', (
     tester,
   ) async {

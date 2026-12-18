@@ -46,6 +46,7 @@ pub type DeviceLookup = Arc<dyn Fn(&str) -> Option<DeviceStatus> + Send + Sync>;
 
 pub struct Pairing {
     pub(crate) registry: OnceLock<Arc<crate::DeviceRegistry>>,
+    pub(crate) invitation_endpoint: OnceLock<crate::InvitationEndpoint>,
     device_issuer: OnceLock<DeviceIssuer>,
     lookup: OnceLock<DeviceLookup>,
     node_id: String,
@@ -57,6 +58,7 @@ impl Pairing {
         Self {
             node_id,
             registry: OnceLock::new(),
+            invitation_endpoint: OnceLock::new(),
             records: Mutex::new(Records::default()),
             relay_issuer: OnceLock::new(),
             device_issuer: OnceLock::new(),
@@ -65,6 +67,24 @@ impl Pairing {
     }
     pub fn set_device_registry(&self, registry: Arc<crate::DeviceRegistry>) {
         let _ = self.registry.set(registry);
+    }
+
+    pub fn set_invitation_endpoint(&self, endpoint: crate::InvitationEndpoint) {
+        let _ = self.invitation_endpoint.set(endpoint);
+    }
+
+    pub fn manage_invitations(
+        &self,
+        issuer: Option<&str>,
+        request: crate::InvitationRequest,
+    ) -> Result<serde_json::Value, axum::http::StatusCode> {
+        use axum::http::StatusCode;
+        let endpoint = self
+            .invitation_endpoint
+            .get()
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let registry = self.registry.get().ok_or(StatusCode::NOT_FOUND)?;
+        registry.manage_invitations(endpoint, &self.node_id, issuer, request)
     }
 
     pub(crate) fn issue_relay(&self, model: Option<&str>) -> Option<serde_json::Value> {

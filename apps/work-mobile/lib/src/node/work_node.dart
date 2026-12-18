@@ -21,6 +21,7 @@ part 'client_profile.dart';
 part 'client_help.dart';
 part 'device_pairing.dart';
 part 'history_reads.dart';
+part 'invitations.dart';
 part 'node_models.dart';
 part 'node_management.dart';
 part 'resource_selection.dart';
@@ -464,7 +465,7 @@ class WorkNode {
         if (isCurrent?.call() == false) {
           throw const NodeException('授权已取消，请重新扫码。');
         }
-        if (!code.expiresAt.isAfter(DateTime.now())) {
+        if (code.expiresAt?.isAfter(DateTime.now()) == false) {
           throw const NodeException(
             'Pairing code has expired. Scan a new code.',
           );
@@ -489,18 +490,20 @@ class WorkNode {
           : await _DevicePairing.create(code._bridge!);
       checkCode();
       final relay = await node._authorize(
-        ['auth', 'qr', 'redeem'],
+        ['auth', if (code.isInvitation) 'invitations' else 'qr', 'redeem'],
         {
           'ticket': code._ticket,
           if (device != null) ...{
             'deviceKey': device.publicKey,
-            'easyTier': Platform.isAndroid,
+            'easyTier': !code.isInvitation && Platform.isAndroid,
           } else if (code.bindsDevice)
             'easyTier': true,
         },
         device: device,
+        redeemInvitation: code.isInvitation,
+        isCurrent: isCurrent,
       );
-      node._device = device;
+      if (!code.isInvitation) node._device = device;
       if (code.bindsDevice && relay != null) {
         node._setRelay(relay);
         node._confirmed = true;
@@ -624,15 +627,18 @@ class WorkNode {
     List<String> path,
     Json body, {
     _DevicePairing? device,
+    bool redeemInvitation = false,
+    bool Function()? isCurrent,
   }) async {
     final transport = _transport;
-    final deviceModel = body['easyTier'] == true
+    final deviceModel =
+        body['easyTier'] == true || (redeemInvitation && Platform.isAndroid)
         ? await _deviceModel()
         : body['deviceKey'] != null && Platform.isIOS
         ? 'iOS'
         : null;
     _requireTransport(transport);
-    final relay = await _request(
+    final (relay, stableBridge) = await _request(
       'POST',
       deviceModel: deviceModel,
       path,
@@ -640,23 +646,37 @@ class WorkNode {
       mutation: true,
       body: body,
       captureCookie: true,
+      isCurrent: isCurrent,
       decode: (value) {
         final response = _object(value);
         if (response['authenticated'] != true ||
             (device != null && response['deviceId'] != device.id)) {
           throw const FormatException();
         }
-        return body['easyTier'] == true && response['easyTier'] != null
+        final bridge = redeemInvitation
+            ? _Bridge.parse(response['bridge'])
+            : null;
+        if (bridge != null && bridge.channel == device?.bridge.channel) {
+          throw const FormatException();
+        }
+        final profile = body['easyTier'] == true && response['easyTier'] != null
             ? EasyTierProfile.parse(response['easyTier'])
             : null;
+        return (profile, bridge);
       },
     );
     _requireTransport(transport);
+    if (stableBridge != null) {
+      _bridge = stableBridge;
+      _device = device!.withInvitationBridge(stableBridge);
+      _resetTransport();
+    }
     await _request(
       'GET',
       ['auth'],
       verifyConnection: false,
       decode: _requireAuth,
+      isCurrent: isCurrent,
       enrolling: relay,
     );
     return relay;
@@ -1545,6 +1565,7 @@ class WorkNode {
     EasyTierProfile? enrolling,
     bool verifyConnection = true,
     bool recoverCookie = true,
+    bool markForbiddenAsAuthorizationLost = true,
     bool Function()? isCurrent,
     void Function()? onConnectionOpened,
     Duration timeout = _timeout,
@@ -1641,11 +1662,13 @@ class WorkNode {
             decode: decode,
             isCurrent: isCurrent,
             recoverCookie: false,
+            markForbiddenAsAuthorizationLost: markForbiddenAsAuthorizationLost,
           );
         }
         if (keepsHistory &&
             (_device == null || verifyConnection) &&
-            (status == 401 || status == 403)) {
+            (status == 401 ||
+                (status == 403 && markForbiddenAsAuthorizationLost))) {
           markAuthorizationLost();
         }
         throw _httpError(status, mutation: mutation);

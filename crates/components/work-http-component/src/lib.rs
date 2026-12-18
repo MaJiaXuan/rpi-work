@@ -256,6 +256,12 @@ pub trait RemoteAccessOwner: Send + Sync {
     fn qr_receipt(&self, _id: &str) -> Result<serde_json::Value, String> {
         Err("节点不支持授权回执".into())
     }
+    fn sharing_invitations(
+        &self,
+        _request: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err("节点不支持管理分享邀请，请升级节点。".into())
+    }
     fn relay_credentials(&self, _revoke: Option<&str>) -> Result<serde_json::Value, String> {
         Err("当前节点不支持 EasyTier 设备凭据管理".into())
     }
@@ -326,6 +332,12 @@ pub fn register(
                 .ok_or("授权编号无效")?;
             receipts.qr_receipt(id)
         }),
+    )?;
+    let invitations = owner.clone();
+    host.register_capability(
+        "node.sharing.invitations",
+        true,
+        std::sync::Arc::new(move |args, _| invitations.sharing_invitations(args)),
     )?;
     let relay = owner.clone();
     host.register_capability(

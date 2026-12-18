@@ -74,8 +74,12 @@ type QrIssuer = Arc<dyn Fn() -> Result<work_node_service::QrAuthorization, Strin
 pub use work_http_component::MobileAuthorization;
 
 type QrReceipts = Arc<dyn Fn(&str) -> Result<serde_json::Value, String> + Send + Sync>;
+type ManageInvitations = Arc<
+    dyn Fn(work_node_service::InvitationRequest) -> Result<serde_json::Value, String> + Send + Sync,
+>;
 struct MobileIssuer {
     receipts: QrReceipts,
+    invitations: Option<ManageInvitations>,
     issue: QrIssuer,
     issue_relay: Option<QrIssuer>,
     cert_sha256: String,
@@ -469,6 +473,16 @@ pub(crate) fn qr_receipt(id: &str) -> Result<serde_json::Value, String> {
         .and_then(|s| Some(s.mobile_issuer.as_ref().ok()?.receipts.clone()))
         .ok_or("App TLS 未就绪")?;
     receipts(id)
+}
+
+pub(crate) fn manage_invitations(args: serde_json::Value) -> Result<serde_json::Value, String> {
+    let request = serde_json::from_value(args).map_err(|_| "无效的分享邀请操作")?;
+    let manage = SHARING
+        .get()
+        .and_then(|state| state.lock().ok())
+        .and_then(|state| state.mobile_issuer.as_ref().ok()?.invitations.clone())
+        .ok_or("请先在电脑上配置跨网配对")?;
+    manage(request)
 }
 
 pub(crate) fn relay_credentials(revoke: Option<&str>) -> Result<serde_json::Value, String> {
@@ -1036,7 +1050,7 @@ fn prepare_mobile(
         None
     };
     let origin = address::suggest_mobile_tls(public_url.as_deref(), config.bind, routed_ip)?;
-    let pairing = match MobilePairing::configured(data, config.bind) {
+    let mut pairing = match MobilePairing::configured(data, config.bind) {
         Ok(pairing) => pairing,
         Err(error) => {
             eprintln!("跨网配对不可用：{error}");
@@ -1063,9 +1077,20 @@ fn prepare_mobile(
         main,
         identity,
     )?;
-    if let Some(pairing) = &pairing {
+    let invitations: Option<ManageInvitations> = pairing.as_mut().map(|pairing| {
+        pairing.set_target(server.address());
         server.set_device_registry(pairing.registry.clone());
-    }
+        Arc::new(
+            server.configure_invitations(work_node_service::InvitationEndpoint {
+                address: url.clone(),
+                certificate_sha256: cert_sha256.clone(),
+                bridge: work_node_service::InvitationBridge {
+                    url: pairing.route.url.clone(),
+                    channel: pairing.route.channel.clone(),
+                },
+            }),
+        ) as ManageInvitations
+    });
     let tunnel = tunnel.map(Arc::new);
     if let Some(tunnel) = &tunnel {
         let issuer = tunnel.clone();
@@ -1077,6 +1102,7 @@ fn prepare_mobile(
     }
     let issuer = MobileIssuer {
         receipts: Arc::new(server.qr_receipts()),
+        invitations,
         issue: server.qr_authorization_issuer(),
         issue_relay: (pairing.is_some() || tunnel.is_some())
             .then(|| server.qr_authorization_issuer_with_relay(true)),

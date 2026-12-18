@@ -4,6 +4,7 @@ import 'dart:io';
 // The Markdown renderer reads the framework Material theme.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
@@ -144,10 +145,12 @@ class WorkHome extends StatefulWidget {
   const WorkHome({
     super.key,
     this.recentNodes,
+    this.invitationLinks,
     this.discover = discoverNearbyNodes,
   });
 
   final RecentNodes? recentNodes;
+  final Stream<String>? invitationLinks;
   final Future<List<NearbyNode>> Function() discover;
 
   @override
@@ -168,10 +171,22 @@ class _WorkHomeState extends State<WorkHome> {
   bool _forgetting = false;
   int _authorizationRevision = 0;
   AndroidUpdates? _updates;
+  StreamSubscription<String>? _invitationLinks;
+  String? _openLink;
+  String? _pendingLink;
 
   @override
   void initState() {
     super.initState();
+    final links =
+        widget.invitationLinks ??
+        (Platform.isAndroid || Platform.isIOS
+            ? AppLinks().stringLinkStream
+            : null);
+    _invitationLinks = links?.listen(
+      _receiveInvitation,
+      onError: (Object _) {},
+    );
     unawaited(_loadRecent(openLatest: true));
     _startupScanTime = DateTime.now();
     final scan = _startupDiscovery = Future.sync(widget.discover);
@@ -179,6 +194,39 @@ class _WorkHomeState extends State<WorkHome> {
     if (Platform.isAndroid) {
       _updates = AndroidUpdates(onAutomaticallyPrepared: _notifyUpdate)
         ..start();
+    }
+  }
+
+  void _receiveInvitation(String link) {
+    if (!link.startsWith(PairingCode.invitationPrefix) || link == _openLink) {
+      return;
+    }
+    _pendingLink = link;
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_showInvitation()),
+    );
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _showInvitation() async {
+    final link = _pendingLink;
+    if (!mounted || link == null || _openLink != null) return;
+    _pendingLink = null;
+    _openLink = link;
+    _switchGeneration++;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (screenContext) => ConnectScreen(
+            initialLink: link,
+            connect: _connect,
+            onConnected: () => Navigator.of(screenContext).pop(),
+          ),
+        ),
+      );
+    } finally {
+      _openLink = null;
+      if (_pendingLink case final pending?) _receiveInvitation(pending);
     }
   }
 
@@ -208,12 +256,16 @@ class _WorkHomeState extends State<WorkHome> {
   void _remember(WorkNode node, {PairingCode? pairing, String? issuedId}) {
     final revision = _authorizationRevision;
     unawaited(
-      _recent.remember(node).then((_) {
+      _recent.remember(node).catchError((Object _) {}).then((_) {
         if (mounted &&
             identical(_node, node) &&
             revision == _authorizationRevision &&
             pairing?.bindsDevice == true) {
-          _showPairingResult(issuedId, node.bindingSaved);
+          _showPairingResult(
+            issuedId,
+            node.bindingSaved,
+            invitation: pairing!.isInvitation,
+          );
         }
         return _loadRecent();
       }),
@@ -297,7 +349,22 @@ class _WorkHomeState extends State<WorkHome> {
     _acceptNode(node, isCurrent, pairing: code);
   }
 
-  void _showPairingResult(String? id, bool saved) {
+  void _showPairingResult(String? id, bool saved, {required bool invitation}) {
+    if (invitation) {
+      showWorkNotice(
+        context,
+        saved
+            ? context.tr(
+                '已接受邀请。可从「最近连接」重新打开工作空间。',
+                'Invitation accepted. Open the workspace again from Recent connections.',
+              )
+            : context.tr(
+                '已登录，但未能保存设备凭据。请向分享者确认设备状态。',
+                'Signed in, but could not save the device credential. Ask the sender to check your device status.',
+              ),
+      );
+      return;
+    }
     final message = id == null
         ? context.tr(
             '已登录，但未收到外网发现凭据。请在电脑上重新签发绑定授权码。',
@@ -493,6 +560,8 @@ class _WorkHomeState extends State<WorkHome> {
 
   @override
   void dispose() {
+    unawaited(_invitationLinks?.cancel());
+    _pendingLink = null;
     _welcomeDraft.dispose();
     _updates?.dispose();
     _node?.close();

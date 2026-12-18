@@ -4,12 +4,22 @@ String _hex(List<int> bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
 final class _DevicePairing {
-  _DevicePairing._(this.bridge, this.seed, this.publicKey, this.id);
+  _DevicePairing._(
+    this.bridge,
+    this.seed,
+    this.publicKey,
+    this.id, {
+    this.delegated = false,
+  });
   final _Bridge bridge;
   final String seed;
   final String publicKey;
   final String id;
+  final bool delegated;
   static final _algorithm = Ed25519();
+
+  _DevicePairing withInvitationBridge(_Bridge stable) =>
+      _DevicePairing._(stable, seed, publicKey, id, delegated: true);
 
   static Future<_DevicePairing> create(_Bridge bridge) async {
     final pair = await _algorithm.newKeyPair();
@@ -33,7 +43,13 @@ final class _DevicePairing {
         !_secretPattern.hasMatch(id)) {
       throw const FormatException();
     }
-    return _DevicePairing._(_Bridge.parse(data['bridge']), seed, key, id);
+    return _DevicePairing._(
+      _Bridge.parse(data['bridge']),
+      seed,
+      key,
+      id,
+      delegated: data['delegated'] == true,
+    );
   }
 
   Json toJson(String nodeId) => {
@@ -42,6 +58,7 @@ final class _DevicePairing {
     'deviceId': id,
     'deviceKey': publicKey,
     'bridge': bridge.toJson(),
+    if (delegated) 'delegated': true,
   };
 
   Future<String> sign(String nodeId, String challenge, bool easyTier) async {
@@ -77,7 +94,7 @@ extension _DeviceRenewal on WorkNode {
   }
 
   Future<void> _renewDevice(_DevicePairing device, int transport) async {
-    final easyTier = _requestProfile;
+    final easyTier = !device.delegated && _requestProfile;
     try {
       final challenge = await _request(
         'POST',

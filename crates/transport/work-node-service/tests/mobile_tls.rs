@@ -805,3 +805,245 @@ async fn durable_device_requires_owner_ticket_and_revokes_all_related_tls_leases
     mobile.drain().await.unwrap();
     owner.shutdown().await;
 }
+
+#[tokio::test]
+async fn device_invitations_enforce_expiry_scope_and_revocation_over_tls() {
+    use work_node_service::{InvitationBridge, InvitationEndpoint, InvitationRequest};
+
+    const INVITES: &str = "/api/v1/auth/invitations";
+    const INVITED_DEVICES: &str = "/api/v1/auth/invited-devices";
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (owner, config) = test_node(&root, &data);
+    let sharing = work_node_service::SharingControl::new(true);
+    let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
+    let cert = identity.certificate_sha256().to_owned();
+    let stored: Value =
+        serde_json::from_slice(&fs::read(data.join(IDENTITY_FILE)).unwrap()).unwrap();
+    let der: Vec<u8> = serde_json::from_value(stored["certificate_der"].clone()).unwrap();
+    let mobile = HttpServer::start_mobile_tls(owner, config, None, sharing, identity).unwrap();
+    let origin = format!("https://{}", mobile.address());
+    let client = trusted_client(&der)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap();
+    mobile.set_device_registry(DeviceRegistry::open(&data).unwrap());
+    let bridge = InvitationBridge {
+        url: "wss://example.test/pair".into(),
+        channel: "b".repeat(64),
+    };
+    let manage = mobile.configure_invitations(InvitationEndpoint {
+        address: origin.clone(),
+        certificate_sha256: cert,
+        bridge: bridge.clone(),
+    });
+    let list = |cookie: &str| {
+        client
+            .get(format!("{origin}{INVITES}"))
+            .header("cookie", cookie)
+    };
+    let create = |cookie: &str| {
+        client
+            .post(format!("{origin}{INVITES}"))
+            .header("cookie", cookie)
+            .header("x-rpi-web", "1")
+    };
+    let delete = |cookie: &str, collection: &str, id: &str| {
+        client
+            .delete(format!("{origin}{collection}/{id}"))
+            .header("cookie", cookie)
+            .header("x-rpi-web", "1")
+    };
+    let redemption_body = |result: &Value, seed| {
+        let raw = result["link"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("workrpi://pair#")
+            .unwrap();
+        let body: Value = serde_json::from_slice(
+            &data_encoding::BASE64URL_NOPAD
+                .decode(raw.as_bytes())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(body["bridge"]["channel"], bridge.channel);
+        let key = SigningKey::from_bytes(&[seed; 32]);
+        json!({"ticket":body["ticket"],"deviceKey":hex(key.verifying_key().as_bytes()),"easyTier":false})
+    };
+    let redeem = |body, stage: &'static str| {
+        let request = client
+            .post(format!("{origin}{INVITES}/redeem"))
+            .header("x-rpi-web", "1")
+            .json(&body);
+        async move {
+            request
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("{stage}: {error}"))
+        }
+    };
+    let durations = json!({"inviteSeconds":null,"accessSeconds":null});
+    assert_eq!(
+        create("").json(&durations).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    let first = manage(InvitationRequest::Create {
+        invite_seconds: None,
+        access_seconds: Some(3_600),
+    })
+    .unwrap();
+    let response = redeem(redemption_body(&first, 81), "desktop invitation").await;
+    let a = auth_cookie(&response, true).to_owned();
+    let body = response.json::<Value>().await.unwrap();
+    let a_id = body["deviceId"].as_str().unwrap();
+    assert_eq!(body["bridge"]["channel"], bridge.channel);
+    assert_eq!(
+        redeem(redemption_body(&first, 82), "replayed invitation")
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let a_expiry = list(&a)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["accessExpiresAt"]
+        .clone();
+    assert!(a_expiry.is_u64());
+
+    let response = create(&a)
+        .json(&json!({"accessSeconds":3600}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let response = create(&a).json(&durations).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let second = response.json::<Value>().await.unwrap();
+    assert_eq!(second["inviteExpiresAt"], a_expiry);
+    let response = redeem(redemption_body(&second, 82), "App invitation").await;
+    let b = auth_cookie(&response, true).to_owned();
+    let body = response.json::<Value>().await.unwrap();
+    let b_id = body["deviceId"].as_str().unwrap();
+    let b_expiry = list(&b)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["accessExpiresAt"]
+        .clone();
+    assert_eq!(b_expiry, a_expiry);
+    assert_eq!(projects(&client, &origin, &b).await, StatusCode::OK);
+    assert_eq!(
+        client
+            .post(format!("{origin}/api/v1/auth/qr"))
+            .header("cookie", &b)
+            .header("x-rpi-web", "1")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        delete(&b, INVITED_DEVICES, a_id)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let pending = create(&b)
+        .json(&durations)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        delete(&b, INVITES, pending["id"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        redeem(redemption_body(&pending, 83), "revoked invitation")
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let pending = create(&b)
+        .json(&durations)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mut ws = open_ws(&mobile, der, &b).await;
+    manage(InvitationRequest::RevokeDevice {
+        id: a_id.to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        projects(&client, &origin, &b).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        redeem(
+            redemption_body(&pending, 83),
+            "invitation from revoked device"
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post(&client, &origin, CHALLENGE, json!({"deviceId":b_id}))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    timeout(Duration::from_secs(2), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let expiring = manage(InvitationRequest::Create {
+        invite_seconds: Some(60),
+        access_seconds: Some(2),
+    })
+    .unwrap();
+    let response = redeem(redemption_body(&expiring, 84), "temporary device").await;
+    let expiring = auth_cookie(&response, true).to_owned();
+    sleep_until_denied(&client, &origin, &expiring).await;
+}
+
+async fn sleep_until_denied(client: &Client, origin: &str, cookie: &str) {
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let status = projects(client, origin, cookie).await;
+            if status == StatusCode::UNAUTHORIZED {
+                break;
+            }
+            assert_eq!(status, StatusCode::OK);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

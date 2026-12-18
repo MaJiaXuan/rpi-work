@@ -1,7 +1,15 @@
 //! Outbound bridge and owner-only device management for the App TLS listener.
 use crate::easytier::{Tunnel, active_storage};
 use serde_json::Value;
-use std::{collections::HashSet, io::Write, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 use work_http_component::PairingBridge;
 use work_node_service::DeviceRegistry;
 use work_pair_bridge::Connector;
@@ -11,6 +19,7 @@ pub(super) struct MobilePairing {
     pub route: PairingBridge,
     target: SocketAddr,
     connector: Option<Connector>,
+    invitations: Option<InvitationRoutes>,
 }
 
 impl MobilePairing {
@@ -58,17 +67,94 @@ impl MobilePairing {
             },
             target,
             connector: None,
+            invitations: None,
         })
+    }
+
+    pub fn set_target(&mut self, target: SocketAddr) {
+        self.target = target;
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
         if !enabled {
+            self.invitations = None;
             self.connector = None;
-        } else if self.connector.is_none() {
+            return;
+        }
+        if self.connector.is_none() {
             match Connector::start(&self.route.url, &self.route.channel, self.target) {
                 Ok(connector) => self.connector = Some(connector),
                 Err(error) => eprintln!("跨网配对连接失败：{error}"),
             }
+        }
+        if self.invitations.is_none() {
+            match InvitationRoutes::start(
+                self.registry.clone(),
+                self.route.url.clone(),
+                self.target,
+            ) {
+                Ok(routes) => self.invitations = Some(routes),
+                Err(error) => eprintln!("分享邀请连接失败：{error}"),
+            }
+        }
+    }
+}
+
+struct InvitationRoutes {
+    stop: mpsc::Sender<()>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl InvitationRoutes {
+    fn start(
+        registry: Arc<DeviceRegistry>,
+        url: String,
+        target: SocketAddr,
+    ) -> std::io::Result<Self> {
+        let (stop, stopped) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("work-invitation-routes".into())
+            .spawn(move || {
+                let mut routes: HashMap<String, (Connector, Option<Instant>)> = HashMap::new();
+                loop {
+                    let channels: HashSet<_> = registry.invitation_channels().into_iter().collect();
+                    let now = Instant::now();
+                    routes.retain(|channel, (_, stale)| {
+                        if channels.contains(channel) {
+                            *stale = None;
+                            true
+                        } else {
+                            // Permit a successful redemption response already in flight to reach the App.
+                            now.duration_since(*stale.get_or_insert(now)) < Duration::from_secs(5)
+                        }
+                    });
+                    for channel in channels {
+                        if !routes.contains_key(&channel) && routes.len() < 24 {
+                            if let Ok(connector) = Connector::start(&url, &channel, target) {
+                                routes.insert(channel, (connector, None));
+                            }
+                        }
+                    }
+                    if !matches!(
+                        stopped.recv_timeout(Duration::from_millis(500)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for InvitationRoutes {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
     }
 }

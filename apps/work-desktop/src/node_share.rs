@@ -16,6 +16,10 @@ use work_viewmodel::connection::normalize_address;
 use super::Shell;
 use crate::data::NodeAuthorization;
 
+#[path = "node_share/invitations.rs"]
+mod invitations;
+use invitations::Invitations;
+
 const LOGIN_QR_SIDE: u32 = 288;
 
 pub(super) struct Share {
@@ -29,6 +33,7 @@ pub(super) struct Share {
     expiry: Option<Task<()>>,
     redeemed: Option<Redeemed>,
     error: Option<String>,
+    invitations: Option<Invitations>,
 }
 
 struct Redeemed {
@@ -53,6 +58,7 @@ impl Share {
             expiry: None,
             redeemed: None,
             error: None,
+            invitations: None,
         }
     }
 
@@ -372,6 +378,11 @@ impl Shell {
         self.request_node_qr(cx);
     }
 
+    pub(super) fn open_share_invitations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_node_share(window, cx);
+        self.select_share_invitations(true, window, cx);
+    }
+
     pub(super) fn reset_node_share(&mut self) {
         let share = &mut self.node_share;
         share.open = false;
@@ -382,6 +393,7 @@ impl Shell {
         share.expiry = None;
         share.redeemed = None;
         share.error = None;
+        share.invitations = None;
     }
 
     pub(super) fn node_share_busy(&self) -> bool {
@@ -527,6 +539,11 @@ impl Shell {
         let busy = self.node_share_busy();
         let ready = share.ready.is_some();
         let background = share.is_background();
+        let configurable = !background && self.is_local_workbench();
+        let invitations = share
+            .invitations
+            .as_ref()
+            .filter(|state| configurable && state.visible);
         let target = self.app_authorization_target();
         let can_issue = target.is_some() && !busy;
         let qr_side = if background {
@@ -564,6 +581,8 @@ impl Shell {
         let max_height = (height - 32.0).max(0.0);
         let title = if background {
             self.tr("后台模式", "Background Mode")
+        } else if invitations.is_some() {
+            self.tr("分享这台电脑", "Share This Computer")
         } else {
             self.tr("扫码连接本机", "Connect to This Computer")
         };
@@ -613,11 +632,31 @@ impl Shell {
             .when_some(share.error.as_ref().filter(|_| share.redeemed.is_none()), |dialog, error| {
                 dialog.child(self.text(error.clone(), 13.0, palette.danger))
             });
-        let contents = contents.when(background, |contents| {
-            contents.child(self.background_controls(cx))
-        });
+        let contents = if let Some(invitations) = invitations {
+            self.share_invitations_body(invitations, cx)
+                .flex_none()
+                .min_w_0()
+        } else {
+            contents.when(background, |contents| {
+                contents.child(self.background_controls(cx))
+            })
+        };
         let check_devices = share.allow_relay && (ready || share.redeemed.is_some());
         let actions = (!background).then(|| {
+            if invitations.is_some() {
+                return div().flex().justify_end().flex_none().child(
+                    self.dialog_button(
+                        "close-pairing-invitations",
+                        self.tr("关闭", "Close"),
+                        true,
+                        false,
+                    )
+                    .tab_index(0)
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.close_node_share(window, cx)),
+                    ),
+                );
+            }
             div()
                 .flex()
                 .justify_end()
@@ -720,7 +759,12 @@ impl Shell {
                         cx.stop_propagation();
                         return;
                     }
-                    if shell.node_share.scope.is_focused(window)
+                    if !shell
+                        .node_share
+                        .invitations
+                        .as_ref()
+                        .is_some_and(|state| state.visible)
+                        && shell.node_share.scope.is_focused(window)
                         && event.keystroke.key == "enter"
                         && !event.is_held
                         && !event.keystroke.modifiers.modified()
@@ -748,9 +792,39 @@ impl Shell {
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex_none(),
             )
+            .when(configurable, |dialog| {
+                dialog.child(
+                    div().flex().flex_wrap().flex_none().gap_2().children(
+                        [
+                            (
+                                "tab-legacy-pairing",
+                                self.tr("两分钟二维码", "Two-Minute QR Code"),
+                                false,
+                            ),
+                            (
+                                "tab-configurable-pairing",
+                                self.tr("分享邀请", "Share Invitations"),
+                                true,
+                            ),
+                        ]
+                        .into_iter()
+                        .map(|(id, label, show)| {
+                            self.dialog_button(id, label, true, show == invitations.is_some())
+                                .tab_index(0)
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.select_share_invitations(show, window, cx)
+                                }))
+                        }),
+                    ),
+                )
+            })
             .child(
                 div()
-                    .id("node-share-content")
+                    .id(if invitations.is_some() {
+                        "node-share-invitations"
+                    } else {
+                        "node-share-content"
+                    })
                     .flex_auto()
                     .min_h_0()
                     .min_w_0()

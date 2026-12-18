@@ -18,6 +18,7 @@ import 'conversation/question_history.dart' show QuestionHistoryForkCancelled;
 import 'conversation/runtime_panel.dart' show RuntimePicker, RuntimeUsage;
 import 'conversation/transcript.dart' show Transcript;
 import 'node/work_node.dart';
+import 'node_invitations.dart';
 import 'node_diagnostics.dart';
 import 'project_browser.dart';
 import 'runtime_defaults.dart';
@@ -1889,6 +1890,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             showNodeDiagnostics(this.context, widget.node!);
           },
         ),
+        if (_online && widget.node!.canManageInvitations)
+          WorkPanelAction(
+            icon: LucideIcons300.share2,
+            label: context.tr('分享电脑', 'Share computer'),
+            onPressed: () {
+              Navigator.pop(context);
+              showNodeInvitations(this.context, widget.node!);
+            },
+          ),
         if (widget.reauthorize case final reauthorize?)
           WorkPanelAction(
             icon: LucideIcons300.logIn,

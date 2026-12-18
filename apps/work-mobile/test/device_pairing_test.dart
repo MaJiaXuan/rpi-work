@@ -13,6 +13,7 @@ import 'support/node_tls.dart';
 
 const _id = 'studio-test';
 final _channel = '0b' * 32;
+final _stableChannel = '1b' * 32;
 final _ticket = 'cd' * 32;
 final _hash = sha256
     .convert(utf8.encode('mobile-tls:$_id'))
@@ -30,6 +31,12 @@ class _Fixture {
   final HttpServer bridge;
   final Uri address;
   final paths = <String>[];
+  final joinedChannels = <String>[];
+  bool invitePending = true;
+  bool invitedDeviceExists = true;
+  bool denyInventory = false;
+  bool redeemRedirect = false;
+  bool reuseInvitationChannel = false;
   final connections = <WebSocket>{};
   var joins = 0;
   var renewals = 0;
@@ -82,6 +89,26 @@ class _Fixture {
       'channel': _channel,
     },
   };
+  Json get invitationBridge => payload['bridge'] as Json;
+  Json get stableBridge => {
+    ...invitationBridge,
+    'channel': reuseInvitationChannel ? _channel : _stableChannel,
+  };
+
+  String invitationLink({int? expiresAt, Json? change}) {
+    final data = {...payload, ...?change}..remove('allowRelay');
+    data.addAll({'v': 1, 'type': 'workrpi-invitation', 'expiresAt': expiresAt});
+    return '${PairingCode.invitationPrefix}${base64Url.encode(utf8.encode(jsonEncode(data))).replaceAll('=', '')}';
+  }
+
+  Future<WorkNode> connectInvitation({Json? change}) async {
+    final paired = await WorkNode.connect(
+      PairingCode.parse(invitationLink(change: change)),
+    );
+    addTearDown(paired.close);
+    return paired;
+  }
+
   Future<WorkNode> connect([Json? change]) async {
     final paired = await WorkNode.connect(
       PairingCode.parse(jsonEncode({...payload, ...?change})),
@@ -109,7 +136,8 @@ class _Fixture {
     try {
       await for (final frame in ws) {
         if (!joined) {
-          expect(frame, 'join $_channel');
+          expect(frame, isIn(['join $_channel', 'join $_stableChannel']));
+          joinedChannels.add((frame as String).substring('join '.length));
           joined = true;
           joins++;
           ws.add('ready');
@@ -143,6 +171,48 @@ class _Fixture {
     if (path == 'health') {
       expect(sent, isNull);
       data = {'sharingEnabled': true, 'nodeId': wrongNode ? 'other' : _id};
+    } else if (path == 'auth/invitations') {
+      expect(sent, cookie);
+      if (denyInventory) {
+        response.statusCode = 403;
+      } else if (request.method == 'POST') {
+        expect(body, {'inviteSeconds': null, 'accessSeconds': 3600});
+        data = {
+          'id': 'invite-1',
+          'link': invitationLink(),
+          'inviteExpiresAt': null,
+        };
+      } else {
+        expect(request.method, 'GET');
+        data = {
+          'accessExpiresAt': 2000000000,
+          'invitations': [
+            if (invitePending)
+              {
+                'id': 'invite-1',
+                'inviteExpiresAt': null,
+                'accessSeconds': 3600,
+              },
+          ],
+          'devices': [
+            if (invitedDeviceExists)
+              {
+                'id': 'device-1',
+                'deviceName': 'Phone',
+                'expiresAt': 1999999999,
+              },
+          ],
+        };
+      }
+    } else if (path == 'auth/invitations/invite-1' ||
+        path == 'auth/invited-devices/device-1') {
+      expect(sent, cookie);
+      expect(request.method, 'DELETE');
+      if (path == 'auth/invitations/invite-1') {
+        invitePending = false;
+      } else {
+        invitedDeviceExists = false;
+      }
     } else if (path.startsWith('auth/')) {
       expect(request.method, 'POST');
       expect(sent, isNull);
@@ -152,7 +222,12 @@ class _Fixture {
         if (revoked) response.statusCode = 401;
         data = {'challenge': challenge};
       } else {
-        if (path == 'auth/qr/redeem') {
+        final invitation = path == 'auth/invitations/redeem';
+        if (invitation && redeemRedirect) {
+          await response.redirect(Uri.parse('/api/v1/auth/qr/redeem'));
+          return;
+        }
+        if (path == 'auth/qr/redeem' || invitation) {
           publicKey = body['deviceKey'] as String;
           expect(publicKey, matches(RegExp(r'^[0-9a-f]{64}$')));
           expect(body, {
@@ -191,6 +266,7 @@ class _Fixture {
         data = {
           'authenticated': true,
           'deviceId': wrongDevice ? 'ef' * 32 : deviceId,
+          if (invitation) 'bridge': stableBridge,
         };
       }
     } else {
@@ -211,6 +287,127 @@ class _Fixture {
 }
 
 void main() {
+  test(
+    'invitation payload validates its wire format, route and expiration',
+    () async {
+      final fixture = await _Fixture.start();
+      final now = DateTime.utc(2026);
+      final expiresAt = now.add(const Duration(days: 90));
+      final code = PairingCode.parse(
+        fixture.invitationLink(
+          expiresAt: expiresAt.millisecondsSinceEpoch ~/ 1000,
+        ),
+        now: now,
+      );
+      expect(code.isInvitation, isTrue);
+      expect(code.bindsDevice, isTrue);
+      expect(code.expiresAt, expiresAt);
+      expect(PairingCode.parse(fixture.invitationLink()).expiresAt, isNull);
+      expect(
+        () => PairingCode.parse('${fixture.invitationLink()}='),
+        throwsFormatException,
+      );
+      expect(
+        () => PairingCode.parse(fixture.invitationLink(expiresAt: 1)),
+        throwsA(isA<ExpiredPairingCode>()),
+      );
+      for (final change in [
+        {'address': 'http://studio.example'},
+        {'certSha256': 'invalid'},
+        {
+          'bridge': {
+            ...fixture.invitationBridge,
+            'url': 'wss://user@bridge.example/',
+          },
+        },
+      ]) {
+        expect(
+          () => PairingCode.parse(fixture.invitationLink(change: change)),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
+  test('invitation redemption switches routes and persists only the stable device channel', () async {
+    final fixture = await _Fixture.start();
+    final node = await fixture.connectInvitation();
+    expect(fixture.paths, ['health', 'auth/invitations/redeem', 'auth']);
+    expect(fixture.joinedChannels.first, _channel);
+    expect(fixture.joinedChannels.last, _stableChannel);
+    final dir = await Directory.systemTemp.createTemp();
+    addTearDown(() => dir.delete(recursive: true));
+    FlutterSecureStorage.setMockInitialValues({});
+    const storage = FlutterSecureStorage();
+    final store = RecentNodes(directory: () async => dir);
+    await store.remember(node);
+    node.close();
+    final entry = (await store.load()).single;
+    final record = (await storage.read(key: 'work-node-${entry.key}'))!;
+    expect(record, isNot(contains(_channel)));
+    expect(record, isNot(contains(_ticket)));
+    final device = (jsonDecode(record) as Json)['device'] as Json;
+    expect(device['delegated'], isTrue);
+    expect(device['bridge'], fixture.stableBridge);
+    fixture.joinedChannels.clear();
+    final restored = store.open(entry);
+    addTearDown(restored.close);
+    await restored.checkConnection();
+    expect(fixture.renewals, 1);
+    expect(fixture.joinedChannels, isNotEmpty);
+    expect(fixture.joinedChannels, everyElement(_stableChannel));
+  });
+
+  test(
+    'invitation redemption rejects a redirect and an unchanged channel',
+    () async {
+      final fixture = await _Fixture.start();
+      fixture.redeemRedirect = true;
+      await expectLater(
+        fixture.connectInvitation(),
+        throwsA(isA<NodeException>()),
+      );
+      expect(fixture.paths, ['health', 'auth/invitations/redeem']);
+      fixture.redeemRedirect = false;
+      fixture.reuseInvitationChannel = true;
+      await expectLater(
+        fixture.connectInvitation(),
+        throwsA(isA<NodeException>()),
+      );
+      expect(fixture.paths.last, 'auth/invitations/redeem');
+    },
+  );
+
+  test(
+    'paired device creates, lists and revokes invitations and issued devices',
+    () async {
+      final fixture = await _Fixture.start(direct: true);
+      final node = await fixture.connect();
+      final created = await node.createInvitation(
+        inviteSeconds: null,
+        accessSeconds: 3600,
+      );
+      expect(created.link, fixture.invitationLink());
+      final inventory = await node.listInvitations();
+      expect(inventory.accessExpiresAt?.millisecondsSinceEpoch, 2000000000000);
+      expect(inventory.invitations.single.accessSeconds, 3600);
+      expect(inventory.devices.single.deviceName, 'Phone');
+      await node.revokeInvitation(created.id);
+      await node.revokeInvitedDevice(inventory.devices.single.id);
+      final refreshed = await node.listInvitations();
+      expect(refreshed.invitations, isEmpty);
+      expect(refreshed.devices, isEmpty);
+      fixture.denyInventory = true;
+      await expectLater(
+        node.listInvitations(),
+        throwsA(
+          isA<NodeException>().having((error) => error.status, 'status', 403),
+        ),
+      );
+      expect(node.needsAuthorization, isFalse);
+    },
+  );
+
   test('v5 enforces bridge URL, channel, relay and payload shape', () async {
     final fixture = await _Fixture.start();
     final bridge = {'url': 'wss://example.org/path', 'channel': _channel};
