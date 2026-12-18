@@ -4,6 +4,7 @@ import Network
 import UIKit
 import UserNotifications
 import UniformTypeIdentifiers
+import WebKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -34,6 +35,9 @@ import UniformTypeIdentifiers
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkHtmlPreview") {
+      registrar.register(HtmlPreviewFactory(), withId: "rpi_work/html_preview")
+    }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "WorkAttachmentDrop") {
       attachmentDrop.register(with: registrar)
     }
@@ -460,5 +464,63 @@ private final class WorkNetworkMonitor: NSObject, FlutterStreamHandler {
     monitor?.cancel()
     monitor = nil
     return nil
+  }
+}
+
+private final class HtmlPreviewFactory: NSObject, FlutterPlatformViewFactory {
+  func createArgsCodec() -> FlutterMessageCodec & NSObjectProtocol {
+    FlutterStandardMessageCodec.sharedInstance()
+  }
+
+  func create(withFrame frame: CGRect, viewIdentifier viewId: Int64, arguments args: Any?) -> FlutterPlatformView {
+    HtmlPreview(frame: frame, html: (args as? [String: String])?["html"] ?? "")
+  }
+}
+
+private final class HtmlPreview: NSObject, FlutterPlatformView, WKNavigationDelegate {
+  private let page: WKWebView
+  private var allowInitialDocument = false
+
+  init(frame: CGRect, html: String) {
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = false
+    config.allowsAirPlayForMediaPlayback = false
+    page = WKWebView(frame: frame, configuration: config)
+    super.init()
+    page.navigationDelegate = self
+    // Block subresource loads independently of the document's CSP. The
+    // initial about:blank document is provided directly by loadHTMLString.
+    let rules = """
+    [
+      {"trigger":{"url-filter":"^[a-zA-Z][a-zA-Z0-9+.-]*:"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"^about:blank$"},"action":{"type":"ignore-previous-rules"}},
+      {"trigger":{"url-filter":"^data:image/"},"action":{"type":"ignore-previous-rules"}},
+      {"trigger":{"url-filter":"^data:font/"},"action":{"type":"ignore-previous-rules"}}
+    ]
+    """
+    WKContentRuleListStore.default().compileContentRuleList(
+      forIdentifier: "workrpi-offline-html-preview", encodedContentRuleList: rules
+    ) { [weak self] rules, _ in
+      guard let self else { return }
+      guard let rules else {
+        self.allowInitialDocument = true
+        self.page.loadHTMLString("<p>预览不可用，请查看源码。 · Preview unavailable. View source.</p>", baseURL: nil)
+        return
+      }
+      self.page.configuration.userContentController.add(rules)
+      self.allowInitialDocument = true
+      self.page.loadHTMLString(html, baseURL: nil)
+    }
+  }
+
+  func view() -> UIView { page }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    let allowed = allowInitialDocument && action.targetFrame?.isMainFrame == true
+      && action.navigationType == .other && action.request.url?.absoluteString == "about:blank"
+    if allowed { allowInitialDocument = false }
+    decisionHandler(allowed ? .allow : .cancel)
   }
 }

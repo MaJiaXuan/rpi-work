@@ -28,6 +28,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "rpi_work/html_preview", HtmlPreviewFactory(),
+        )
         networkMonitor = NetworkMonitor(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rpi_work/app_info")
             .setMethodCallHandler { call, result ->

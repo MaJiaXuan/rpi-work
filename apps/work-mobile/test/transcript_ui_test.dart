@@ -1,5 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
@@ -419,6 +421,53 @@ void main() {
     expect(transcript.messages.single.text, shown);
     expect(find.widgetWithText(SelectableText, shown), findsOneWidget);
   });
+
+  testWidgets(
+    'HTML attachments open offline preview without changing the sent text',
+    (tester) async {
+      const name = 'SaaS 设计稿.html';
+      const html = '<!doctype html><style>h1{color:blue}</style><h1>设计稿</h1>';
+      const sent = '请参考这个样式\n[附件：$name]\n$html';
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const views = MethodChannel('flutter/platform_views');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      Map<Object?, Object?>? creation;
+      messenger.setMockMethodCallHandler(views, (call) async {
+        if (call.method == 'create') {
+          creation = call.arguments as Map<Object?, Object?>;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(views, null));
+      final transcript = _snapshot(messages: [_user(sent)]);
+      await _render(tester, transcript);
+      expect(find.widgetWithText(SelectableText, '请参考这个样式'), findsOneWidget);
+      expect(find.textContaining('<!doctype'), findsNothing);
+      expect(transcript.messages.single.text, sent);
+      final restored = await transcript.messages.single.restoreDraft();
+      expect(restored.text, '请参考这个样式');
+      expect(restored.attachments.single.text, html);
+      await tester.tap(find.text(name));
+      await tester.pumpAndSettle();
+      expect(find.byType(AndroidView), findsOneWidget);
+      expect(creation?['viewType'], 'rpi_work/html_preview');
+      final bytes = creation?['params'] as Uint8List;
+      final arguments = const StandardMessageCodec().decodeMessage(
+        ByteData.sublistView(bytes),
+      ) as Map;
+      final document = arguments['html'] as String;
+      expect(document, endsWith(html));
+      expect(
+        document.indexOf("default-src 'none'"),
+        lessThan(document.indexOf(html)),
+      );
+      await tester.tap(find.byTooltip('查看源码'));
+      await tester.pumpAndSettle();
+      expect(find.text(html), findsOneWidget);
+      expect(find.byType(AndroidView), findsNothing);
+    },
+  );
 
   testWidgets('071 quoted project path renders as inert prompt text', (
     tester,

@@ -6,6 +6,7 @@ import '../work_controls.dart';
 import '../work_language.dart';
 import '../work_theme.dart';
 import 'draft_attachment.dart';
+import 'html_preview.dart';
 import 'message_images.dart';
 
 class AttachmentTile extends StatelessWidget {
@@ -16,6 +17,10 @@ class AttachmentTile extends StatelessWidget {
 
   void _preview(BuildContext context) {
     if (file.text case final text?) {
+      if (isHtmlAttachment(file.name)) {
+        showHtmlAttachment(context, file.displayName(context: context), text);
+        return;
+      }
       showWorkPanel<void>(
         context,
         title: file.displayName(context: context),

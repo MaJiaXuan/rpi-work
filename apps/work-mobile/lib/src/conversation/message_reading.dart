@@ -114,40 +114,61 @@ Future<({String text, List<DraftAttachment> attachments})> _restoreDraft(
       throw unavailable;
     }
   }
-  // Mobile serializes text files into the prompt. Keep other formats (including
-  // desktop references) inline. Only detach files that round-trip byte for byte.
-  final body = message._body;
-  // One extra match is enough to rule out a recoverable prompt.
-  final remaining = 8 - files.length;
-  final headers = RegExp(
-    r'^\[附件：([^\]\r\n]+)\]\n',
-    multiLine: true,
-  ).allMatches(body).take(remaining + 1).toList();
-  if (headers.isNotEmpty && headers.length <= remaining) {
-    final prefix = headers.first.start;
-    final draft = prefix == 0 ? '' : body.substring(0, prefix - 1);
+  final stored = message._textAttachments;
+  if (stored != null) {
     final recovered = [...files];
     try {
-      for (final (index, header) in headers.indexed) {
-        final end = index + 1 == headers.length
-            ? body.length
-            : headers[index + 1].start - 1;
-        if (end < header.end) return (text: body, attachments: files);
+      for (final attachment in stored.files) {
         recovered.add(
           await DraftAttachment.fromBytes(
-            header[1]!,
-            utf8.encode(body.substring(header.end, end)),
+            attachment.name,
+            utf8.encode(attachment.source),
           ),
         );
       }
-      if (DraftAttachment.promptText(draft, recovered) == body) {
-        return (text: draft, attachments: recovered);
+      if (DraftAttachment.promptText(stored.caption, recovered) ==
+          message._body) {
+        return (text: stored.caption, attachments: recovered);
       }
     } on FormatException {
       // The original text is still available verbatim.
     }
   }
-  return (text: body, attachments: files);
+  return (text: message._body, attachments: files);
+}
+
+typedef _TextAttachment = ({String name, String source});
+typedef _TextAttachments = ({String caption, List<_TextAttachment> files});
+
+final _textAttachmentHeader = RegExp(
+  r'^\[附件：([^\]\r\n]+)\]\n',
+  multiLine: true,
+);
+
+// The wire format predates attachment metadata. Only split bounded, complete
+// prompts with the same framing used by DraftAttachment.promptText.
+_TextAttachments? _splitTextAttachments(String body, int imageCount) {
+  if (body.length > 32 * 1024 || !body.contains('[附件：')) return null;
+  final remaining = 8 - imageCount;
+  if (remaining <= 0) return null;
+  final headers = _textAttachmentHeader
+      .allMatches(body)
+      .take(remaining + 1)
+      .toList();
+  if (headers.isEmpty || headers.length > remaining) return null;
+  final files = <_TextAttachment>[];
+  for (final (index, header) in headers.indexed) {
+    final end = index + 1 == headers.length
+        ? body.length
+        : headers[index + 1].start - 1;
+    if (end < header.end) return null;
+    files.add((name: header[1]!, source: body.substring(header.end, end)));
+  }
+  final prefix = headers.first.start;
+  return (
+    caption: prefix == 0 ? '' : body.substring(0, prefix - 1),
+    files: files,
+  );
 }
 
 String _plainReply(String source) {

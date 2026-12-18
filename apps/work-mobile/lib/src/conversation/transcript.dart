@@ -20,6 +20,7 @@ import '../work_notice.dart';
 import '../work_theme.dart';
 import 'chat_previews.dart';
 import 'draft_attachment.dart';
+import 'html_preview.dart';
 import 'live_questions.dart';
 import 'message_images.dart';
 import 'read_aloud.dart';
@@ -965,6 +966,11 @@ class ChatMessage {
   final bool _incompleteDraft;
   final List<_HistoryImage> _images;
 
+  late final _TextAttachments? _textAttachments =
+      role == 'user' && !_incompleteDraft
+      ? _splitTextAttachments(_body, _images.length)
+      : null;
+
   /// Recover the original user draft before replacing any composer content.
   /// Throws FormatException if the attachments cannot be recovered in full.
   Future<({String text, List<DraftAttachment> attachments})> restoreDraft() =>
@@ -1390,8 +1396,16 @@ class ChatMessageTile extends StatelessWidget {
       final images = message._incompleteDraft
           ? const <_HistoryImage>[]
           : message._images;
-      final hasPreview = images.any((image) => image.bytes != null);
-      final caption = hasPreview ? message._body.trimRight() : text;
+      final stored = message._textAttachments;
+      final attachments =
+          stored != null &&
+              stored.files.any((file) => isHtmlAttachment(file.name))
+          ? stored
+          : null;
+      final hasImages = images.any((image) => image.bytes != null);
+      final caption =
+          attachments?.caption ??
+          (hasImages ? message._body.trimRight() : text);
       final label = SelectableText(
         caption,
         style: reading,
@@ -1402,7 +1416,7 @@ class ChatMessageTile extends StatelessWidget {
           editor.hideToolbar,
         ),
       );
-      final content = !hasPreview
+      final content = attachments == null && !hasImages
           ? label
           : Column(
               mainAxisSize: MainAxisSize.min,
@@ -1415,7 +1429,39 @@ class ChatMessageTile extends StatelessWidget {
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    for (final (index, image) in images.indexed)
+                    if (attachments != null)
+                      for (final file in attachments.files)
+                        OutlinedButton.icon(
+                          icon: Icon(
+                            isHtmlAttachment(file.name)
+                                ? LucideIcons300.globe
+                                : LucideIcons300.fileText,
+                            size: 17,
+                          ),
+                          label: Text(
+                            file.name,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onPressed: () {
+                            if (isHtmlAttachment(file.name)) {
+                              showHtmlAttachment(
+                                context,
+                                file.name,
+                                file.source,
+                              );
+                            } else {
+                              showWorkPanel<void>(
+                                context,
+                                title: file.name,
+                                builder: (_) => SelectableText(file.source),
+                              );
+                            }
+                          },
+                        ),
+                    for (final (index, image)
+                        in (hasImages ? images : const <_HistoryImage>[])
+                            .indexed)
                       if (image.bytes case final bytes?)
                         MessageImage(
                           bytes: bytes,
