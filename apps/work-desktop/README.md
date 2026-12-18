@@ -166,7 +166,7 @@ Double-click the input to select a draft or double-click a message to select a w
 
 In Appearance choose grouped tool summaries or expanded activity. Each mode remembers expansion per session. Group summaries count running and failed calls. Expand for arguments and results. Reading position follows the last stable message or scroll offset. Sessions left at the bottom reopen at the latest message. Copy replies, inspect tool activity, reopen a saved reading position or fork supported idle sessions. Timers show active work from first observation and prefer node durations at settlement. Idle gaps are excluded.
 
-Markdown and standalone image links request thumbnails automatically. PNG, JPEG, WebP, first GIF frame and BMP are supported. Public HTTP(S) requests expose IP and URL parameters without browser cookies or node credentials. Local nodes also support direct LAN IPv4 image links with file extensions on ports ≥1024. Oversized images (over 10 MiB), failures and unsupported URLs remain links.
+Markdown and standalone image links request thumbnails automatically. Click the image or its filename to open the preview on the right. PNG, JPEG, WebP, first GIF frame and BMP are supported. Public HTTP(S) requests expose IP and URL parameters without browser cookies or node credentials. Local nodes also support direct LAN IPv4 image links with file extensions on ports ≥1024. Oversized images (over 10 MiB), failures and unsupported URLs remain links.
 
 ## Preferences and storage
 

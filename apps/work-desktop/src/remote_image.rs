@@ -210,20 +210,31 @@ impl Picture {
         let size = image.size(0);
         let aspect = size.width.0 as f32 / size.height.0 as f32;
         let width = (MAX_HEIGHT * aspect).min(420.0);
+        let button = div()
+            .id("remote-image")
+            .max_w_full()
+            .w(px(width))
+            .cursor_pointer()
+            .focus(|b| b.shadow_md())
+            .child(
+                img(image)
+                    .w_full()
+                    .h(px(width / aspect))
+                    .object_fit(ObjectFit::Contain),
+            );
+        (self.preview_link(button, label, keyboard), width)
+    }
+
+    fn preview_link(
+        &self,
+        button: Stateful<Div>,
+        label: &str,
+        keyboard: bool,
+    ) -> impl IntoElement + use<> {
         let title = label.to_owned();
-        let preview = PreviewLink {
-            button: div()
-                .id("remote-image")
-                .max_w_full()
-                .w(px(width))
-                .cursor_pointer()
-                .focus(|b| b.shadow_md())
-                .child(
-                    img(image.clone())
-                        .w_full()
-                        .h(px(width / aspect))
-                        .object_fit(ObjectFit::Contain),
-                ),
+        let image = self.image.clone();
+        PreviewLink {
+            button,
             keyboard,
             open: move |shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| {
                 shell.show_attachment(
@@ -233,8 +244,23 @@ impl Picture {
                     cx,
                 );
             },
-        };
-        (preview, width)
+        }
+    }
+
+    fn file_link(&self, label: &str, palette: Palette, keyboard: bool) -> impl IntoElement + use<> {
+        self.preview_link(
+            file_open_button(
+                "image-file-preview",
+                Kind::Image,
+                label,
+                palette,
+                keyboard,
+                None,
+            )
+            .debug_selector(|| "image-file-preview".into()),
+            label,
+            keyboard,
+        )
     }
 }
 
@@ -312,14 +338,7 @@ impl RenderOnce for ProjectCard {
                     .w(px(width.max(176.)))
                     .max_w_full()
                     .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(label),
-                    )
+                    .child(picture.file_link(&label, palette, keyboard))
                     .child(CopyButton::image(
                         picture.original.clone(),
                         palette,
@@ -388,17 +407,7 @@ impl RenderOnce for Card {
                     .items_center()
                     .w(px(width.max(176.0)))
                     .max_w_full()
-                    .child(
-                        file_open_button(
-                            "remote-image-open",
-                            Kind::Image,
-                            &label,
-                            palette,
-                            keyboard,
-                            Some(&url),
-                        )
-                        .on_click(move |_, window, cx| Shell::open_message_link(&url, window, cx)),
-                    )
+                    .child(picture.file_link(&label, palette, keyboard))
                     .child(div().id("copy-remote-link").child(copy_link))
                     .child(CopyButton::image(
                         picture.original.clone(),
@@ -448,6 +457,65 @@ mod tests {
                 Some((Kind::Image, ..))
             ));
         }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn clicking_the_image_filename_opens_the_inspector(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            Workbench,
+            data::{Node, Snapshot},
+            shell::project_files::Tab,
+        };
+        use serde_json::json;
+
+        let url = "https://example.com/screenshot.png";
+        let mut png = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(32, 16, image::Rgba([0, 0, 255, 255]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let image = raster_bytes(png.get_ref()).unwrap();
+        let original = Arc::new(png.into_inner());
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut snapshot = Snapshot::fixture();
+                snapshot.history = Arc::new(vec![json!({
+                    "role": "assistant",
+                    "content": format!("[screenshot.png]({url})"),
+                })]);
+                snapshot.blocks.clear();
+                let mut shell = Shell::new(snapshot, None, window.appearance(), cx);
+                shell.node = Some(Node::column_test_node());
+                shell
+                    .attachment_panel
+                    .images
+                    .0
+                    .borrow_mut()
+                    .push_front(Entry {
+                        url: url.into(),
+                        allow_local: false,
+                        started: Instant::now(),
+                        load: Task::ready(Some(Picture { image, original })).shared(),
+                    });
+                shell
+            });
+            Workbench::root(view, window, cx)
+        });
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let filename = cx.debug_bounds("image-file-preview").unwrap();
+        cx.simulate_click(filename.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(
+                owner(window, cx).unwrap().read(cx).files.tab,
+                Tab::Attachment
+            );
+        });
     }
 
     #[test]

@@ -572,7 +572,11 @@ impl Shell {
                 return;
             };
             let project = selected.id.clone();
-            shell.open_file_reference(&project, &file, window, cx);
+            if file_preview::image_format(&file.path).is_some() && !file.absolute() {
+                shell.preview_change_source(&project, &file.path, window, cx);
+            } else {
+                shell.open_file_reference(&project, &file, window, cx);
+            }
         });
     }
 
@@ -2372,6 +2376,11 @@ fn message_file_links_open_in_the_files_pane_and_reject_escapes(cx: &mut gpui::T
             ));
         });
         view.update(cx, |shell, _| assert_eq!(shell.files.source_line, Some(42)));
+        Shell::open_message_file_link("assets/screenshot.png", window, cx);
+        view.update(cx, |shell, cx| {
+            assert_eq!(shell.files.tab, Tab::Attachment);
+            shell.show_project_tab(Tab::Files, cx);
+        });
         Shell::open_message_file_link("../secret.md", window, cx);
         view.update(cx, |shell, _| {
             assert!(matches!(
