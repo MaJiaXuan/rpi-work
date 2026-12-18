@@ -8,6 +8,7 @@ use gpui::{
     StyledText, Task, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, canvas,
     combine_highlights, div, point, prelude::*, px, relative,
 };
+use gpui_component::scroll::{Scrollbar, ScrollbarShow};
 use work_viewmodel::conversation::{
     code_tokens,
     markdown::{CodeToken, Element as Tag, FileReference, MarkdownView, Node, safe_href},
@@ -295,8 +296,8 @@ impl Shell {
                 .border_color(gpui::transparent_black())
                 .font_family(CODE_FONT)
                 .text_color(palette.text)
-                .text_size(px(self.preferences.activity_size()))
-                .line_height(px(self.preferences.line_height() - 2.0))
+                .text_size(px(self.preferences.code_size()))
+                .line_height(px(self.preferences.code_size() * 1.5))
                 .when(!wrap, |viewport| viewport.whitespace_nowrap())
                 .children(numbers.map(|numbers| {
                     div()
@@ -1168,7 +1169,8 @@ impl RenderOnce for ReadingScroll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id, cx, |_, _| ReadingScrollState::default());
         let scroll = state.read(cx).scroll.clone();
-        self.viewport
+        let viewport = self
+            .viewport
             .id(self.id)
             .overflow_hidden()
             .track_scroll(&scroll)
@@ -1220,8 +1222,20 @@ impl RenderOnce for ReadingScroll {
             .tab_stop(self.keyboard)
             .focus(|style| style.border_color(self.focus))
             .when(self.keyboard, |viewport| {
-                viewport.on_key_down(reading_scroll_keys(scroll))
-            })
+                viewport.on_key_down(reading_scroll_keys(scroll.clone()))
+            });
+        if self.click_to_scroll {
+            div()
+                .id((gpui::ElementId::from("reading-scrollbars"), self.id))
+                .relative()
+                .flex_none()
+                .min_w_0()
+                .child(viewport)
+                .child(Scrollbar::new(&scroll).scrollbar_show(ScrollbarShow::Always))
+                .into_any_element()
+        } else {
+            viewport.into_any_element()
+        }
     }
 }
 
@@ -1777,6 +1791,7 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn active_tool_output_keeps_the_wheel_at_both_edges(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
         struct Conversation(ScrollHandle);
         impl gpui::Render for Conversation {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
