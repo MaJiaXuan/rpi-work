@@ -9,6 +9,8 @@ use work_host::{DESKTOP_AGENT_LIBRARY_ENV, LaunchOverrides};
 mod probes;
 
 pub(crate) const EXTENSION: &[u8] = include_bytes!(env!("RPI_WORK_DESKTOP_AGENT"));
+pub(crate) const SYSTEM_PROMPT_ENV: &str = "RPI_RPC_DEFAULT_CLIENT_SYSTEM_PROMPT";
+pub(crate) const SYSTEM_PROMPT: &str = include_str!("agent/system_prompt.md");
 
 pub(crate) fn node_options() -> std::io::Result<LaunchOverrides> {
     let runtime_launcher = std::env::var_os(DESKTOP_AGENT_LIBRARY_ENV)
@@ -51,6 +53,7 @@ pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
     command
         .args(&args)
         .env_remove(DESKTOP_AGENT_LIBRARY_ENV)
+        .env_remove(SYSTEM_PROMPT_ENV)
         .env_remove(desktop_tools_protocol::ENV);
     #[cfg(windows)]
     {
@@ -62,6 +65,7 @@ pub(crate) fn forward(extension: &OsStr) -> Result<i32, String> {
     }
     if legacy_rpc(&args) {
         command.arg("--extension").arg(extension);
+        command.env(SYSTEM_PROMPT_ENV, SYSTEM_PROMPT);
         if let Some(parent) = std::path::Path::new(extension).parent() {
             command.env(
                 desktop_tools_protocol::ENV,

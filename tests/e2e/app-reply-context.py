@@ -70,6 +70,8 @@ def check(runtime, extension, shared_host=False):
         env = {key: os.environ[key] for key in ("PATH", "SystemRoot", "WINDIR") if key in os.environ}
         env.update(HOME=str(root / "home"), USERPROFILE=str(root / "home"),
                    RPI_CODING_AGENT_DIR=str(root / "agent"), RPI_CODING_AGENT_SESSION_DIR=str(root / "sessions"))
+        desktop_prompt = pathlib.Path(__file__).resolve().parents[2] / "apps/work-desktop/src/agent/system_prompt.md"
+        env["RPI_RPC_DEFAULT_CLIENT_SYSTEM_PROMPT"] = desktop_prompt.read_text()
         if shared_host:
             extensions = root / "extensions"
             extensions.mkdir()
@@ -113,6 +115,7 @@ def check(runtime, extension, shared_host=False):
                 assert names & {"app-docs", "app-tools"} == ({"app-docs", "app-tools"} if app else set()), names
                 system = [message["content"] for message in request["messages"] if message["role"] == "system"]
                 assert ("Mobile system hint" in str(system)) == app, system
+                assert str(system).count("<rpi_work_desktop>") == (0 if app else 1), system
                 return str(request["messages"])
 
             try:

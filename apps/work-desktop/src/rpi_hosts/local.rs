@@ -313,6 +313,7 @@ fn host_name(
         runtime.as_os_str().as_encoded_bytes(),
         fs::metadata(runtime)?.modified()?,
         library.map(short_hash),
+        library.map(|_| short_hash(crate::agent::SYSTEM_PROMPT.as_bytes())),
         std::env::var_os(EXTENSION_DIRS).map(|value| value.as_encoded_bytes().to_vec()),
     ))?;
     Ok(format!("{AREA_PREFIX}{}", short_hash(&key)))
@@ -401,9 +402,13 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
             profile(&home, &name, &policy, true)?;
             let mut command = Command::new(std::env::current_exe()?);
             configure_client(&mut command);
-            command.env_remove(desktop_tools_protocol::ENV);
+            command
+                .env_remove(desktop_tools_protocol::ENV)
+                .env_remove(crate::agent::SYSTEM_PROMPT_ENV);
             if let Some(inbox) = inbox {
-                command.env(desktop_tools_protocol::ENV, inbox);
+                command
+                    .env(desktop_tools_protocol::ENV, inbox)
+                    .env(crate::agent::SYSTEM_PROMPT_ENV, crate::agent::SYSTEM_PROMPT);
             }
             let mut supervisor = command
                 .arg(super::SUPERVISOR)

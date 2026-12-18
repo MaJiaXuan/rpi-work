@@ -10,10 +10,6 @@ use serde_json::{Value, json};
 const TOOL: &str = "desktop-docs";
 const GUIDE: &str = include_str!("desktop-docs.md");
 const GUIDE_ZH: &str = include_str!("desktop-docs.zh-CN.md");
-const MARKER: &str = "<rpi_work_desktop>";
-const PROMPT: &str = "For questions about WorkrPi Desktop, call desktop-docs when available and give steps using the actual controls and menu names. Explain node- or platform-dependent features conditionally. Use the user's language.\n\
-    Replies render as Markdown. Use headings, lists, modest tables and fenced code as needed. Link verified files using Markdown, e.g. [source](src/main.rs:42). Use paths relative to the initial project root. A shell cd does not change this root. For a different Git worktree use its verified absolute path, never shorten it to a same-named project file. When available, use desktop-tools files.resolve with the exact path and optional line, then use linkPath as the destination. Wrap destinations containing spaces or parentheses in angle brackets. Never use file:// or parent traversal. HTTP(S) links can open in the workbench browser. Supported HTTP(S) Markdown images can preview inline in assistant replies. Include alt text for unavailable images. Use fenced `mermaid` blocks for inline diagrams in assistant replies. Unsupported diagrams display their source. Use text to convey the essential result.\n\
-    The current project and tools belong to the executing node. A path on that node may be remote from the desktop. Base claims about files, models and actions on observed results. For requested actions in the desktop workbench, use desktop-tools capabilities and execute the matching action. Distinguish submitted or awaiting confirmation from completed changes. Continue ordinary coding work using the available tools and project instructions.";
 
 fn guide_for(params: &str) -> &'static str {
     match serde_json::from_str::<Value>(params) {
@@ -57,21 +53,6 @@ extern "C" fn destroy(handle: StepHandle) {
     drop(CALLS.remove(handle));
 }
 
-fn append_guidance(event: &str) -> Option<String> {
-    let event: Value = serde_json::from_str(event).ok()?;
-    let base = event.get("systemPrompt")?.as_str()?;
-    (!base.contains(MARKER)).then(|| format!("{base}\n\n{MARKER}\n{PROMPT}\n</rpi_work_desktop>"))
-}
-
-rpi_plugin_sdk::string_handler! {
-    fn before_agent_start(event, out, _owner) {
-        if let Some(prompt) = append_guidance(event) {
-            out.write(json!({"systemPrompt": prompt}).to_string());
-        }
-        0
-    }
-}
-
 rpi_plugin_sdk::export_plugin!(|api| {
     let Some(register) = api.register_tool else {
         return 1;
@@ -101,12 +82,7 @@ rpi_plugin_sdk::export_plugin!(|api| {
         tools::destroy,
         free_string,
     );
-    if status != 0 {
-        return status;
-    }
-    api.register_before_agent_start.map_or(0, |register| {
-        register(before_agent_start, free_string, api.user_data)
-    })
+    status
 });
 
 #[cfg(test)]
@@ -118,17 +94,5 @@ mod tests {
         assert!(guide_for("{}").starts_with("# WorkrPi desktop help"));
         assert_eq!(guide_for(r#"{"language":"en"}"#), GUIDE);
         assert!(guide_for(r#"{"language":"zh-CN"}"#).starts_with("# WorkrPi 桌面使用说明"));
-    }
-
-    #[test]
-    fn adds_desktop_guidance_once_and_keeps_the_existing_prompt() {
-        let base = "User prompt\nProject instructions\nAnother extension's guidance";
-        let event = json!({"systemPrompt":base, "prompt":"User message"});
-        let appended = append_guidance(&event.to_string()).unwrap();
-        assert!(appended.starts_with(base));
-        assert!(appended.contains("desktop-docs"));
-        assert_eq!(appended.matches(MARKER).count(), 1);
-        assert!(append_guidance(&json!({"systemPrompt":appended}).to_string()).is_none());
-        assert!(append_guidance(r#"{"prompt":"User message"}"#).is_none());
     }
 }
