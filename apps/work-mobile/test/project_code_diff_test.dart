@@ -400,6 +400,16 @@ void main() {
       expect(find.text('first.txt'), findsOneWidget);
       expect(find.text('last.txt'), findsOneWidget);
       expect(pages, [null, 'page-2']);
+
+      if (direct) {
+        await waitFor(() => t.tap(find.text('first.txt')), first);
+        await t.tap(find.byType(BackButton));
+      } else {
+        await t.binding.handlePopRoute();
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Open'), findsOneWidget);
+      expect(find.text('subfolder'), findsNothing);
       expect(t.takeException(), isNull);
     });
   }

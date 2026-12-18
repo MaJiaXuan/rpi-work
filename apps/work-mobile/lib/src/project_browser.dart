@@ -367,9 +367,6 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     }
   }
 
-  bool get _canGoUp =>
-      _tab == 0 ? _file != null || _folder.path.isNotEmpty : _change != null;
-
   void _goUp() {
     if (_tab == 1) {
       setState(() => _change = null);
@@ -447,27 +444,19 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
               ],
             ),
           )
-        : PopScope<void>(
-            canPop: !_canGoUp,
-            onPopInvokedWithResult: (didPop, _) {
-              if (!didPop && _canGoUp) _goUp();
-            },
-            child: Scaffold(
-              appBar: AppBar(
-                title: Text(context.tr('项目浏览', 'Project browser')),
-                bottom: tabs,
-              ),
-              body: SafeArea(top: false, child: content),
+        : Scaffold(
+            appBar: AppBar(
+              title: Text(context.tr('项目浏览', 'Project browser')),
+              bottom: tabs,
             ),
+            body: SafeArea(top: false, child: content),
           );
     return DefaultTabController(
       length: 2,
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (_canGoUp) {
-              _goUp();
-            } else if (widget.embedded) {
+            if (widget.embedded) {
               widget.onClose?.call();
             } else {
               Navigator.of(context).maybePop();
