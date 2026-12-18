@@ -52,6 +52,36 @@ extension _TabletWorkspace on _WorkspaceScreenState {
     return null;
   }
 
+  bool _openSessionLink(WorkNode node, SessionSummary source, String? href) {
+    final uri = href == null ? null : Uri.tryParse(href);
+    if (uri == null || uri.scheme != 'workrpi' || uri.host != 'session') {
+      return false;
+    }
+    if (!mounted || widget.node != node || _selected?.id != source.id) {
+      return true;
+    }
+    final parts = uri.pathSegments;
+    final target =
+        parts.length == 1 &&
+            RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(parts.single) &&
+            uri.authority == 'session' &&
+            !uri.hasQuery &&
+            !uri.hasFragment
+        ? _catalogSession(parts.single)
+        : null;
+    if (target == null || target.projectId != source.projectId) {
+      _snack(
+        context.tr(
+          '当前项目中找不到此会话。',
+          'This session is unavailable in the current project.',
+        ),
+      );
+    } else {
+      _openConversation(target);
+    }
+    return true;
+  }
+
   Future<void> _openFiles(
     WorkNode node,
     SessionSummary target, {

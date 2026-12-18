@@ -2155,6 +2155,7 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                 ? null
                 : () => _openFiles(node, current),
             openProjectLink: (href) {
+              if (_openSessionLink(node, current, href)) return true;
               final project = current.projectId;
               if (project == null) return false;
               final link = projectFileLink(

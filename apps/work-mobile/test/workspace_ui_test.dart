@@ -144,6 +144,37 @@ void main() {
     },
   );
 
+  testWidgets('conversation links stay in the current node and project', (
+    t,
+  ) async {
+    final node =
+        _Node(
+            _catalog(
+              sessions: [
+                _session('a', 'First'),
+                _session('b', 'Second'),
+                _session('c', 'Other project', project: 'beta'),
+              ],
+            ),
+          )
+          ..messages = const [
+            {
+              'role': 'assistant',
+              'content': '[Open elsewhere](workrpi://session/c)\n\n[Open second](workrpi://session/b)',
+            },
+          ];
+    await _show(t, node);
+    await t.tap(find.text('First'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Open elsewhere', findRichText: true));
+    await t.pumpAndSettle();
+    expect(find.text('当前项目中找不到此会话。'), findsOneWidget);
+    expect(node.openedSessions, ['a']);
+    await t.tap(find.text('Open second', findRichText: true));
+    await t.pumpAndSettle();
+    expect(node.openedSessions, ['a', 'b']);
+  });
+
   testWidgets('completion marks unread even when task alerts are disabled', (
     t,
   ) async {

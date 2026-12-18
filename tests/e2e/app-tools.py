@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import zlib
 
 
@@ -37,14 +38,22 @@ def check(runtime, extension, shared_host=False):
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            requests.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            try:
-                name, arguments = tool_calls.get_nowait()
-            except queue.Empty:
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.put(request)
+            latest = request["messages"][-1]
+            if latest["role"] == "user" and "Queued mobile turn" in str(latest["content"]):
+                call = ("app-tools", {"action": "capabilities"})
+            else:
+                try:
+                    call = tool_calls.get_nowait()
+                except queue.Empty:
+                    call = None
+            if call is None:
                 choice = {"delta": {"content": "ok"}, "finish_reason": "stop"}
             else:
+                name, arguments = call
                 choice = {"delta": {"tool_calls": [{
-                    "index": 0, "id": "call_fixture", "type": "function",
+                    "index": 0, "id": f"call_{uuid.uuid4().hex}", "type": "function",
                     "function": {"name": name, "arguments": json.dumps(arguments)},
                 }]}, "finish_reason": "tool_calls"}
             frame = {"choices": [{"index": 0, **choice}]}
@@ -122,23 +131,38 @@ def check(runtime, extension, shared_host=False):
                 assert ("<rpi_work_desktop>" if app else "<rpi_work_app>") not in str(system)
                 return request
 
+            def tool_outputs(request):
+                return [str(message["content"]) for message in request["messages"] if message["role"] == "tool"]
+
             try:
                 ready = wait(lambda event: event.get("type") == "ready")
                 assert ready["clientSurfaceVersion"] == 1
+                assert ready["clientVersion"] is True
                 tool_calls.put(("app-tools", {"action": "files.resolve", "arguments": {"path": "guide.md", "line": 2}}))
-                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile turn"}, sample_image()], clientSurface="app")
+                tool_calls.put(("app-tools", {"action": "sessions.resolve"}))
+                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile turn"}, sample_image()], clientSurface="app", clientVersion="0.1.67")
                 image_request = tools_for(app=True)
                 assert "data:image/png;base64," in str(image_request["messages"])
                 result = tools_for(app=True)
-                tool_outputs = [str(message["content"]) for message in result["messages"] if message["role"] == "tool"]
-                assert any("guide.md#L2" in content for content in tool_outputs), tool_outputs
+                assert any("guide.md#L2" in content for content in tool_outputs(result)), result
+                result = tools_for(app=True)
+                assert any("workrpi://session/" in content for content in tool_outputs(result)), result
                 wait(lambda event: event.get("type") == "agent_settled")
-                submit(type="queue_message", id="queued", message="Queued mobile turn", deliverAs="followUp", clientSurface="app")
+                submit(type="queue_message", id="queued", message="Queued mobile turn", deliverAs="followUp", clientSurface="app", clientVersion="0.1.68")
                 pending = submit(type="get_queue", id="get")["items"]
                 assert pending[0]["message"]["clientSurface"] == "app", pending
+                assert pending[0]["message"]["clientVersion"] == "0.1.68", pending
                 submit(type="prompt", id="desktop", message="Desktop turn")
                 tools_for(app=False)
                 tools_for(app=True)
+                queued_outputs = tool_outputs(tools_for(app=True))
+                assert any("0.1.68" in content and "sessionLinks" in content for content in queued_outputs), queued_outputs
+                wait(lambda event: event.get("type") == "agent_settled")
+                tool_calls.put(("app-tools", {"action": "capabilities"}))
+                submit(type="prompt", id="app-version", message="Read this version", clientSurface="app", clientVersion="0.1.69")
+                tools_for(app=True)
+                outputs = tool_outputs(tools_for(app=True))
+                assert any("0.1.69" in content and "markdownPreview" in content for content in outputs), outputs
                 wait(lambda event: event.get("type") == "agent_settled")
                 tool_calls.put(("app-docs", {}))
                 submit(type="prompt", id="desktop-2", message="Next desktop turn")

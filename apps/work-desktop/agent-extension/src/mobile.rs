@@ -23,13 +23,43 @@ pub(super) fn scope(api: &PluginApi, name: &str, client: &str) -> bool {
     ) == 0
 }
 
-fn capabilities() -> Value {
-    json!({"actions":[
-        {"id":"capabilities","description":"List read-only App actions and supported parameters."},
-        {"id":"context","description":"Read the project and conversation for the running turn."},
-        {"id":"files.resolve","arguments":{"path":"project-relative file path","line":"optional positive source line"},
-         "description":"Verify a file in this project and return a link for the user to open in WorkrPi App."}
-    ]})
+fn capabilities(host: &Value) -> Value {
+    let mut actions = vec![
+        json!({"id":"capabilities","description":"List the read-only actions and reported App features."}),
+        json!({"id":"context","description":"Read the project and conversation for the running turn."}),
+        json!({"id":"files.resolve","arguments":{"path":"project-relative file path","line":"optional positive source line"},
+            "description":"Verify a project file and return a link for the user to open in WorkrPi App."}),
+    ];
+    // The version report was introduced with these features. Older App builds
+    // omit it, so their exact UI capabilities are unknown.
+    let features = host["clientVersion"].as_str().map(|_| {
+        actions.push(json!({"id":"sessions.resolve","description":"Return an in-App link to the current conversation."}));
+        ["markdownPreview", "sourceLineLinks", "sameFolderFileNavigation", "sessionLinks"]
+    });
+    json!({"appVersion":host["clientVersion"],"features":features,"actions":actions})
+}
+
+fn session_link(host: &Value, args: &Value) -> Result<Value, &'static str> {
+    if host["clientVersion"].as_str().is_none() {
+        return Err("This App did not report support for conversation links");
+    }
+    let id = host["sessionId"]
+        .as_str()
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+        .ok_or("The runtime has no conversation link for this turn")?;
+    if args
+        .get("sessionId")
+        .is_some_and(|requested| requested.as_str() != Some(id))
+    {
+        return Err("Only the current conversation can be verified");
+    }
+    Ok(json!({"sessionId":id,"linkPath":format!("workrpi://session/{id}")}))
 }
 
 fn browseable(path: &str) -> bool {
@@ -112,10 +142,11 @@ fn query(params: &str) -> Result<Value, &'static str> {
     let input: Value = serde_json::from_str(params).map_err(|_| "Invalid App tool input")?;
     let host = &input[rpi_plugin_sdk::HOST_CONTEXT_KEY];
     match input["action"].as_str() {
-        Some("capabilities") => Ok(capabilities()),
+        Some("capabilities") => Ok(capabilities(host)),
         Some("context") => Ok(
-            json!({"client":"app","transport":"app-https","projectPath":host["cwd"],"sessionId":host["sessionId"]}),
+            json!({"client":"app","transport":"app-https","appVersion":host["clientVersion"],"projectPath":host["cwd"],"sessionId":host["sessionId"]}),
         ),
+        Some("sessions.resolve") => session_link(host, &input["arguments"]),
         Some("files.resolve") => {
             let cwd = host["cwd"]
                 .as_str()
@@ -183,8 +214,8 @@ pub(super) fn register(api: &PluginApi) -> i32 {
         ),
         (
             TOOLS,
-            "Read App capabilities and current project/session context, or verify a project file and return its link. Call capabilities for actions and arguments.",
-            r#"{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["capabilities","context","files.resolve"]},"arguments":{"type":"object"}},"additionalProperties":false}"#,
+            "Read App capabilities and current project/session context, or return verified project-file and current-conversation links. Call capabilities for actions and arguments.",
+            r#"{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["capabilities","context","files.resolve","sessions.resolve"]},"arguments":{"type":"object"}},"additionalProperties":false}"#,
             tools as rpi_plugin_sdk::ToolExecuteFn,
         ),
     ] {
@@ -207,6 +238,20 @@ pub(super) fn register(api: &PluginApi) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn announces_session_links_only_for_reporting_clients() {
+        let old = json!({"sessionId":"conversation-1"});
+        assert!(capabilities(&old)["features"].is_null());
+        assert!(session_link(&old, &Value::Null).is_err());
+        let current = json!({"sessionId":"conversation-1","clientVersion":"0.1.67"});
+        assert_eq!(capabilities(&current)["appVersion"], "0.1.67");
+        assert_eq!(
+            session_link(&current, &Value::Null).unwrap()["linkPath"],
+            "workrpi://session/conversation-1"
+        );
+        assert!(session_link(&current, &json!({"sessionId":"other"})).is_err());
+    }
 
     #[test]
     fn resolves_encoded_links_and_rejects_restricted_files() {

@@ -1640,14 +1640,29 @@ impl LocalWorkspace {
     pub async fn command_from<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,
-        payload: Value,
+        mut payload: Value,
         origin: CommandOrigin,
     ) -> Result<HostResponse<T>, WorkspaceError> {
-        if payload.get("clientSurface").is_some() {
+        if payload.get("clientSurface").is_some() || payload.get("clientVersion").is_some() {
             return Err(WorkspaceError::Local(LocalError::InvalidInput(
-                "clientSurface is assigned by the node".into(),
+                "clientSurface and clientVersion are assigned by the node".into(),
             )));
         }
+        // The App reports its build for guidance only. It never decides the surface
+        // or changes authorization, and older hosts do not receive the report.
+        let app_version = payload
+            .as_object_mut()
+            .and_then(|body| body.remove("workAppVersion"));
+        let app_version = app_version
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|version| {
+                !version.is_empty()
+                    && version.len() <= 32
+                    && version
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
+            });
         if self.contains_agent_session(session_id)? {
             return self.agent_command(session_id, payload).await;
         }
@@ -1687,7 +1702,9 @@ impl LocalWorkspace {
         // Shutdown may interrupt an unresponsive request. Project removal instead
         // rejects commands already admitted to the selected native service.
         let _command = self.track_native_command(&service.config.project)?;
-        let surface = origin.surface(&command.kind, &host.ready());
+        let ready = host.ready();
+        let surface = origin.surface(&command.kind, &ready);
+        let version = app_version.filter(|_| surface.is_some() && ready["clientVersion"] == true);
         if ordered {
             let profile = access::host_prompt_profile(&host.ready()["promptContent"]);
             access::validate_prompt_content(&payload, &profile)?;
@@ -1703,6 +1720,9 @@ impl LocalWorkspace {
             };
             if let Some(surface) = surface {
                 payload["clientSurface"] = json!(surface);
+                if let Some(version) = version {
+                    payload["clientVersion"] = json!(version);
+                }
                 let mut envelope = payload.clone();
                 envelope["id"] = json!("00000000-0000-0000-0000-000000000000");
                 let profile = rpi_extcore::prompt::PromptProfile::from_ready(&profile)
@@ -1731,6 +1751,11 @@ impl LocalWorkspace {
             command
                 .payload
                 .insert("clientSurface".into(), json!(surface));
+        }
+        if let Some(version) = version {
+            command
+                .payload
+                .insert("clientVersion".into(), json!(version));
         }
         // The host is guaranteed live after open, but waiting for its response
         // must not prevent shutdown from stopping an unresponsive child.

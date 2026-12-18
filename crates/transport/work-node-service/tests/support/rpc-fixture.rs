@@ -98,7 +98,7 @@ fn main() {
     let mut ready = json!({
         "type":"ready", "protocol":"rpi", "piCompatibilityTarget":"1.2.0",
         "supportedCommands":["get_state","get_commands","get_messages","get_history","get_session_branch","get_stats","get_queue","queue_message","cancel_queued","clear_queue","get_available_models","get_auth_status","set_api_key","get_available_thinking_levels","set_model","set_thinking_level","get_available_tools","set_active_tools","prompt","abort","ui_dialog_response","stop"],
-        "semantics":{"settlementEvent":"agent_settled"},"clientSurfaceVersion":1
+        "semantics":{"settlementEvent":"agent_settled"},"clientSurfaceVersion":1,"clientVersion":true
     });
     if native_queries {
         let commands = ready["supportedCommands"].as_array_mut().unwrap();
@@ -298,7 +298,7 @@ fn main() {
             }
             "queue_message" if request["message"] == "check-client-surface" => emit(
                 &mut stdout,
-                json!({"type":"response","id":id,"command":kind,"success":true,"data":{"accepted":true,"clientSurface":request["clientSurface"]}}),
+                json!({"type":"response","id":id,"command":kind,"success":true,"data":{"accepted":true,"clientSurface":request["clientSurface"],"clientVersion":request["clientVersion"],"workAppVersion":request["workAppVersion"]}}),
             ),
             "prompt" => {
                 emit_prompt(&mut stdout, &id);

@@ -91,7 +91,7 @@ Project resources apply to new sessions. Wait for idle to edit existing ones. Ch
 
 ### App-originated turns
 
-In desktop-hosted default native RPI sessions, the App HTTPS entrance marks the origin of sent and queued messages. A compatible rpi runtime offers `app-docs` and `app-tools` alongside the session’s allowed general-purpose tools. Tap verified file links in replies to open them. Desktop turns use the desktop tools. Explicit resource configurations still control tool availability, and older rpi runtimes keep their existing configuration.
+In desktop-hosted default native RPI sessions, the App HTTPS entrance marks the origin of sent and queued messages. A compatible rpi runtime offers `app-docs` and `app-tools` alongside the session’s allowed general-purpose tools. Recent App builds report their installed version with a submission so the tools can describe supported previews and navigation. Tap verified file and conversation links in replies. Conversation links open within the current node and project in the App. Desktop turns use the desktop tools. Explicit resource configurations still control tool availability, and older rpi runtimes keep their existing configuration.
 
 ## Local build
 

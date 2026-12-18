@@ -64,7 +64,7 @@ fn append_guidance(event: &str) -> Option<String> {
     if event["clientSurface"] == "app" {
         const APP_MARKER: &str = "<rpi_work_app>";
         return (!base.contains(APP_MARKER)).then(|| format!(
-            "{base}\n\n{APP_MARKER}\nThis turn was sent from WorkrPi App. For App controls, use app-docs when available and name the actual controls. Use app-tools for project and conversation context and verified project-relative file links. Return Markdown links for the user to tap. Use the session's existing tools for normal project work.\n</rpi_work_app>"
+            "{base}\n\n{APP_MARKER}\nThis turn was sent from WorkrPi App. For App controls, use app-docs when available and name the actual controls. Use app-tools for project and conversation context and verified project-relative file and current-conversation links. Return Markdown links for the user to tap. Use the session's existing tools for normal project work.\n</rpi_work_app>"
         ));
     }
     (!base.contains(MARKER)).then(|| format!("{base}\n\n{MARKER}\n{PROMPT}\n</rpi_work_desktop>"))

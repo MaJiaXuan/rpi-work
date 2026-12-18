@@ -606,6 +606,26 @@ class WorkNode {
     }
   }
 
+  static final Future<String?> _installedAppVersion = _readAppVersion();
+
+  static Future<String?> _readAppVersion() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    try {
+      final version = await const MethodChannel('rpi_work/app_info')
+          .invokeMethod<String>('version');
+      if (version != null && version.isNotEmpty) return version;
+    } on Exception {
+      // Embedded clients can supply a compile-time version.
+    }
+    const version = String.fromEnvironment('FLUTTER_BUILD_NAME');
+    return version.isEmpty ? null : version;
+  }
+
+  Future<String?> _appVersionFor(String command) async =>
+      usesAppTls && (command == 'prompt' || command == 'queue_message')
+      ? _installedAppVersion
+      : null;
+
   static Future<String> _deviceModel() async {
     try {
       final value = await const MethodChannel('rpi_work/app_info')
@@ -1268,11 +1288,15 @@ class WorkNode {
 
   Future<void> abort(String id) => _command(id, 'abort', const {});
 
-  Future<void> _command(String id, String command, Json data) => _request(
+  Future<void> _command(String id, String command, Json data) async => _request(
     'POST',
     _session(id, 'commands'),
     mutation: true,
-    body: {'type': command, ...data},
+    body: {
+      'type': command,
+      ...data,
+      'workAppVersion': ?await _appVersionFor(command),
+    },
     decode: (value) {
       final reply = _object(value);
       if (reply['type'] != 'response' || reply['command'] != command) {

@@ -164,14 +164,22 @@ async fn app_origin_is_attached_by_the_authenticated_listener() {
                 .json(&payload)
                 .send()
         };
-        let reply = send(json!({"type":"queue_message","message":"check-client-surface"}))
+        let reply = send(json!({"type":"queue_message","message":"check-client-surface","workAppVersion":"0.1.67"}))
             .await
             .unwrap();
         assert_eq!(reply.status(), StatusCode::OK);
+        let data = &reply.json::<Value>().await.unwrap()["data"];
+        assert_eq!(data["clientSurface"], source);
         assert_eq!(
-            reply.json::<Value>().await.unwrap()["data"]["clientSurface"],
-            source
+            data["clientVersion"],
+            if scheme == "https" {
+                json!("0.1.67")
+            } else {
+                Value::Null
+            }
         );
+        assert!(data["workAppVersion"].is_null());
+        assert_eq!(send(json!({"type":"queue_message","message":"check-client-surface","clientVersion":"0.1.67"})).await.unwrap().status(), StatusCode::BAD_REQUEST);
         assert_eq!(send(json!({"type":"queue_message","message":"check-client-surface","clientSurface":"app"})).await.unwrap().status(), StatusCode::BAD_REQUEST);
     }
     mobile.drain().await.unwrap();
