@@ -908,7 +908,7 @@ impl Node {
         self.configure_sharing(serde_json::json!({"deviceName": name}))
     }
 
-    fn configure_sharing(
+    pub(super) fn configure_sharing(
         &self,
         args: serde_json::Value,
     ) -> JoinHandle<Result<work_host::http::Sharing, String>> {

@@ -68,6 +68,8 @@ fn child(mode: &str) {
         .env_remove("RPI_WORK_HTTP_PUBLIC_URL")
         .env_remove("RPI_WORK_HTTP_ASSETS")
         .env_remove("RPI_WORK_HTTP_ALLOWED_HOSTS")
+        .env_remove("RPI_WORK_HTTP_WEB_PORT")
+        .env_remove("RPI_WORK_WEB_ALLOW_PROMPTS")
         .env_remove("RPI_NODE_EASYTIER_CONTROL_DIR")
         .env_remove("RPI_NODE_EASYTIER_PEERS")
         .env_remove("RPI_WORK_ROAMING_MODES")
@@ -84,6 +86,12 @@ fn child(mode: &str) {
             "RPI_SETUP_FIXTURE_MARKER",
             directory.path().join("probe-location"),
         );
+    if mode == "web-prompts" {
+        command.env("RPI_WORK_WEB_LISTEN_PORT", "0").env(
+            "RPI_SETUP_WEB_PROMPTS_MARKER",
+            directory.path().join("web-launches"),
+        );
+    }
     if mode == "web-domain" {
         command
             .env("RPI_WORK_HTTP_WEB_PORT", "1")
@@ -182,6 +190,11 @@ fn old_extension_keeps_local_tls_but_cannot_start_unisolated_roaming() {
 }
 
 #[test]
+fn web_prompt_permission_requires_a_saved_credential_and_persists() {
+    child("web-prompts");
+}
+
+#[test]
 fn saved_web_domain_is_advertised_after_node_restart() {
     child("web-domain");
 }
@@ -235,6 +248,10 @@ fn setup_worker() {
     }
     if mode.starts_with("strict-tls") {
         runtime.block_on(check_strict_tls(executable, mode == "strict-tls-conflict"));
+        return;
+    }
+    if matches!(mode.as_str(), "web-prompts" | "reopen-web-prompts") {
+        runtime.block_on(check_web_prompts(executable, mode == "reopen-web-prompts"));
         return;
     }
     if matches!(mode.as_str(), "web-domain" | "reopen-web-domain") {
@@ -372,6 +389,100 @@ fn setup_worker() {
         }
         setup.shutdown();
     });
+}
+
+async fn check_web_prompts(executable: std::path::PathBuf, reopened: bool) {
+    use serde_json::json;
+    use work_host::http::sharing;
+
+    let guard = work_host::try_start_with(work_host::LaunchOverrides {
+        rpi_bin: Some(executable),
+        ..Default::default()
+    })
+    .unwrap();
+    let client = work_host::client().unwrap();
+    let configure = |args| client.component_capability("node.sharing.configure", args);
+    let info = sharing().await;
+    assert_eq!(info.web_allow_prompts, Some(false));
+    assert!(!info.web.enabled);
+    if !reopened {
+        assert!(configure(json!({"webAllowPrompts": true})).await.is_err());
+        assert_eq!(sharing().await.web_allow_prompts, Some(false));
+        configure(json!({"newPassword": "fixture-web-passphrase"}))
+            .await
+            .unwrap();
+        work_node_host::http::set_shared(true).unwrap();
+        let remote = work_client::WorkClient::new(&info.address).unwrap();
+        assert!(
+            remote
+                .login("fixture-web-passphrase")
+                .await
+                .unwrap()
+                .authenticated
+        );
+        assert!(
+            remote
+                .component_call(
+                    "rpi-http",
+                    work_component_api::Call {
+                        action: "configure".into(),
+                        arguments: json!({"webAllowPrompts": true}),
+                        expected_sha256: None,
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(sharing().await.web_allow_prompts, Some(false));
+
+        async fn wait_for_web(allow_prompts: bool) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let info = sharing().await;
+                    assert_eq!(info.web_allow_prompts, Some(allow_prompts));
+                    if info.web.listening {
+                        break;
+                    }
+                    assert!(info.web.starting, "{}", info.web.status);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        work_node_host::http::set_web_enabled(true).unwrap();
+        wait_for_web(false).await;
+        configure(json!({"webAllowPrompts": true})).await.unwrap();
+        wait_for_web(true).await;
+        configure(json!({"webTrustedHosts": ["work.example.com"]}))
+            .await
+            .unwrap();
+        wait_for_web(true).await;
+        configure(json!({"webAllowPrompts": false})).await.unwrap();
+        wait_for_web(false).await;
+        let marker = std::env::var_os("RPI_SETUP_WEB_PROMPTS_MARKER").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap(),
+            "false\ntrue\ntrue\nfalse\n"
+        );
+        work_node_host::http::set_web_enabled(false).unwrap();
+    }
+    guard.checked_shutdown().unwrap();
+    if !reopened {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "setup_worker", "--nocapture"])
+            .env("RPI_SETUP_TEST_MODE", "reopen-web-prompts")
+            .env("RPI_WORK_WEB_ALLOW_PROMPTS", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 async fn check_web_domain(executable: std::path::PathBuf, reopened: bool) {

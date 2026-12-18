@@ -18,7 +18,7 @@
 
 ### 从浏览器接续桌面对话
 
-在启动桌面节点前设置 `RPI_WORK_WEB_ALLOW_PROMPTS=1`，保存共享密码后开启 Web 访问。使用兼容的 rpi-web 扩展登录并选择已在桌面打开的对话。回复结束后，浏览器可发送最多 16 KiB 的文本，并通过同一事件流看到桌面回复。休眠会话请先在桌面打开。
+在「设置 → 工作协同 → 通过浏览器访问」保存共享密码，开启「允许浏览器发送消息」，再开启 Web 访问。开关默认关闭。修改开关时，已运行的 Web 入口会重新启动。使用兼容的 rpi-web 扩展登录并选择已在桌面打开的对话。回复结束后，浏览器可发送最多 16 KiB 的文本，并通过同一事件流看到桌面回复。休眠会话请先在桌面打开。
 
 ## 配置
 
@@ -27,7 +27,7 @@
 | `RPI_WORK_HTTP_BIND`、`RPI_WORK_HTTP_PORT` | 远程协作监听地址和端口，初始默认 `0.0.0.0:13031`；可通过协同配置调整 |
 | `RPI_WORK_HTTP_PASSWORD` | 节点登录密码；未设置时兼容 `RPI_HTTP_PASSWORD`，无头启动需要非空显式值 |
 | `RPI_WORK_HTTP_PUBLIC_URL`、`RPI_WORK_HTTP_ALLOWED_HOSTS` | 远程协作的公开 origin 与额外允许的 Host authority |
-| `RPI_WORK_WEB_ALLOW_PROMPTS=1` | 允许登录后的附着 Web 向已打开的桌面对话发送文本，默认关闭，并要求已保存共享密码 |
+| `RPI_WORK_WEB_ALLOW_PROMPTS=1` | 尚未保存「允许浏览器发送消息」开关时使用的启动默认值，仍需保存共享密码 |
 | `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1` | 节点启动时显式允许已认证的远程协作端修改项目文件，默认关闭 |
 | `RPI_WORK_WEB_LISTEN_PORT` | rpi-web 监听端口 |
 | `RPI_WORK_HTTP_ASSETS`、`RPI_WORK_HTTP_WEB_PORT`、`RPI_WORK_WEB_PUBLIC_URL` | 旧 Work 网页或代理部署的兼容配置 |

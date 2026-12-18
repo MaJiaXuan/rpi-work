@@ -50,6 +50,8 @@ struct SharingView {
     web_public_url: Option<work_node_host::http::WebPublicUrl>,
     #[serde(default)]
     web_trusted_hosts: Option<Vec<String>>,
+    #[serde(default)]
+    web_allow_prompts: Option<bool>,
 }
 /// Compatibility projection for pairing. Policy lives in the extension.
 pub async fn sharing() -> Sharing {
@@ -95,6 +97,7 @@ pub async fn sharing() -> Sharing {
         web_port: snapshot.web_port,
         web_public_url: snapshot.web_public_url,
         web_trusted_hosts: snapshot.web_trusted_hosts,
+        web_allow_prompts: snapshot.web_allow_prompts,
         ..Sharing::default()
     }
 }

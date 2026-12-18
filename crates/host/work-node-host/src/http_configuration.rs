@@ -14,6 +14,8 @@ pub(super) struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_trusted_hosts: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_allow_prompts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_secret: Option<[u8; 20]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
@@ -139,6 +141,7 @@ pub(super) fn save_with_totp(
         && request.new_password.is_none()
         && request.web_public_url.is_none()
         && request.web_trusted_hosts.is_none()
+        && request.web_allow_prompts.is_none()
         && request.login_code_required.is_none()
         && request.device_name.is_none()
     {
@@ -167,6 +170,9 @@ pub(super) fn save_with_totp(
             .as_ref()
             .and_then(|saved| saved.web_trusted_hosts.clone()),
     };
+    let web_allow_prompts = request
+        .web_allow_prompts
+        .or_else(|| previous.as_ref().and_then(|saved| saved.web_allow_prompts));
     let device_name = match request.device_name {
         Some(name) => normalize_device_name(&name)?,
         None => previous
@@ -191,6 +197,7 @@ pub(super) fn save_with_totp(
         password_digest,
         web_public_url,
         web_trusted_hosts,
+        web_allow_prompts,
         totp_secret,
         device_name,
     };
@@ -253,6 +260,7 @@ mod tests {
                 new_password: Some("fixture-private-only".into()),
                 web_public_url: None,
                 web_trusted_hosts: None,
+                web_allow_prompts: None,
                 login_code_required: None,
                 enrollment_code: None,
                 device_name: None,
@@ -272,6 +280,7 @@ mod tests {
                     new_password: None,
                     web_public_url: None,
                     web_trusted_hosts: None,
+                    web_allow_prompts: None,
                     login_code_required: None,
                     enrollment_code: None,
                     device_name: None,
@@ -287,6 +296,7 @@ mod tests {
                 new_password: None,
                 web_public_url: None,
                 web_trusted_hosts: None,
+                web_allow_prompts: None,
                 login_code_required: None,
                 enrollment_code: None,
                 device_name: None,
@@ -381,6 +391,7 @@ mod tests {
                         new_password: None,
                         web_public_url: None,
                         web_trusted_hosts: None,
+                        web_allow_prompts: None,
                         login_code_required: None,
                         enrollment_code: None,
                         device_name: None,

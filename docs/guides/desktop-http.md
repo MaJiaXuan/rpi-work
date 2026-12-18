@@ -18,7 +18,7 @@ Desktop tasks launch the same window. The installed rpi-web extension serves bun
 
 ### Continue in a browser
 
-Before starting desktop, set `RPI_WORK_WEB_ALLOW_PROMPTS=1`. Save a shared password, enable Web and sign in through compatible rpi-web. Open sleeping sessions on desktop first. After a reply finishes, send up to 16 KiB of text from the browser and follow the same event stream.
+Under **Settings → Collaboration → Browser Access**, save a shared password, turn on **Allow Messages from the Browser**, and enable Web access. The switch defaults to off. Changing it restarts a running Web entrance. Sign in through compatible rpi-web and open sleeping sessions on desktop first. After a reply finishes, send up to 16 KiB of text from the browser and follow the same event stream.
 
 ## Configuration
 
@@ -27,7 +27,7 @@ Before starting desktop, set `RPI_WORK_WEB_ALLOW_PROMPTS=1`. Save a shared passw
 | `RPI_WORK_HTTP_BIND`, `RPI_WORK_HTTP_PORT` | Collaboration listener, initially `0.0.0.0:13031` |
 | `RPI_WORK_HTTP_PASSWORD` | Login password, falling back to `RPI_HTTP_PASSWORD` if unset. Required for headless startup |
 | `RPI_WORK_HTTP_PUBLIC_URL`, `RPI_WORK_HTTP_ALLOWED_HOSTS` | Public origin and extra Host authorities |
-| `RPI_WORK_WEB_ALLOW_PROMPTS=1` | Opt in to browser messages with saved password |
+| `RPI_WORK_WEB_ALLOW_PROMPTS=1` | Startup default until the browser message switch is saved. Requires a saved shared password |
 | `RPI_WORK_REMOTE_PROJECT_FILE_WRITES=1` | Opt in to authenticated remote editing at startup |
 | `RPI_WORK_WEB_LISTEN_PORT` | rpi-web port |
 | `RPI_WORK_HTTP_ASSETS`, `RPI_WORK_HTTP_WEB_PORT`, `RPI_WORK_WEB_PUBLIC_URL` | Legacy Web and proxy options |

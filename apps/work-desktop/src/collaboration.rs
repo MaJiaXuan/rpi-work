@@ -1692,6 +1692,42 @@ impl Shell {
             })
     }
 
+    fn set_web_allow_prompts(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
+            return;
+        };
+        if self.sharing_status_pending()
+            || self.local_access().ok().and_then(|s| s.web_allow_prompts) != Some(!enabled)
+        {
+            return;
+        }
+        self.collaboration.local_error = None;
+        self.collaboration.sharing_settings_notice = None;
+        let save = node.configure_sharing(serde_json::json!({"webAllowPrompts": enabled}));
+        self.collaboration.local_pending = Some(cx.spawn(async move |this, cx| {
+            let result = save.await.unwrap_or_else(|error| Err(error.to_string()));
+            let _ = this.update(cx, |shell, cx| {
+                shell.collaboration.local_pending = None;
+                match result {
+                    Ok(sharing) => {
+                        if sharing.web_allow_prompts != Some(enabled) {
+                            shell.collaboration.local_error = Some(shell.tr(
+                                "无法确认浏览器发送权限，请刷新后重试。",
+                                "Could not verify browser message permissions. Refresh and try again.",
+                            ).into());
+                        } else if sharing.web.enabled && !sharing.web.listening {
+                            shell.collaboration.local_error = Some(sharing.web.status.clone());
+                        }
+                        shell.collaboration.local = Some(sharing);
+                    }
+                    Err(error) => shell.collaboration.local_error = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn toggle_web_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(running) = self.web_access() else {
             return;

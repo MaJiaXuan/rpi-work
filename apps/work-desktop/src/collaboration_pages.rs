@@ -640,7 +640,30 @@ impl Shell {
             .child(self.text(self.tr("配对服务可用时，首次扫码可使用 Wi-Fi 或移动网络。设备会自动续签，撤销或丢失凭据后需重新扫码。","With the pairing service available, scan over Wi-Fi or mobile data. Credentials renew automatically. Scan again after revocation or credential loss."),13.,self.palette.muted))
     }
 
+    fn web_prompt_control(&self, enabled: bool, cx: &Context<Self>) -> Div {
+        let toggle = self
+            .setting_switch("web-allow-prompts", enabled)
+            .when(self.sharing_status_pending(), |switch| {
+                switch.opacity(0.55).tab_stop(false)
+            })
+            .when(!self.sharing_status_pending(), |switch| {
+                switch.on_click(cx.listener(move |shell, _, _, cx| {
+                    shell.set_web_allow_prompts(!enabled, cx);
+                }))
+            });
+        self.access_row(
+            "message-circle",
+            self.tr("允许浏览器发送消息", "Allow Messages from the Browser"),
+            self.tr(
+                "保存共享密码后，已登录的浏览器可向桌面上已打开且空闲的会话发送文本。更改会重启网页入口。",
+                "After you save a shared password, signed-in browsers can send text to open, idle desktop sessions. Changing this restarts Web access.",
+            ),
+            toggle,
+        )
+    }
+
     pub(crate) fn browser_security(&self, cx: &Context<Self>) -> Div {
+        let allow_prompts = self.local_access().ok().and_then(|s| s.web_allow_prompts);
         let hosts = self
             .local_access()
             .ok()
@@ -682,7 +705,14 @@ impl Shell {
                         self.tr("Web 信任域名", "Web Trusted Domains"),
                         &detail,
                         button,
-                    )),
+                    ))
+                    .when_some(allow_prompts, |card, enabled| {
+                        card.child(
+                            self.web_prompt_control(enabled, cx)
+                                .border_t_1()
+                                .border_color(self.palette.line),
+                        )
+                    }),
             )
             .when_some(self.collaboration.sharing_settings_notice, |body, msg| {
                 body.child(self.text(msg, 12., self.palette.success))

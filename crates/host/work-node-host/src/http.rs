@@ -127,6 +127,7 @@ pub struct Sharing {
     pub web_port: Option<WebPort>,
     pub web_public_url: Option<WebPublicUrl>,
     pub web_trusted_hosts: Option<Vec<String>>,
+    pub web_allow_prompts: Option<bool>,
 }
 type QrIssuer = Arc<dyn Fn() -> Result<work_node_service::QrAuthorization, String> + Send + Sync>;
 pub use work_http_component::MobileAuthorization;
@@ -201,6 +202,10 @@ impl OwnedSharing {
         if let Some(supervisor) = &self.attached_web {
             let (access, port) = supervisor.snapshot();
             info.web = access;
+            info.web_allow_prompts = self
+                .attached_settings
+                .as_ref()
+                .map(attached_web::Settings::prompts_enabled);
             if let Some(status) = &mut info.web_port {
                 status.listening = port;
             }
@@ -243,6 +248,17 @@ pub fn configure(request: Configure) -> Result<(), String> {
     let configuration_changed = request.configuration.is_some();
     let web_public_url_changed = request.web_public_url.is_some();
     let web_trusted_hosts_changed = request.web_trusted_hosts.is_some();
+    let web_allow_prompts = request.web_allow_prompts;
+    if let Some(enabled) = web_allow_prompts {
+        let settings = state
+            .attached_settings
+            .as_ref()
+            .filter(|_| state.attached_web.is_some())
+            .ok_or("当前 Web 入口不支持从浏览器发送消息。")?;
+        if enabled && settings.password_digest.is_none() && !password_changed {
+            return Err("请先保存共享密码，再允许浏览器发送消息。".into());
+        }
+    }
     let login_code_changed = request.login_code_required.is_some();
     let device_name_changed = request.device_name.is_some();
     if device_name_changed && state.info.device_name.is_none() {
@@ -314,7 +330,12 @@ pub fn configure(request: Configure) -> Result<(), String> {
         state.info.password.clear();
         state.info.password_configured = Some(true);
     }
-    if password_changed || web_trusted_hosts_changed {
+    if let Some(enabled) = web_allow_prompts
+        && let Some(settings) = &mut state.attached_settings
+    {
+        settings.allow_prompts = enabled;
+    }
+    if password_changed || web_trusted_hosts_changed || web_allow_prompts.is_some() {
         let enabled = state.snapshot().web.enabled;
         state.reconcile_web(enabled);
     }
@@ -957,6 +978,10 @@ fn prepare(
         bind,
         port: web_listen_port(port, saved_web_port.clone()),
         password_digest,
+        allow_prompts: saved
+            .as_ref()
+            .and_then(|saved| saved.web_allow_prompts)
+            .unwrap_or_else(|| std::env::var("RPI_WORK_WEB_ALLOW_PROMPTS").as_deref() == Ok("1")),
         trusted_hosts: saved
             .as_ref()
             .and_then(|saved| saved.web_trusted_hosts.clone())

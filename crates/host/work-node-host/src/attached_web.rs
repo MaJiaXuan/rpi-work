@@ -20,9 +20,14 @@ pub(crate) struct Settings {
     pub port: Result<u16, String>,
     pub password_digest: Option<[u8; 32]>,
     pub trusted_hosts: Vec<String>,
+    pub allow_prompts: bool,
 }
 
 impl Settings {
+    pub fn prompts_enabled(&self) -> bool {
+        self.allow_prompts && self.password_digest.is_some()
+    }
+
     fn listener(&self) -> Result<SocketAddr, String> {
         let bind = match self.bind {
             ip if self.password_digest.is_some() || ip.is_loopback() => ip,
@@ -334,7 +339,7 @@ impl Process {
             .stderr(Stdio::null());
         if let Some(digest) = &settings.password_digest {
             command.env("RPI_WEB_DESKTOP_PASSWORD_DIGEST", hex_digest(digest));
-            if std::env::var("RPI_WORK_WEB_ALLOW_PROMPTS").as_deref() == Ok("1") {
+            if settings.prompts_enabled() {
                 command.env("RPI_WEB_DESKTOP_ALLOW_PROMPTS", "1");
             }
         }

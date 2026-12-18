@@ -142,6 +142,8 @@ pub struct Snapshot {
     pub web_public_url: Option<WebPublicUrl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_trusted_hosts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_allow_prompts: Option<bool>,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +199,8 @@ pub struct Configure {
     /// Omitted preserves the setting. An empty list clears the trusted hosts.
     #[serde(default)]
     pub web_trusted_hosts: Option<Vec<String>>,
+    /// Omitted preserves the browser message permission.
+    pub web_allow_prompts: Option<bool>,
     /// Omitted preserves the name. An empty string restores the address label.
     pub device_name: Option<String>,
 }
