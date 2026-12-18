@@ -429,25 +429,11 @@ fn project_defaults_conflict(error: &ClientError) -> bool {
     ) || matches!(error, ClientError::Api { status, .. } if status.as_u16() == 409)
 }
 
-fn selectable(resource: &NativeResource) -> bool {
-    let facts = &resource.facts;
-    facts["installed"] == true
-        && facts["ownership"] == "resource"
-        && facts["recordedDigest"]
-            .as_str()
-            .is_some_and(|digest| facts["observed"]["sha256"] == digest)
-        && match resource.kind {
-            NativeKind::Package => facts["selectable"]["main_package"].is_object(),
-            NativeKind::Skill => facts["selectable"]["skills"][0].is_string(),
-            NativeKind::Extension => facts["selectable"]["extensions"][0].is_string(),
-        }
-}
-
 fn available(catalog: &NativeCatalog, kind: NativeKind, reference: &str) -> bool {
     catalog
         .resources
         .iter()
-        .any(|entry| entry.kind == kind && entry.reference == reference && selectable(entry))
+        .any(|entry| entry.kind == kind && entry.reference == reference && entry.is_selectable())
 }
 
 fn rejected(error: &ClientError) -> bool {
@@ -547,7 +533,10 @@ impl Shell {
             return;
         };
         if let Some(choice) = panel.suggested.take() {
-            if let Some(resource) = choice.resolve(catalog).filter(|entry| selectable(entry)) {
+            if let Some(resource) = choice
+                .resolve(catalog)
+                .filter(|entry| entry.is_selectable())
+            {
                 editor.set_kind(resource.kind);
                 let draft = editor.draft_mut();
                 if !selected_references(draft, resource.kind).contains(&resource.reference) {
@@ -1761,7 +1750,7 @@ impl Shell {
                                 receipt.success
                                     && entry.scope == NativeScope::Project
                                     && entry.kind == NativeKind::Skill
-                                    && selectable(entry)
+                                    && entry.is_selectable()
                                     && resource["name"] == entry.name
                                     && resource["recordedDigest"] == entry.facts["recordedDigest"]
                             })

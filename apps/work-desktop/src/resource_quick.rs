@@ -5,7 +5,7 @@ fn no_choices(catalog: &NativeCatalog, draft: &NativeSelection) -> bool {
     draft.main_package.is_empty()
         && draft.skills.is_empty()
         && draft.extensions.is_empty()
-        && !catalog.resources.iter().any(selectable)
+        && !catalog.resources.iter().any(NativeResource::is_selectable)
 }
 
 pub(super) const ROW_HEIGHT: f32 = 36.;
@@ -346,7 +346,7 @@ impl Shell {
             catalog
                 .resources
                 .iter()
-                .filter(|entry| entry.kind == category && selectable(entry))
+                .filter(|entry| entry.kind == category && entry.is_selectable())
                 .count()
         });
         let available = RESOURCE_KINDS

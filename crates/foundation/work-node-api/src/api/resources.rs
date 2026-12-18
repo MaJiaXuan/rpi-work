@@ -154,6 +154,24 @@ pub struct NativeResource {
 }
 
 impl NativeResource {
+    /// Whether this installation can be selected in an exact session configuration.
+    #[must_use]
+    pub fn is_selectable(&self) -> bool {
+        let facts = &self.facts;
+        facts["installed"] == true
+            && facts["ownership"] == "resource"
+            && facts["recordedDigest"].as_str().is_some_and(|digest| {
+                digest.len() == 64
+                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && facts["observed"]["sha256"] == digest
+            })
+            && match self.kind {
+                NativeKind::Package => facts["selectable"]["main_package"].is_object(),
+                NativeKind::Skill => facts["selectable"]["skills"][0].is_string(),
+                NativeKind::Extension => facts["selectable"]["extensions"][0].is_string(),
+            }
+    }
+
     /// Name to use when the node can copy the complete, observed installation.
     #[must_use]
     pub fn copy_name(&self) -> Option<&str> {

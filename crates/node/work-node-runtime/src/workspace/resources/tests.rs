@@ -41,17 +41,72 @@ fn fresh_native_null_operation_matches_typed_omitted_optional_binding() {
         binding,
         body: body.clone(),
     };
-    assert!(observation_matches(&body, &saved));
+    assert!(observation_matches("same-id", &body, &saved));
+    assert!(!observation_matches("other-session", &body, &saved));
     let mut old = body.clone();
     old["hostId"] = json!("old-generation");
-    assert!(!observation_matches(&old, &saved));
+    assert!(!observation_matches("same-id", &old, &saved));
     let mut stale = body.clone();
     stale["binding"]["revision"] = json!(2);
-    assert!(!observation_matches(&stale, &saved));
+    assert!(!observation_matches("same-id", &stale, &saved));
     let mut invalid = body;
     invalid["binding"]["revision"] = json!("1");
-    assert!(!observation_matches(&invalid, &saved));
+    assert!(!observation_matches("same-id", &invalid, &saved));
 }
+
+#[test]
+fn selection_rejects_other_project_references_and_unverified_bytes() {
+    use super::{
+        LocalWorkspace, NativeCatalog, NativeKind, NativeResource, NativeScope, resource_reference,
+    };
+
+    let verified = "a".repeat(64);
+    for (kind, selectable) in [
+        (
+            NativeKind::Package,
+            json!({"main_package":{"name":"demo","scope":"project"}}),
+        ),
+        (
+            NativeKind::Skill,
+            json!({"skills":["/project/.rpi/skills/demo/SKILL.md"]}),
+        ),
+        (
+            NativeKind::Extension,
+            json!({"extensions":["/project/.rpi/extensions/demo"]}),
+        ),
+    ] {
+        let facts = json!({
+            "installed": true,
+            "ownership": "resource",
+            "recordedDigest": verified,
+            "observed": {"sha256": verified},
+            "selectable": selectable,
+        });
+        let scope = NativeScope::Project;
+        let reference = resource_reference("alpha", scope, kind, "demo", &facts).unwrap();
+        let other = resource_reference("beta", scope, kind, "demo", &facts).unwrap();
+        let mut catalog = NativeCatalog {
+            profile: Value::Null,
+            diagnostics: Vec::new(),
+            protects_saved_references: true,
+            manages_global_resources: true,
+            resources: vec![NativeResource {
+                reference: reference.clone(),
+                scope,
+                kind,
+                name: "demo".into(),
+                facts,
+            }],
+        };
+        assert!(LocalWorkspace::resolve_selectable(&catalog, &reference, kind).is_ok());
+        assert!(LocalWorkspace::resolve_selectable(&catalog, &other, kind).is_err());
+        catalog.resources[0].facts["observed"]["sha256"] = json!("b".repeat(64));
+        assert!(LocalWorkspace::resolve_selectable(&catalog, &reference, kind).is_err());
+        catalog.resources[0].facts["observed"] = Value::Null;
+        assert!(LocalWorkspace::resolve_selectable(&catalog, &reference, kind).is_err());
+    }
+}
+
 #[test]
 fn immutable_identity_never_overwrites_and_bounds_inputs() {
     let root = tempdir();

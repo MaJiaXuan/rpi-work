@@ -210,8 +210,9 @@ pub(super) fn plain_directory(path: &Path, create: bool) -> Result<(), Workspace
     }
     Ok(())
 }
-fn observation_matches(actual: &Value, saved: &ResourceObservation) -> bool {
-    actual["hostId"] == saved.generation
+fn observation_matches(id: &str, actual: &Value, saved: &ResourceObservation) -> bool {
+    saved.session_id == id
+        && actual["hostId"] == saved.generation
         && serde_json::from_value::<NativeBinding>(actual["binding"].clone())
             .is_ok_and(|binding| binding == saved.binding)
 }
@@ -479,6 +480,20 @@ impl LocalWorkspace {
                 conflict("installed reference changed or is outside this project; refresh catalog")
             })
     }
+    fn resolve_selectable<'a>(
+        catalog: &'a NativeCatalog,
+        reference: &str,
+        expected: NativeKind,
+    ) -> Result<&'a NativeResource, WorkspaceError> {
+        let resource = Self::resolve(catalog, reference, Some(expected))?;
+        if !resource.is_selectable() {
+            return Err(conflict(
+                "installed resource could not be verified for session selection",
+            ));
+        }
+        Ok(resource)
+    }
+
     fn authorized_source(
         &self,
         service: &Service,
@@ -1145,10 +1160,7 @@ impl LocalWorkspace {
         target: NativeSelection,
     ) -> Result<ResourceSelection, WorkspaceError> {
         let catalog = self.catalog_for(service).await?;
-        let main = Self::resolve(&catalog, &target.main_package, Some(NativeKind::Package))?;
-        if main.facts["ownership"] != "resource" || main.facts["installed"] != true {
-            return Err(invalid("select a native manager-owned installed Package"));
-        }
+        let main = Self::resolve_selectable(&catalog, &target.main_package, NativeKind::Package)?;
         let root = PathBuf::from(
             main.facts["path"]
                 .as_str()
@@ -1168,10 +1180,7 @@ impl LocalWorkspace {
             references
                 .iter()
                 .map(|reference| {
-                    let r = Self::resolve(&catalog, reference, Some(expected))?;
-                    if r.facts["ownership"] != "resource" || r.facts["installed"] != true {
-                        return Err(invalid("resource is not manager-owned installed content"));
-                    }
+                    let r = Self::resolve_selectable(&catalog, reference, expected)?;
                     let field = if expected == NativeKind::Skill {
                         "skills"
                     } else {
@@ -1223,6 +1232,7 @@ impl LocalWorkspace {
         id: &str,
     ) -> Result<NativeSessionResources, WorkspaceError> {
         let _lease = self.inner.lifecycle.read().await;
+        let _read = self.native_read(id).await?;
         let service = self.native_service(id)?;
         let catalog = self.catalog_for(&service).await?;
         let saved = service
@@ -1241,9 +1251,12 @@ impl LocalWorkspace {
             desired: self.project_selection(&catalog, &c.selection),
             historical_observation: c.observation.as_ref().map(|o| o.body.clone()),
         });
-        let _read = self.native_read(id).await?;
         let (actual, diagnostic) = match service.live_session(id).await {
-            Some(host) => match host.resource_state().await { Ok(state) => (Some(state.body), None), Err(e) => (None, Some(e.to_string())) },
+            Some(host) => match host.resource_state().await {
+                Ok(state) if state.session_id == id => (Some(state.body), None),
+                Ok(_) => (None, Some("Native resource state belongs to a different session.".into())),
+                Err(error) => (None, Some(error.to_string())),
+            },
             None => (None, Some("No live verified host; saved observations are historical. Read blocked history or reopen/recover the original operation.".into())),
         };
         let pending = operations.last().filter(|op| {
@@ -1264,7 +1277,7 @@ impl LocalWorkspace {
             saved
                 .as_ref()
                 .and_then(|c| c.observation.as_ref())
-                .is_some_and(|o| observation_matches(a, o))
+                .is_some_and(|o| observation_matches(id, a, o))
         }) {
             NativeReadiness::Verified
         } else if actual.is_some() {

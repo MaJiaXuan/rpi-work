@@ -13,7 +13,7 @@ fn matching_choices<'a>(
         .iter()
         .filter(|entry| {
             entry.kind == kind
-                && selectable(entry)
+                && entry.is_selectable()
                 && (query.is_empty()
                     || super::super::matches_installed_search(entry, description(entry), &query))
         })
@@ -38,7 +38,7 @@ impl Shell {
             .find(|entry| {
                 entry.kind == NativeKind::Package
                     && entry.reference == draft.main_package
-                    && selectable(entry)
+                    && entry.is_selectable()
             })
             .map(|entry| work_core::api::PackageAppearance {
                 package: entry.name.clone(),
@@ -159,7 +159,7 @@ impl Shell {
         let available = catalog
             .resources
             .iter()
-            .any(|entry| entry.kind == kind && selectable(entry));
+            .any(|entry| entry.kind == kind && entry.is_selectable());
         let hint = match kind {
             NativeKind::Package => self.tr(
                 "选择一个主包，可再添加技能和扩展。",
@@ -321,7 +321,7 @@ impl Shell {
                     && catalog
                         .resources
                         .iter()
-                        .any(|entry| entry.kind == kind && selectable(entry)),
+                        .any(|entry| entry.kind == kind && entry.is_selectable()),
                 |list| {
                     list.child(
                         self.text(
@@ -493,13 +493,15 @@ mod tests {
 
     #[test]
     fn search_respects_kind_and_verification_without_hiding_saved_references_from_validation() {
+        let verified = "a".repeat(64);
+        let changed = "b".repeat(64);
         let entry = |name: &str, kind, digest: &str| NativeResource {
             reference: name.into(),
             scope: NativeScope::Project,
             kind,
             name: name.into(),
             facts: json!({
-                "installed":true, "ownership":"resource", "recordedDigest":"verified",
+                "installed":true, "ownership":"resource", "recordedDigest":verified,
                 "observed":{"sha256":digest},
                 "selectable":{"main_package":{},"skills":["SKILL.md"],"extensions":["lib"]}
             }),
@@ -509,10 +511,10 @@ mod tests {
             manages_global_resources: true,
             profile: json!(null),
             resources: vec![
-                entry("docs", NativeKind::Package, "verified"),
-                entry("review", NativeKind::Skill, "verified"),
-                entry("docs-check", NativeKind::Skill, "verified"),
-                entry("docs-old", NativeKind::Skill, "changed"),
+                entry("docs", NativeKind::Package, &verified),
+                entry("review", NativeKind::Skill, &verified),
+                entry("docs-check", NativeKind::Skill, &verified),
+                entry("docs-old", NativeKind::Skill, &changed),
             ],
             diagnostics: vec![],
         };
