@@ -1,4 +1,5 @@
 //! Bundled `WorkrPi` workbench operations and offline help.
+mod mobile;
 mod tools;
 
 use rpi_plugin_sdk::{
@@ -60,6 +61,12 @@ extern "C" fn destroy(handle: StepHandle) {
 fn append_guidance(event: &str) -> Option<String> {
     let event: Value = serde_json::from_str(event).ok()?;
     let base = event.get("systemPrompt")?.as_str()?;
+    if event["clientSurface"] == "app" {
+        const APP_MARKER: &str = "<rpi_work_app>";
+        return (!base.contains(APP_MARKER)).then(|| format!(
+            "{base}\n\n{APP_MARKER}\nThis turn was sent from WorkrPi App. For App controls, use app-docs when available and name the actual controls. Use app-tools for project and conversation context and verified project-relative file links. Return Markdown links for the user to tap. Use the session's existing tools for normal project work.\n</rpi_work_app>"
+        ));
+    }
     (!base.contains(MARKER)).then(|| format!("{base}\n\n{MARKER}\n{PROMPT}\n</rpi_work_desktop>"))
 }
 
@@ -103,6 +110,14 @@ rpi_plugin_sdk::export_plugin!(|api| {
     );
     if status != 0 {
         return status;
+    }
+    // Older hosts reject the new metadata field and keep their existing
+    // desktop resource set. Do not register unscoped App tools there.
+    if mobile::scope(api, TOOL, "default") && mobile::scope(api, "desktop-tools", "default") {
+        let status = mobile::register(api);
+        if status != 0 {
+            return status;
+        }
     }
     api.register_before_agent_start.map_or(0, |register| {
         register(before_agent_start, free_string, api.user_data)

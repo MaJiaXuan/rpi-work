@@ -126,6 +126,59 @@ fn test_node(
     (owner, config)
 }
 
+#[tokio::test]
+async fn app_origin_is_attached_by_the_authenticated_listener() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let (owner, config) = test_node(&root, &data);
+    let session = owner.create_session(None).await.unwrap();
+    let identity = MobileTlsIdentity::load_or_create(&data).unwrap();
+    let stored: Value =
+        serde_json::from_slice(&fs::read(data.join(IDENTITY_FILE)).unwrap()).unwrap();
+    let der: Vec<u8> = serde_json::from_value(stored["certificate_der"].clone()).unwrap();
+    let client = trusted_client(&der).build().unwrap();
+    let mut mobile = HttpServer::start_mobile_tls(
+        owner.clone(),
+        config.clone(),
+        Some(Sha256::digest(TEST_PASSWORD).into()),
+        work_node_service::SharingControl::new(true),
+        identity,
+    )
+    .unwrap();
+    let mut plain = HttpServer::start(owner.clone(), config).unwrap();
+    plain.sharing_control().set_enabled(true);
+    for (server, scheme, source) in [
+        (&mobile, "https", json!("app")),
+        (&plain, "http", Value::Null),
+    ] {
+        let origin = format!("{scheme}://{}", server.address());
+        let ticket = server.issue_qr_authorization().unwrap();
+        let auth = post(&client, &origin, REDEEM, json!({"ticket":ticket.ticket})).await;
+        let cookie = auth_cookie(&auth, scheme == "https");
+        let path = format!("{origin}/api/v1/sessions/{session}/commands");
+        let send = |payload| {
+            client
+                .post(&path)
+                .header("cookie", cookie)
+                .header("x-rpi-web", "1")
+                .json(&payload)
+                .send()
+        };
+        let reply = send(json!({"type":"queue_message","message":"check-client-surface"}))
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(
+            reply.json::<Value>().await.unwrap()["data"]["clientSurface"],
+            source
+        );
+        assert_eq!(send(json!({"type":"queue_message","message":"check-client-surface","clientSurface":"app"})).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    mobile.drain().await.unwrap();
+    plain.drain().await.unwrap();
+    owner.shutdown().await;
+}
+
 async fn open_ws(
     mobile: &HttpServer,
     der: Vec<u8>,

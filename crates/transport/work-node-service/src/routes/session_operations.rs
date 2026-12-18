@@ -1,19 +1,31 @@
 //! One command/config/Dialog mapping for HTTP and realtime. No new owner or
 //! arbitrary HTTP/JSON-RPC envelope forwarding is introduced here.
 use super::{ApiError, StatusCode, text};
+use crate::ServerState;
 use serde_json::{Value, json};
 use work_node_api::api::realtime::RealtimeOperationKind;
-use work_node_runtime::workspace::LocalWorkspace;
+use work_node_runtime::workspace::CommandOrigin;
 
 pub(crate) async fn perform(
-    workspace: &LocalWorkspace,
+    state: &ServerState,
     session_id: &str,
     kind: RealtimeOperationKind,
     body: &Value,
 ) -> Result<Value, ApiError> {
+    let workspace = &state.workspace;
     match kind {
         RealtimeOperationKind::SessionCommand => Ok(json!(
-            workspace.command::<Value>(session_id, body.clone()).await?
+            workspace
+                .command_from::<Value>(
+                    session_id,
+                    body.clone(),
+                    if state.mobile_app {
+                        CommandOrigin::App
+                    } else {
+                        CommandOrigin::Unspecified
+                    }
+                )
+                .await?
         )),
         RealtimeOperationKind::SetConfiguration => {
             let value = body

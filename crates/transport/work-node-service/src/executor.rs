@@ -247,7 +247,7 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
         }
         Ok(Prepared::Execute(OperationClaim::Execute(permit))) => {
             let outcome = match routes::session_operations::perform(
-                &state.workspace,
+                &state,
                 permit.session_id(),
                 permit.kind(),
                 permit.payload(),
@@ -268,7 +268,7 @@ async fn execute_realtime(state: Arc<ServerState>, request: RealtimeRequest) {
             session_id,
             payload,
         }) => routes::session_operations::perform(
-            &state.workspace,
+            &state,
             &session_id,
             RealtimeOperationKind::SessionCommand,
             &payload,

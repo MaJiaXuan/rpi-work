@@ -89,6 +89,10 @@ Search settings for themes, accents, avatars, timestamps, fonts, spacing, width,
 
 Project resources apply to new sessions. Wait for idle to edit existing ones. Choose installed packages, skills, extensions, guidance and tool permissions. Incomplete catalogs limit selection to known tools. Install resources on desktop.
 
+### App-originated turns
+
+In desktop-hosted default native RPI sessions, the App HTTPS entrance marks the origin of sent and queued messages. A compatible rpi runtime offers `app-docs` and `app-tools` alongside the session’s allowed general-purpose tools. Tap verified file links in replies to open them. Desktop turns use the desktop tools. Explicit resource configurations still control tool availability, and older rpi runtimes keep their existing configuration.
+
 ## Local build
 
 Use Flutter 3.50.1, Dart 3.14, JDK 21, Android SDK 36 and NDK 28.2.13676358. iOS requires full Xcode, the iOS SDK and signing for devices.

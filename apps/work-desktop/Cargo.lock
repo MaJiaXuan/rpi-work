@@ -1857,6 +1857,7 @@ dependencies = [
  "desktop-tools-protocol",
  "rpi-plugin-sdk",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

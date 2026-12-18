@@ -58,6 +58,22 @@ mod usage;
 mod user_activity;
 use migration::{load_aliases, migrate_registries};
 
+/// The authorized ingress chosen by the node, independent of request JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandOrigin {
+    Unspecified,
+    App,
+}
+
+impl CommandOrigin {
+    fn surface(self, command: &str, ready: &Value) -> Option<&'static str> {
+        (self == Self::App
+            && matches!(command, "prompt" | "queue_message")
+            && ready["clientSurfaceVersion"] == 1)
+            .then_some("app")
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LocalError {
     #[error("local workspace I/O: {0}")]
@@ -1617,6 +1633,21 @@ impl LocalWorkspace {
         session_id: &str,
         payload: Value,
     ) -> Result<HostResponse<T>, WorkspaceError> {
+        self.command_from(session_id, payload, CommandOrigin::Unspecified)
+            .await
+    }
+
+    pub async fn command_from<T: for<'de> Deserialize<'de>>(
+        &self,
+        session_id: &str,
+        payload: Value,
+        origin: CommandOrigin,
+    ) -> Result<HostResponse<T>, WorkspaceError> {
+        if payload.get("clientSurface").is_some() {
+            return Err(WorkspaceError::Local(LocalError::InvalidInput(
+                "clientSurface is assigned by the node".into(),
+            )));
+        }
         if self.contains_agent_session(session_id)? {
             return self.agent_command(session_id, payload).await;
         }
@@ -1656,10 +1687,11 @@ impl LocalWorkspace {
         // Shutdown may interrupt an unresponsive request. Project removal instead
         // rejects commands already admitted to the selected native service.
         let _command = self.track_native_command(&service.config.project)?;
+        let surface = origin.surface(&command.kind, &host.ready());
         if ordered {
             let profile = access::host_prompt_profile(&host.ready()["promptContent"]);
             access::validate_prompt_content(&payload, &profile)?;
-            let payload = if self
+            let mut payload = if self
                 .expand_skill_command(&host, &service, &mut command)
                 .await?
             {
@@ -1669,6 +1701,16 @@ impl LocalWorkspace {
             } else {
                 payload
             };
+            if let Some(surface) = surface {
+                payload["clientSurface"] = json!(surface);
+                let mut envelope = payload.clone();
+                envelope["id"] = json!("00000000-0000-0000-0000-000000000000");
+                let profile = rpi_extcore::prompt::PromptProfile::from_ready(&profile)
+                    .map_err(|_| unsupported("prompt_content", "native prompt profile"))?;
+                profile
+                    .validate_command(&envelope)
+                    .map_err(LocalError::InvalidInput)?;
+            }
             drop(lease);
             // HostSession::send does not validate prompts and replaces id with
             // a UUID. The validator reserves that exact envelope size above.
@@ -1685,6 +1727,11 @@ impl LocalWorkspace {
         }
         self.expand_skill_command(&host, &service, &mut command)
             .await?;
+        if let Some(surface) = surface {
+            command
+                .payload
+                .insert("clientSurface".into(), json!(surface));
+        }
         // The host is guaranteed live after open, but waiting for its response
         // must not prevent shutdown from stopping an unresponsive child.
         drop(lease);
