@@ -134,8 +134,8 @@ actions! {
     NodeRefresh => ("nodes.refresh", "", "刷新本机协同状态", "Refresh local collaboration status"),
     Updates => ("updates.check", "", "检查桌面应用更新", "Check for desktop application updates"),
     McpList => ("mcp.list", "", "列出本机 MCP 服务器名称及传输类型", "List local MCP servers and their transports"),
-    McpAdd => ("mcp.add", "name, url", "新增本机 HTTP MCP 服务器配置", "Add a local HTTP MCP server"),
-    McpUpdate => ("mcp.update", "name, url", "更新已有 HTTP MCP 服务器并保留其他配置", "Update an HTTP MCP server's address"),
+    McpAdd => ("mcp.add", "name, url, headers?", "新增本机 HTTP MCP 服务器，可选请求头", "Add a local HTTP MCP server with optional headers"),
+    McpUpdate => ("mcp.update", "name, url, headers?", "更新 HTTP MCP 地址，可选替换请求头", "Update an HTTP MCP address and optionally replace headers"),
 }
 impl Action {
     fn catalog(disabled: &BTreeSet<String>) -> Vec<Value> {
@@ -179,6 +179,9 @@ impl Action {
             };
             let valid = match name {
                 "changes" | "definition" => value.is_object(),
+                "headers" => value
+                    .as_object()
+                    .is_some_and(|headers| headers.values().all(Value::is_string)),
                 "enabled" | "pinned" | "checked" | "staged" | "compare" => value.is_boolean(),
                 "offset" => value.as_u64().is_some_and(|n| usize::try_from(n).is_ok()),
                 "mode" if self == Self::FileSearch => {
@@ -1005,7 +1008,11 @@ impl Shell {
 }
 fn mcp_action(action: Action, args: &Value) -> Reply {
     let path = mcp_config::config_path().map_err(|e| format!("MCP configuration: {e:?}"))?;
-    let config = mcp_config::load(&path).map_err(|e| format!("MCP configuration: {e:?}"))?;
+    mcp_action_at(&path, action, args)
+}
+
+fn mcp_action_at(path: &Path, action: Action, args: &Value) -> Reply {
+    let config = mcp_config::load(path).map_err(|e| format!("MCP configuration: {e:?}"))?;
     let servers = config["mcpServers"]
         .as_object()
         .ok_or("Invalid MCP configuration")?;
@@ -1022,7 +1029,8 @@ fn mcp_action(action: Action, args: &Value) -> Reply {
         (Action::McpUpdate, Some(value)) if mcp_config::http_url(value).is_some() => Some(value),
         _ => return Err("No existing HTTP MCP server with that name".into()),
     };
-    mcp_config::save(&path, name, url, original).map_err(|e| format!("MCP save: {e:?}"))?;
+    let headers = args.get("headers").and_then(Value::as_object);
+    mcp_config::save(path, name, url, original, headers).map_err(|e| format!("MCP save: {e:?}"))?;
     Ok(json!({"status":"saved","name":name}))
 }
 
@@ -1255,6 +1263,50 @@ mod tests {
     }
 
     #[test]
+    fn mcp_actions_save_headers_without_exposing_them_in_replies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let url = "https://docs.example/mcp";
+        let fixture = json!({"Authorization":"Bearer fixture-token"});
+        let add = json!({"name":"docs", "url":url, "headers":fixture});
+        let saved = json!({"status":"saved", "name":"docs"});
+        Action::McpAdd.validate(&add).unwrap();
+        assert_eq!(mcp_action_at(&path, Action::McpAdd, &add).unwrap(), saved);
+        assert_eq!(
+            mcp_config::load(&path).unwrap()["mcpServers"]["docs"]["headers"],
+            fixture
+        );
+        let update = json!({"name":"docs", "url":url});
+        assert_eq!(
+            mcp_action_at(&path, Action::McpUpdate, &update).unwrap(),
+            saved
+        );
+        assert_eq!(
+            mcp_config::load(&path).unwrap()["mcpServers"]["docs"]["headers"],
+            fixture
+        );
+        assert_eq!(
+            mcp_action_at(&path, Action::McpList, &json!({})).unwrap(),
+            json!({"servers":[{"name":"docs", "transport":"http"}]})
+        );
+        let invalid = json!({"name":"docs", "url":url, "headers":{"Host":"fixture-token"}});
+        assert_eq!(
+            mcp_action_at(&path, Action::McpUpdate, &invalid).unwrap_err(),
+            "MCP save: Headers"
+        );
+        let clear = json!({"name":"docs", "url":url, "headers":{}});
+        assert_eq!(
+            mcp_action_at(&path, Action::McpUpdate, &clear).unwrap(),
+            saved
+        );
+        assert!(
+            mcp_config::load(&path).unwrap()["mcpServers"]["docs"]
+                .get("headers")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn catalog_is_unique_and_matches_executable_argument_contracts() {
         let mut ids = std::collections::HashSet::new();
         for entry in Action::catalog(&BTreeSet::new()) {
@@ -1266,6 +1318,13 @@ mod tests {
             );
         }
         assert!(Action::McpAdd.validate(&json!({"name":"docs"})).is_err());
+        for headers in [json!([]), Value::Null, json!({"X-Test": 3})] {
+            let args = json!({"name":"docs", "url":"https://example.com/mcp", "headers":headers});
+            assert_eq!(
+                Action::McpUpdate.validate(&args).unwrap_err(),
+                "Invalid argument: headers"
+            );
+        }
         assert!(
             Action::Install
                 .validate(&json!({"name":"x","trust":true}))

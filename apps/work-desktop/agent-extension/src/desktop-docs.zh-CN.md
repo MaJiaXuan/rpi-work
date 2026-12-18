@@ -34,7 +34,7 @@
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
+文件路径属于当前项目。浏览器的 `id` 来自 `browser.list`。资源种类可选 `extension`、`package`、`skill`、`plugin`。安装本地资源时传入 `source`；导入桌面插件 TAR 时使用当前项目内的文件路径。操作返回 `awaiting_trust` 或 `awaiting_confirmation` 时，用户可在工作台核对内容并确认。随后调用 `resources.list` 核对实际安装项。`providers.add` 可携带模型目录格式的 `definition`；API Key 在桌面表单填写。`mcp.add` 和 `mcp.update` 支持可选的 `headers` 对象，值为字符串。省略时保留已保存的请求头，传入 `{}` 可清空。工具参数可能被记录，请在「设置 → 集成 → 工具与 MCP → MCP 服务器」中填写凭据。MCP 保存后，加载相应适配器的会话按该适配器的配置生效。工具的 MCP 列表只返回名称和传输类型。
 
 ### 项目查询与面板操作
 

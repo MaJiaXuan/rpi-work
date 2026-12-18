@@ -10,7 +10,7 @@ use gpui::{
     ClipboardItem, Context, Div, Entity, EntityInputHandler, Focusable, Window, div, prelude::*,
 };
 use gpui_component::input::{Input, InputState};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{
     Shell,
@@ -31,17 +31,25 @@ impl Panel {
 
     fn finish_composition(&self, window: &mut Window, cx: &mut Context<Shell>) -> bool {
         self.editor.as_ref().is_some_and(|editor| {
-            [&editor.name, &editor.url].into_iter().any(|field| {
-                field.read(cx).focus_handle(cx).is_focused(window)
-                    && field.update(cx, |input, cx| {
-                        if input.marked_text_range(window, cx).is_none() {
-                            return false;
-                        }
-                        input.unmark_text(window, cx);
-                        cx.notify();
-                        true
-                    })
-            })
+            [&editor.name, &editor.url]
+                .into_iter()
+                .chain(
+                    editor
+                        .headers
+                        .iter()
+                        .flat_map(|row| [&row.name, &row.value]),
+                )
+                .any(|field| {
+                    field.read(cx).focus_handle(cx).is_focused(window)
+                        && field.update(cx, |input, cx| {
+                            if input.marked_text_range(window, cx).is_none() {
+                                return false;
+                            }
+                            input.unmark_text(window, cx);
+                            cx.notify();
+                            true
+                        })
+                })
         })
     }
 
@@ -52,6 +60,7 @@ impl Panel {
             let name = editor.name.read(cx).value();
             let url = editor.url.read(cx).value();
             !mcp_draft_changed(editor.original.as_ref(), &name, &url)
+                && matches!(editor.header_changes(cx), Ok(None))
         });
     }
 }
@@ -61,6 +70,64 @@ struct Editor {
     original: Option<(String, Value)>,
     name: Entity<InputState>,
     url: Entity<InputState>,
+    headers: Vec<HeaderRow>,
+}
+
+impl Editor {
+    fn header_changes(&self, cx: &gpui::App) -> Result<Option<Map<String, Value>>, ConfigError> {
+        let mut headers = Map::new();
+        for row in &self.headers {
+            let name = row.name.read(cx).value();
+            let value = row.value.read(cx).value();
+            if name.is_empty() && value.is_empty() {
+                continue;
+            }
+            if headers
+                .insert(name.to_string(), json!(value.as_str()))
+                .is_some()
+            {
+                return Err(ConfigError::Headers);
+            }
+        }
+        let original = self
+            .original
+            .iter()
+            .flat_map(|(_, server)| configured_headers(server));
+        let original: Map<_, _> = original
+            .map(|(name, value)| (name.to_owned(), json!(value)))
+            .collect();
+        Ok((headers != original).then_some(headers))
+    }
+}
+
+struct HeaderRow {
+    name: Entity<InputState>,
+    value: Entity<InputState>,
+}
+
+impl HeaderRow {
+    fn new(name: &str, value: &str, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        Self {
+            name: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(name.to_owned())
+                    .placeholder("Authorization")
+            }),
+            value: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(value.to_owned())
+                    .masked(true)
+            }),
+        }
+    }
+}
+
+fn configured_headers(server: &Value) -> impl Iterator<Item = (&str, &str)> {
+    server["headers"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)))
 }
 
 fn mcp_draft_changed(original: Option<&(String, Value)>, name: &str, url: &str) -> bool {
@@ -92,6 +159,10 @@ impl ConfigError {
             Self::Url => shell.tr(
                 "请输入有效的 HTTP(S) MCP URL，地址中不要包含用户名、密码或片段。",
                 "Enter a valid HTTP(S) MCP URL without a username, password, or fragment.",
+            ),
+            Self::Headers => shell.tr(
+                "请检查请求头名称和值。名称不能重复，也不能使用协议保留的请求头。",
+                "Check the header names and values. Header names must be unique and cannot be reserved by the protocol.",
             ),
             Self::Duplicate => shell.tr(
                 "同名服务器已存在，请更换名称。",
@@ -174,6 +245,11 @@ impl Shell {
                 .default_value(url)
                 .placeholder("https://example.com/mcp")
         });
+        let headers = original
+            .iter()
+            .flat_map(|(_, server)| configured_headers(server))
+            .map(|(name, value)| HeaderRow::new(name, value, window, cx))
+            .collect();
         if original.is_some() {
             url.update(cx, |input, cx| input.focus(window, cx));
         } else {
@@ -184,6 +260,7 @@ impl Shell {
             original,
             name,
             url,
+            headers,
         });
         self.mcp_settings.notice = None;
         cx.notify();
@@ -202,7 +279,10 @@ impl Shell {
             |(name, value)| (name.clone(), Some(value)),
         );
         let url = editor.url.read(cx).value();
-        match save(&path, &name, &url, original) {
+        let result = editor
+            .header_changes(cx)
+            .and_then(|headers| save(&path, &name, &url, original, headers.as_ref()));
+        match result {
             Ok(config) => {
                 self.mcp_settings.config = Some((path, config));
                 self.mcp_settings.editor = None;
@@ -296,7 +376,7 @@ impl Shell {
                         .child(self.text(name.clone(), 13.0, palette.text).truncate())
                         .child(self.text(label, 12.0, palette.muted).truncate())
                         .child(div().flex().flex_wrap().gap_2().when(endpoint.is_some(), |row| row.child(
-                            self.setting_choice(gpui::SharedString::from(format!("mcp-edit-{name}")), self.tr("编辑 URL", "Edit URL"), false)
+                            self.setting_choice(gpui::SharedString::from(format!("mcp-edit-{name}")), self.tr("编辑服务器", "Edit Server"), false)
                                 .on_click(cx.listener(move |shell, _, window, cx| shell.edit_mcp_server(Some(name.clone()), window, cx)))
                         )).when_some(args.filter(|_| can_use), |row, args| row.child(
                             self.setting_choice(copy_id, self.tr("复制会话用法", "Copy Session Instructions"), false)
@@ -319,6 +399,7 @@ impl Shell {
                 .child(Input::new(&editor.name).disabled(editor.original.is_some()))
                 .child(self.text(self.tr("Streamable HTTP URL", "Streamable HTTP URL"), 13.0, palette.text))
                 .child(Input::new(&editor.url))
+                .child(self.mcp_header_fields(editor, cx))
                 .child(div().flex().gap_2()
                     .child(self.setting_choice("mcp-save", self.tr("保存", "Save"), true)
                         .on_click(cx.listener(|shell, _, window, cx| shell.save_mcp_server(window, cx))))
@@ -327,6 +408,62 @@ impl Shell {
                             shell.cancel_mcp_editor(window, cx);
                         }))))))
             .when_some(panel.notice.as_ref(), |card, (message, error)| card.child(self.text(message.clone(), 13.0, if *error { palette.danger } else { palette.muted })))
+    }
+
+    fn mcp_header_fields(&self, editor: &Editor, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.text(
+                self.tr("请求头（可选）", "Request Headers (Optional)"),
+                13.0,
+                self.palette.text,
+            ))
+            .children(editor.headers.iter().map(|row| {
+                let id = row.name.entity_id();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&row.name)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&row.value).mask_toggle()),
+                    )
+                    .child(
+                        self.setting_choice(
+                            ("mcp-remove-header", id),
+                            self.tr("移除", "Remove"),
+                            false,
+                        )
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            if let Some(editor) = &mut shell.mcp_settings.editor {
+                                editor.headers.retain(|row| row.name.entity_id() != id);
+                                cx.notify();
+                            }
+                        })),
+                    )
+            }))
+            .child(
+                div().child(
+                    self.setting_choice(
+                        "mcp-add-header",
+                        self.tr("添加请求头", "Add Header"),
+                        false,
+                    )
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        if let Some(editor) = &mut shell.mcp_settings.editor {
+                            let row = HeaderRow::new("", "", window, cx);
+                            row.name.update(cx, |input, cx| input.focus(window, cx));
+                            editor.headers.push(row);
+                            cx.notify();
+                        }
+                    })),
+                ),
+            )
     }
 }
 
@@ -369,7 +506,14 @@ mod tests {
             }),
         )
         .unwrap();
-        let saved = save(&path, "docs", "https://new.example/mcp", Some(&original)).unwrap();
+        let saved = save(
+            &path,
+            "docs",
+            "https://new.example/mcp",
+            Some(&original),
+            None,
+        )
+        .unwrap();
         assert_eq!(saved["mcpServers"]["local"], stdio);
         assert_eq!(saved["metadata"]["retain"], true);
         let mut expected = original.clone();
@@ -377,11 +521,17 @@ mod tests {
         assert_eq!(saved["mcpServers"]["docs"], expected);
         assert_eq!(load(&path), Ok(saved));
         assert_eq!(
-            save(&path, "docs", "https://stale.example/mcp", Some(&original)),
+            save(
+                &path,
+                "docs",
+                "https://stale.example/mcp",
+                Some(&original),
+                None
+            ),
             Err(ConfigError::Changed)
         );
         assert_eq!(
-            save(&path, "docs", "https://duplicate.example/mcp", None),
+            save(&path, "docs", "https://duplicate.example/mcp", None, None),
             Err(ConfigError::Duplicate)
         );
     }
@@ -396,21 +546,21 @@ mod tests {
             "https://user:password@localhost/mcp",
             "https://localhost/mcp#section",
         ] {
-            assert_eq!(save(&path, "docs", url, None), Err(ConfigError::Url));
+            assert_eq!(save(&path, "docs", url, None, None), Err(ConfigError::Url));
         }
         assert_eq!(
-            save(&path, "bad.name", "http://127.0.0.1:8931/mcp", None),
+            save(&path, "bad.name", "http://127.0.0.1:8931/mcp", None, None),
             Err(ConfigError::Name)
         );
         assert!(!path.exists());
-        let saved = save(&path, "local-docs", "http://127.0.0.1:8931/mcp", None).unwrap();
+        let saved = save(&path, "local-docs", "http://127.0.0.1:8931/mcp", None, None).unwrap();
         assert_eq!(
             saved["mcpServers"]["local-docs"]["url"],
             "http://127.0.0.1:8931/mcp"
         );
         fs::write(&path, b"{\"mcpServers\":[]}").unwrap();
         assert_eq!(
-            save(&path, "docs", "https://example.com/mcp", None),
+            save(&path, "docs", "https://example.com/mcp", None, None),
             Err(ConfigError::Read)
         );
         assert_eq!(fs::read(&path).unwrap(), b"{\"mcpServers\":[]}");

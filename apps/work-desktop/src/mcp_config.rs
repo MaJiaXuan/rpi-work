@@ -1,6 +1,7 @@
 //! Local rpi MCP configuration shared by settings and desktop tools.
 use super::session_storage;
-use serde_json::{Value, json};
+use rpi_extcore::external_tools::{HttpToolServer, ToolServer};
+use serde_json::{Map, Value, json};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -12,6 +13,7 @@ pub(super) enum ConfigError {
     Link,
     Name,
     Url,
+    Headers,
     Duplicate,
     Changed,
     Write,
@@ -62,6 +64,7 @@ pub(super) fn save(
     name: &str,
     input: &str,
     original: Option<&Value>,
+    headers: Option<&Map<String, Value>>,
 ) -> Result<Value, ConfigError> {
     if name.is_empty()
         || name.len() > 64
@@ -72,6 +75,22 @@ pub(super) fn save(
         return Err(ConfigError::Name);
     }
     let url = parse_endpoint(input).ok_or(ConfigError::Url)?;
+    if let Some(headers) = headers {
+        let headers = headers
+            .iter()
+            .map(|(key, value)| {
+                let value = value.as_str().ok_or(ConfigError::Headers)?;
+                Ok((key.clone(), value.to_owned()))
+            })
+            .collect::<Result<_, ConfigError>>()?;
+        ToolServer::Http(HttpToolServer {
+            name: name.into(),
+            url: url.to_string(),
+            headers,
+        })
+        .validate()
+        .map_err(|_| ConfigError::Headers)?;
+    }
     let directory = path.parent().ok_or(ConfigError::Directory)?;
     fs::create_dir_all(directory).map_err(|_| ConfigError::Write)?;
     let lock = fs::OpenOptions::new()
@@ -97,6 +116,16 @@ pub(super) fn save(
     }
     let mut server = original.cloned().unwrap_or_else(|| json!({}));
     server["url"] = json!(url.as_str());
+    if let Some(headers) = headers {
+        if headers.is_empty() {
+            server
+                .as_object_mut()
+                .ok_or(ConfigError::Read)?
+                .remove("headers");
+        } else {
+            server["headers"] = json!(headers);
+        }
+    }
     servers.insert(name.into(), server);
     session_storage::write(path, &config).map_err(|_| ConfigError::Write)?;
     Ok(config)
@@ -114,6 +143,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_or_duplicate_headers_leave_the_configuration_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        let url = "https://docs.example/mcp";
+        let initial = save(&path, "docs", url, None, None).unwrap();
+        let original = &initial["mcpServers"]["docs"];
+        for headers in [
+            json!({"Bad Name": "fixture"}),
+            json!({"Authorization": "first", "authorization": "second"}),
+            json!({"Authorization": "Bearer fixture\r\nX-Other: wrong"}),
+            json!({"Mcp-Session-Id": "fixture"}),
+        ] {
+            assert_eq!(
+                save(&path, "docs", url, Some(original), headers.as_object()),
+                Err(ConfigError::Headers),
+            );
+            assert_eq!(load(&path).unwrap(), initial);
+        }
+    }
+
+    #[test]
     fn editing_an_endpoint_preserves_credentials_and_rejects_stale_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mcp.json");
@@ -123,7 +173,7 @@ mod tests {
         }, "other":true});
         session_storage::write(&path, &initial).unwrap();
         let original = &initial["mcpServers"]["http"];
-        let updated = save(&path, "http", "https://next.example/", Some(original)).unwrap();
+        let updated = save(&path, "http", "https://next.example/", Some(original), None).unwrap();
         assert_eq!(
             updated["mcpServers"]["http"]["headers"],
             original["headers"]
@@ -134,15 +184,21 @@ mod tests {
         );
         assert_eq!(updated["other"], true);
         assert_eq!(
-            save(&path, "http", "https://stale.example/", Some(original)),
+            save(
+                &path,
+                "http",
+                "https://stale.example/",
+                Some(original),
+                None
+            ),
             Err(ConfigError::Changed)
         );
         assert_eq!(
-            save(&path, "http", "https://duplicate.example/", None),
+            save(&path, "http", "https://duplicate.example/", None, None),
             Err(ConfigError::Duplicate)
         );
         assert_eq!(
-            save(&path, "new", "file:///tmp/file", None),
+            save(&path, "new", "file:///tmp/file", None, None),
             Err(ConfigError::Url)
         );
         assert_eq!(load(&path).unwrap(), updated);
