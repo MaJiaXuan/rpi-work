@@ -1032,12 +1032,12 @@ settings_fields! {
     },
     NotifyFinish {
         section: Notifications,
-        labels: ("任务结果与审批提醒", "Task and approval alerts"),
+        labels: ("会话完成与审批通知", "Session completion and approval notifications"),
         description: (
-            "在工作台内提醒你查看任务结果、审批请求和待回复的问题。切到后台后同时发送系统通知。",
-            "Show task results, approvals and questions in the workbench. Also send system notifications when it’s in the background.",
+            "会话完成、失败或等待你处理时，在工作台内显示提示。切到后台后发送系统通知。",
+            "Show alerts in the workbench when a session finishes, fails or needs your input. Send a system notification in the background.",
         ),
-        terms: "通知 提醒 完成 失败 停止 问题 回复 notification question reply",
+        terms: "会话完成通知 完成提醒 任务结果与审批提醒 失败 停止 问题 回复 task and approval alerts finish question reply",
         control: "settings-notify-finish",
     },
     TestNotification {
@@ -4704,6 +4704,7 @@ impl Shell {
             self.settings_row(
                 Field::NotifyFinish,
                 self.setting_switch("settings-notify-finish", self.preferences.notify_finish)
+                    .debug_selector(|| "settings-notify-finish".into())
                     .on_click(cx.listener(|shell, _, window, cx| {
                         shell.preferences.notify_finish = !shell.preferences.notify_finish;
                         shell.settings.notification_check = None;
@@ -5008,6 +5009,117 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
+    fn completion_notifications_follow_the_switch_after_reconnect(cx: &mut gpui::TestAppContext) {
+        use std::{sync::Arc, time::Instant};
+        use work_core::{RunPhase, RunProjection, SettlementOutcome};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        std::fs::write(&path, br#"{"locale":"zh-CN","notifyFinish":false}"#).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut shell = Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                );
+                shell.settings._file_watcher = None;
+                (shell.settings.file, shell.preferences) = SettingsFile::load(Some(path.clone()));
+                shell
+            });
+            crate::Workbench::root(view, window, cx)
+        });
+        let view = cx.update(|window, cx| {
+            crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active()
+        });
+        for (width, enabled) in [(1440., true), (620., false)] {
+            cx.simulate_resize(gpui::size(px(width), px(850.)));
+            cx.update(|window, cx| {
+                view.update(cx, |shell, cx| {
+                    shell
+                        .desktop_settings_section("settings-notifications", window, cx)
+                        .unwrap();
+                });
+            });
+            cx.run_until_parked();
+            let toggle = cx.debug_bounds("settings-notify-finish").unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            cx.run_until_parked();
+            assert_eq!(
+                SettingsFile::load(Some(path.clone())).1.notify_finish,
+                enabled
+            );
+            cx.update(|_, cx| {
+                view.update(cx, |shell, cx| {
+                    shell.window_active = true;
+                    shell.runtime.frame = None;
+                    let index = shell.session.unwrap();
+                    let id = shell.snapshot.sessions[index].id.clone();
+                    let frame = |event: &str, cursor, phase, settlement_seq: Option<u64>| {
+                        let mut projection = RunProjection::new(&id);
+                        projection.cursor = Some(cursor);
+                        projection.phase = phase;
+                        crate::data::SessionFrame {
+                            session_id: id.clone(),
+                            projection,
+                            history: Default::default(),
+                            message_page: Default::default(),
+                            settlement: settlement_seq.map(|seq| {
+                                Arc::new(work_client::SessionSettlement {
+                                    seq: Some(seq),
+                                    run_id: None,
+                                    execution_id: None,
+                                    request_id: None,
+                                })
+                            }),
+                            access: None,
+                            dialogs: Vec::new(),
+                            pending_resume: false,
+                            event: event.into(),
+                            tool_call_id: None,
+                            thinking_boundary: None,
+                            compaction_active: None,
+                            observed_at: Instant::now(),
+                        }
+                    };
+                    let completed = RunPhase::Settled(SettlementOutcome::Completed);
+                    shell.apply_frame(index, frame("", 3, completed.clone(), Some(3)), cx);
+                    assert!(shell.finish_notice.is_none());
+                    shell.apply_frame(
+                        index,
+                        frame("agent_start", 4, RunPhase::Accepted, Some(3)),
+                        cx,
+                    );
+                    shell.apply_frame(
+                        index,
+                        frame("connection_online", 5, completed.clone(), Some(5)),
+                        cx,
+                    );
+                    assert_eq!(
+                        shell
+                            .finish_notice
+                            .as_ref()
+                            .map(|(message, _)| message.as_ref()),
+                        enabled.then_some("任务已完成")
+                    );
+                    shell.finish_notice = None;
+                    shell.apply_frame(index, frame("connection_online", 6, completed, Some(5)), cx);
+                    assert!(shell.finish_notice.is_none());
+                })
+            });
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
     fn strict_security_switch_in_collaboration_saves_on_and_off(cx: &mut gpui::TestAppContext) {
         assert_eq!(work_host::download_tls::environment_exclusive(), Ok(false));
         let root = tempfile::tempdir().unwrap();
@@ -5152,6 +5264,16 @@ mod tests {
             ("简体中文", Section::General, Some(Field::Language)),
             ("English", Section::General, Some(Field::Language)),
             ("通知", Section::Notifications, None),
+            (
+                "会话完成通知",
+                Section::Notifications,
+                Some(Field::NotifyFinish),
+            ),
+            (
+                "completion notification",
+                Section::Notifications,
+                Some(Field::NotifyFinish),
+            ),
             (
                 "手机扫码登录",
                 Section::Collaboration,

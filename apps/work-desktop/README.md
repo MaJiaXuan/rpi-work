@@ -170,7 +170,7 @@ Markdown and standalone image links request thumbnails automatically. PNG, JPEG,
 
 ## Preferences and storage
 
-Use Settings → General to edit `settings.json`. Valid changes apply automatically. Choose appearance, avatars, density, typography, tool grouping, code wrapping and theme import/export. `messageWidth` accepts `narrow` (560 px), `standard` (720), `wide` (960) and `full`. Full-screen messages fill the area while the composer retains its width. Task and approval notifications start disabled. Send a test separately.
+Use Settings → General to edit `settings.json`. Valid changes apply automatically. Choose appearance, avatars, density, typography, tool grouping, code wrapping and theme import/export. `messageWidth` accepts `narrow` (560 px), `standard` (720), `wide` (960) and `full`. Full-screen messages fill the area while the composer retains its width. Enable **Settings → Notifications → Session completion and approval notifications** to receive alerts. You can also find the switch by searching for “completion notification”.
 
 Save settings with ⌘S or Ctrl+S. Invalid JSON and concurrent disk edits preserve the draft. In Appearance, import or export [theme JSON](../../examples/themes/codex-reading.json) with a unique ID. Version 2 applies conversation and code sizes and line height. User and assistant avatars are independently disabled by default. Enable either for the RPI logo or choose a PNG, JPEG, GIF or WebP. WorkrPi stores a 128×128 crop in settings. Adjust `avatars.user.visible` and `avatars.assistant.visible` or reset the associated `png` to null.
 

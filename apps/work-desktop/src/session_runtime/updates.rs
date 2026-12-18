@@ -30,6 +30,36 @@ fn streaming_text(frame: &SessionFrame) -> Option<&str> {
     }
 }
 
+fn fresh_settlement<'a>(
+    frame: &'a SessionFrame,
+    previous: Option<&SessionFrame>,
+) -> Option<&'a SettlementOutcome> {
+    let RunPhase::Settled(outcome) = &frame.projection.phase else {
+        return None;
+    };
+    let previous = previous.filter(|previous| previous.session_id == frame.session_id);
+    let newer = previous
+        .and_then(|previous| previous.projection.cursor)
+        .zip(
+            frame
+                .settlement
+                .as_ref()
+                .and_then(|settlement| settlement.seq),
+        )
+        .is_some_and(|(cursor, seq)| seq > cursor);
+    match frame.event.as_str() {
+        "agent_settled"
+            if newer
+                || previous.is_none_or(|p| !matches!(p.projection.phase, RunPhase::Settled(_))) =>
+        {
+            Some(outcome)
+        }
+        // Reconnection can deliver the new result in a snapshot instead of as a live event.
+        "" | "connection_online" if newer => Some(outcome),
+        _ => None,
+    }
+}
+
 impl Shell {
     pub(crate) fn update_window_activity(&mut self, window: &Window) {
         self.window_active = window.is_window_active();
@@ -189,14 +219,7 @@ impl Shell {
         self.runtime.turn_timings.observe(index, frame);
         self.runtime.tool_timings.observe(frame);
         self.refresh_activity_clock(cx);
-        if frame.event == "agent_settled"
-            && !self
-                .runtime
-                .frame
-                .as_ref()
-                .is_some_and(|previous| matches!(previous.projection.phase, RunPhase::Settled(_)))
-            && let RunPhase::Settled(outcome) = &frame.projection.phase
-        {
+        if let Some(outcome) = fresh_settlement(frame, self.runtime.frame.as_ref()) {
             self.request_session_catalog_refresh();
             if self.window_active && self.preferences.notify_finish {
                 self.show_finish_notice(outcome, cx);

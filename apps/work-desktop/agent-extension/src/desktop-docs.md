@@ -136,6 +136,7 @@ The title shows the project and session, prefixed by the node for remote or mult
 - To return a local rpi conversation to the terminal, wait for active work, approvals and queued messages to finish. Right-click the conversation and choose **Manage Conversation → Close Agent**. History stays available for reopening.
 - Use the session menu to rename, pin, archive or restore. Archives sync across devices. Recover hidden projects and archives at the bottom of the sidebar. Hiding affects only this device. Removing a project from the node hides it everywhere but keeps files and history. Add the same directory to regain access.
 - Open **Context** below the composer for the current node and model. Open Settings via the gear or **⌘,** / **Ctrl+,**.
+- Enable **Settings → Notifications → Session completion and approval notifications**. Search for “completion notification” to find the switch. WorkrPi shows an in-app alert in the foreground and sends a system notification in the background. Click **Send test notification** to check system delivery.
 - Click **Help** beside **New Conversation** to start a regular local rpi session in **Scratch Project**. Each click starts a new session. The folder and history persist. Attach screenshots, copy replies, stop a run or use enabled desktop tools. Reopen, archive or delete the conversation from the sidebar.
 
 ## Choose an agent
