@@ -263,7 +263,7 @@ void main() {
   });
 
   testWidgets(
-    'settings opens the provided offline store and WorkrPi releases',
+    'settings opens the offline store and bundled changelog in the app',
     (tester) async {
       const channel = MethodChannel('plugins.flutter.io/url_launcher');
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -290,8 +290,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('更新日志'));
       await tester.pumpAndSettle();
+      expect(opened, isNull);
+      expect(
+        find.textContaining('WorkrPi v', findRichText: true),
+        findsOneWidget,
+      );
+      final history = find.text('历史版本');
+      await tester.ensureVisible(history);
+      await tester.tap(history);
+      await tester.pumpAndSettle();
       expect(opened, 'https://github.com/pi-rust/rpi-work/releases');
-      expect(find.byType(SelectableText), findsOneWidget);
     },
   );
 

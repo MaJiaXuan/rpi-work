@@ -38,3 +38,4 @@ flutter:
   assets:
     - assets/rpi.png
     - assets/rpi-gear.png
+    - assets/release-notes.md

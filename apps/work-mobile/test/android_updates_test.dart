@@ -144,6 +144,37 @@ void main() {
     },
   );
 
+  testWidgets(
+    'updates show bundled notes and new release notes before download',
+    (tester) async {
+      final bridge = _UpdateBridge()
+        ..notes = '## New release\n\n- Update summary';
+      await _openPanel(tester, bridge);
+      await tester.tap(find.text('更新日志'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('WorkrPi v', findRichText: true),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('查看新版说明'), findsNothing);
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('查看新版说明'));
+      await tester.pumpAndSettle();
+      expect(find.text('更新日志 · 0.1.27'), findsOneWidget);
+      expect(find.text('Update summary', findRichText: true), findsOneWidget);
+      expect(bridge.calls, ['settings', 'check']);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      bridge.status = 'current';
+      await tester.tap(find.text('检查更新'));
+      await tester.pumpAndSettle();
+      expect(find.text('查看新版说明'), findsNothing);
+    },
+  );
+
   testWidgets('a saved opt-in starts checks and downloads at launch', (
     tester,
   ) async {
@@ -191,6 +222,7 @@ class _UpdateBridge {
   bool failDownload = false;
   bool needsPermission = true;
   String status = 'available';
+  String? notes;
   int notifications = 0;
   Completer<void>? pending;
   late int request;
@@ -228,6 +260,7 @@ class _UpdateBridge {
         return {
           'status': status,
           if (status == 'available') 'version': '0.1.27',
+          if (status == 'available') 'notes': ?notes,
         };
       case 'download':
         request = call.arguments as int;

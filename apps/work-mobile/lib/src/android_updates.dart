@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'work_changelog.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
 
@@ -46,6 +47,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
   };
   String? _installed;
   String? _version;
+  String? _releaseNotes;
   (String, String)? _feedback;
   _UpdatePhase _phase = _UpdatePhase.idle;
 
@@ -164,14 +166,16 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
     _refresh();
     try {
       final update = await _channel.invokeMapMethod<String, Object?>('check');
-      _version = update?['version'] as String?;
-      _phase = switch (update?['status']) {
+      final phase = switch (update?['status']) {
         'available' when update?['ready'] == true => _UpdatePhase.ready,
         'available' => _UpdatePhase.available,
         'unpublished' => _UpdatePhase.unpublished,
         'current' => _UpdatePhase.current,
         _ => throw PlatformException(code: 'update', message: '无法识别更新状态。'),
       };
+      _phase = phase;
+      _version = update?['version'] as String?;
+      _releaseNotes = update?['notes'] as String?;
     } on PlatformException catch (error) {
       _phase = previous;
       _feedback = _updateFeedback(error, (
@@ -356,6 +360,7 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
       _phase = _UpdatePhase.idle;
       _lastCheck = null;
       _version = null;
+      _releaseNotes = null;
     } on PlatformException catch (error) {
       _feedback = _updateFeedback(error, (
         '无法保存更新地址。',
@@ -388,6 +393,12 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
           padding: const EdgeInsets.all(10),
           child: Text(context.tr('当前版本 $version', 'Current version $version')),
         ),
+      ListTile(
+        leading: const Icon(Icons.history),
+        title: Text(context.tr('更新日志', 'Changelog')),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showWorkChangelog(context),
+      ),
       if (_supported == true)
         SwitchListTile(
           title: Text(context.tr('自动更新', 'Automatic updates')),
@@ -451,6 +462,18 @@ class AndroidUpdates extends ChangeNotifier with WidgetsBindingObserver {
           }),
         ),
       ),
+      if ((_version, _releaseNotes) case (final version?, final notes?)
+          when notes.isNotEmpty &&
+              (_phase == _UpdatePhase.available ||
+                  _phase == _UpdatePhase.ready))
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: () =>
+                showWorkChangelog(context, version: version, notes: notes),
+            child: Text(context.tr('查看新版说明', 'What’s new')),
+          ),
+        ),
       if (_feedback case (final chinese, final english))
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),

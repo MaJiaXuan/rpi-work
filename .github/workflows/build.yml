@@ -279,6 +279,7 @@ jobs:
       - name: Analyze and test the Flutter client
         working-directory: apps/work-mobile
         run: |
+          cp ../work-desktop/RELEASE.md assets/release-notes.md
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub
           flutter test --no-pub

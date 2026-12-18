@@ -22,6 +22,9 @@ import java.util.concurrent.Executors
 /** The install source is independent of the connected Work node. */
 internal class AndroidUpdates(private val activity: MainActivity) {
     private data class Release(val version: String, val bytes: Long, val name: String)
+    private data class ReleaseCheck(
+        val version: String, val rank: Int, val candidate: Release?, val notes: String,
+    )
 
     private val defaults = mapOf(
         "metadata" to BuildConfig.RPI_WORK_UPDATE_METADATA_URL,
@@ -127,7 +130,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         val sources = (listOfNotNull(sourceOverride("metadata").takeIf { it.isNotEmpty() }?.let(::configuredUrl)) +
             androidUpdateMetadataSources(publisher, cdn) + defaultAndroidMetadataPublisher).distinct()
         val current = versionRank(installedPackage().versionName.orEmpty())
-        val (version, rank, candidate) = tryAndroidUpdateSources(sources) { endpoint ->
+        val (version, rank, candidate, notes) = tryAndroidUpdateSources(sources) { endpoint ->
             try {
                 val metadata = JSONObject(readText(endpoint, 2 * 1024 * 1024, metadata = true))
                 val tag = metadata.optString("tag_name")
@@ -148,7 +151,8 @@ internal class AndroidUpdates(private val activity: MainActivity) {
                     if (endpoint != sources.last()) throw UpdateError("更新来源配置无效。")
                     null
                 }
-                Triple(version, rank, candidate)
+                val notes = (metadata.opt("body") as? String).orEmpty()
+                ReleaseCheck(version, rank, candidate, notes.take(MAX_NOTES).trim())
             } catch (error: org.json.JSONException) {
                 throw IOException("Invalid release metadata", error)
             }
@@ -156,7 +160,10 @@ internal class AndroidUpdates(private val activity: MainActivity) {
         if (candidate != release) prepared = null
         release = candidate
         return when {
-            candidate != null -> mapOf("status" to "available", "version" to version, "ready" to (prepared?.isFile == true))
+            candidate != null -> mapOf(
+                "status" to "available", "version" to version,
+                "ready" to (prepared?.isFile == true), "notes" to notes,
+            )
             current != null && rank <= current -> mapOf("status" to "current")
             else -> mapOf("status" to "unpublished")
         }
@@ -364,6 +371,7 @@ internal class AndroidUpdates(private val activity: MainActivity) {
     private companion object {
         val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "rpi-work-update") }
         val APK_NAMES = setOf("WorkrPi-android-arm64.apk", "rpi-work-android-arm64.apk")
+        const val MAX_NOTES = 24 * 1024
         const val MAX_APK = 128L * 1024 * 1024
         val VERSION = Regex("(0|[1-9][0-9]{0,3})\\.(0|[1-9][0-9]?)\\.(0|[1-9][0-9]?)")
         fun versionRank(value: String): Int? = VERSION.matchEntire(value)?.destructured?.let { (major, minor, patch) ->

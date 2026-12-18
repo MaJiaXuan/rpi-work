@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'conversation/read_aloud.dart';
 import 'conversation/runtime_panel.dart';
@@ -11,6 +10,7 @@ import 'node/work_node.dart';
 import 'runtime_defaults.dart';
 import 'offline_storage.dart';
 import 'task_alerts.dart';
+import 'work_changelog.dart';
 import 'work_controls.dart';
 import 'work_language.dart';
 import 'work_notice.dart';
@@ -508,7 +508,7 @@ class _SettingsPageState extends State<_SettingsPage> {
         _link(
           icon: LucideIcons300.history,
           title: tr('更新日志', 'Changelog'),
-          onTap: () => _openChangelog(context),
+          onTap: () => showWorkChangelog(context),
         ),
       ],
     );
@@ -821,22 +821,6 @@ Future<void> _showShortcuts(BuildContext context, bool enterToSend) =>
         ],
       ),
     );
-
-Future<void> _openChangelog(BuildContext context) async {
-  final uri = Uri.https('github.com', '/pi-rust/rpi-work/releases');
-  try {
-    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-  } on Exception {
-    // Provide a copyable address when no browser can be launched.
-  }
-  if (context.mounted) {
-    await showWorkPanel<void>(
-      context,
-      title: context.tr('更新日志', 'Changelog'),
-      builder: (_) => SelectableText('$uri'),
-    );
-  }
-}
 
 _Setting _link({
   required IconData icon,

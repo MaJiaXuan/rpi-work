@@ -35,6 +35,7 @@ jobs:
             exit 1
           fi
           xcrun --sdk iphoneos --show-sdk-version
+          cp ../work-desktop/RELEASE.md assets/release-notes.md
           flutter pub get --enforce-lockfile
           scratch=$(mktemp -d "$RUNNER_TEMP/relay.XXXXXXXX")
           trap 'rm -rf -- "$scratch"' EXIT
