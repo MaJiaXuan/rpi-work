@@ -161,6 +161,18 @@ async fn reply_context_is_forwarded_with_the_queued_message() {
                 .json(&payload)
                 .send()
         };
+        for kind in [
+            "register_client_profile",
+            "poll_client_tool",
+            "complete_client_tool",
+        ] {
+            let response = send(json!({"type":kind,"clientProfile":"1".repeat(32),"clientProfileToken":"2".repeat(64)})).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["data"]["registered"],
+                true
+            );
+        }
         let reply = send(json!({"type":"queue_message","message":"check-reply-context","replyContext":"Mobile reply hint"}))
             .await
             .unwrap();

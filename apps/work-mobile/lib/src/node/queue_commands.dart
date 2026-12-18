@@ -141,15 +141,15 @@ extension WorkNodeQueueCommands on WorkNode {
     required bool mutation,
     required T Function(Json) decode,
     bool allowMissingData = false,
-  }) => _request(
+  }) async => _request(
     'POST',
     _session(id, 'commands'),
     mutation: mutation,
     body: {
       'type': command,
       ...fields,
-      if (command == 'queue_message' && _replyContextSessions.contains(id))
-        'replyContext': WorkNode._appReplyContext,
+      if (command == 'queue_message')
+        ...?await _clientProfiles[id]?.forSubmission(),
     },
     decode: (value) {
       final reply = _object(value);

@@ -1620,6 +1620,11 @@ impl LocalWorkspace {
         let reply_context = payload
             .as_object_mut()
             .and_then(|fields| fields.remove("replyContext"));
+        let client_binding = payload.as_object_mut().and_then(|fields| {
+            let binding = fields.remove("clientProfile");
+            let token = fields.remove("clientProfileToken");
+            binding.zip(token)
+        });
         if self.contains_agent_session(session_id)? {
             return self.agent_command(session_id, payload).await;
         }
@@ -1660,6 +1665,17 @@ impl LocalWorkspace {
         // rejects commands already admitted to the selected native service.
         let _command = self.track_native_command(&service.config.project)?;
         let ready = host.ready();
+        let client_binding = client_binding.filter(|_| {
+            ready["clientProfileVersion"] == 1
+                && matches!(
+                    command.kind.as_str(),
+                    "prompt"
+                        | "queue_message"
+                        | "register_client_profile"
+                        | "poll_client_tool"
+                        | "complete_client_tool"
+                )
+        });
         let reply_context = reply_context.filter(|_| {
             ready["replyContextVersion"] == 1
                 && matches!(command.kind.as_str(), "prompt" | "queue_message")
@@ -1685,8 +1701,15 @@ impl LocalWorkspace {
             } else {
                 payload
             };
+            let has_extras = reply_context.is_some() || client_binding.is_some();
             if let Some(context) = reply_context {
                 payload["replyContext"] = context;
+            }
+            if let Some((binding, token)) = client_binding {
+                payload["clientProfile"] = binding;
+                payload["clientProfileToken"] = token;
+            }
+            if has_extras {
                 let mut envelope = payload.clone();
                 envelope["id"] = json!("00000000-0000-0000-0000-000000000000");
                 let profile = rpi_extcore::prompt::PromptProfile::from_ready(&profile)
@@ -1714,12 +1737,21 @@ impl LocalWorkspace {
         if let Some(context) = reply_context {
             command.payload.insert("replyContext".into(), context);
         }
+        if let Some((binding, token)) = client_binding {
+            command.payload.insert("clientProfile".into(), binding);
+            command.payload.insert("clientProfileToken".into(), token);
+        }
         // The host is guaranteed live after open, but waiting for its response
         // must not prevent shutdown from stopping an unresponsive child.
         drop(lease);
         // Send explicitly supported newer RPCs to the host admitted above.
         if command_allowlist::requires_compatibility_bridge(&command.kind) {
-            service.touch_session(session_id).await;
+            if !matches!(
+                command.kind.as_str(),
+                "poll_client_tool" | "complete_client_tool" | "register_client_profile"
+            ) {
+                service.touch_session(session_id).await;
+            }
             let request_id = rpi_extcore::protocol::command_id(&command);
             let mut value = local(serde_json::to_value(&command).map_err(LocalError::from))?;
             value["id"] = request_id;

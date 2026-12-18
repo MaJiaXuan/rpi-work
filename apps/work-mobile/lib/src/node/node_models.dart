@@ -123,6 +123,7 @@ class SessionAccess {
     required this.snapshotLimit,
     required this.dialogReply,
     this.imagePrompts = false,
+    this.clientProfiles = false,
     this.protocol,
   });
 
@@ -137,6 +138,10 @@ class SessionAccess {
     snapshotLimit: _boolean(json['snapshotLimit']),
     dialogReply: _boolean(json['dialogReply']),
     imagePrompts: _supportsImages(json['promptContent']),
+    clientProfiles: switch (json['promptContent']) {
+      {'clientProfileVersion': 1} => true,
+      _ => false,
+    },
   );
 
   static bool _supportsImages(Object? raw) {
@@ -170,6 +175,7 @@ class SessionAccess {
   final bool snapshotLimit;
   final bool dialogReply;
   final bool imagePrompts;
+  final bool clientProfiles;
 }
 
 class SessionSnapshot {

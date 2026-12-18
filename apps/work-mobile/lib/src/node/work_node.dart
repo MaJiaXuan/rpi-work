@@ -17,6 +17,8 @@ import 'p2p.dart';
 import 'relay_access.dart';
 
 part 'bridge.dart';
+part 'client_profile.dart';
+part 'client_help.dart';
 part 'device_pairing.dart';
 part 'history_reads.dart';
 part 'node_models.dart';
@@ -938,13 +940,9 @@ class WorkNode {
     decode: (value) => _checkSessionMutation(value, id),
   );
 
-  final _replyContextSessions = <String>{};
-
-  static const _appReplyContext =
-      'This request comes from WorkrPi App on a phone. Give mobile UI steps '
-      'when asked about the interface. For verified project files, use '
-      'project-relative Markdown links with an optional #L line anchor. '
-      'The App can preview Markdown and source files. The user opens links by tapping them.';
+  final _clientProfiles = <String, _AppClientProfile>{};
+  final _appToolSubscriptions = <String, Object>{};
+  final _pausedAppTools = <String>{};
 
   Future<SessionAccess> access(String id) => _request(
     'GET',
@@ -953,10 +951,18 @@ class WorkNode {
     decode: (value) {
       final json = _object(value);
       final access = SessionAccess._fromJson(json);
-      if (json['promptContent'] case {'replyContextVersion': 1}) {
-        _replyContextSessions.add(id);
+      if (json['promptContent'] case {'clientProfileVersion': 1}
+          when usesAppTls) {
+        final profile = _clientProfiles.putIfAbsent(
+          id,
+          () => _AppClientProfile(this, id),
+        );
+        if (_appToolSubscriptions.containsKey(id) &&
+            !_pausedAppTools.contains(id)) {
+          profile.resume();
+        }
       } else {
-        _replyContextSessions.remove(id);
+        _clientProfiles.remove(id)?.close();
       }
       return access;
     },
@@ -1206,7 +1212,33 @@ class WorkNode {
     String id, {
     required int afterSeq,
     void Function()? onSubscribed,
-  }) => _events(this, id, afterSeq, onSubscribed);
+  }) async* {
+    final listener = Object();
+    try {
+      yield* _events(this, id, afterSeq, () {
+        _appToolSubscriptions[id] = listener;
+        if (!_pausedAppTools.contains(id)) _clientProfiles[id]?.resume();
+        onSubscribed?.call();
+      });
+    } finally {
+      if (identical(_appToolSubscriptions[id], listener)) {
+        _appToolSubscriptions.remove(id);
+        _pausedAppTools.remove(id);
+        _clientProfiles[id]?.pause();
+      }
+    }
+  }
+
+  void setAppToolPresence(String session, bool active) {
+    final profile = _clientProfiles[session];
+    if (active) {
+      _pausedAppTools.remove(session);
+      profile?.resume();
+    } else {
+      _pausedAppTools.add(session);
+      profile?.pause();
+    }
+  }
 
   Future<void> prompt(String id, String text) =>
       _command(id, 'prompt', {'message': text});
@@ -1285,15 +1317,14 @@ class WorkNode {
 
   Future<void> abort(String id) => _command(id, 'abort', const {});
 
-  Future<void> _command(String id, String command, Json data) => _request(
+  Future<void> _command(String id, String command, Json data) async => _request(
     'POST',
     _session(id, 'commands'),
     mutation: true,
     body: {
       'type': command,
       ...data,
-      if (command == 'prompt' && _replyContextSessions.contains(id))
-        'replyContext': _appReplyContext,
+      if (command == 'prompt') ...?await _clientProfiles[id]?.forSubmission(),
     },
     decode: (value) {
       final reply = _object(value);
@@ -1356,6 +1387,10 @@ class WorkNode {
   void close() {
     if (_closed) return;
     _closed = true;
+    for (final profile in _clientProfiles.values) {
+      profile.close();
+    }
+    _clientProfiles.clear();
     _transport++;
     recovery._close();
     _directProbe?.close();

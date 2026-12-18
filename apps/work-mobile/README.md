@@ -91,7 +91,7 @@ Project resources apply to new sessions. Wait for idle to edit existing ones. Ch
 
 ### Replies in the App
 
-With a compatible node and rpi runtime, the App sends a short reply hint alongside each message. The hint follows queued messages and helps the model give mobile instructions and tappable project links. Older versions accept messages through the existing flow.
+The App registers mobile reply guidance and two read-only tools when a compatible native session is connected. The phone runs `app-docs` and `app-tools` while connected. Queued messages retain their client binding, and the node can continue ordinary work while the phone is offline.
 
 ## Local build
 

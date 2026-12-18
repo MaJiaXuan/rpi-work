@@ -829,6 +829,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_access?.clientProfiles == true) {
+        widget.node.setAppToolPresence(_id, true);
+      }
       final wasHidden = _hidden;
       _hidden = false;
       _deliveryCheck?.cancel();
@@ -867,6 +870,9 @@ class _ConversationScreenState extends State<ConversationScreen>
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       _hidden = true;
+      if (_access?.clientProfiles == true) {
+        widget.node.setAppToolPresence(_id, false);
+      }
       _interruptEntry();
       stopAutoRead(sessionId: _id);
       if (_delivery.held) {
@@ -878,6 +884,9 @@ class _ConversationScreenState extends State<ConversationScreen>
   }
 
   void _pauseConversation() {
+    if (_access?.clientProfiles == true) {
+      widget.node.setAppToolPresence(_id, false);
+    }
     if (!_active) return;
     _active = false;
     _deliveryCheck?.cancel();

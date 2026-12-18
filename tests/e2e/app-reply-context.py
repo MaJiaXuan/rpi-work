@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify App reply context against a local recording provider.
+"""Verify App client profiles against a local recording provider.
 
 Usage: python3 tests/e2e/app-reply-context.py /path/to/rpi /path/to/desktop-extension [--shared-host]
 """
@@ -33,11 +33,18 @@ def sample_image():
 def check(runtime, extension, shared_host=False):
     requests = queue.Queue()
     replies = queue.Queue()
+    next_tool = queue.Queue()
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             requests.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            frame = {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}
+            try:
+                name = next_tool.get_nowait()
+            except queue.Empty:
+                choice = {"delta": {"content": "ok"}, "finish_reason": "stop"}
+            else:
+                choice = {"delta": {"tool_calls": [{"index": 0, "type": "function", "id": f"mobile-{time.monotonic_ns()}", "function": {"name": name, "arguments": "{}"}}]}, "finish_reason": "tool_calls"}
+            frame = {"choices": [{"index": 0, **choice}]}
             body = f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -92,48 +99,73 @@ def check(runtime, extension, shared_host=False):
                     if predicate(event):
                         return event
 
-            def submit(**request):
+            def submit(expect_success=True, **request):
                 rpc.stdin.write(json.dumps(request) + "\n")
                 rpc.stdin.flush()
                 event = wait(lambda event: event.get("id") == request["id"] and event.get("type") == "response")
-                assert event["success"], event
-                return event["data"]
+                assert event["success"] == expect_success, event
+                return event.get("data")
 
-            def verify_request(hint=None):
+            def verify_request(app=False):
                 request = requests.get(timeout=15)
                 names = {tool["function"]["name"] for tool in request["tools"]}
                 assert {"read", "desktop-docs", "desktop-tools"} <= names, names
-                assert not names & {"app-docs", "app-tools"}, names
-                messages = str(request["messages"])
-                if hint:
-                    assert messages.count(hint) == 1, messages
-                else:
-                    assert "[Client context for this reply]" not in messages, messages
-                return messages
+                assert names & {"app-docs", "app-tools"} == ({"app-docs", "app-tools"} if app else set()), names
+                system = [message["content"] for message in request["messages"] if message["role"] == "system"]
+                assert ("Mobile system hint" in str(system)) == app, system
+                return str(request["messages"])
 
             try:
                 ready = wait(lambda event: event.get("type") == "ready")
-                assert ready["replyContextVersion"] == 1
-                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile message"}, sample_image()], replyContext="Mobile hint")
-                assert "data:image/png;base64," in verify_request("Mobile hint")
+                assert ready["clientProfileVersion"] == 1
+                binding = {"clientProfile": "1" * 32, "clientProfileToken": "2" * 64}
+                other = {"clientProfile": "3" * 32, "clientProfileToken": "4" * 64}
+                definitions = [{"name": name, "description": name, "inputSchema": {"type": "object"}} for name in ["app-docs", "app-tools"]]
+                reserved = [{"name": "read", "description": "Reserved", "inputSchema": {"type": "object"}}]
+                submit(type="register_client_profile", id="reserved", appendSystemPrompt="Reserved", tools=reserved, expect_success=False, **binding)
+                submit(type="register_client_profile", id="profile", appendSystemPrompt="Mobile system hint", tools=definitions, **binding)
+                submit(type="poll_client_tool", id="ready-client", **binding)
+                next_tool.put("app-docs")
+                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile message"}, sample_image()], **binding)
+                assert "data:image/png;base64," in verify_request(app=True)
+                deadline = time.monotonic() + 5
+                while True:
+                    pending = submit(type="poll_client_tool", id="poll", **binding)["request"]
+                    if pending:
+                        break
+                    assert time.monotonic() < deadline
+                    time.sleep(0.05)
+                wrong_token = {**binding, "clientProfileToken": "a" * 64}
+                submit(type="poll_client_tool", id="wrong", expect_success=False, **wrong_token)
+                assert submit(type="poll_client_tool", id="unbound", **other) == {"registered": False}
+                result = {"content": [{"type": "text", "text": "Answer executed on the phone"}]}
+                assert not submit(type="complete_client_tool", id="other", requestId=pending["requestId"], result=result, **other)["accepted"]
+                assert submit(type="complete_client_tool", id="done", requestId=pending["requestId"], result=result, **binding)["accepted"]
+                assert not submit(type="complete_client_tool", id="duplicate", requestId=pending["requestId"], result=result, **binding)["accepted"]
+                tool_history = verify_request(app=True)
+                assert "Answer executed on the phone" in tool_history, tool_history
                 wait(lambda event: event.get("type") == "agent_settled")
                 if "get_queue" in ready["supportedCommands"]:
-                    submit(type="queue_message", id="queued", message="Queued mobile message", deliverAs="followUp", replyContext="Queued hint")
-                    item = submit(type="get_queue", id="get")["items"][0]
-                    assert item["message"]["replyContext"] == "Queued hint", item
-                    assert item["message"]["content"] == "Queued mobile message", item
+                    submit(type="queue_message", id="queued", message="Queued mobile message", deliverAs="followUp", **binding)
+                    item = submit(type="get_queue", id="get")["items"][0]["message"]
+                    assert item["clientProfile"] == binding["clientProfile"], item
+                    assert "clientProfileToken" not in item, item
                 submit(type="prompt", id="desktop", message="Desktop message")
                 verify_request()
                 if "get_queue" in ready["supportedCommands"]:
-                    assert "Mobile hint" not in verify_request("Queued hint")
+                    verify_request(app=True)
                 wait(lambda event: event.get("type") == "agent_settled")
-                submit(type="prompt", id="desktop-2", message="Next desktop message")
-                verify_request()
+                submit(type="register_client_profile", id="offline-profile", appendSystemPrompt="Mobile system hint", tools=definitions, **other)
+                next_tool.put("app-tools")
+                submit(type="prompt", id="offline", message="Mobile tool is offline", **other)
+                verify_request(app=True)
+                offline_history = verify_request(app=True)
+                assert "client is offline" in offline_history, offline_history
                 wait(lambda event: event.get("type") == "agent_settled")
             finally:
                 rpc.terminate()
                 server.shutdown()
-    print("Verified App reply context, queued messages and independent desktop turns.")
+    print("Verified App system prompts, authenticated tool callbacks, queues, desktop turns and offline clients.")
 
 
 if __name__ == "__main__":

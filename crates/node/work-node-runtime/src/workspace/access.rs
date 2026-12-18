@@ -63,6 +63,9 @@ impl LocalWorkspace {
         if ready["replyContextVersion"] == 1 {
             prompt_content["replyContextVersion"] = json!(1);
         }
+        if ready["clientProfileVersion"] == 1 {
+            prompt_content["clientProfileVersion"] = json!(1);
+        }
         Ok(SessionAccess {
             descriptor: self.descriptor(),
             dialog_reply: supported_commands

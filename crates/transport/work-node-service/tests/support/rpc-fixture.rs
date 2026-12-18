@@ -97,8 +97,8 @@ fn main() {
     }
     let mut ready = json!({
         "type":"ready", "protocol":"rpi", "piCompatibilityTarget":"1.2.0",
-        "supportedCommands":["get_state","get_commands","get_messages","get_history","get_session_branch","get_stats","get_queue","queue_message","cancel_queued","clear_queue","get_available_models","get_auth_status","set_api_key","get_available_thinking_levels","set_model","set_thinking_level","get_available_tools","set_active_tools","prompt","abort","ui_dialog_response","stop"],
-        "semantics":{"settlementEvent":"agent_settled"}, "replyContextVersion": 1
+        "supportedCommands":["get_state","get_commands","get_messages","get_history","get_session_branch","get_stats","get_queue","queue_message","register_client_profile","poll_client_tool","complete_client_tool","cancel_queued","clear_queue","get_available_models","get_auth_status","set_api_key","get_available_thinking_levels","set_model","set_thinking_level","get_available_tools","set_active_tools","prompt","abort","ui_dialog_response","stop"],
+        "semantics":{"settlementEvent":"agent_settled"}, "replyContextVersion": 1,"clientProfileVersion":1
     });
     if native_queries {
         let commands = ready["supportedCommands"].as_array_mut().unwrap();
@@ -296,6 +296,12 @@ fn main() {
                     json!({"type":"agent_settled","eventId":"ws-burst-settled","outcome":"completed"}),
                 );
             }
+            "register_client_profile" | "poll_client_tool" | "complete_client_tool" => emit(
+                &mut stdout,
+                json!({"type":"response","id":id,"command":kind,"success":true,"data":{
+                    "registered": !request["clientProfile"].is_null() && !request["clientProfileToken"].is_null()
+                }}),
+            ),
             "queue_message" if request["message"] == "check-reply-context" => emit(
                 &mut stdout,
                 json!({"type":"response","id":id,"command":kind,"success":true,"data":{"accepted":true,"replyContext":request["replyContext"]}}),

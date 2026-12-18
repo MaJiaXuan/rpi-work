@@ -1045,8 +1045,12 @@ void main() {
     expect(jsonDecode(request.body), {'text': text, 'voice': voice});
   });
 
-  test('sends reply context for the session that advertised it', () async {
-    var supportsContext = true;
+  test('registers App guidance and answers tools on the client', () async {
+    var supported = true;
+    var readyForTool = false;
+    final completed = Completer<Json>();
+    final contextCompleted = Completer<Json>();
+    final commands = <Json>[];
     final fixture = await _Fixture.start(
       reply: (uri, body) {
         if (uri.pathSegments.last == 'access') {
@@ -1054,38 +1058,94 @@ void main() {
             'supportedCommands': ['prompt', 'queue_message'],
             'snapshotLimit': true,
             'dialogReply': false,
-            if (supportsContext) 'promptContent': {'replyContextVersion': 1},
+            if (supported) 'promptContent': {'clientProfileVersion': 1},
+          };
+        }
+        if (uri.pathSegments.last == _sessionId) {
+          return {
+            'sessionId': _sessionId,
+            'projectId': 'project-fixture',
+            'status': 'running',
+            'updatedAt': 1,
+            'lastSeq': 1,
           };
         }
         if (uri.pathSegments.last != 'commands') return null;
-        final input = jsonDecode(body) as Json;
+        final command = jsonDecode(body) as Json;
+        commands.add(command);
+        final kind = command['type'];
+        if (kind == 'complete_client_tool') {
+          final target = command['requestId'] == 'call-1'
+              ? completed
+              : contextCompleted;
+          if (!target.isCompleted) target.complete(command);
+        }
         return {
           'type': 'response',
-          'command': input['type'],
+          'command': kind,
           'success': true,
-          'data': {'accepted': true},
+          'data': {
+            'accepted': true,
+            'registered': true,
+            if (kind == 'poll_client_tool' &&
+                readyForTool &&
+                !completed.isCompleted)
+              'request': {
+                'requestId': 'call-1',
+                'toolName': 'app-docs',
+                'arguments': {'language': 'zh-CN'},
+              },
+            if (kind == 'poll_client_tool' &&
+                completed.isCompleted &&
+                !contextCompleted.isCompleted)
+              'request': {
+                'requestId': 'call-2',
+                'toolName': 'app-tools',
+                'arguments': {'action': 'context'},
+              },
+          },
         };
       },
     );
     final node = await fixture.connect();
     await node.access(_sessionId);
+    node.setAppToolPresence(_sessionId, true);
     await node.prompt(_sessionId, 'hello');
-    final text = jsonDecode(fixture.requests.last.body) as Json;
-    expect(text['message'], 'hello');
-    expect(text['replyContext'], contains('WorkrPi App'));
+    final registration = commands.singleWhere(
+      (c) => c['type'] == 'register_client_profile',
+    );
+    expect(registration['appendSystemPrompt'], contains('WorkrPi App'));
+    expect((registration['tools'] as List).map((tool) => tool['name']), [
+      'app-docs',
+      'app-tools',
+    ]);
     const picture = {'type': 'image', 'mimeType': 'image/png', 'data': 'AA=='};
     await node.promptWithImages(_sessionId, '', [picture]);
-    final images = jsonDecode(fixture.requests.last.body) as Json;
-    expect(images['contentBlocks'], [picture]);
-    expect(images['replyContext'], text['replyContext']);
     await node.enqueueMessage(_sessionId, 'follow-up');
-    final queued = jsonDecode(fixture.requests.last.body) as Json;
-    expect(queued['message'], 'follow-up');
-    expect(queued['replyContext'], text['replyContext']);
-    supportsContext = false;
+    for (final command in commands.where(
+      (c) => ['prompt', 'queue_message'].contains(c['type']),
+    )) {
+      expect(command['clientProfile'], registration['clientProfile']);
+      expect(command.containsKey('appendSystemPrompt'), isFalse);
+      expect(command.containsKey('replyContext'), isFalse);
+    }
+    expect(
+      commands.where((c) => c['type'] == 'register_client_profile'),
+      hasLength(1),
+    );
+    readyForTool = true;
+    final result = await completed.future.timeout(const Duration(seconds: 6));
+    expect(result['requestId'], 'call-1');
+    expect(result['result'].toString(), contains('返回上一级'));
+    final contextResult = await contextCompleted.future.timeout(
+      const Duration(seconds: 6),
+    );
+    expect(contextResult['result'].toString(), contains('project-fixture'));
+    expect(contextResult['result'].toString(), contains('markdownPreview'));
+    supported = false;
     await node.access(_sessionId);
     await node.prompt(_sessionId, 'legacy');
-    expect(jsonDecode(fixture.requests.last.body), {
+    expect(commands.lastWhere((c) => c['type'] == 'prompt'), {
       'type': 'prompt',
       'message': 'legacy',
     });
