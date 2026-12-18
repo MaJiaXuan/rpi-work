@@ -56,6 +56,7 @@ unsafe extern "C" {
     fn work_mac_notify(
         bytes: *const u8,
         length: usize,
+        allow_prompt: bool,
         context: *mut c_void,
         report: extern "C" fn(*mut c_void, bool, bool),
     ) -> bool;
@@ -101,7 +102,10 @@ pub(crate) fn approve_termination() {
     unsafe { work_mac_approve_termination() };
 }
 
-pub(crate) fn notify(message: Option<&str>) -> Option<oneshot::Receiver<Delivery>> {
+pub(crate) fn notify(
+    message: Option<&str>,
+    allow_prompt: bool,
+) -> Option<oneshot::Receiver<Delivery>> {
     let message = message.unwrap_or_default();
     let (tx, rx) = oneshot::channel::<Delivery>();
     let context = Box::into_raw(Box::new(tx));
@@ -111,6 +115,7 @@ pub(crate) fn notify(message: Option<&str>) -> Option<oneshot::Receiver<Delivery
         work_mac_notify(
             message.as_ptr(),
             message.len(),
+            allow_prompt,
             context.cast(),
             notification_result,
         )

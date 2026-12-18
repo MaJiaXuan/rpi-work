@@ -14,7 +14,7 @@ pub(crate) enum Delivery {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn request_permission(background: &BackgroundExecutor) -> Option<Task<Delivery>> {
-    let result = crate::macos::notify(None)?;
+    let result = crate::macos::notify(None, true)?;
     Some(background.spawn(async move {
         match result.await {
             Ok(Delivery::Submitted) => Delivery::Authorized,
@@ -25,6 +25,20 @@ pub(crate) fn request_permission(background: &BackgroundExecutor) -> Option<Task
 }
 
 pub(crate) fn show(message: &'static str, background: &BackgroundExecutor) -> Task<Delivery> {
+    deliver(message, background, false)
+}
+
+pub(crate) fn show_test(message: &'static str, background: &BackgroundExecutor) -> Task<Delivery> {
+    deliver(message, background, true)
+}
+
+fn deliver(
+    message: &'static str,
+    background: &BackgroundExecutor,
+    allow_prompt: bool,
+) -> Task<Delivery> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = allow_prompt;
     #[cfg(target_os = "windows")]
     {
         let _ = background;
@@ -36,7 +50,7 @@ pub(crate) fn show(message: &'static str, background: &BackgroundExecutor) -> Ta
     }
     #[cfg(target_os = "macos")]
     {
-        if let Some(result) = crate::macos::notify(Some(message)) {
+        if let Some(result) = crate::macos::notify(Some(message), allow_prompt) {
             return background.spawn(async move { result.await.unwrap_or(Delivery::Failed) });
         }
         // A bare executable launched by Cargo has no bundle for UserNotifications.

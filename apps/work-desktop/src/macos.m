@@ -108,16 +108,27 @@ void work_mac_install_notifications(void) {
     UNUserNotificationCenter.currentNotificationCenter.delegate = notificationDelegate;
 }
 
-// A zero-length request asks for permission without sending a notification.
+static bool notification_permission_error(NSError *error) {
+    return [error.domain isEqualToString:UNErrorDomain] && error.code == UNErrorCodeNotificationsNotAllowed;
+}
+
+// Empty text only checks permission. Only explicit settings actions may prompt.
 // Returning false leaves ownership of context with the caller. Otherwise report once.
-bool work_mac_notify(const char *bytes, size_t length, void *context,
+bool work_mac_notify(const char *bytes, size_t length, bool allow_prompt, void *context,
                      void (*report)(void *, bool, bool)) {
     if (!notificationDelegate) return false;
     NSString *message = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
     UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL allowed, NSError *error) {
-        if (error || !allowed || !length) {
-            report(context, allowed && !error, !allowed && !error);
+    void (^finish)(NSError *) = ^(NSError *error) {
+        bool denied = notification_permission_error(error);
+        if (error && !denied) {
+            NSLog(@"WorkrPi notification failed (%@/%ld)", error.domain, (long)error.code);
+        }
+        report(context, error == nil, denied);
+    };
+    void (^submit)(void) = ^{
+        if (!length) {
+            finish(nil);
             return;
         }
         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
@@ -126,9 +137,31 @@ bool work_mac_notify(const char *bytes, size_t length, void *context,
         UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
                                                                                 content:content
                                                                                 trigger:nil];
-        [center addNotificationRequest:request withCompletionHandler:^(NSError *failure) {
-            report(context, !failure, false);
-        }];
+        [center addNotificationRequest:request withCompletionHandler:finish];
+    };
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+        switch (settings.authorizationStatus) {
+            case UNAuthorizationStatusAuthorized:
+            case UNAuthorizationStatusProvisional:
+                submit();
+                break;
+            case UNAuthorizationStatusNotDetermined:
+                if (allow_prompt) {
+                    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL allowed, NSError *error) {
+                        if (error) finish(error);
+                        else if (allowed) submit();
+                        else report(context, false, true);
+                    }];
+                    break;
+                }
+                // Fall through for unattended delivery without authorization.
+            case UNAuthorizationStatusDenied:
+                report(context, false, true);
+                break;
+            default:
+                report(context, false, false);
+                break;
+        }
     }];
     return true;
 }

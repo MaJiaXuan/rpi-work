@@ -4700,7 +4700,7 @@ impl Shell {
             .map(|result| match result {
                 Delivery::Submitted => self.tr("已提交给系统", "Submitted to the system"),
                 Delivery::Failed => {
-                    self.tr("系统通知服务不可用", "Notification service unavailable")
+                    self.tr("系统未能发送通知", "System notification could not be sent")
                 }
                 #[cfg(target_os = "macos")]
                 Delivery::Authorized => self.tr("已获得通知权限", "Notifications allowed"),
@@ -4755,13 +4755,32 @@ impl Shell {
                             if shell.settings.notification_check.is_none() {
                                 let message =
                                     shell.tr("这是一条测试通知", "This is a test notification");
-                                let test = notifications::show(message, cx.background_executor());
+                                let test = notifications::show_test(message, cx.background_executor());
                                 shell.check_notification(test, cx);
                             }
                         })),
                     )
                     .when_some(status, |control, status| {
                         control.child(self.text(status, 12.0, self.palette.muted))
+                    })
+                    .map(|control| {
+                        #[cfg(target_os = "macos")]
+                        let control = control.when(
+                            self.settings.notification_status == Some(Delivery::Denied),
+                            |control| {
+                                control.child(
+                                    self.setting_choice(
+                                        "settings-open-system-notifications",
+                                        self.tr("打开系统通知设置", "Open System Notification Settings"),
+                                        false,
+                                    )
+                                    .on_click(|_, _, cx| {
+                                        cx.open_url("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
+                                    }),
+                                )
+                            },
+                        );
+                        control
                     }),
             ),
             self.settings_row(
