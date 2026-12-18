@@ -1,10 +1,66 @@
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/src/node/easytier_link.dart';
 import 'package:work_mobile/src/node/relay_access.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('custom signaling server uses its own key and exact WSS endpoint', () {
+    final access = SignalingServer.parse('bridge.example.net:8443', '0' * 64);
+    expect(
+      access.endpoint.toString(),
+      'wss://bridge.example.net:8443/workrpi/v1/bridge',
+    );
+    expect(
+      access.authorization(access.endpoint),
+      'Bearer 3b51a67d0c131e8be4f2f2050ce39fd8a73f267d3517a0885f9ee0d19a8ba82c',
+    );
+    for (final other in [
+      access.endpoint.replace(host: 'rpi-net.bigfisharc.cn'),
+      access.endpoint.replace(port: 443),
+      access.endpoint.replace(path: '/another'),
+      access.endpoint.replace(query: 'other=1'),
+    ]) {
+      expect(access.authorization(other), isNull);
+    }
+    final anonymous = SignalingServer.parse(
+      'wss://bridge.example.net/pair',
+      '',
+    );
+    expect(anonymous.endpoint.path, '/pair');
+    expect(anonymous.authorization(anonymous.endpoint), isNull);
+    for (final invalid in [
+      'ws://bridge.example.net',
+      'https://bridge.example.net',
+      'wss://@bridge.example.net',
+      'wss://bridge.example.net/pair?secret=1',
+      'wss://bridge.example.net/pair#fragment',
+      'bridge.example.net:0',
+      'bridge.example.net:65536',
+      'bridge.example.net /pair',
+    ]) {
+      expect(SignalingServer.parseEndpoint(invalid), isNull, reason: invalid);
+    }
+  });
+
+  test(
+    'system secure storage keeps the endpoint and key together and clears both',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      const store = SignalingServerStore();
+      expect(await store.load(), isNull);
+      await store.save(SignalingServer.parse('bridge.example.net', '1' * 64));
+      final saved = (await const SignalingServerStore().load())!;
+      expect(saved.endpoint.host, 'bridge.example.net');
+      expect(saved.accessKey, '1' * 64);
+      await store.save(null);
+      expect(await store.load(), isNull);
+    },
+  );
+
   test('dial credentials never enter stored routes or binding updates', () {
     const root = 'wss://rpi-net.bigfisharc.cn';
     final profile = EasyTierProfile.parse({

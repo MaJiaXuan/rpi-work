@@ -18,12 +18,23 @@ pub(super) struct MobilePairing {
     pub registry: Arc<DeviceRegistry>,
     pub route: PairingBridge,
     target: SocketAddr,
+    access_key: Option<Arc<str>>,
     connector: Option<Connector>,
     invitations: Option<InvitationRoutes>,
 }
 
 impl MobilePairing {
-    pub fn configured(data: &Path, target: SocketAddr) -> Result<Option<Self>, String> {
+    pub fn configured(
+        data: &Path,
+        target: SocketAddr,
+        private: Option<&Result<super::PrivatePairingServer, String>>,
+    ) -> Result<Option<Self>, String> {
+        if let Some(private) = private {
+            let private = private.as_ref().map_err(Clone::clone)?;
+            let mut pairing = Self::open(data, target, private.endpoint())?;
+            pairing.access_key = Some(private.access_key().into());
+            return Ok(Some(pairing));
+        }
         let Some(url) = std::env::var_os("RPI_WORK_PAIR_BRIDGE_URL").filter(|s| !s.is_empty())
         else {
             return Ok(None);
@@ -66,6 +77,7 @@ impl MobilePairing {
                 channel,
             },
             target,
+            access_key: None,
             connector: None,
             invitations: None,
         })
@@ -82,7 +94,12 @@ impl MobilePairing {
             return;
         }
         if self.connector.is_none() {
-            match Connector::start(&self.route.url, &self.route.channel, self.target) {
+            match Connector::start_with_access_key(
+                &self.route.url,
+                &self.route.channel,
+                self.target,
+                self.access_key.as_deref(),
+            ) {
                 Ok(connector) => self.connector = Some(connector),
                 Err(error) => eprintln!("跨网配对连接失败：{error}"),
             }
@@ -92,6 +109,7 @@ impl MobilePairing {
                 self.registry.clone(),
                 self.route.url.clone(),
                 self.target,
+                self.access_key.clone(),
             ) {
                 Ok(routes) => self.invitations = Some(routes),
                 Err(error) => eprintln!("分享邀请连接失败：{error}"),
@@ -110,6 +128,7 @@ impl InvitationRoutes {
         registry: Arc<DeviceRegistry>,
         url: String,
         target: SocketAddr,
+        access_key: Option<Arc<str>>,
     ) -> std::io::Result<Self> {
         let (stop, stopped) = mpsc::channel();
         let worker = thread::Builder::new()
@@ -130,7 +149,12 @@ impl InvitationRoutes {
                     });
                     for channel in channels {
                         if !routes.contains_key(&channel) && routes.len() < 24 {
-                            if let Ok(connector) = Connector::start(&url, &channel, target) {
+                            if let Ok(connector) = Connector::start_with_access_key(
+                                &url,
+                                &channel,
+                                target,
+                                access_key.as_deref(),
+                            ) {
                                 routes.insert(channel, (connector, None));
                             }
                         }
@@ -201,6 +225,45 @@ pub(super) fn devices(
         return Err("EasyTier 未启用".into());
     }
     Ok(result)
+}
+
+#[test]
+fn desktop_signaling_configuration_overrides_the_bridge_without_advertising_the_key() {
+    let data = tempfile::tempdir().unwrap();
+    let target = "127.0.0.1:13033".parse().unwrap();
+    let key = "1".repeat(64);
+    let custom =
+        super::PrivatePairingServer::new("private.example:8443", &key).map_err(str::to_owned);
+    let node = MobilePairing::configured(data.path(), target, Some(&custom))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        node.route.url,
+        "wss://private.example:8443/workrpi/v1/bridge"
+    );
+    assert_eq!(node.access_key.as_deref(), Some(key.as_str()));
+    assert!(!serde_json::to_string(&node.route).unwrap().contains(&key));
+    let invalid = Err("credential store unavailable".into());
+    assert!(MobilePairing::configured(data.path(), target, Some(&invalid)).is_err());
+}
+
+#[test]
+fn desktop_signaling_validates_the_wss_route_and_key() {
+    use super::PrivatePairingServer;
+
+    for invalid in [
+        "ws://private.example",
+        "https://private.example",
+        "wss://@private.example",
+        "wss://private.example:0",
+        "wss://private.example/pair?k=1",
+        "wss://private.example/pair#fragment",
+    ] {
+        assert!(PrivatePairingServer::new(invalid, "").is_err(), "{invalid}");
+    }
+    let custom = PrivatePairingServer::new("wss://private.example/pair", "").unwrap();
+    assert_eq!(custom.endpoint(), "wss://private.example/pair");
+    assert!(PrivatePairingServer::new("private.example", "invalid").is_err());
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::{
 use work_host::{DESKTOP_AGENT_LIBRARY_ENV, LaunchOverrides};
 
 mod probes;
+pub(crate) mod signaling;
 
 pub(crate) const EXTENSION: &[u8] = include_bytes!(env!("RPI_WORK_DESKTOP_AGENT"));
 pub(crate) const SYSTEM_PROMPT_ENV: &str = "RPI_RPC_DEFAULT_CLIENT_SYSTEM_PROMPT";
@@ -16,10 +17,14 @@ pub(crate) fn node_options() -> std::io::Result<LaunchOverrides> {
     let runtime_launcher = std::env::var_os(DESKTOP_AGENT_LIBRARY_ENV)
         .map(|_| std::env::current_exe())
         .transpose()?;
-    Ok(LaunchOverrides {
+    let mut options = LaunchOverrides {
         runtime_launcher,
         ..LaunchOverrides::default()
-    })
+    };
+    if std::env::var_os("RPI_NODE_EASYTIER").is_some_and(|value| value == "1") {
+        options.http.private_pairing = signaling::load().transpose();
+    }
+    Ok(options)
 }
 
 fn legacy_rpc(args: &[OsString]) -> bool {

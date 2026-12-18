@@ -34,6 +34,63 @@ pub struct LaunchOverrides {
     pub port: Option<u16>,
     pub assets: Option<PathBuf>,
     pub password: Option<String>,
+    pub private_pairing: Option<Result<PrivatePairingServer, String>>,
+}
+
+/// Desktop-selected signaling endpoint and its access key.
+pub struct PrivatePairingServer {
+    endpoint: String,
+    key: String,
+}
+
+impl PrivatePairingServer {
+    /// Accepts a domain or a complete WSS address with an optional path.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoints and invalid access keys.
+    pub fn new(address: &str, key: &str) -> Result<Self, &'static str> {
+        let address = address.trim();
+        let invalid = "invalid WSS signaling address";
+        if address.is_empty()
+            || address.len() > 2048
+            || address.contains('\\')
+            || address.chars().any(char::is_whitespace)
+        {
+            return Err(invalid);
+        }
+        let endpoint = if address.contains("://") {
+            address.to_owned()
+        } else {
+            format!("wss://{address}")
+        };
+        let mut parsed = url::Url::parse(&endpoint).map_err(|_| invalid)?;
+        if parsed.scheme() != "wss" || work_pair_bridge::validate_endpoint(&endpoint).is_err() {
+            return Err(invalid);
+        }
+        if matches!(parsed.path(), "" | "/") {
+            parsed.set_path(work_pair_bridge::DEFAULT_PATH);
+        }
+        let key = key.trim();
+        if !key.is_empty()
+            && (key.len() != 64 || !key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err("invalid bridge access key");
+        }
+        Ok(Self {
+            endpoint: parsed.to_string(),
+            key: key.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    #[must_use]
+    pub fn access_key(&self) -> &str {
+        &self.key
+    }
 }
 
 #[derive(Clone, Default)]
@@ -929,10 +986,17 @@ fn prepare(
             )
         });
     let mobile_result = remote.as_ref().map(|remote| {
-        remote
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|main| prepare_mobile(client, data, config, password_digest, main, routed_ip))
+        remote.as_ref().map_err(Clone::clone).and_then(|main| {
+            prepare_mobile(
+                client,
+                data,
+                config,
+                password_digest,
+                main,
+                routed_ip,
+                options.private_pairing.as_ref(),
+            )
+        })
     });
     let mut servers: Vec<_> = remote.and_then(Result::ok).into_iter().collect();
     let (app_url, address_hint, mobile_issuer) = match mobile_result {
@@ -1021,6 +1085,7 @@ fn prepare_mobile(
     digest: Option<[u8; 32]>,
     main: &HttpServer,
     routed_ip: Option<std::net::Ipv4Addr>,
+    private_pairing: Option<&Result<PrivatePairingServer, String>>,
 ) -> Result<(HttpServer, String, MobileIssuer), String> {
     let port = match std::env::var("RPI_WORK_APP_TLS_PORT") {
         Err(std::env::VarError::NotPresent) => 13033,
@@ -1050,7 +1115,7 @@ fn prepare_mobile(
         None
     };
     let origin = address::suggest_mobile_tls(public_url.as_deref(), config.bind, routed_ip)?;
-    let mut pairing = match MobilePairing::configured(data, config.bind) {
+    let mut pairing = match MobilePairing::configured(data, config.bind, private_pairing) {
         Ok(pairing) => pairing,
         Err(error) => {
             eprintln!("跨网配对不可用：{error}");

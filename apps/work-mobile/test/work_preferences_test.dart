@@ -5,8 +5,10 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:work_mobile/main.dart';
+import 'package:work_mobile/src/node/relay_access.dart';
 import 'package:work_mobile/src/work_preferences.dart';
 import 'package:work_mobile/src/work_settings.dart';
 import 'package:work_mobile/src/work_theme.dart';
@@ -208,6 +210,53 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('settings saves and clears an obscured signaling key', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    await tester.pumpWidget(
+      WorkMobileApp(
+        preferenceStore: _MemoryStore(),
+        home: const _SettingsLauncher(),
+      ),
+    );
+    await tester.tap(find.text('default'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '信令');
+    await tester.pumpAndSettle();
+
+    Future<void> open() async {
+      await tester.tap(find.text('配置配对桥域名和接入密钥'));
+      await tester.pumpAndSettle();
+    }
+
+    await open();
+    final endpoint = find.widgetWithText(TextFormField, '域名或 WSS 地址');
+    final key = find.widgetWithText(TextFormField, '接入密钥（可选）');
+    expect(
+      tester
+          .widget<EditableText>(
+            find.descendant(of: key, matching: find.byType(EditableText)),
+          )
+          .obscureText,
+      isTrue,
+    );
+    await tester.enterText(endpoint, 'bridge.example.net');
+    await tester.enterText(key, 'invalid');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('密钥须为 64 位小写十六进制字符。'), findsOneWidget);
+    await tester.enterText(key, '1' * 64);
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    const store = SignalingServerStore();
+    expect((await store.load())?.endpoint.host, 'bridge.example.net');
+    await open();
+    await tester.tap(find.text('使用节点提供的地址'));
+    await tester.pumpAndSettle();
+    expect(await store.load(), isNull);
+  });
 
   testWidgets('search filters controls and live colors update both themes', (
     tester,

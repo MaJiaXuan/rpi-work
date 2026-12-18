@@ -9,6 +9,7 @@ import 'conversation/runtime_panel.dart';
 import 'node/work_node.dart';
 import 'runtime_defaults.dart';
 import 'offline_storage.dart';
+import 'signaling_settings.dart';
 import 'task_alerts.dart';
 import 'work_changelog.dart';
 import 'work_controls.dart';
@@ -210,6 +211,15 @@ class _SettingsPageState extends State<_SettingsPage> {
               open();
             },
           ),
+        _link(
+          icon: LucideIcons300.network,
+          title: tr('信令服务器', 'Signaling server'),
+          subtitle: tr(
+            '配置配对桥域名和接入密钥',
+            'Configure the pairing bridge address and access key',
+          ),
+          onTap: () => showSignalingSettings(context),
+        ),
         if (widget.recentStore case final store?)
           _link(
             icon: LucideIcons300.database,

@@ -572,6 +572,16 @@ impl Shell {
     pub(crate) fn remote_page(&self, cx: &Context<Self>) -> Div {
         div().flex().flex_col().gap_3()
             .child(self.remote_access_settings(cx))
+            .child(self.access_box().child(self.access_row(
+                "settings",
+                self.tr("高级设置", "Advanced Settings"),
+                self.tr("配置私有信令服务器和接入密钥。", "Configure a private signaling server and access key."),
+                self.collaboration_button("private-signaling", self.tr("信令服务器", "Signaling Server"))
+                    .tab_stop(true)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.open_collaboration_modal(Modal::Signaling, window, cx);
+                    })),
+            )))
             .when(self.preferences.remote_access.allows_roaming(),|body|{
                 use work_host::remote_access::Mode;
                 let mut steps = vec![self.tr("直连", "Direct").to_owned()];

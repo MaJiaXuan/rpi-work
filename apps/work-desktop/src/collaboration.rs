@@ -18,6 +18,8 @@ use work_host::setup::WebExtension;
 #[path = "collaboration_pages.rs"]
 mod pages;
 pub(super) use pages::Page;
+#[path = "collaboration_signaling.rs"]
+mod signaling;
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -55,6 +57,8 @@ pub(super) struct Panel {
     sharing_settings_notice: Option<&'static str>,
     web_trusted_hosts_input: Option<Entity<InputState>>,
     device_name_input: Option<Entity<InputState>>,
+    signaling: Option<signaling::SignalingSettings>,
+    signaling_changed: bool,
     login_code_required: Option<bool>,
     rebind_authenticator: bool,
     authenticator_setup: Option<AuthenticatorSetup>,
@@ -142,6 +146,7 @@ enum Modal {
     StopLocal,
     StopWeb,
     DeviceName,
+    Signaling,
 }
 
 pub(super) struct OpenNode {
@@ -841,7 +846,9 @@ impl Shell {
         let settings = &self.preferences.remote_access;
         work_host::active_remote_access().is_some_and(|active| {
             let allowed = settings.allows_roaming();
-            active.allows_roaming() != allowed || allowed && active.routes != settings.routes
+            active.allows_roaming() != allowed
+                || allowed
+                    && (active.routes != settings.routes || self.collaboration.signaling_changed)
         })
     }
 
@@ -1186,6 +1193,7 @@ impl Shell {
             | Modal::Pause
             | Modal::StopLocal
             | Modal::StopWeb => {}
+            Modal::Signaling => self.open_signaling_settings(window, cx),
             Modal::DeviceName => {
                 let current = self.device_name().unwrap_or_default().to_owned();
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
@@ -1258,6 +1266,7 @@ impl Shell {
         self.collaboration.revoke_id = None;
         self.collaboration.web_trusted_hosts_input = None;
         self.collaboration.device_name_input = None;
+        self.collaboration.signaling = None;
         self.collaboration.login_code_required = None;
         self.collaboration.rebind_authenticator = false;
         self.collaboration.authenticator_setup = None;
@@ -1273,6 +1282,14 @@ impl Shell {
     ) -> bool {
         if self.collaboration.modal.is_none() {
             return false;
+        }
+        if self
+            .collaboration
+            .signaling
+            .as_ref()
+            .is_some_and(|settings| settings.saving)
+        {
+            return true;
         }
         self.reset_collaboration_modal();
         self.search.clear();
@@ -2385,6 +2402,11 @@ impl Shell {
     ) -> Option<Div> {
         let (modal, scope) = self.collaboration.modal.as_ref()?;
         let (id, title, body) = match modal {
+            Modal::Signaling => (
+                "collaboration-signaling",
+                self.tr("高级设置 · 信令服务器", "Advanced Settings · Signaling Server"),
+                self.signaling_body(cx),
+            ),
             Modal::DeviceName => (
                 "collaboration-device-name",
                 self.tr("设备名称", "Device Name"),

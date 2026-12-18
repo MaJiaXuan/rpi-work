@@ -29,7 +29,17 @@ pub struct Connector {
 impl Connector {
     /// Starts a reconnecting worker. Success means the worker started, not that the broker is online.
     /// Pass the actual local App TLS listener address and a unique, random 32-byte hex channel.
-    pub fn start(url: &str, channel: &str, mut target: SocketAddr) -> Result<Self, String> {
+    pub fn start(url: &str, channel: &str, target: SocketAddr) -> Result<Self, String> {
+        Self::start_with_access_key(url, channel, target, None)
+    }
+
+    /// An explicit key is used only at this WSS endpoint. An empty key selects anonymous access.
+    pub fn start_with_access_key(
+        url: &str,
+        channel: &str,
+        mut target: SocketAddr,
+        key: Option<&str>,
+    ) -> Result<Self, String> {
         if !valid_key(channel) {
             return Err("invalid bridge channel".into());
         }
@@ -43,7 +53,15 @@ impl Connector {
                 Ipv6Addr::LOCALHOST.into()
             });
         }
-        let endpoint = Arc::new(Endpoint::new(url)?);
+        let mut endpoint = Endpoint::new(url)?;
+        endpoint.authorization = match key {
+            Some(key) if endpoint.uri.scheme_str() == Some("wss") => {
+                super::access::private_bridge_authorization(key)?
+            }
+            Some(_) => return Err("private bridge requires WSS".into()),
+            None => super::access::bridge_authorization(url),
+        };
+        let endpoint = Arc::new(endpoint);
         let channel = channel.to_owned();
         let runtime = Builder::new_current_thread()
             .enable_all()
@@ -88,6 +106,7 @@ struct Endpoint {
     host: String,
     port: u16,
     tls: Arc<ClientConfig>,
+    authorization: Option<String>,
 }
 
 impl Endpoint {
@@ -129,6 +148,7 @@ impl Endpoint {
             uri,
             port,
             tls: Arc::new(tls),
+            authorization: None,
         })
     }
 
@@ -139,8 +159,8 @@ impl Endpoint {
         let _ = tcp.set_nodelay(true);
         let tls = TlsConnector::Rustls(self.tls.clone());
         let mut request = self.uri.clone().into_client_request().map_err(|_| ())?;
-        if let Some(value) = super::access::bridge_authorization(&self.uri.to_string()) {
-            let mut header = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value)
+        if let Some(value) = &self.authorization {
+            let mut header = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(value)
                 .map_err(|_| ())?;
             header.set_sensitive(true);
             request.headers_mut().insert("Authorization", header);

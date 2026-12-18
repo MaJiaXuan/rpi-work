@@ -1,7 +1,8 @@
 //! Client-side LAN probe; node policy and lifecycle live in the extension host.
 pub use work_http_runtime::{public_address, random_secret};
 pub use work_node_host::http::{
-    MobileAuthorization, Sharing, issue_mobile_authorization, issue_mobile_authorization_with_relay,
+    MobileAuthorization, PrivatePairingServer, Sharing, issue_mobile_authorization,
+    issue_mobile_authorization_with_relay,
 };
 // Read only the compatibility view needed by pairing. Extra fields supplied by
 // a newer component (including custom settings) must not break composition.

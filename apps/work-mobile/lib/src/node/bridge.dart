@@ -145,12 +145,19 @@ final class _BridgeConnection {
   Future<void> run(_Bridge config) async {
     final timer = Timer(_timeout, close);
     try {
-      final url = config.url.replace(
-        scheme: config.url.scheme == 'wss' ? 'https' : 'http',
+      final custom = Platform.isAndroid || Platform.isIOS
+          ? await const SignalingServerStore().load()
+          : null;
+      if (_closed) return;
+      final endpoint = custom?.endpoint ?? config.url;
+      final url = endpoint.replace(
+        scheme: endpoint.scheme == 'wss' ? 'https' : 'http',
       );
       final request = await _client.getUrl(url);
       final key = _prepareUpgrade(request);
-      final authorization = RelayAccess.packaged.authorization(config.url);
+      final authorization = custom == null
+          ? RelayAccess.packaged.authorization(endpoint)
+          : custom.authorization(endpoint);
       if (authorization != null) {
         request.headers.set(HttpHeaders.authorizationHeader, authorization);
       }

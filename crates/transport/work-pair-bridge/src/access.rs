@@ -10,6 +10,15 @@ fn token(scope: &str, password: Option<&str>) -> Option<String> {
     Some(format!("{digest:x}"))
 }
 
+pub(crate) fn private_bridge_authorization(key: &str) -> Result<Option<String>, String> {
+    if key.is_empty() {
+        return Ok(None);
+    }
+    token("bridge", Some(key))
+        .map(|value| Some(format!("Bearer {value}")))
+        .ok_or_else(|| "invalid bridge access key".into())
+}
+
 pub(crate) fn bridge_authorization(url: &str) -> Option<String> {
     if url != format!("{DEFAULT_RELAY}{}", super::DEFAULT_PATH)
         && url != format!("{DEFAULT_RELAY}:443{}", super::DEFAULT_PATH)
@@ -58,6 +67,12 @@ mod tests {
             token("bridge", Some(&password)).unwrap(),
             "3b51a67d0c131e8be4f2f2050ce39fd8a73f267d3517a0885f9ee0d19a8ba82c"
         );
+        assert_eq!(
+            private_bridge_authorization(&password).unwrap().as_deref(),
+            Some("Bearer 3b51a67d0c131e8be4f2f2050ce39fd8a73f267d3517a0885f9ee0d19a8ba82c")
+        );
+        assert_eq!(private_bridge_authorization("").unwrap(), None);
+        assert!(private_bridge_authorization("invalid").is_err());
         assert_eq!(advertised_peer(dial_peer(DEFAULT_RELAY)), DEFAULT_RELAY);
         for other in [
             "wss://rpi-net.bigfisharc.cn.other.org",
