@@ -22,7 +22,7 @@ Check Settings → Integrations → Tools & MCP → Desktop Tools for enabled ac
 {"action":"mcp.add","arguments":{"name":"docs","url":"https://example.com/mcp"}}
 ```
 
-Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
+Use paths relative to the project and tab IDs from `browser.list`. Resource kinds are `extension`, `package`, `skill` and `plugin`. Pass `source` for local resources and a project file path for plugin TARs. For `awaiting_trust` or `awaiting_confirmation`, wait for the user to confirm in the workbench. Check `resources.list` afterward. Supply a model catalog `definition` to `providers.add` and enter keys in the desktop form. `mcp.add` and `mcp.update` accept an optional `headers` object whose values are strings. Omit it to preserve saved headers or supply `{}` to clear them. Enter credentials in **Settings → Integrations → Tools & MCP → MCP Servers**, since tool arguments can be recorded. MCP listings expose only names and transport types. Sessions use the loaded adapter's configuration.
 
 ### Project queries and panels
 
