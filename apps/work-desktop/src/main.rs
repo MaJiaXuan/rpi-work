@@ -113,6 +113,8 @@ fn main() {
     };
     #[cfg(target_os = "windows")]
     let activation_message = instance.activation_message;
+    // Apply the collaboration policy consistently for the whole desktop run.
+    let _ = work_host::node_client::strict_security_mode();
     let workspace = match target {
         Target::Local => None,
         Target::Fixture => Some((data::Snapshot::fixture(), None)),

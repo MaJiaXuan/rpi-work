@@ -204,6 +204,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "showUpdateNotices",
         "detachedReview",
         "notifyFinish",
+        "strictCollaborationSecurity",
         "forgetClosedWebpages",
     ] {
         if object.get(key).is_some_and(|value| !value.is_boolean()) {

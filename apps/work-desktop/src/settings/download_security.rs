@@ -1,4 +1,4 @@
-//! Local download trust controls in Collaboration settings.
+//! Local download trust controls in Download Network settings.
 use super::{SaveStatus, Shell};
 use gpui::{Context, Div, PathPromptOptions, Task, div, prelude::*};
 use work_host::download_tls;
@@ -93,8 +93,7 @@ impl Shell {
         let strict = locked || network.strict_security_mode();
         let palette = self.palette;
         let toggle = self
-            .setting_switch("strict-security-mode", strict)
-            .debug_selector(|| "strict-security-mode".into())
+            .setting_switch("exclusive-download-ca", strict)
             .when(locked, |switch| switch.opacity(0.6).cursor_default())
             .when(!locked, |switch| {
                 switch.on_click(cx.listener(|shell, _, _, cx| {
@@ -107,8 +106,8 @@ impl Shell {
             });
         let status = if self.settings.download_security.save_failed {
             Some(self.tr(
-                "未能保存严格安全模式设置。",
-                "Could not save Strict Security Mode settings.",
+                "未能保存下载证书设置。",
+                "Could not save download certificate settings.",
             ))
         } else if self.settings.download_security.invalid_certificate {
             Some(self.tr(
@@ -125,7 +124,7 @@ impl Shell {
         };
         let mode = self.access_row(
             "globe",
-            self.tr("严格安全模式", "Strict Security Mode"),
+            self.tr("下载仅信任指定 CA", "Trust Only a Selected CA for Downloads"),
             self.tr("本机下载只信任指定 CA。证书校验失败时拒绝连接。", "Local downloads trust only the selected CA. Certificate failures block the connection."),
             toggle,
         );

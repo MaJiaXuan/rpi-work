@@ -21,6 +21,9 @@ pub(crate) fn node_options() -> std::io::Result<LaunchOverrides> {
         runtime_launcher,
         ..LaunchOverrides::default()
     };
+    options.http.strict_security_mode =
+        std::env::var_os(work_host::node_client::STRICT_SECURITY_ENV)
+            .is_some_and(|value| value == "1");
     if std::env::var_os("RPI_NODE_EASYTIER").is_some_and(|value| value == "1") {
         options.http.private_pairing = signaling::load().transpose();
     }

@@ -599,6 +599,12 @@ impl Shell {
     }
 
     fn discovery_access(&self) -> Result<bool, &str> {
+        if work_host::node_client::strict_security_mode() {
+            return Err(self.tr(
+                "严格安全模式下，请使用本机授权二维码连接。",
+                "Use this computer’s authorization QR code in Strict Security Mode.",
+            ));
+        }
         if !self.sharing_access()? {
             return Err(self.tr(
                 "请先开启「允许 WorkrPi 连接」。",

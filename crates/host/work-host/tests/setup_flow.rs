@@ -9,7 +9,7 @@ fn setup_app_tls(command: &mut Command, directory: &Path, mode: &str) {
     let (http, app, web) = (reserve_port(), reserve_port(), reserve_port());
     let port = |listener: &std::net::TcpListener| listener.local_addr().unwrap().port();
     let app_port = port(&app);
-    let web_port = if mode == "app-tls-conflict" {
+    let web_port = if matches!(mode, "app-tls-conflict" | "strict-tls-conflict") {
         app_port
     } else {
         port(&web)
@@ -23,7 +23,10 @@ fn setup_app_tls(command: &mut Command, directory: &Path, mode: &str) {
         .env("RPI_WORK_APP_TLS_PUBLIC_URL", "https://app.example")
         .env("RPI_WORK_APP_TLS_PORT", app_port.to_string())
         .env("RPI_WORK_WEB_LISTEN_PORT", web_port.to_string());
-    if mode != "app-tls-conflict" {
+    if mode.starts_with("strict-tls") {
+        command.env("RPI_WORK_HTTP_PUBLIC_URL", "obsolete-http-address");
+    }
+    if mode.starts_with("app-tls") && mode != "app-tls-conflict" {
         let control = directory.join("easytier-control");
         std::fs::create_dir(&control).unwrap();
         std::fs::write(control.join("protocol"), "workrpi-easytier-credentials-v1").unwrap();
@@ -87,10 +90,7 @@ fn child(mode: &str) {
             .env("RPI_WORK_WEB_LISTEN_PORT", "0")
             .env_remove("RPI_WORK_WEB_PUBLIC_URL");
     }
-    if matches!(
-        mode,
-        "app-tls" | "app-tls-conflict" | "app-tls-old-extension"
-    ) {
+    if mode.starts_with("app-tls") || mode.starts_with("strict-tls") {
         setup_app_tls(&mut command, directory.path(), mode);
     }
     if matches!(mode, "missing" | "cancel-download") {
@@ -171,6 +171,12 @@ fn app_tls_uses_its_own_origin_and_issuer_and_preserves_the_web_port() {
 }
 
 #[test]
+fn strict_collaboration_exposes_only_pinned_tls_and_never_falls_back_to_http() {
+    child("strict-tls");
+    child("strict-tls-conflict");
+}
+
+#[test]
 fn old_extension_keeps_local_tls_but_cannot_start_unisolated_roaming() {
     child("app-tls-old-extension");
 }
@@ -225,6 +231,10 @@ fn setup_worker() {
         "app-tls" | "app-tls-conflict" | "app-tls-old-extension"
     ) {
         runtime.block_on(check_app_tls(executable, mode == "app-tls-conflict"));
+        return;
+    }
+    if mode.starts_with("strict-tls") {
+        runtime.block_on(check_strict_tls(executable, mode == "strict-tls-conflict"));
         return;
     }
     if matches!(mode.as_str(), "web-domain" | "reopen-web-domain") {
@@ -611,6 +621,62 @@ async fn check_app_tls(executable: std::path::PathBuf, port_conflict: bool) {
     guard.checked_shutdown().unwrap();
     assert_eq!(sharing().await.app_url, "");
     assert!(issue_mobile_authorization(APP_URL).is_err());
+}
+
+async fn check_strict_tls(executable: std::path::PathBuf, port_conflict: bool) {
+    use work_client::WorkClient;
+    use work_host::http::{issue_mobile_authorization, sharing};
+
+    let guard = work_host::try_start_with(work_host::LaunchOverrides {
+        rpi_bin: Some(executable),
+        http: work_node_host::http::LaunchOverrides {
+            strict_security_mode: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let old_port = std::env::var("RPI_WORK_HTTP_PORT").unwrap();
+    let old_address = format!("127.0.0.1:{old_port}");
+    assert_eq!(
+        tokio::net::TcpStream::connect(&old_address)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    let info = sharing().await;
+    assert!(info.web.listening);
+    assert_eq!(info.discovery_enabled, None);
+    work_host::client().unwrap().health().await.unwrap();
+    if port_conflict {
+        assert!(!info.listening && !info.enabled);
+        assert!(info.status.contains("HTTPS"));
+        assert!(work_node_host::http::set_shared(true).is_err());
+    } else {
+        assert!(info.listening, "{}", info.status);
+        work_node_host::http::set_shared(true).unwrap();
+        let info = sharing().await;
+        let pin = info.app_cert_sha256.unwrap();
+        assert_eq!(info.public_url, info.app_url);
+        assert!(info.app_url.starts_with("https://"));
+        assert!(work_host::http::issue_qr_authorization().await.is_err());
+        let grant = issue_mobile_authorization(&info.app_url).unwrap();
+        let wrong = WorkClient::new_with_certificate_pin(&info.address, &"0".repeat(64)).unwrap();
+        assert!(wrong.redeem_qr_authorization(&grant.ticket).await.is_err());
+        let trusted = WorkClient::new_with_certificate_pin(&info.address, &pin).unwrap();
+        assert!(
+            trusted
+                .redeem_qr_authorization(&grant.ticket)
+                .await
+                .unwrap()
+                .authenticated
+        );
+        trusted.projects().await.unwrap();
+        work_node_host::http::set_shared(false).unwrap();
+        assert!(trusted.projects().await.is_err());
+    }
+    guard.checked_shutdown().unwrap();
 }
 
 // Exercise the real owner-only capability against an isolated EasyTier control

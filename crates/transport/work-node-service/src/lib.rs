@@ -39,6 +39,16 @@ enum ProjectFileAccess {
     Collaboration,
 }
 
+impl ProjectFileAccess {
+    fn for_collaboration(config: &ServerConfig, allow_writes: bool) -> Self {
+        if allow_writes && config.assets.is_none() && !config.web_proxy {
+            Self::Collaboration
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 struct MobileProjectCreation {
     root: Option<PathBuf>,
 }
@@ -92,7 +102,6 @@ pub struct HttpServer {
     pairing: Arc<access::Pairing>,
     realtime: Arc<realtime::RealtimeState>,
     admission: access::Admission,
-    project_file_access: ProjectFileAccess,
 }
 impl HttpServer {
     /// # Errors
@@ -171,11 +180,7 @@ impl HttpServer {
         allow_project_file_writes: bool,
     ) -> Result<Self, String> {
         let project_file_access =
-            if allow_project_file_writes && config.assets.is_none() && !config.web_proxy {
-                ProjectFileAccess::Collaboration
-            } else {
-                ProjectFileAccess::Disabled
-            };
+            ProjectFileAccess::for_collaboration(&config, allow_project_file_writes);
         Self::start_inner(
             workspace,
             config,
@@ -279,31 +284,20 @@ impl HttpServer {
         )
     }
 
-    /// Start the node's App HTTPS entrance with the collaboration listener's policy.
+    /// Start the node's App HTTPS entrance with the owner's collaboration policy.
     ///
     /// # Errors
     /// Returns an error if the listener cannot bind or initialize.
-    pub fn start_mobile_tls_for_collaboration(
+    pub fn start_collaboration_tls(
         workspace: Arc<LocalWorkspace>,
         config: ServerConfig,
         digest: Option<[u8; 32]>,
-        collaboration: &Self,
+        sharing: SharingControl,
         identity: MobileTlsIdentity,
+        allow_project_file_writes: bool,
     ) -> Result<Self, String> {
-        let access = match collaboration.project_file_access {
-            ProjectFileAccess::Collaboration if config.assets.is_none() && !config.web_proxy => {
-                ProjectFileAccess::Collaboration
-            }
-            _ => ProjectFileAccess::Disabled,
-        };
-        Self::start_mobile(
-            workspace,
-            config,
-            digest,
-            collaboration.sharing_control(),
-            identity,
-            access,
-        )
+        let access = ProjectFileAccess::for_collaboration(&config, allow_project_file_writes);
+        Self::start_mobile(workspace, config, digest, sharing, identity, access)
     }
 
     fn start_mobile(
@@ -484,7 +478,6 @@ impl HttpServer {
                 pairing,
                 realtime,
                 admission,
-                project_file_access,
             }),
             Err(e) => {
                 let _ = thread.join();

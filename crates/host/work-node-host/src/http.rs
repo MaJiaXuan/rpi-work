@@ -35,6 +35,7 @@ pub struct LaunchOverrides {
     pub assets: Option<PathBuf>,
     pub password: Option<String>,
     pub private_pairing: Option<Result<PrivatePairingServer, String>>,
+    pub strict_security_mode: bool,
 }
 
 /// Desktop-selected signaling endpoint and its access key.
@@ -616,7 +617,7 @@ pub(crate) fn start(
                 .is_ok_and(|issuer| issuer.issue_relay.is_some());
             let control = sharing_control(servers.first(), info.listening);
             let web_control = sharing_control(servers.last(), info.web.listening);
-            if collaboration {
+            if collaboration && !options.strict_security_mode {
                 start_saved_discovery(discovery.as_mut(), &mut info, &discovery_preference);
             }
             web_port.listening = servers
@@ -650,7 +651,7 @@ pub(crate) fn start(
                 closed: false,
                 issuer: servers
                     .first()
-                    .filter(|_| info.listening)
+                    .filter(|_| info.listening && !options.strict_security_mode)
                     .map(HttpServer::qr_authorization_issuer),
                 mobile_issuer,
                 startup_web_public_url: info
@@ -826,7 +827,7 @@ fn prepare(
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .collect();
-    let public_override = if collaboration {
+    let public_override = if collaboration && !options.strict_security_mode {
         match saved_configuration {
             Some(config) => (!config.public_url.is_empty()).then(|| config.public_url.clone()),
             None => std::env::var("RPI_WORK_HTTP_PUBLIC_URL").ok(),
@@ -912,15 +913,15 @@ fn prepare(
         .filter(|_| options.password.is_none());
     let totp_secret = saved.as_ref().and_then(|saved| saved.totp_secret);
     let login_code_required = totp_secret.is_some();
-    let remote = collaboration.then(|| {
-        let sharing = SharingControl::new(enabled);
-        sharing.set_totp(totp_secret.map(Totp::new));
+    let sharing = SharingControl::new(enabled);
+    sharing.set_totp(totp_secret.map(Totp::new));
+    let remote = (collaboration && !options.strict_security_mode).then(|| {
         HttpServer::start_collaboration(
             workspace.clone(),
             config.clone(),
             password_digest,
-            sharing,
-            std::env::var("RPI_WORK_REMOTE_PROJECT_FILE_WRITES").as_deref() == Ok("1"),
+            sharing.clone(),
+            allow_project_file_writes(),
         )
     });
     let legacy_address = if let Some(Ok(server)) = &remote
@@ -935,8 +936,7 @@ fn prepare(
     } else {
         legacy_address
     };
-    let listening = matches!(&remote, Some(Ok(_)));
-    let (status, bound_address) = match &remote {
+    let (mut status, mut bound_address) = match &remote {
         Some(Ok(server)) => (
             format!(
                 "桌面 HTTP · {} · 与本机 RPC 共用会话和运行任务",
@@ -985,19 +985,36 @@ fn prepare(
                 routed_ip,
             )
         });
-    let mobile_result = remote.as_ref().map(|remote| {
-        remote.as_ref().map_err(Clone::clone).and_then(|main| {
-            prepare_mobile(
-                client,
-                data,
-                config,
-                password_digest,
-                main,
-                routed_ip,
-                options.private_pairing.as_ref(),
-            )
-        })
+    let mobile_result = collaboration.then(|| {
+        if let Some(Err(error)) = &remote {
+            return Err(error.clone());
+        }
+        prepare_mobile(
+            client,
+            data,
+            config,
+            password_digest,
+            sharing,
+            routed_ip,
+            options.private_pairing.as_ref(),
+        )
     });
+    let listening = if options.strict_security_mode {
+        match &mobile_result {
+            Some(Ok((server, ..))) => {
+                status = format!("协同 HTTPS · {} · 严格安全模式", server.address());
+                bound_address = format!("https://{}/", server.address());
+                true
+            }
+            Some(Err(error)) => {
+                status = format!("协同 HTTPS 入口不可用：{error}");
+                false
+            }
+            None => false,
+        }
+    } else {
+        matches!(&remote, Some(Ok(_)))
+    };
     let mut servers: Vec<_> = remote.and_then(Result::ok).into_iter().collect();
     let (app_url, address_hint, mobile_issuer) = match mobile_result {
         Some(Ok((server, url, issuer))) => {
@@ -1041,7 +1058,9 @@ fn prepare(
             }),
             status,
             warning: preference_warning,
-            public_url: if collaboration {
+            public_url: if options.strict_security_mode {
+                app_url.clone()
+            } else if collaboration {
                 legacy_address.url
             } else {
                 String::new()
@@ -1078,12 +1097,16 @@ fn prepare(
     })
 }
 
+fn allow_project_file_writes() -> bool {
+    std::env::var("RPI_WORK_REMOTE_PROJECT_FILE_WRITES").as_deref() == Ok("1")
+}
+
 fn prepare_mobile(
     client: &NodeConnection,
     data: &Path,
     mut config: ServerConfig,
     digest: Option<[u8; 32]>,
-    main: &HttpServer,
+    sharing: SharingControl,
     routed_ip: Option<std::net::Ipv4Addr>,
     private_pairing: Option<&Result<PrivatePairingServer, String>>,
 ) -> Result<(HttpServer, String, MobileIssuer), String> {
@@ -1135,12 +1158,13 @@ fn prepare_mobile(
     config.allowed_hosts = allowed_hosts;
     let identity = MobileTlsIdentity::load_or_create(data)?;
     let cert_sha256 = identity.certificate_sha256().to_owned();
-    let server = HttpServer::start_mobile_tls_for_collaboration(
+    let server = HttpServer::start_collaboration_tls(
         client.clone(),
         config,
         digest,
-        main,
+        sharing,
         identity,
+        allow_project_file_writes(),
     )?;
     let invitations: Option<ManageInvitations> = pairing.as_mut().map(|pairing| {
         pairing.set_target(server.address());

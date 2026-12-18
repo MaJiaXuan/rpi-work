@@ -325,6 +325,42 @@ impl Shell {
         )
     }
 
+    fn strict_security_control(&self, cx: &Context<Self>) -> Div {
+        let enabled = self.preferences.strict_collaboration_security;
+        let active = work_host::node_client::strict_security_mode();
+        let toggle = self
+            .setting_switch("strict-security-mode", enabled)
+            .debug_selector(|| "strict-security-mode".into())
+            .on_click(cx.listener(|shell, _, _, cx| {
+                let previous = shell.preferences.strict_collaboration_security;
+                shell.preferences.strict_collaboration_security = !previous;
+                shell.save_device_preferences();
+                if shell.device_preferences_save_failed() {
+                    shell.preferences.strict_collaboration_security = previous;
+                }
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .child(self.access_row(
+                "globe",
+                self.tr("严格安全模式", "Strict Security Mode"),
+                self.tr(
+                    "协同仅使用 HTTPS。连接其他节点时，只信任已核对的节点自签证书指纹。",
+                    "Collaboration uses HTTPS only. Connections to other nodes require a verified fingerprint of the node’s self-signed certificate.",
+                ),
+                toggle,
+            ))
+            .when(active != enabled, |row| {
+                row.child(self.text(
+                    self.tr("完全退出并重新打开 WorkrPi 后生效。", "Quit and reopen WorkrPi to apply."),
+                    12.,
+                    self.palette.muted,
+                ).pb_3())
+            })
+    }
+
     pub(crate) fn security_group(&self, local: bool, cx: &Context<Self>) -> Stateful<Div> {
         let required = self.local_access().ok().and_then(|s| s.login_code_required);
         let enabled = required == Some(true);
@@ -420,7 +456,7 @@ impl Shell {
                             .border_color(self.palette.line),
                         )
                     })
-                    .child(self.download_security_controls(cx)),
+                    .child(self.strict_security_control(cx)),
             )
             .when_some(self.collaboration.sharing_settings_notice, |body, msg| {
                 body.child(self.text(msg, 12., self.palette.success))

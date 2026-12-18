@@ -517,8 +517,11 @@ impl Node {
 
     pub fn connect(origin: &str, password: Option<&str>) -> Result<(Snapshot, Self), String> {
         let runtime = Self::runtime()?;
-        let (client, connection) =
-            runtime.block_on(work_host::node_client::connect(origin, None))?;
+        let certificate_pin = std::env::var("RPI_WORK_NODE_CERT_SHA256").ok();
+        let (client, connection) = runtime.block_on(work_host::node_client::connect(
+            origin,
+            certificate_pin.as_deref(),
+        ))?;
         let client = WorkspaceClient::Remote(client);
         let snapshot = runtime.block_on(async {
             let auth = client
@@ -566,7 +569,7 @@ impl Node {
                 #[cfg(feature = "agent-flow-preview")]
                 flows: Default::default(),
                 _connection: Some(Arc::new(connection)),
-                certificate_pin: None,
+                certificate_pin,
             },
         ))
     }

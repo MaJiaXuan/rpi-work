@@ -316,6 +316,14 @@ impl Process {
             command.env(work_downloads::DESKTOP_SETTINGS_ENV, path);
         }
         command
+            .env(
+                crate::node_client::STRICT_SECURITY_ENV,
+                if crate::node_client::strict_security_mode() {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
             .env("RPI_WORK_RPI_BIN", runtime)
             .env(LOCAL_CONTROL_ENDPOINT_ENV, &endpoint)
             .env(crate::DESKTOP_AGENT_LIBRARY_ENV, extension_path)

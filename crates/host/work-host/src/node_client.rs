@@ -1,5 +1,8 @@
 //! Desktop bridge to the installed rpi-node extension's outbound operations.
-use std::{collections::HashSet, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet, fs::File, io::Read, path::Path, process::Stdio, sync::LazyLock,
+    time::Duration,
+};
 
 use futures_util::{StreamExt, stream};
 use rpi_node_core::{DiscoveryObservation, MAX_READY_BYTES, NodeTransportKind};
@@ -15,6 +18,50 @@ use crate::{local_node, setup};
 
 const START_TIMEOUT: Duration = Duration::from_secs(12);
 const UPDATE_REQUIRED: &str = "请安装或更新支持远程连接的 rpi-node 扩展后重试。";
+const PIN_REQUIRED: &str =
+    "严格安全模式要求 HTTPS 和已核对的节点证书指纹。请从节点生成的二维码图片连接。";
+pub const STRICT_SECURITY_ENV: &str = "RPI_WORK_STRICT_COLLABORATION";
+
+/// Freeze the desktop's collaboration policy for the lifetime of the process.
+#[must_use]
+pub fn strict_security_mode() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        crate::desktop_settings_path().is_some_and(|path| read_strict_security_mode(&path))
+    });
+    *ENABLED
+}
+
+fn read_strict_security_mode(path: &Path) -> bool {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let mut bytes = Vec::new();
+    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_BYTES {
+        return true;
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(document) if document.is_object() => match document.get("strictCollaborationSecurity") {
+            None => false,
+            Some(value) => value.as_bool().unwrap_or(true),
+        },
+        _ => true,
+    }
+}
+
+fn validate_transport(endpoint: &url::Url, pin: Option<&str>, strict: bool) -> Result<(), String> {
+    if strict
+        && !(endpoint.scheme() == "https"
+            && pin.is_some_and(|pin| {
+                pin.len() == 64 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }))
+    {
+        return Err(PIN_REQUIRED.into());
+    }
+    Ok(())
+}
 
 #[must_use]
 pub fn installed() -> bool {
@@ -49,6 +96,7 @@ pub struct Connection {
 /// The extension may be unavailable, incompatible, or fail to start.
 pub async fn connect(origin: &str, pin: Option<&str>) -> Result<(WorkClient, Connection), String> {
     let endpoint = url::Url::parse(origin).map_err(|_| "节点地址无效。")?;
+    validate_transport(&endpoint, pin, strict_security_mode())?;
     let (host, port) = endpoint
         .host_str()
         .zip(endpoint.port_or_known_default())
@@ -97,6 +145,9 @@ pub struct DiscoveredNode {
 /// # Errors
 /// Discovery can fail when the extension is unavailable or cannot browse.
 pub async fn discover() -> Result<Vec<DiscoveredNode>, String> {
+    if strict_security_mode() {
+        return Err(PIN_REQUIRED.into());
+    }
     let mut process = command("--node=browse")?
         .spawn()
         .map_err(|_| UPDATE_REQUIRED)?;
@@ -166,4 +217,38 @@ async fn receive(process: &mut Child, kind: &str, limit: usize) -> Result<Value,
     })
     .await
     .map_err(|_| UPDATE_REQUIRED)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_collaboration_requires_https_with_an_explicit_pin() {
+        let http = url::Url::parse("http://node.example").unwrap();
+        let https = url::Url::parse("https://node.example").unwrap();
+        let pin = "a".repeat(64);
+        assert!(validate_transport(&http, None, false).is_ok());
+        assert!(validate_transport(&https, None, false).is_ok());
+        assert!(validate_transport(&http, Some(&pin), true).is_err());
+        assert!(validate_transport(&https, None, true).is_err());
+        assert!(validate_transport(&https, Some("invalid"), true).is_err());
+        assert!(validate_transport(&https, Some(&pin), true).is_ok());
+    }
+
+    #[test]
+    fn collaboration_policy_is_independent_of_download_trust() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        assert!(!read_strict_security_mode(&path));
+        for (json, strict) in [
+            (r#"{"updateNetwork":{"strictSecurityMode":true}}"#, false),
+            (r#"{"strictCollaborationSecurity":true}"#, true),
+            (r#"{"strictCollaborationSecurity":false}"#, false),
+            (r#"{"strictCollaborationSecurity":"invalid"}"#, true),
+        ] {
+            std::fs::write(&path, json).unwrap();
+            assert_eq!(read_strict_security_mode(&path), strict);
+        }
+    }
 }

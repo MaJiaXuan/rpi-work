@@ -225,6 +225,7 @@ pub(super) struct Preferences {
     update_network: NetworkSettings,
     pub(super) detached_review: bool,
     pub(super) notify_finish: bool,
+    pub(super) strict_collaboration_security: bool,
     pub(super) remote_access: work_host::remote_access::Settings,
     pub(super) navigation: super::navigation::Preferences,
     pub(super) entries: Visibility,
@@ -267,6 +268,7 @@ impl Default for Preferences {
             update_network: NetworkSettings::default(),
             detached_review: false,
             notify_finish: false,
+            strict_collaboration_security: false,
             remote_access: work_host::remote_access::Settings::default(),
             navigation: super::navigation::Preferences::default(),
             entries: Visibility::default(),
@@ -361,6 +363,9 @@ impl Preferences {
                 .as_bool()
                 .unwrap_or(default.detached_review),
             notify_finish: value["notifyFinish"].as_bool().unwrap_or_default(),
+            strict_collaboration_security: value["strictCollaborationSecurity"]
+                .as_bool()
+                .unwrap_or_default(),
             remote_access: work_host::remote_access::Settings::from_json(value.get("remoteAccess"))
                 .unwrap_or_default(),
             navigation: super::navigation::Preferences::load(&value["navigation"]),
@@ -411,6 +416,7 @@ impl Preferences {
             },
             "detachedReview": self.detached_review,
             "notifyFinish": self.notify_finish,
+            "strictCollaborationSecurity": self.strict_collaboration_security,
             "remoteAccess": self.remote_access,
             "navigation": self.navigation.value(),
             "featureEntries": self.entries.value(),
@@ -2781,7 +2787,12 @@ impl Shell {
                 )],
                 Section::DownloadNetwork => {
                     self.ensure_download_network_form(cx);
-                    self.download_network_settings(window, cx)
+                    let mut rows = vec![SettingsRow(
+                        None,
+                        self.download_security_controls(cx).into_any_element(),
+                    )];
+                    rows.extend(self.download_network_settings(window, cx));
+                    rows
                 }
 
                 Section::Skills => vec![SettingsRow(
@@ -5121,12 +5132,11 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn strict_security_switch_in_collaboration_saves_on_and_off(cx: &mut gpui::TestAppContext) {
-        assert_eq!(work_host::download_tls::environment_exclusive(), Ok(false));
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("settings.json");
         std::fs::write(
             &path,
-            br#"{"updateNetwork":{"proxy":"http://127.0.0.1:7890"}}"#,
+            br#"{"updateNetwork":{"strictSecurityMode":true,"proxy":"http://127.0.0.1:7890"}}"#,
         )
         .unwrap();
         cx.update(|cx| {
@@ -5164,16 +5174,12 @@ mod tests {
             assert!(group.contains(&toggle.center()));
             cx.simulate_click(toggle.center(), Default::default());
             cx.run_until_parked();
-            let settings = NetworkSettings::read_desktop(&path);
-            assert_eq!(
-                settings.strict_security_mode(),
-                enabled,
-                "clicked {toggle:?}"
-            );
-            assert_eq!(settings.proxy(), Some("http://127.0.0.1:7890/"));
-            if enabled {
-                assert!(cx.debug_bounds("choose-download-ca").is_some());
-            }
+            let document: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(document["strictCollaborationSecurity"], enabled);
+            assert_eq!(document["updateNetwork"]["strictSecurityMode"], true);
+            assert_eq!(document["updateNetwork"]["proxy"], "http://127.0.0.1:7890");
+            assert!(cx.debug_bounds("choose-download-ca").is_none());
         }
     }
 

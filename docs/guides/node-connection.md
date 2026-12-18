@@ -20,6 +20,12 @@ On the host, open **Settings → Collaboration**, enable local collaboration, pr
 
 Pause connections to suspend client access. Turning local collaboration off also revokes all remote bindings and disables automatic startup. Local tasks and Web settings remain intact.
 
+## Strict Security Mode
+
+Under **Settings → Collaboration → Sign-in and Security**, turn on **Strict Security Mode**, then fully quit and reopen WorkrPi. The computer serves WorkrPi clients over HTTPS using its own self-signed certificate. When connecting to another node, Desktop checks the verified SHA-256 fingerprint for HTTPS sign-in and realtime subscriptions. System or public CA trust cannot substitute for the fingerprint. A mismatch ends the connection before credentials or authorization tickets are sent.
+
+Get an authorization QR code directly from the target computer or through a trusted channel. On Desktop, import it under **Connect to Another Computer**. On mobile, scan the code. Mobile uses the same node fingerprint for pairing, direct connections and roaming. Use authorization codes in strict mode, which disables legacy HTTP and nearby discovery. For `--connect`, supply the full fingerprint verified under **Addresses and Certificate** on the target computer via `RPI_WORK_NODE_CERT_SHA256`.
+
 ## One-time QR authorization
 
 Use the phone camera or photo picker. On macOS, Windows or Linux import the QR image under Connect to Another Computer. Confirm the address. Clients check the TLS fingerprint and node identity before exchanging the ticket. Click **Generate New Code** for another device or after expiry. Desktop image import requires direct access to the computer. A plain address QR only fills the address.
