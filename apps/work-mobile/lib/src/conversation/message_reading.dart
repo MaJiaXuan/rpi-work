@@ -358,7 +358,7 @@ class _ReplyMarkdownState extends State<_ReplyMarkdown> {
         ? null
         : chatFileLinkSyntaxes,
     onTapLink: (_, href, _) {
-      if (!_openProjectLink(href)) _openMessageLink(context, href);
+      if (!_openProjectLink(href)) openWorkWebLink(context, href);
     },
     styleSheet: widget.styleSheet,
   );

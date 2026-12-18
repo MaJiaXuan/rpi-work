@@ -26,9 +26,14 @@ Map<String, MarkdownElementBuilder> chatPreviewBuilders({
   bool allowLanImages = false,
   bool Function(String?)? openProjectLink,
   Future<Uint8List> Function(String)? loadProjectImage,
+  String? Function(String?)? resolveProjectImage,
 }) => {
   'code': _ChatCodeBuilder(openProjectLink, showLineNumbers),
-  'img': _ChatImageBuilder(loadProjectImage, allowLanImages),
+  'img': _ChatImageBuilder(
+    loadProjectImage,
+    allowLanImages,
+    resolveProjectImage,
+  ),
 };
 
 const _relativeFile =
@@ -368,7 +373,8 @@ String? _projectRaster(String? source) {
 }
 
 class _ChatImageBuilder extends MarkdownElementBuilder {
-  _ChatImageBuilder(this.load, this.allowLanImages);
+  _ChatImageBuilder(this.load, this.allowLanImages, this.resolvePath);
+  final String? Function(String?)? resolvePath;
   final bool allowLanImages;
 
   final Future<Uint8List> Function(String)? load;
@@ -382,9 +388,11 @@ class _ChatImageBuilder extends MarkdownElementBuilder {
   ) {
     final alt = element.attributes['alt'] ?? '';
     final source = element.attributes['src'];
-    final path = _projectRaster(source);
+    final path = resolvePath == null
+        ? _projectRaster(source)
+        : resolvePath!(source);
     final loader = load;
-    if (path != null && loader != null) {
+    if (path != null && _rasterPath.hasMatch(path) && loader != null) {
       return _RasterPreview(
         key: ValueKey(path),
         path: path,

@@ -6,6 +6,10 @@ import 'dart:ui' as ui;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+
+import 'conversation/chat_previews.dart' show chatPreviewBuilders;
+import 'work_preferences.dart';
 
 import 'node/work_node.dart';
 import 'work_code_view.dart';
@@ -125,6 +129,50 @@ bool _isRaster(String path) =>
       'bmp',
     }.contains(path.split('.').last.toLowerCase()) &&
     path.contains('.');
+
+final _markdownExtension = RegExp(r'\.(?:md|markdown)$', caseSensitive: false);
+final _frontMatterStart = RegExp(r'^\uFEFF?(---|\+\+\+)[ \t]*\r?\n');
+final _yamlKey = RegExp(r'^(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[\w-]+[ \t]*:');
+
+String _documentBody(String source) {
+  final opening = _frontMatterStart.firstMatch(source);
+  if (opening == null) return source;
+  final marker = opening[1]!;
+  final rest = source.substring(opening.end);
+  if (marker == '---' && !_yamlKey.hasMatch(rest)) return source;
+  final end = RegExp(
+    '^${RegExp.escape(marker)}[ \t]*(?:\r?\n|\$)',
+    multiLine: true,
+  ).firstMatch(rest);
+  return end == null ? source : rest.substring(end.end);
+}
+
+({String path, int? line})? _documentLink(String file, String? href) {
+  if (href == null || _urlControl.hasMatch(href)) return null;
+  var relative = href.trim();
+  if (relative.isEmpty ||
+      relative.startsWith('/') ||
+      relative.startsWith('#')) {
+    return null;
+  }
+  var parent = _parentPath(file);
+  while (relative.startsWith('./') || relative.startsWith('../')) {
+    if (relative.startsWith('./')) {
+      relative = relative.substring(2);
+    } else {
+      if (parent.isEmpty) return null;
+      parent = _parentPath(parent);
+      relative = relative.substring(3);
+    }
+  }
+  // Validate the original destination before adding its containing directory.
+  final link = projectFileLink(relative);
+  if (link == null) return null;
+  return (
+    path: parent.isEmpty ? link.path : '$parent/${link.path}',
+    line: link.line,
+  );
+}
 
 /// A bounded, embedded browser. The host owns closing and authorization UI.
 class ProjectBrowserPane extends StatelessWidget {
@@ -479,7 +527,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     final raster = _isRaster(file);
     final preview = _filePreview(file, raster, swipe);
     return Column(
-      key: ValueKey('file:$file'),
+      key: ValueKey((file, _line)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _FileSwipe(
@@ -531,6 +579,37 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
         },
         content: (bytes, retry) =>
             _ImagePreview(bytes: bytes, path: path, retry: retry, swipe: swipe),
+      );
+    }
+    if (_markdownExtension.hasMatch(path)) {
+      return _ReadView<String>(
+        load: () => _read(
+          () => widget.node.projectFile(widget.projectId, path),
+          previewPath: path,
+        ),
+        content: (source, _) => _MarkdownFilePreview(
+          source: source,
+          path: path,
+          line: _line,
+          onReference: widget.onReference,
+          loadImage: (image) =>
+              _read(() => widget.node.projectImage(widget.projectId, image)),
+          openLink: (href) {
+            final link = _documentLink(path, href);
+            if (link == null) {
+              unawaited(openWorkWebLink(context, href));
+              return;
+            }
+            final parent = _parentPath(link.path);
+            final moved = parent != _folder.path;
+            setState(() {
+              if (moved) _folder = _FolderListing(parent);
+              _file = link.path;
+              _line = link.line;
+            });
+            if (moved) unawaited(_loadFolder(until: link.path));
+          },
+        ),
       );
     }
     return _ReadView<WorkCodeContent>(
@@ -946,6 +1025,95 @@ class _ChangesList extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _MarkdownFilePreview extends StatefulWidget {
+  const _MarkdownFilePreview({
+    required this.source,
+    required this.path,
+    required this.line,
+    required this.loadImage,
+    required this.openLink,
+    this.onReference,
+  });
+
+  final String source;
+  final String path;
+  final int? line;
+  final ValueChanged<String?> openLink;
+  final Future<Uint8List> Function(String) loadImage;
+  final ValueChanged<String>? onReference;
+
+  @override
+  State<_MarkdownFilePreview> createState() => _MarkdownFilePreviewState();
+}
+
+class _MarkdownFilePreviewState extends State<_MarkdownFilePreview> {
+  late bool _showSource = widget.line != null;
+  late final _code = WorkCodeContent(widget.source);
+  late final _body = _documentBody(widget.source);
+
+  Future<Uint8List> _loadImage(String path) => widget.loadImage(path);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final preferences = WorkPreferences.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton.icon(
+            onPressed: () => setState(() => _showSource = !_showSource),
+            icon: Icon(
+              _showSource ? Icons.article_outlined : Icons.code,
+              size: 18,
+            ),
+            label: Text(
+              _showSource
+                  ? context.tr('预览正文', 'Preview document')
+                  : context.tr('查看源码', 'View source'),
+            ),
+          ),
+        ),
+        Expanded(
+          child: _showSource
+              ? WorkCodeView(
+                  code: _code,
+                  path: widget.path,
+                  targetLine: widget.line,
+                  onReference: widget.onReference,
+                )
+              : _body.trim().isEmpty
+              ? _BrowserNotice(
+                  context.tr('没有可预览的正文。', 'There is no document body.'),
+                )
+              : SingleChildScrollView(
+                  primary: false,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                  child: SelectionArea(
+                    child: MarkdownBody(
+                      data: _body,
+                      styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
+                        p: theme.textTheme.bodyLarge,
+                        blockSpacing: 12,
+                        tableColumnWidth: const FixedColumnWidth(144),
+                      ),
+                      builders: chatPreviewBuilders(
+                        showLineNumbers: preferences.showCodeLineNumbers,
+                        loadProjectImage: _loadImage,
+                        resolveProjectImage: (href) =>
+                            _documentLink(widget.path, href)?.path,
+                      ),
+                      onTapLink: (_, href, _) => widget.openLink(href),
+                    ),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
 }
 
 class _ReadView<T> extends StatefulWidget {

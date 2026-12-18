@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:lucide_icons_flutter/lucide_icons_300.dart';
 import 'package:markdown/markdown.dart' as md;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../node/work_node.dart';
 import '../work_controls.dart';
@@ -1895,25 +1894,6 @@ class _MarkdownImagePlaceholder extends MarkdownElementBuilder {
         ),
       ),
     );
-  }
-}
-
-final _webAuthority = RegExp(r'^https?://([^/?#]+)', caseSensitive: false);
-final _invalidLinkCharacters = RegExp(r'[\\\s\x00-\x1f\x7f-\x9f]');
-
-Future<void> _openMessageLink(BuildContext context, String? href) async {
-  if (href == null || _invalidLinkCharacters.hasMatch(href)) return;
-  final authority = _webAuthority.firstMatch(href)?.group(1);
-  if (authority == null || authority.contains('@')) return;
-  final uri = Uri.tryParse(href);
-  if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty) return;
-  try {
-    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
-  } on Exception {
-    // Report the same failure when no browser can open the link.
-  }
-  if (context.mounted) {
-    showWorkNotice(context, context.tr('无法打开链接。', 'Could not open the link.'));
   }
 }
 

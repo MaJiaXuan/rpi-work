@@ -15,6 +15,14 @@ import 'support/node_tls.dart';
 
 const _bundle = 'dist/WorkrPi-rpi-agent-flow.app';
 
+const _articlePath = 'content/blog/WorkrPi 插件.MD';
+const _article =
+    '+++\r\ntitle = "Metadata only"\r\ndraft = true\r\n+++\r\n'
+    '# 插件接入指南\n\n**正文示例**\n\n'
+    '![界面截图](../assets/screen.png)\n\n'
+    '![禁止越界](../../../outside.png)\n\n'
+    '[打开说明的第二行](./notes.md#L2)\n';
+
 Future<WorkNode> _browserNode({
   List<String>? images,
   List<String?>? folderPages,
@@ -104,6 +112,11 @@ Future<WorkNode> _browserNode({
         {'path': path, 'content': 'text preview'},
       'health' => {'sharingEnabled': true, 'nodeId': id},
       'auth' || 'redeem' => {'authenticated': true},
+      'file' when path == _articlePath => {'path': path, 'content': _article},
+      'file' when path == 'content/blog/notes.md' => {
+        'path': path,
+        'content': '---\ntitle: 说明\n---\n\n# 正文说明',
+      },
       'file' when path == 'src/app.js' => {
         'path': path,
         'content': '// first line\n// second line\nconst target = 3;\n',
@@ -390,6 +403,77 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('Markdown opens as a document and preserves line-linked source', (
+    t,
+  ) async {
+    final images = <String>[];
+    final node = (await t.runAsync(() => _browserNode(images: images)))!;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProjectBrowserPane(
+            node: node,
+            projectId: 'one',
+            initialPath: _articlePath,
+            authorizationLost: () => fail('lost authorization'),
+          ),
+        ),
+      ),
+    );
+    Future<void> waitFor(
+      Future<void> Function() action,
+      Finder expected,
+    ) async {
+      await t.runAsync(() async {
+        await action();
+        for (var i = 0; i < 150; i++) {
+          await t.pump(const Duration(milliseconds: 32));
+          if (expected.evaluate().isNotEmpty) return;
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(expected, findsOneWidget);
+      });
+      await t.pumpAndSettle();
+    }
+
+    final heading = find.text('插件接入指南', findRichText: true);
+    await waitFor(() async {}, heading);
+    expect(find.text('正文示例', findRichText: true), findsOneWidget);
+    expect(find.byType(WorkCodeView), findsNothing);
+    expect(
+      find.textContaining('Metadata only', findRichText: true),
+      findsNothing,
+    );
+    expect(find.text('图片（未加载）：禁止越界'), findsOneWidget);
+    expect(images, isEmpty);
+    await waitFor(() => t.tap(find.text('加载项目图片：界面截图')), find.byType(RawImage));
+    expect(images, ['content/assets/screen.png']);
+
+    await t.tap(find.text('查看源码'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<WorkCodeView>(find.byType(WorkCodeView)).code.lines.first,
+      '+++',
+    );
+    expect(heading, findsNothing);
+    await t.tap(find.text('预览正文'));
+    await t.pumpAndSettle();
+    expect(heading, findsOneWidget);
+
+    final source = find.byType(WorkCodeView);
+    await waitFor(
+      () => t.tap(find.text('打开说明的第二行', findRichText: true)),
+      source,
+    );
+    expect(t.widget<WorkCodeView>(source).path, 'content/blog/notes.md');
+    expect(t.widget<WorkCodeView>(source).targetLine, 2);
+    await t.tap(find.text('预览正文'));
+    await t.pumpAndSettle();
+    expect(find.text('正文说明', findRichText: true), findsOneWidget);
+    expect(find.text('title: 说明', findRichText: true), findsNothing);
+    expect(t.takeException(), isNull);
+  });
 
   test('Git preview preserves only known node rejection reasons', () async {
     final node = await _browserNode();

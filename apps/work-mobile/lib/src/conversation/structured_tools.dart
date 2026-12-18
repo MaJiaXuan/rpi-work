@@ -784,7 +784,7 @@ Widget _delegationDetails(
             child: MarkdownBody(
               data: report,
               builders: {'img': _MarkdownImagePlaceholder()},
-              onTapLink: (_, href, _) => _openMessageLink(context, href),
+              onTapLink: (_, href, _) => openWorkWebLink(context, href),
             ),
           ),
         ),
