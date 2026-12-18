@@ -16,6 +16,7 @@ use work_node_host::{
 use crate::remote_access;
 
 mod process_tree;
+mod snapshot;
 
 struct ActiveNode {
     runtime: PathBuf,
@@ -195,7 +196,12 @@ fn installed_library_at(agent: &Path) -> Result<PathBuf, StartError> {
         return Err("rpi-node 存在多条安装记录。".into());
     }
     let artifact = match package.map(|package| package.artifacts.as_slice()) {
-        None | Some([]) => legacy.as_str(),
+        None | Some([]) => {
+            if let Some(path) = snapshot::installed_library(agent)? {
+                return Ok(path);
+            }
+            legacy.as_str()
+        }
         Some([name])
             if name == &legacy
                 || name
