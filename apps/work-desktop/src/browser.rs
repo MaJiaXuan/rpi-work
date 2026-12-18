@@ -221,10 +221,22 @@ impl Shell {
                     )
                     .child(
                         self.navigation_control(
-                            self.button(("close-browser-tab", id), "")
+                            self.button_frame(("close-browser-tab", id))
+                                .group("close-browser-tab")
                                 .w(px(24.0))
                                 .px_0()
-                                .child(icon("x", 14.0, palette.muted)),
+                                .child(
+                                    gpui::div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(18.0))
+                                        .rounded(px(4.0))
+                                        .group_hover("close-browser-tab", |style| {
+                                            style.bg(palette.hover)
+                                        })
+                                        .child(icon("x", 14.0, palette.muted)),
+                                ),
                             keyboard,
                         )
                         .when(self.browser.tab_menu.is_none(), |button| {
