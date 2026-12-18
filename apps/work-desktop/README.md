@@ -75,7 +75,7 @@ Desktop restores drafts by node, project and session, including attachment copie
 | During a run | What happens |
 | --- | --- |
 | Enter | Eligible text appears as **Node · Queued**. Attachments, pending settings or earlier local items lead to **Local · Waiting**, up to 8 local follow-ups per session. Failed saves leave the draft intact. |
-| Up arrow on a queued message | Sends text and text file contents to the current task. For local projects, the desktop saves images and binary files under `rpi-attachments/` and sends relative paths for the agent to read. Remote images wait for the next turn. Slash commands, pending approvals and settings can block immediate delivery. After acknowledgment the message appears as **Sent · Awaiting processing**. Running tools may finish first. |
+| Up arrow on a queued message | Sends text and text file contents to the current task. For local sessions, the desktop saves image and binary copies in the WorkrPi data directory under `attachments/`, grouped by project and conversation and sends absolute paths for the agent to read. Remote images wait for the next turn. Slash commands, pending approvals and settings can block immediate delivery. After acknowledgment the message appears as **Sent · Awaiting processing**. Running tools may finish first. |
 | Play, pencil or × | Prioritize next turn, restore to draft or remove. |
 | **Stop Run (Esc)** | Press the square or Esc. Returned messages go to the original session draft. |
 | Switch sessions or restart | Local items wait for the original session even after switching. Disconnecting or exiting stops delivery. After restart, **Local · Review** items are paused. Check history, queue and model before acting on each one. |
@@ -185,7 +185,7 @@ Fresh installs use `~/.rpi/workrpi/` under the user home (`%USERPROFILE%` on Win
 | `runtime/` | Managed host versions and selection |
 | `cache/updates/` | Downloads and updater files |
 
-Upgrades retain existing config, data and runtime directories under `~/Library/Application Support/rpi-work/`, `%LOCALAPPDATA%\rpi-work` or the XDG config and data roots (`~/.config`, `~/.local/share`). Set absolute `RPI_WORK_HOME` consistently before starting desktop, CLI and node. `RPI_WORK_CONFIG_DIR` and `RPI_WORK_DATA_DIR` take precedence. Old data, project attachments, rpi data and browser caches stay in place.
+Upgrades retain existing config, data and runtime directories under `~/Library/Application Support/rpi-work/`, `%LOCALAPPDATA%\rpi-work` or the XDG config and data roots (`~/.config`, `~/.local/share`). Set absolute `RPI_WORK_HOME` consistently before starting desktop, CLI and node. `RPI_WORK_CONFIG_DIR` and `RPI_WORK_DATA_DIR` take precedence. Existing data, attachments referenced by older messages, rpi data and browser caches stay in place.
 
 Use standard JSON. Omitted fields use defaults. `color` accepts light, dark or system. Themes include codex, paper, ocean, graphite, reddit and IDs from `customThemes`. Switch away before removing a theme.
 

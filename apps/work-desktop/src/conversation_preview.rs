@@ -525,14 +525,12 @@ mod tests {
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
     fn restored_steer_thumbnail_opens_the_project_screenshot(cx: &mut gpui::TestAppContext) {
-        use crate::shell::attachments::{load_file, prepare_steer};
-
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("截图.png");
-        image::RgbaImage::new(20, 10).save(&path).unwrap();
-        let screenshot = load_file(path.clone(), true, &mut 0).unwrap();
-        let sent = prepare_steer("检查".into(), vec![screenshot], Some(root.path())).unwrap();
-        std::fs::remove_file(path).unwrap();
+        let relative = format!("rpi-attachments/{}/截图.png", "a".repeat(64));
+        let path = root.path().join(&relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        image::RgbaImage::new(20, 10).save(path).unwrap();
+        let sent = format!("检查\n\n项目附件 · 截图.png\n路径：{relative}");
         let page = ConversationPreviewPage {
             messages: vec![json!({"entryId":"now","role":"user","content":sent})],
             before: None,

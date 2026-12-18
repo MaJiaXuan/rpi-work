@@ -53,8 +53,8 @@ impl RowAction {
         match self {
             Self::SendNow { via_files: true } => (
                 "arrow-up",
-                "立即发送，图片和二进制附件将保存到项目的 rpi-attachments 目录并以路径引用",
-                "Send now. Images and binary files will be saved under rpi-attachments in the project and sent as paths.",
+                "立即发送，图片和二进制附件会存入 WorkrPi 的会话附件目录，并以文件路径发送",
+                "Send now. WorkrPi stores image and binary copies in the conversation’s attachment folder and sends their file paths.",
             ),
             Self::SendNow { via_files: false } => (
                 "arrow-up",
@@ -1201,7 +1201,7 @@ impl Shell {
         if self.session != Some(index) || !self.immediate_available(&self.session_controls()) {
             return;
         }
-        let root = self.local_attachment_root(index).map(ToOwned::to_owned);
+        let directory = self.local_attachment_directory(index);
         let Some(entry) = self
             .queue
             .deferred
@@ -1209,7 +1209,7 @@ impl Shell {
             .and_then(|items| items.iter_mut().find(|entry| entry.id == id))
             .filter(|entry| {
                 matches!(entry.stage, DeferredStage::Waiting | DeferredStage::Paused)
-                    && entry.message.can_send_now(root.is_some())
+                    && entry.message.can_send_now(directory.is_some())
             })
         else {
             return;
@@ -1227,11 +1227,11 @@ impl Shell {
             .insert(index, Request::new(Action::SendNow(id), Stage::Preparing));
         cx.notify();
         let prepare = cx.background_executor().spawn(async move {
-            let result = super::attachments::prepare_steer(text, items, root.as_deref());
-            (root, result)
+            let result = super::attachments::prepare_steer(text, items, directory.as_ref());
+            (directory, result)
         });
         cx.spawn(async move |this, cx| {
-            let (root, result) = prepare.await;
+            let (directory, result) = prepare.await;
             let _ = this.update(cx, |shell, cx| {
                 if !shell.queue.sending_now(index, id) {
                     return;
@@ -1244,7 +1244,7 @@ impl Shell {
                     Ok(text)
                         if !request.settled
                             && shell.session == Some(index)
-                            && shell.local_attachment_root(index) == root.as_deref()
+                            && shell.local_attachment_directory(index) == directory
                             && shell.immediate_available(&shell.session_controls()) =>
                     {
                         shell.dispatch_steer(index, id, text, cx);
@@ -2097,7 +2097,7 @@ impl Shell {
                             && entry.stage != DeferredStage::Recovered
                             && entry
                                 .message
-                                .can_send_now(self.local_attachment_root(index).is_some())
+                                .can_send_now(self.local_attachment_directory(index).is_some())
                             && self.immediate_available(controls),
                         |row| {
                             row.child(self.queue_row_button(

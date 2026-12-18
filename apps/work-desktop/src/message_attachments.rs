@@ -23,7 +23,9 @@ use work_viewmodel::conversation::{
 
 use super::{
     Shell,
-    attachments::{Attachment, project_attachment, steer_files},
+    attachments::{
+        Attachment, attachment_work_dir, project_attachment, steer_files, stored_attachment_path,
+    },
     file_format::FileFormat,
     rich_text::ReadingScroll,
     tool_preview::ToolDiff,
@@ -990,11 +992,40 @@ fn staged_preview(
     Ok(OpenAttachment::Preview(content))
 }
 
-fn staged_path(root: &Path, relative_path: &str) -> std::io::Result<PathBuf> {
-    let root = root.canonicalize()?;
-    let path = root.join(relative_path);
-    if !path.starts_with(&root) || path.canonicalize()? != path || !path.is_file() {
-        return Err(std::io::ErrorKind::NotFound.into());
+fn staged_path(project: &Path, path: &str) -> std::io::Result<PathBuf> {
+    resolve_staged_path(project, attachment_work_dir().as_deref(), Path::new(path))
+}
+
+pub(super) fn resolve_staged_path(
+    project: &Path,
+    work: Option<&Path>,
+    path: &Path,
+) -> std::io::Result<PathBuf> {
+    use std::{io::ErrorKind, path::Component};
+
+    let (root, relative) = if path.is_absolute() {
+        let work_dir = work.ok_or(ErrorKind::NotFound)?;
+        let root = work_dir.canonicalize()?;
+        let relative = path
+            .strip_prefix(work_dir)
+            .or_else(|_| path.strip_prefix(&root))
+            .map_err(|_| ErrorKind::NotFound)?;
+        if !stored_attachment_path(relative) {
+            return Err(ErrorKind::NotFound.into());
+        }
+        (root, relative)
+    } else {
+        (project.canonicalize()?, path)
+    };
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let path = root.join(relative);
+    if path.canonicalize()? != path || !path.is_file() {
+        return Err(ErrorKind::NotFound.into());
     }
     Ok(path)
 }
@@ -1248,7 +1279,7 @@ impl BlockCard {
     fn project_card(&self, kind: Kind, label: &str, relative_path: &str) -> Div {
         let palette = self.palette;
         let Some(root) = self.project.clone() else {
-            return self.card(kind, label, "附件保存在原本机项目中");
+            return self.card(kind, label, "附件保存在发送它的设备上");
         };
         let relative_path = relative_path.to_owned();
         let system = system_preview_extension(label, "", kind).is_some();
@@ -2037,6 +2068,28 @@ mod tests {
         assert!(
             matches!(PreviewContent::source("notes.txt", &text,Some(2)),PreviewContent::Text{body,..} if body=="第二行\nend")
         );
+    }
+
+    #[test]
+    fn legacy_attachment_paths_still_resolve_from_their_original_storage() {
+        let project = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let relative = PathBuf::from(format!("rpi-attachments/{}/notes.txt", "a".repeat(64)));
+        for (root, text) in [(project.path(), "project copy"), (work.path(), "work copy")] {
+            let path = root.join(&relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        for (reference, text) in [
+            (relative.clone(), "project copy"),
+            (work.path().join(&relative), "work copy"),
+        ] {
+            let envelope = format!("\n\n项目附件 · notes.txt\n路径：{}", reference.display());
+            let (_, path) = project_attachment(&envelope).unwrap();
+            let stored =
+                resolve_staged_path(project.path(), Some(work.path()), Path::new(path)).unwrap();
+            assert_eq!(std::fs::read_to_string(stored).unwrap(), text);
+        }
     }
 
     #[test]

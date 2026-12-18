@@ -98,11 +98,11 @@ function checkProductDocs(read = file => fs.readFileSync(path.join(root, file), 
   const queue = source(rust('message_queue'));
   assert(/Self::SendNow\s*\{\s*via_files:\s*false\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送给当前任务/.test(queue),
     'message_queue.rs: verify the immediate send action and its tooltip');
-  assert(/Self::SendNow\s*\{\s*via_files:\s*true\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送[^"]*rpi-attachments[^"]*",\s*"Send now[^"]*rpi-attachments/.test(queue),
+  assert(/Self::SendNow\s*\{\s*via_files:\s*true\s*\}\s*=>\s*\(\s*"arrow-up",\s*"立即发送[^"]*会话附件目录[^"]*",\s*"Send now[^"]*attachment folder/.test(queue),
     'message_queue.rs: verify the attachment path warning on immediate send');
   for (const target of [...desktopGuides, desktop]) {
     const { body, english } = docs.get(target);
-    assert(body.includes('rpi-attachments/') && english.includes('rpi-attachments/'),
+    assert(body.includes('attachments/') && english.includes('attachments/'),
       target + ': document the local attachment directory in both languages');
   }
   controls(rust('composer_error'), [...desktopGuides, sessions], '核对发送结果');

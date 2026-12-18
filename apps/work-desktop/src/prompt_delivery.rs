@@ -208,15 +208,22 @@ impl Shell {
         self.attachment_prompt_for(index, message, items, self.supports_attachments())
     }
 
-    pub(super) fn local_attachment_root(&self, index: usize) -> Option<&std::path::Path> {
+    pub(super) fn local_attachment_directory(
+        &self,
+        index: usize,
+    ) -> Option<attachments::AttachmentDirectory> {
         let session = self.snapshot.sessions.get(index)?;
         self.node.as_ref().filter(|node| node.is_local())?;
         self.snapshot
             .projects
             .iter()
             .find(|project| project.id == session.project_id && !project.removed)
-            .map(|project| std::path::Path::new(&project.path))
-            .filter(|path| path.is_absolute())
+            .filter(|project| std::path::Path::new(&project.path).is_absolute())?;
+        Some(attachments::AttachmentDirectory::for_session(
+            attachments::attachment_work_dir()?,
+            &session.project_id,
+            &session.id,
+        ))
     }
 
     pub(super) fn attachment_prompt_for(
@@ -234,10 +241,10 @@ impl Shell {
         }
         let content = attachments::content_blocks(message, items)?;
         let project_files = if items.iter().any(|file| file.project_bytes() > 0) {
-            let root = self
-                .local_attachment_root(index)
-                .ok_or("二进制附件需要发送到它所属的本机项目。")?;
-            Some((root.to_owned(), items.to_vec()))
+            let directory = self
+                .local_attachment_directory(index)
+                .ok_or("二进制附件需要本机会话和可用的工作目录。")?;
+            Some((directory, items.to_vec()))
         } else {
             None
         };

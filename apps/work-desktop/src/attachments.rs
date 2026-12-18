@@ -30,7 +30,30 @@ use super::{
 };
 use crate::icons::icon;
 
-const PROJECT_ATTACHMENTS: &str = "rpi-attachments";
+const LEGACY_ATTACHMENTS: &str = "rpi-attachments";
+const ATTACHMENTS: &str = "attachments";
+
+pub(super) fn attachment_work_dir() -> Option<PathBuf> {
+    work_client::native_config_directory().filter(|path| path.is_absolute())
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AttachmentDirectory {
+    work: PathBuf,
+    scope: PathBuf,
+}
+
+impl AttachmentDirectory {
+    pub(super) fn for_session(work: PathBuf, project: &str, session: &str) -> Self {
+        // IDs may contain separators or names that are reserved on Windows.
+        let component = |id: &str| format!("{:x}", Sha256::digest(id.as_bytes()));
+        let scope = Path::new(ATTACHMENTS)
+            .join(component(project))
+            .join(component(session));
+        Self { work, scope }
+    }
+}
+
 const MAX_PROJECT_FILE: usize = 24 * 1024 * 1024;
 pub(crate) const MAX_PROJECT_TOTAL: usize = 48 * 1024 * 1024;
 const PROMPT_IMAGE_SIDE: u32 = 2000;
@@ -355,7 +378,8 @@ fn file_attachment(name: String, bytes: Vec<u8>, local: bool) -> Result<Attachme
 
 fn project_file_attachment(name: String, bytes: Vec<u8>) -> Attachment {
     let digest = Sha256::digest(&bytes);
-    let text = format!("\n\n项目附件 · {name}\n路径：{PROJECT_ATTACHMENTS}/{digest:x}/{name}");
+    // Drafts keep a portable reference until a local session is selected for sending.
+    let text = format!("\n\n项目附件 · {name}\n路径：{LEGACY_ATTACHMENTS}/{digest:x}/{name}");
     Attachment {
         id: 0,
         name,
@@ -370,7 +394,7 @@ fn project_file_attachment(name: String, bytes: Vec<u8>) -> Attachment {
 pub(super) fn prepare_steer(
     mut text: String,
     mut items: Vec<Attachment>,
-    root: Option<&Path>,
+    directory: Option<&AttachmentDirectory>,
 ) -> Result<String, String> {
     content_blocks(text.clone(), &items)?;
     for item in &mut items {
@@ -389,7 +413,8 @@ pub(super) fn prepare_steer(
             }
             *item = project_file_attachment(name, bytes);
         }
-        let PromptBlock::Text { text: block } = item.block.as_ref() else {
+        let block = submission_block(item, directory)?;
+        let PromptBlock::Text { text: block } = &block else {
             return Err("无法准备附件。".into());
         };
         if !block.starts_with("\n\n") && !text.is_empty() {
@@ -403,9 +428,8 @@ pub(super) fn prepare_steer(
     if text.len() > prompt::MAX_TEXT_BYTES {
         return Err("附件引用和正文合计超过 32 KiB，请使用下一轮发送。".into());
     }
-    if items.iter().any(|item| item.project_file.is_some()) {
-        let root = root.ok_or("图片和二进制附件仅可在本机项目中立即发送。")?;
-        stage_project_attachments(root, &items)?;
+    if let Some(directory) = directory {
+        stage_attachments(directory, &items)?;
     }
     Ok(text)
 }
@@ -414,16 +438,56 @@ pub(super) fn project_attachment(text: &str) -> Option<(&str, &str)> {
     let (name, path) = text
         .strip_prefix("\n\n项目附件 · ")?
         .split_once("\n路径：")?;
-    let (digest, basename) = path
-        .strip_prefix(PROJECT_ATTACHMENTS)?
-        .strip_prefix('/')?
-        .split_once('/')?;
-    (digest.len() == 64
-        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && name == basename
+    let file = Path::new(path);
+    let legacy = if file.is_absolute() {
+        file.ancestors()
+            .nth(3)
+            .and_then(|root| file.strip_prefix(root).ok())
+            .is_some_and(legacy_attachment_path)
+    } else {
+        legacy_attachment_path(file)
+    };
+    let scoped = file.is_absolute()
+        && file
+            .ancestors()
+            .nth(5)
+            .and_then(|root| file.strip_prefix(root).ok())
+            .is_some_and(scoped_attachment_path);
+    ((legacy || scoped)
+        && !path.contains(['\r', '\n'])
+        && file.file_name()?.to_str()? == name
+        && path.ends_with(name)
         && !name.contains(['/', '\\'])
         && attachment_name(Path::new(name)).as_deref() == Some(name))
     .then_some((name, path))
+}
+
+fn hex_component(component: std::path::Component<'_>) -> bool {
+    matches!(component, std::path::Component::Normal(value) if value.to_str().is_some_and(|value| {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }))
+}
+
+fn legacy_attachment_path(path: &Path) -> bool {
+    use std::path::Component::Normal;
+    let mut parts = path.components();
+    parts.next() == Some(Normal(LEGACY_ATTACHMENTS.as_ref()))
+        && parts.next().is_some_and(hex_component)
+        && matches!(parts.next(), Some(Normal(_)))
+        && parts.next().is_none()
+}
+
+fn scoped_attachment_path(path: &Path) -> bool {
+    use std::path::Component::Normal;
+    let mut parts = path.components();
+    parts.next() == Some(Normal(ATTACHMENTS.as_ref()))
+        && (0..3).all(|_| parts.next().is_some_and(hex_component))
+        && matches!(parts.next(), Some(Normal(_)))
+        && parts.next().is_none()
+}
+
+pub(super) fn stored_attachment_path(relative: &Path) -> bool {
+    legacy_attachment_path(relative) || scoped_attachment_path(relative)
 }
 
 // Recover only the picker envelope emitted by prepare_steer. A node may
@@ -463,18 +527,74 @@ pub(super) fn steer_files(text: &str) -> Option<(&str, Vec<String>)> {
     Some((&text[..end], files))
 }
 
-pub(crate) fn stage_project_attachments(root: &Path, items: &[Attachment]) -> Result<(), String> {
-    let root = root
-        .canonicalize()
-        .map_err(|error| format!("无法打开附件所属项目：{error}"))?;
+fn submission_block(
+    item: &Attachment,
+    directory: Option<&AttachmentDirectory>,
+) -> Result<PromptBlock, String> {
+    let Some(relative) = attachment_snapshot_path(item)? else {
+        return Ok(item.block.as_ref().clone());
+    };
+    let directory = directory.ok_or("附件工作目录不可用。")?;
+    let path = directory.work.join(&directory.scope).join(relative);
+    let path = path
+        .to_str()
+        .filter(|path| !path.contains(['\r', '\n']))
+        .ok_or("附件工作路径无效。")?;
+    Ok(PromptBlock::Text {
+        text: format!("\n\n项目附件 · {}\n路径：{path}", item.name),
+    })
+}
+
+pub(crate) fn prepare_attachment_submission(
+    content: PromptContent,
+    files: Option<(&AttachmentDirectory, &[Attachment])>,
+) -> Result<Value, String> {
+    let Some((directory, items)) = files else {
+        return prepare_content(content);
+    };
+    let mut blocks = content.blocks().to_vec();
+    let first = blocks
+        .len()
+        .checked_sub(items.len())
+        .ok_or("附件内容不完整。")?;
+    for (block, item) in blocks[first..].iter_mut().zip(items) {
+        *block = submission_block(item, Some(directory))?;
+    }
+    let prepared = prepare_content(PromptContent::new(blocks)?)?;
+    stage_attachments(directory, items)?;
+    Ok(prepared)
+}
+
+fn attachment_snapshot_path(item: &Attachment) -> Result<Option<PathBuf>, String> {
+    if item.project_file.is_none() {
+        return Ok(None);
+    }
+    let PromptBlock::Text { text } = item.block.as_ref() else {
+        return Err("附件引用无效。".into());
+    };
+    let (name, path) = project_attachment(text)
+        .filter(|(name, _)| *name == item.name)
+        .ok_or("附件路径无效。")?;
+    let digest = Path::new(path)
+        .parent()
+        .and_then(Path::file_name)
+        .ok_or("附件路径无效。")?;
+    Ok(Some(Path::new(digest).join(name)))
+}
+
+fn stage_attachments(directory: &AttachmentDirectory, items: &[Attachment]) -> Result<(), String> {
+    if !items.iter().any(|item| item.project_file.is_some()) {
+        return Ok(());
+    }
+    let root = fs::create_dir_all(&directory.work)
+        .and_then(|()| directory.work.canonicalize())
+        .map_err(|error| format!("无法打开附件工作目录：{error}"))?;
     for item in items.iter().filter(|item| item.project_file.is_some()) {
-        let PromptBlock::Text { text } = item.block.as_ref() else {
-            unreachable!("project attachment uses a text reference")
-        };
-        let (_, path) = project_attachment(text).ok_or("项目附件路径无效。")?;
+        let relative =
+            attachment_snapshot_path(item)?.expect("binary attachment has a snapshot path");
         let bytes = item.project_file.as_deref().unwrap();
-        stage_file(&root, Path::new(path), bytes)
-            .map_err(|error| format!("无法保存 {} 到项目：{error}", item.name))?;
+        stage_file(&root, &directory.scope.join(relative), bytes)
+            .map_err(|error| format!("无法保存 {} 到工作目录：{error}", item.name))?;
     }
     Ok(())
 }
@@ -484,13 +604,19 @@ fn stage_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut target = root.to_owned();
     for component in directory.components() {
         target.push(component);
-        match fs::create_dir(&target) {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&target) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
         if !fs::symlink_metadata(&target)?.is_dir() || !target.canonicalize()?.starts_with(root) {
-            return Err(io::Error::other("附件目录不是项目内的普通目录"));
+            return Err(io::Error::other("附件目录不是工作目录内的普通目录"));
         }
     }
     let destination = root.join(path);
@@ -915,6 +1041,8 @@ mod tests {
     #[test]
     fn steer_preserves_order_and_stages_local_snapshots_before_sending() {
         let root = tempfile::tempdir().unwrap();
+        let directory =
+            AttachmentDirectory::for_session(root.path().to_owned(), "project", "session");
         let png = test_image(image::ImageFormat::Png, 4, 3);
         let pdf = b"%PDF-1.7\0example";
         let note = file_attachment("note.txt".into(), b"first\nsecond".to_vec(), false).unwrap();
@@ -924,13 +1052,16 @@ mod tests {
         assert_eq!(text, "检查\n\n附件 · note.txt\nfirst\nsecond");
         let items = vec![note, image.clone(), file];
         assert!(prepare_steer("检查".into(), items.clone(), None).is_err());
-        let text = prepare_steer("检查".into(), items.clone(), Some(root.path())).unwrap();
-        let png_path = format!("rpi-attachments/{:x}/截图.png", Sha256::digest(&png));
-        let pdf_path = format!("rpi-attachments/{:x}/doc.pdf", Sha256::digest(pdf));
+        let text = prepare_steer("检查".into(), items.clone(), Some(&directory)).unwrap();
+        let scope = root.path().join(&directory.scope);
+        let png_path = scope.join(format!("{:x}/截图.png", Sha256::digest(&png)));
+        let pdf_path = scope.join(format!("{:x}/doc.pdf", Sha256::digest(pdf)));
         assert_eq!(
             text,
             format!(
-                "检查\n\n附件 · note.txt\nfirst\nsecond\n\n项目附件 · 截图.png\n路径：{png_path}\n\n项目附件 · doc.pdf\n路径：{pdf_path}"
+                "检查\n\n附件 · note.txt\nfirst\nsecond\n\n项目附件 · 截图.png\n路径：{}\n\n项目附件 · doc.pdf\n路径：{}",
+                png_path.display(),
+                pdf_path.display(),
             )
         );
         let (body, blocks) = steer_files(&text).unwrap();
@@ -939,13 +1070,13 @@ mod tests {
         assert_eq!(blocks[0], "\n\n附件 · note.txt\nfirst\nsecond");
         assert_eq!(project_attachment(&blocks[1]).unwrap().0, "截图.png");
         assert_eq!(project_attachment(&blocks[2]).unwrap().0, "doc.pdf");
-        assert_eq!(fs::read(root.path().join(&png_path)).unwrap(), png);
-        assert_eq!(fs::read(root.path().join(pdf_path)).unwrap(), pdf);
-        let only = prepare_steer(String::new(), vec![image], Some(root.path())).unwrap();
-        assert!(only.ends_with(&png_path));
-        fs::write(root.path().join(&png_path), b"changed").unwrap();
-        assert!(prepare_steer("检查".into(), items, Some(root.path())).is_err());
-        assert_eq!(fs::read(root.path().join(png_path)).unwrap(), b"changed");
+        assert_eq!(fs::read(&png_path).unwrap(), png);
+        assert_eq!(fs::read(pdf_path).unwrap(), pdf);
+        let only = prepare_steer(String::new(), vec![image], Some(&directory)).unwrap();
+        assert!(only.ends_with(png_path.to_str().unwrap()));
+        fs::write(&png_path, b"changed").unwrap();
+        assert!(prepare_steer("检查".into(), items, Some(&directory)).is_err());
+        assert_eq!(fs::read(png_path).unwrap(), b"changed");
     }
 
     #[test]
@@ -956,8 +1087,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let png = test_image(image::ImageFormat::Png, 4, 3);
         let image = inline_image("截图.png".into(), "image/png", &png);
+        let original =
+            AttachmentDirectory::for_session(root.path().to_owned(), "project", "session");
+        let fork = AttachmentDirectory::for_session(root.path().to_owned(), "project", "fork");
         for body in ["检查截图", ""] {
-            let sent = prepare_steer(body.into(), vec![image.clone()], Some(root.path())).unwrap();
+            let sent = prepare_steer(body.into(), vec![image.clone()], Some(&original)).unwrap();
             for content in [json!(sent), json!([{"type":"text","text":sent.trim()}])] {
                 let history = [json!({"entryId":"now","role":"user","content":content})];
                 let rows = present_rows(
@@ -986,11 +1120,18 @@ mod tests {
                         .unwrap();
                 assert_eq!(restored.name, "截图.png");
                 let path = restored.raster_project_path().unwrap();
-                assert!(message_attachments::staged_raster(root.path(), path).is_some());
+                let file = message_attachments::resolve_staged_path(
+                    root.path(),
+                    Some(root.path()),
+                    Path::new(path),
+                )
+                .unwrap();
+                assert!(message_attachments::raster_bytes(&fs::read(file).unwrap()).is_some());
                 assert_eq!(
-                    prepare_steer(text.clone(), vec![restored], Some(root.path())).unwrap(),
+                    prepare_steer(text.clone(), vec![restored], Some(&fork)).unwrap(),
                     sent
                 );
+                assert!(!root.path().join(&fork.scope).exists());
             }
         }
     }
@@ -1016,17 +1157,19 @@ mod tests {
     #[test]
     fn steer_rejects_invalid_content_before_staging() {
         let root = tempfile::tempdir().unwrap();
+        let directory =
+            AttachmentDirectory::for_session(root.path().to_owned(), "project", "session");
         let image = inline_image("bad.png".into(), "image/png", b"invalid");
-        assert!(prepare_steer("test".into(), vec![image], Some(root.path())).is_err());
+        assert!(prepare_steer("test".into(), vec![image], Some(&directory)).is_err());
         let image = inline_image(
             "ok.png".into(),
             "image/png",
             &test_image(image::ImageFormat::Png, 4, 3),
         );
         for input in [" /compact".into(), "a".repeat(prompt::MAX_TEXT_BYTES)] {
-            assert!(prepare_steer(input, vec![image.clone()], Some(root.path())).is_err());
+            assert!(prepare_steer(input, vec![image.clone()], Some(&directory)).is_err());
         }
-        assert!(!root.path().join(PROJECT_ATTACHMENTS).exists());
+        assert!(!root.path().join(ATTACHMENTS).exists());
     }
 
     #[test]
@@ -1098,10 +1241,29 @@ mod tests {
         assert!(prepare_image("image/jpeg", &rotated).unwrap().is_none());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn pdf_is_staged_as_an_original_file_and_retries_reuse_it() {
+    fn scoped_staging_rejects_a_redirected_project_directory() {
+        let work = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let directory =
+            AttachmentDirectory::for_session(work.path().to_owned(), "project", "session");
+        fs::create_dir(work.path().join(ATTACHMENTS)).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path(),
+            work.path().join(directory.scope.parent().unwrap()),
+        )
+        .unwrap();
+        let file = project_file_attachment("file.bin".into(), vec![0, 1]);
+        assert!(prepare_steer("test".into(), vec![file], Some(&directory)).is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn pdf_is_staged_in_work_data_and_retries_reuse_it() {
         let source = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
         let file = source.path().join("预算 报告.pdf");
         let bytes = b"%PDF-1.7\n%%EOF\n";
         fs::write(&file, bytes).unwrap();
@@ -1109,18 +1271,59 @@ mod tests {
         let items = load(vec![file.clone(), file.clone()], true).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].project_bytes(), bytes.len());
-        let blocks = prepare_content(content_blocks(String::new(), &items).unwrap()).unwrap();
-        let (name, relative) = project_attachment(blocks[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(name, "预算 报告.pdf");
-        let destination = project.path().join(relative);
-        assert!(!destination.exists());
+        let directory =
+            AttachmentDirectory::for_session(work.path().to_owned(), "repo/one", "session:1");
+        let submit = |directory: &AttachmentDirectory| {
+            prepare_attachment_submission(
+                content_blocks("review".into(), &items).unwrap(),
+                Some((directory, &items)),
+            )
+        };
         fs::remove_file(file).unwrap();
-        stage_project_attachments(project.path(), &items).unwrap();
-        stage_project_attachments(project.path(), &items).unwrap();
-        assert_eq!(fs::read(&destination).unwrap(), bytes);
-        fs::write(&destination, b"project edit").unwrap();
-        assert!(stage_project_attachments(project.path(), &items).is_err());
-        assert_eq!(fs::read(destination).unwrap(), b"project edit");
+        let blocks = submit(&directory).unwrap();
+        assert_eq!(blocks[0]["text"], "review");
+        let (name, path) = project_attachment(blocks[1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(name, "预算 报告.pdf");
+        let destination = Path::new(path);
+        let expected_scope = work
+            .path()
+            .join(ATTACHMENTS)
+            .join(format!("{:x}", Sha256::digest(b"repo/one")))
+            .join(format!("{:x}", Sha256::digest(b"session:1")));
+        assert_eq!(
+            destination.parent().unwrap().parent(),
+            Some(expected_scope.as_path())
+        );
+        assert_eq!(fs::read_dir(project.path()).unwrap().count(), 0);
+        assert_eq!(submit(&directory).unwrap(), blocks);
+        for (project, session) in [("repo/two", "session:1"), ("repo/one", "session:2")] {
+            let other_directory =
+                AttachmentDirectory::for_session(work.path().to_owned(), project, session);
+            let other_blocks = submit(&other_directory).unwrap();
+            let (_, other_path) =
+                project_attachment(other_blocks[1]["text"].as_str().unwrap()).unwrap();
+            assert_ne!(path, other_path);
+            assert!(Path::new(other_path).starts_with(work.path().join(&other_directory.scope)));
+            assert_eq!(fs::read(other_path).unwrap(), bytes);
+        }
+        let resolved = message_attachments::resolve_staged_path(
+            project.path(),
+            Some(work.path()),
+            destination,
+        )
+        .unwrap();
+        assert_eq!(fs::read(resolved).unwrap(), bytes);
+        assert!(
+            message_attachments::resolve_staged_path(
+                project.path(),
+                Some(project.path()),
+                destination
+            )
+            .is_err()
+        );
+        fs::write(destination, b"changed").unwrap();
+        assert!(submit(&directory).is_err());
+        assert_eq!(fs::read(destination).unwrap(), b"changed");
         assert!(
             project_attachment(&format!(
                 "\n\n项目附件 · ../a.pdf\n路径：rpi-attachments/{}/../a.pdf",

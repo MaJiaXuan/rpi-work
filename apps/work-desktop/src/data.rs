@@ -462,7 +462,7 @@ pub enum Prompt {
     Attachments {
         content: rpi_extcore::prompt::PromptContent,
         project_files: Option<(
-            std::path::PathBuf,
+            crate::shell::attachments::AttachmentDirectory,
             Vec<crate::shell::attachments::Attachment>,
         )>,
     },
@@ -1977,14 +1977,12 @@ impl Node {
                     project_files,
                 } => {
                     let content = tokio::task::spawn_blocking(move || {
-                        use crate::shell::attachments::{
-                            prepare_content, stage_project_attachments,
-                        };
-                        let blocks = prepare_content(content)?;
-                        if let Some((root, items)) = project_files {
-                            stage_project_attachments(&root, &items)?;
-                        }
-                        Ok::<_, String>(blocks)
+                        crate::shell::attachments::prepare_attachment_submission(
+                            content,
+                            project_files
+                                .as_ref()
+                                .map(|(directory, items)| (directory, items.as_slice())),
+                        )
                     })
                     .await
                     .map_err(|_| "准备附件失败。".to_owned())??;
