@@ -583,6 +583,17 @@ impl DesktopSetup {
         let prepared = rpi_runtime::prepare_release(release, network, progress)
             .await
             .map_err(|error| error.to_string())?;
+        self.activate_runtime_update(prepared).await
+    }
+
+    /// Validate and activate an already downloaded runtime.
+    ///
+    /// # Errors
+    /// Validation or runtime selection persistence can fail.
+    pub async fn activate_runtime_update(
+        &self,
+        prepared: rpi_runtime::PreparedRuntime,
+    ) -> Result<RuntimeExecutable, String> {
         let (_cancel, mut receiver) = watch::channel(false);
         let version = probe(prepared.executable(), &mut receiver)
             .await

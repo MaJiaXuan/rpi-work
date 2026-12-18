@@ -248,24 +248,25 @@ impl Shell {
         let panel = &self.mcp_settings;
         let card = div().flex().flex_col().min_w_0().gap_3();
         if !self.mcp_config_is_local() {
-            return card.debug_selector(|| "mcp-requires-local".into()).child(self.text(
-                if self.node.is_none() {
-                    self.tr(
-                        "打开本机工作区后即可配置 MCP 服务器。",
-                        "Open the local workspace to configure MCP servers.",
-                    )
-                } else {
-                    self.tr(
-                        "请在运行 rpi 的节点电脑上安装扩展和配置 MCP。",
-                        "Install the extension and configure MCP on the computer running this node.",
-                    )
-                },
-                13.0,
-                palette.muted,
-            ));
+            return card
+                .debug_selector(|| "mcp-requires-local".into())
+                .child(self.text(
+                    if self.node.is_none() {
+                        self.tr(
+                            "打开本机工作区后即可配置 MCP 服务器。",
+                            "Open the local workspace to configure MCP servers.",
+                        )
+                    } else {
+                        self.tr(
+                            "请在运行 rpi 的节点电脑上配置 MCP 服务器。",
+                            "Configure MCP servers on the computer running this node.",
+                        )
+                    },
+                    13.0,
+                    palette.muted,
+                ));
         }
-        card.when(panel.editor.is_none(), |card| card.child(self.extension_guide(super::settings::Integration::Mcp, cx)))
-            .when_some(panel.config.as_ref().filter(|_| panel.editor.is_none()), |card, (path, config)| {
+        card.when_some(panel.config.as_ref().filter(|_| panel.editor.is_none()), |card, (path, config)| {
                 let servers = config["mcpServers"].as_object().expect("loaded MCP servers map");
                 card.child(div().flex().items_center().justify_between().gap_2().flex_wrap()
                     .child(self.text(self.tr("本机服务器", "Local Servers"), 15., palette.text))
@@ -326,6 +327,11 @@ impl Shell {
                         .on_click(cx.listener(|shell, _, window, cx| {
                             shell.cancel_mcp_editor(window, cx);
                         }))))))
+            .when(panel.editor.is_none() && panel.config.as_ref().is_some_and(|(_, config)| {
+                config["mcpServers"].as_object().is_some_and(|servers| !servers.is_empty())
+            }) || self.extension_downloading("rpi-mcp-adapter"), |card| {
+                card.children(self.extension_guide(super::settings::Integration::Mcp, cx))
+            })
             .when_some(panel.notice.as_ref(), |card, (message, error)| card.child(self.text(message.clone(), 13.0, if *error { palette.danger } else { palette.muted })))
     }
 }

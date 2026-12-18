@@ -1,6 +1,6 @@
 //! Settings that depend on an extension installed on the execution node.
 use super::{Destination, Entry, Field, Section, SettingsRow, Shell};
-use crate::shell::feature_entries::GOAL_PACKAGE;
+use crate::shell::feature_entries::{GOAL_PACKAGE, Installation};
 use gpui::{ClipboardItem, Context, Div, FontWeight, div, prelude::*, px};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,10 @@ impl Shell {
                 // Reveal the switch and its installation actions as one scroll target.
                 row.1 = div()
                     .child(row.1)
-                    .child(self.extension_guide(Integration::Goal, cx).mb_3())
+                    .children(
+                        self.extension_guide(Integration::Goal, cx)
+                            .map(|guide| guide.mb_3()),
+                    )
                     .into_any_element();
             }
             rows.push(row);
@@ -176,85 +179,101 @@ impl Shell {
         rows
     }
 
+    fn integration_active(&self, integration: Integration) -> bool {
+        match integration {
+            Integration::Goal => self.has_extension_command("goal"),
+            Integration::Mcp => self.composer.config.observed.as_ref().is_some_and(|state| {
+                state
+                    .runtime
+                    .active_tools
+                    .iter()
+                    .any(|tool| tool == "mcp_list")
+            }),
+            Integration::Chat => false,
+        }
+    }
+
     pub(in crate::shell) fn extension_guide(
         &self,
         integration: Integration,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> Option<Div> {
         let package = integration.package();
-        let installed = self.confirmed_extension(package);
-        let downloading = !installed && self.extension_downloading(package);
+        if self.extension_downloading(package) {
+            return self.extension_download_progress(package, cx);
+        }
+        if self.integration_active(integration) {
+            return None;
+        }
+        let installation = self.extension_installation(package);
+        let installed = installation == Some(Installation::Installed);
+        let missing = installation == Some(Installation::Missing);
         let palette = self.palette;
-        let guidance = if downloading {
-            self.tr(
-                "正在安装扩展。完成后会自动检测安装状态。",
-                "Installing the extension. Its status will refresh when the download finishes.",
-            )
-        } else {
-            match (integration, installed) {
+        let guidance = match (integration, installed) {
                 (Integration::Goal, false) => self.tr("在执行节点安装扩展后，才能在 RPI 会话中使用目标模式。", "Install the extension on the execution node to use Goal Mode in RPI."),
                 (Integration::Mcp, false) => self.tr("可先添加服务器。要在 RPI 会话中调用工具，请先安装 MCP 扩展。", "You can add servers now. Install the MCP extension before using their tools in RPI."),
                 (Integration::Chat, false) => self.tr("可先填写机器人配置。建议在运行机器人的电脑上选择「节点全局」安装，方便从任意目录启动。", "You can set up profiles now. Install globally on the bot computer to start it from any directory."),
                 (Integration::Goal, true) => self.tr("在「资源配置」启用扩展，新建 RPI 会话并输入 /goal status 检查。", "Enable the extension in Resource Configuration and run /goal status in a new RPI chat."),
                 (Integration::Mcp, true) => self.tr("添加服务器后，在「资源配置」启用扩展。新建 RPI 会话，用 mcp_list 检查可用工具。", "Add a server, enable the extension in Resource Configuration, then use mcp_list in a new RPI chat."),
                 (Integration::Chat, true) => self.tr("保存机器人配置后，复制启动命令并在本机终端运行。仅安装扩展不会启动机器人。", "After saving a profile, copy and run its start command in a local terminal. Installation alone does not start the bot."),
-        }
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(palette.line)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        self.text(package, 14.0, palette.text)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .child(self.text(
-                        if downloading {
-                            self.tr("安装中", "Installing")
-                        } else {
-                            self.extension_status(package)
-                        },
-                        12.0,
-                        if installed {
-                            palette.success
-                        } else {
-                            palette.muted
-                        },
-                    )),
-            )
-            .child(self.text(guidance, 13.0, palette.muted))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(
-                        !installed && (downloading || self.can_review_extension()),
-                        |row| {
-                            let label = if downloading {
-                                self.tr("查看下载任务", "View Downloads")
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(palette.line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.text(package, 14.0, palette.text)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(self.text(
+                            self.extension_status(package),
+                            12.0,
+                            if installed {
+                                palette.success
                             } else {
-                                self.tr("安装扩展", "Install Extension")
-                            };
+                                palette.muted
+                            },
+                        )),
+                )
+                .when(installed || missing, |card| {
+                    card.child(self.text(guidance, 13.0, palette.muted))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .when(missing, |row| {
                             row.child(
-                                self.dialog_button("integration-install", label, true, true)
-                                    .h(self.settings_choice_height())
-                                    .text_size(px(13.))
-                                    .tab_index(0)
-                                    .debug_selector(move || {
-                                        format!("integration-install-{package}")
-                                    })
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                self.dialog_button(
+                                    "integration-install",
+                                    self.tr("安装扩展", "Install Extension"),
+                                    true,
+                                    true,
+                                )
+                                .h(self.settings_choice_height())
+                                .text_size(px(13.))
+                                .tab_index(0)
+                                .debug_selector(move || format!("integration-install-{package}"))
+                                .on_click(cx.listener(
+                                    move |shell, _, window, cx| {
+                                        if shell.extension_installation(package)
+                                            != Some(Installation::Missing)
+                                            || shell.integration_active(integration)
+                                        {
+                                            return;
+                                        }
                                         shell.settings.install_for = Some(integration);
                                         shell.select_settings_destination(
                                             Destination {
@@ -264,61 +283,62 @@ impl Shell {
                                             window,
                                             cx,
                                         );
-                                    })),
+                                    },
+                                )),
                             )
-                        },
-                    )
-                    .when(!installed && !downloading, |row| {
-                        row.child(
+                        })
+                        .when(missing, |row| {
+                            row.child(
+                                self.setting_choice(
+                                    "integration-copy",
+                                    self.tr("复制安装命令", "Copy Install Command"),
+                                    false,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                        "rpi install {package}"
+                                    )))
+                                }),
+                            )
+                        })
+                        .when(installed && integration != Integration::Chat, |row| {
+                            row.child(
+                                self.setting_choice(
+                                    "integration-enable",
+                                    self.tr("资源配置", "Resource Configuration"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, window, cx| {
+                                        shell.open_project_resource_settings(window, cx)
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
                             self.setting_choice(
-                                "integration-copy",
-                                self.tr("复制安装命令", "Copy Install Command"),
+                                "integration-docs",
+                                self.tr("使用说明", "Guide"),
                                 false,
                             )
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                    "rpi install {package}"
-                                )))
-                            }),
+                            .on_click(self.configured_link_action(integration.guide())),
                         )
-                    })
-                    .when(installed && integration != Integration::Chat, |row| {
-                        row.child(
-                            self.setting_choice(
-                                "integration-enable",
-                                self.tr("资源配置", "Resource Configuration"),
-                                false,
+                        .when(self.node.is_some(), |row| {
+                            row.child(
+                                self.setting_choice(
+                                    "integration-refresh",
+                                    self.tr("重新检测", "Recheck"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |shell, _, _, cx| {
+                                        shell.read_integration_settings(cx);
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(
-                                |shell, _, window, cx| {
-                                    shell.open_project_resource_settings(window, cx)
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        self.setting_choice(
-                            "integration-docs",
-                            self.tr("使用说明", "Guide"),
-                            false,
-                        )
-                        .on_click(self.configured_link_action(integration.guide())),
-                    )
-                    .when(self.node.is_some(), |row| {
-                        row.child(
-                            self.setting_choice(
-                                "integration-refresh",
-                                self.tr("重新检测", "Recheck"),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                |shell, _, _, cx| {
-                                    shell.read_integration_settings(cx);
-                                },
-                            )),
-                        )
-                    }),
-            )
+                        }),
+                ),
+        )
     }
 
     pub(in crate::shell) fn extension_return_link(&self, cx: &Context<Self>) -> Option<Div> {

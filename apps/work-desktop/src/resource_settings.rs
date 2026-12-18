@@ -272,22 +272,16 @@ impl Shell {
         }
     }
 
-    pub(super) fn can_review_extension(&self) -> bool {
-        self.node.is_some() && self.resource_settings.pending.is_none()
-    }
-
-    pub(super) fn confirmed_extension(&self, name: &str) -> bool {
-        if !self.can_review_extension() {
-            return false;
+    pub(super) fn extension_installation(&self, name: &str) -> Option<Installation> {
+        if self.node.is_none() || self.resource_settings.pending.is_some() {
+            return None;
         }
         self.resource_settings
             .catalog
+            .as_ref()?
             .as_ref()
-            .is_some_and(|result| {
-                result.as_ref().is_ok_and(|catalog| {
-                    feature_entries::installation(catalog, name) == Installation::Installed
-                })
-            })
+            .ok()
+            .map(|catalog| feature_entries::installation(catalog, name))
     }
 
     pub(super) fn close_resource_catalog(&mut self) -> bool {

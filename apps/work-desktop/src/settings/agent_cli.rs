@@ -27,7 +27,11 @@ pub(in crate::shell) fn local_agents() -> impl Iterator<Item = (&'static str, &'
 }
 
 pub(super) enum InstallStatus {
-    Running,
+    Running {
+        abort: tokio::task::AbortHandle,
+        cancelling: bool,
+    },
+    Cancelled,
     Installed,
     Failed(String),
 }
@@ -36,19 +40,25 @@ impl Shell {
     fn install_agent(&mut self, agent: &'static str, cx: &mut Context<Self>) {
         if matches!(
             self.settings.agent_install,
-            Some((_, InstallStatus::Running))
+            Some((_, InstallStatus::Running { .. }))
         ) {
             return;
         }
         let Some(node) = self.node.as_ref().filter(|node| node.is_local()) else {
             return;
         };
-        self.settings.agent_install = Some((agent, InstallStatus::Running));
         self.settings.agent_install_guide = Some(agent);
         let task = node.provider_request_runtime().spawn(async move {
             let settings = work_host::desktop_settings_path().ok_or(InstallError::Settings)?;
             managed_acp::install(&settings, agent).await
         });
+        self.settings.agent_install = Some((
+            agent,
+            InstallStatus::Running {
+                abort: task.abort_handle(),
+                cancelling: false,
+            },
+        ));
         cx.spawn(async move |shell, cx| {
             let result = task.await;
             let _ = shell.update(cx, |shell, cx| {
@@ -63,6 +73,7 @@ impl Shell {
                             .into(),
                     ),
                     Ok(Err(error)) => InstallStatus::Failed(error.to_string()),
+                    Err(error) if error.is_cancelled() => InstallStatus::Cancelled,
                     Err(error) => InstallStatus::Failed(error.to_string()),
                 };
                 if matches!(status, InstallStatus::Installed) {
@@ -349,7 +360,7 @@ impl Shell {
                     } else if available && self.node.as_ref().is_some_and(|node| node.is_local()) {
                         self.agent_setup_panel(agent, cx)
                     } else {
-                        self.agent_install_instructions(agent)
+                        self.agent_install_instructions(agent, cx)
                     }
                 });
                 let can_install = observed
@@ -357,7 +368,7 @@ impl Shell {
                     && self.node.as_ref().is_some_and(|node| node.is_local());
                 let idle = !matches!(
                     self.settings.agent_install,
-                    Some((_, InstallStatus::Running))
+                    Some((_, InstallStatus::Running { .. }))
                 );
                 if can_install {
                     let label = if narrow {
@@ -498,7 +509,7 @@ impl Shell {
         )
     }
 
-    fn agent_install_instructions(&self, agent: &str) -> Div {
+    fn agent_install_instructions(&self, agent: &str, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let remote = self.node.as_ref().is_some_and(|node| !node.is_local());
         let location = if remote {
@@ -513,7 +524,12 @@ impl Shell {
             )
         };
         let feedback = self.settings.agent_install.as_ref().filter(|(id, _)| *id == agent).map(|(_, status)| match status {
-            InstallStatus::Running => (self.tr("正在下载并验证 Agent…", "Downloading and verifying Agent…").to_owned(), InstallFeedback::Working),
+            InstallStatus::Running { cancelling, .. } => (if *cancelling {
+                self.tr("正在取消下载…", "Cancelling download…")
+            } else {
+                self.tr("正在下载并验证 Agent…", "Downloading and verifying Agent…")
+            }.to_owned(), InstallFeedback::Working),
+            InstallStatus::Cancelled => (self.tr("下载已取消。", "Download cancelled.").to_owned(), InstallFeedback::Cancelled),
             InstallStatus::Installed => (self.tr("安装完成，ACP 握手已通过。手动配置的路径优先。", "Installed and verified via ACP. Explicitly configured paths take precedence.").to_owned(), InstallFeedback::Success),
             InstallStatus::Failed(error) => (format!("{} {error}", self.tr("安装失败", "Installation failed")), InstallFeedback::Failed),
         });
@@ -539,6 +555,17 @@ impl Shell {
             .bg(palette.subtle)
             .when_some(feedback, |panel, (message, status)| {
                 panel.child(self.install_feedback("agent-install-feedback", message, status))
+                    .when(status == InstallFeedback::Working, |panel| panel.child(self.pending_download_bar("agent-install-progress")))
+                    .when(matches!(&self.settings.agent_install, Some((id, InstallStatus::Running { cancelling: false, .. })) if *id == agent), |panel| {
+                        panel.child(self.setting_choice("cancel-agent-install", self.tr("取消下载", "Cancel Download"), false)
+                            .on_click(cx.listener(|shell, _, _, cx| {
+                                if let Some((_, InstallStatus::Running { abort, cancelling })) = &mut shell.settings.agent_install {
+                                    *cancelling = true;
+                                    abort.abort();
+                                    cx.notify();
+                                }
+                            })))
+                    })
             })
             .child(self.text(location, 12.0, palette.text))
             .when_some(command, |panel, command| {

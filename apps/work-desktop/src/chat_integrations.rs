@@ -457,12 +457,14 @@ impl Shell {
         }
         if !self.node.as_ref().is_some_and(crate::data::Node::is_local) {
             return body.child(self.text(
-                self.tr("请在运行机器人的电脑上打开本机工作台，安装扩展并填写配置。", "Open the local workbench on the bot computer to install the extension and set up profiles."),
+                self.tr(
+                    "请在运行机器人的电脑上打开本机工作台填写配置。",
+                    "Open the local workbench on the bot computer to set up profiles.",
+                ),
                 13.0,
                 palette.muted,
             ));
         }
-        body = body.child(self.extension_guide(super::settings::Integration::Chat, cx));
         let profiles = panel
             .config
             .as_ref()
@@ -505,6 +507,9 @@ impl Shell {
                     self.chat_profile_row(platform, index, name, cx)
                 }))
         }))
+        .when(profiles.is_some_and(|profiles| !profiles.is_empty()) || self.extension_downloading("rpi-im-message"), |body| {
+            body.children(self.extension_guide(super::settings::Integration::Chat, cx))
+        })
     }
 
     fn chat_profile_row(

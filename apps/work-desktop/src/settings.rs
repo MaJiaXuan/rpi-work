@@ -3666,8 +3666,8 @@ impl Shell {
                 ),
                 Some(InstallFeedback::UpdateAvailable),
             ),
-            UpdateStatus::Downloading { version, percent } => (
-                UpdateStatus::download_message(version, *percent),
+            UpdateStatus::Downloading { release, percent } => (
+                UpdateStatus::download_message(&release.manifest.version, *percent),
                 Some(InstallFeedback::Working),
             ),
             UpdateStatus::Ready { version, .. } => match &update.install_problem {
@@ -3756,6 +3756,16 @@ impl Shell {
                         )
                     },
                 )
+                .when(progress.is_some(), |actions| {
+                    actions.child(
+                        self.setting_choice(
+                            "settings-cancel-update",
+                            self.tr("取消下载", "Cancel Download"),
+                            false,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| Updates::cancel_download(cx))),
+                    )
+                })
                 .when(
                     matches!(update.status, UpdateStatus::Ready { .. }),
                     |actions| {

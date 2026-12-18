@@ -202,6 +202,7 @@ enum InstallFeedback {
     Success,
     Failed,
     Unconfirmed,
+    Cancelled,
 }
 
 const PRIMARY_MODIFIER_LABEL: &str = if cfg!(target_os = "macos") {
@@ -470,6 +471,7 @@ impl Shell {
             InstallFeedback::Success => ("check", palette.success),
             InstallFeedback::Failed => ("x", palette.danger),
             InstallFeedback::Unconfirmed => ("info", palette.warning),
+            InstallFeedback::Cancelled => ("info", palette.muted),
         };
         let mark = icon(shape, 15.0, color);
         let leading = div().absolute().left_0().top(px(2.0));

@@ -591,6 +591,9 @@ impl Shell {
                 self.tr("可更新至", "Update available"),
                 release.version
             ),
+            HostStatus::Installing { .. } if update.host_download_cancelling() => {
+                self.tr("正在取消下载…", "Cancelling download…").to_owned()
+            }
             HostStatus::Installing { version, progress } => match progress {
                 HostInstallProgress::Preparing => format!(
                     "{} v{version}",
@@ -683,6 +686,11 @@ impl Shell {
                     progress: HostInstallProgress::Downloading(percent),
                     ..
                 } => details.child(self.install_progress_bar(percent).mt_2().max_w(px(280.0))),
+                HostStatus::Installing { .. } => details.child(
+                    self.pending_download_bar("host-update-progress")
+                        .mt_2()
+                        .max_w(px(280.)),
+                ),
                 _ => details,
             })
             .when_some(update.host_reload, |details, reload| {
@@ -788,6 +796,16 @@ impl Shell {
                         false,
                     )
                     .on_click(cx.listener(|_, _, _, cx| Updates::check_host(cx))),
+                )
+            })
+            .when(update.can_cancel_host_download(), |actions| {
+                actions.child(
+                    self.setting_choice(
+                        "settings-cancel-host-download",
+                        self.tr("取消下载", "Cancel Download"),
+                        false,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| Updates::cancel_host_download(cx))),
                 )
             })
             .when(can_install, |actions| {

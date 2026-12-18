@@ -1910,6 +1910,21 @@ impl Shell {
             })
     }
 
+    pub(in crate::shell) fn extension_download_progress(
+        &self,
+        name: &str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        self.portal_install_status(
+            |target| {
+                target.kind == NativeKind::Extension
+                    && target.entry.name == name
+                    && target.visible_from(self)
+            },
+            cx,
+        )
+    }
+
     pub(in crate::shell) fn resource_download_count(&self) -> usize {
         let install = &self.resource_settings.portal_install;
         install.pending.len() + self.plugin_task_count()
@@ -2616,6 +2631,21 @@ mod tests {
                 shell.resource_settings.catalog = Some(Err(()));
             });
             view
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("integration-install-rpi-goal").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |shell, cx| {
+                shell.resource_settings.catalog = Some(Ok(serde_json::from_value(json!({
+                    "protectsSavedReferences": true,
+                    "managesGlobalResources": true,
+                    "profile": null,
+                    "resources": [],
+                    "diagnostics": []
+                }))
+                .unwrap()));
+                cx.notify();
+            })
         });
         cx.run_until_parked();
         let install = cx

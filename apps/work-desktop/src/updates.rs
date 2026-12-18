@@ -20,7 +20,7 @@ pub(crate) enum Status {
     Current,
     Available(Release),
     Downloading {
-        version: String,
+        release: Release,
         percent: u64,
     },
     Ready {
@@ -128,6 +128,7 @@ pub(crate) struct Updates {
     pub host_path_status: HostPathStatus,
     pub host_reload: Option<HostReload>,
     host_job: u64,
+    host_download: Option<HostDownload>,
     runtime: Option<Runtime>,
     automatic: bool,
     network: NetworkSettings,
@@ -144,8 +145,14 @@ struct Job {
     abort: AbortHandle,
 }
 
+struct HostDownload {
+    cancel: tokio::sync::watch::Sender<bool>,
+    progress: tokio::sync::watch::Receiver<HostInstallProgress>,
+}
+
 enum Event {
-    Downloading { version: String, percent: u64 },
+    DownloadStarted(Release),
+    DownloadProgress(u64),
     Finished(Result<Status, String>),
 }
 
@@ -188,6 +195,7 @@ impl Updates {
             host_path_status: HostPathStatus::Idle,
             host_reload: None,
             host_job: 0,
+            host_download: None,
             runtime,
             automatic: true,
             network: NetworkSettings::default(),
@@ -380,22 +388,55 @@ impl Updates {
             progress: HostInstallProgress::Preparing,
         };
         let (send, progress) = tokio::sync::watch::channel(HostInstallProgress::Preparing);
+        let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+        state.host_download = Some(HostDownload {
+            cancel,
+            progress: progress.clone(),
+        });
         let install = runtime.spawn(async move {
-            owner
-                .install_runtime_update(release, &network, |event| {
+            let prepared = tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|stop| *stop) => return Ok(HostStatus::Available(release)),
+                result = rpi_runtime::prepare_release(release.clone(), &network, |event| {
+                    let next = event.into();
                     send.send_if_modified(|current| {
-                        let next = event.into();
-                        if *current == next {
-                            return false;
-                        }
+                        if *current == next { return false; }
                         *current = next;
                         true
                     });
-                })
+                }) => result.map_err(|error| error.to_string())?,
+            };
+            if *cancelled.borrow() {
+                return Ok(HostStatus::Available(release));
+            }
+            owner
+                .activate_runtime_update(prepared)
                 .await
                 .map(HostStatus::Installed)
         });
         Self::finish_host_job(install, Some(retry), Some(progress), cx);
+    }
+
+    pub fn can_cancel_host_download(&self) -> bool {
+        self.host_download.as_ref().is_some_and(|download| {
+            !*download.cancel.borrow()
+                && *download.progress.borrow() != HostInstallProgress::Extracting
+        })
+    }
+
+    pub fn host_download_cancelling(&self) -> bool {
+        self.host_download
+            .as_ref()
+            .is_some_and(|download| *download.cancel.borrow())
+    }
+
+    pub fn cancel_host_download(cx: &mut App) {
+        if let Some(download) = cx.global::<Self>().host_download.as_ref() {
+            let phase = download.progress.borrow();
+            if *phase != HostInstallProgress::Extracting {
+                download.cancel.send_replace(true);
+            }
+        }
     }
 
     fn finish_host_job(
@@ -437,6 +478,7 @@ impl Updates {
                 if state.host_job != host_job {
                     return;
                 }
+                state.host_download = None;
                 if let HostStatus::Installed(host) = &status {
                     state.configured_host_path = Some(host.path.clone());
                     state.host_runtime = Some(host.clone());
@@ -532,13 +574,23 @@ impl Updates {
         let network = state.network.clone();
         Self::run(
             Status::Downloading {
-                version: release.manifest.version.clone(),
+                release: release.clone(),
                 percent: 0,
             },
             false,
             cx,
             move |events| async move { Self::fetch(release, &network, &events).await },
         );
+    }
+
+    pub fn cancel_download(cx: &mut App) {
+        let state = cx.global_mut::<Self>();
+        if let Status::Downloading { release, .. } = &state.status
+            && let Some(job) = state.active.take()
+        {
+            job.abort.abort();
+            state.status = Status::Available(release.clone());
+        }
     }
 
     async fn fetch(
@@ -548,18 +600,12 @@ impl Updates {
     ) -> Result<Status, String> {
         let version = release.manifest.version.clone();
         let mut percent = 0;
-        let _ = events.send(Event::Downloading {
-            version: version.clone(),
-            percent,
-        });
+        let _ = events.send(Event::DownloadStarted(release.clone()));
         let update = installer::download(release, network, |received, total| {
             let next = received.saturating_mul(100) / total.max(1);
             if next != percent {
                 percent = next;
-                let _ = events.send(Event::Downloading {
-                    version: version.clone(),
-                    percent,
-                });
+                let _ = events.send(Event::DownloadProgress(percent.min(100)));
             }
         })
         .await
@@ -605,8 +651,16 @@ impl Updates {
                             return;
                         }
                         match event {
-                            Event::Downloading { version, percent } => {
-                                state.status = Status::Downloading { version, percent }
+                            Event::DownloadStarted(release) => {
+                                state.status = Status::Downloading {
+                                    release,
+                                    percent: 0,
+                                }
+                            }
+                            Event::DownloadProgress(next) => {
+                                if let Status::Downloading { percent, .. } = &mut state.status {
+                                    *percent = next;
+                                }
                             }
                             Event::Finished(result) => {
                                 state.active = None;
@@ -664,5 +718,57 @@ impl Updates {
             }
             true
         }))
+    }
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::*;
+    use std::future::pending;
+
+    #[gpui::test]
+    fn cancelled_update_cannot_publish_a_late_result(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            Updates::initialize(Vec::new(), cx);
+            cx.global_mut::<Updates>().runtime = Some(Updates::runtime().unwrap());
+            let artifact = work_update::Artifact {
+                name: "package.zip".into(),
+                size: 1,
+                sha256: "0".repeat(64),
+            };
+            let release = Release {
+                manifest: work_update::Manifest {
+                    schema: 1,
+                    version: "9.0.0".into(),
+                    notes: String::new(),
+                    artifacts: Default::default(),
+                },
+                target: work_update::target().into(),
+                artifact,
+            };
+            Updates::run(
+                Status::Downloading {
+                    release: release.clone(),
+                    percent: 0,
+                },
+                false,
+                cx,
+                |events| async move {
+                    let _ = events.send(Event::DownloadProgress(99));
+                    pending().await
+                },
+            );
+            Updates::cancel_download(cx);
+            let state = cx.global::<Updates>();
+            assert!(matches!(&state.status, Status::Available(current) if current == &release));
+            assert!(state.active.is_none());
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(matches!(
+                cx.global::<Updates>().status,
+                Status::Available(_)
+            ))
+        });
     }
 }
