@@ -196,6 +196,7 @@ pub(super) fn validate(value: &Value) -> io::Result<()> {
         "compact",
         "expandToolActivity",
         "codeNumbers",
+        "wrapCode",
         "showContext",
         "openSessionsInNewTabs",
         "closeToTray",

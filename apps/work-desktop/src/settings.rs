@@ -213,6 +213,7 @@ pub(super) struct Preferences {
     pub(super) compact: bool,
     pub(super) expand_tool_activity: bool,
     pub(super) code_numbers: bool,
+    pub(super) wrap_code: bool,
     pub(super) show_context: bool,
     pub(super) open_sessions_in_new_tabs: bool,
     pub(super) scratch_project_directory: Option<String>,
@@ -249,6 +250,7 @@ impl Default for Preferences {
             compact: false,
             expand_tool_activity: false,
             code_numbers: true,
+            wrap_code: true,
             show_context: true,
             open_sessions_in_new_tabs: false,
             scratch_project_directory: None,
@@ -321,6 +323,7 @@ impl Preferences {
             code_numbers: value["codeNumbers"]
                 .as_bool()
                 .unwrap_or(default.code_numbers),
+            wrap_code: value["wrapCode"].as_bool().unwrap_or(default.wrap_code),
             follow_source_in_tree: value["followSourceInTree"]
                 .as_bool()
                 .unwrap_or(default.follow_source_in_tree),
@@ -384,6 +387,7 @@ impl Preferences {
             "compact": self.compact,
             "expandToolActivity": self.expand_tool_activity,
             "codeNumbers": self.code_numbers,
+            "wrapCode": self.wrap_code,
             "showContext": self.show_context,
             "openSessionsInNewTabs": self.open_sessions_in_new_tabs,
             "scratchProjectDirectory": self.scratch_project_directory,
@@ -1015,6 +1019,16 @@ settings_fields! {
         ),
         terms: "代码块 line numbers",
         control: "settings-code-numbers",
+    },
+    WrapCode {
+        section: Appearance,
+        labels: ("代码块自动换行", "Wrap code blocks"),
+        description: (
+            "让长代码行适应消息宽度。关闭后可以横向滚动。",
+            "Fit long code lines to the message width. Turn off to scroll horizontally.",
+        ),
+        terms: "代码块 自动换行 横向滚动 code wrap horizontal scroll",
+        control: "settings-wrap-code",
     },
     NotifyFinish {
         section: Notifications,
@@ -1948,6 +1962,7 @@ impl Shell {
             "compact",
             "expandToolActivity",
             "codeNumbers",
+            "wrapCode",
             "showContext",
             "openSessionsInNewTabs",
             "closeToTray",
@@ -4480,6 +4495,17 @@ impl Shell {
                     })),
             ),
         );
+        rows.push(
+            self.settings_row(
+                Field::WrapCode,
+                self.setting_switch("settings-wrap-code", self.preferences.wrap_code)
+                    .on_click(cx.listener(|shell, _, _, cx| {
+                        shell.preferences.wrap_code = !shell.preferences.wrap_code;
+                        shell.save_device_preferences();
+                        cx.notify();
+                    })),
+            ),
+        );
         rows
     }
 
@@ -4754,6 +4780,7 @@ impl Shell {
         ) || (self.settings.compact
             && field != Field::Context
             && field != Field::CodeNumbers
+            && field != Field::WrapCode
             && field != Field::GitTreeView
             && field != Field::GitShowDirectory
             && field != Field::GoalShortcut
@@ -5050,6 +5077,20 @@ mod tests {
     }
 
     #[test]
+    fn code_wrapping_defaults_on_and_preserves_an_explicit_off_setting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, "{}").unwrap();
+        let (mut file, mut prefs) = SettingsFile::load(Some(path.clone()));
+        assert!(prefs.wrap_code);
+        prefs.wrap_code = false;
+        file.save(&mut prefs).unwrap();
+        let (_, prefs) = SettingsFile::load(Some(path));
+        assert!(!prefs.wrap_code);
+        assert!(file::validate(&json!({"wrapCode": "false"})).is_err());
+    }
+
+    #[test]
     fn extension_guides_return_to_the_same_page_as_a_package_search() {
         for guide in [Integration::Goal, Integration::Mcp, Integration::Chat] {
             let destination = guide.destination();
@@ -5203,6 +5244,7 @@ mod tests {
                 Some(Field::WebEntry),
             ),
             ("代码行号", Section::Appearance, Some(Field::CodeNumbers)),
+            ("代码块自动换行", Section::Appearance, Some(Field::WrapCode)),
             ("全部展开", Section::Appearance, Some(Field::ToolActivity)),
             ("高级编辑", Section::General, Some(Field::SettingsFile)),
             ("高级设置", Section::General, Some(Field::SettingsFile)),

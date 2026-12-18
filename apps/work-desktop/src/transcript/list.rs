@@ -504,6 +504,7 @@ impl Shell {
                     classic,
                     compact,
                     code_numbers: self.preferences.code_numbers,
+                    wrap_code: self.preferences.wrap_code,
                     avatars: [
                         self.conversation_avatar_visible(settings::AvatarRole::User),
                         self.conversation_avatar_visible(settings::AvatarRole::Assistant),

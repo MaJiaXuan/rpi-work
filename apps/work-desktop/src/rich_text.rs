@@ -5,8 +5,8 @@ use std::{ops::Range, time::Duration};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle,
     IntoElement, MouseButton, RenderOnce, ScrollHandle, SharedString, StrikethroughStyle,
-    StyledText, Task, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, combine_highlights,
-    div, prelude::*, px, relative,
+    StyledText, Task, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, canvas,
+    combine_highlights, div, point, prelude::*, px, relative,
 };
 use work_viewmodel::conversation::{
     code_tokens,
@@ -171,6 +171,7 @@ impl Shell {
                 font_size,
                 code_size: self.preferences.code_size(),
                 code_numbers: self.preferences.code_numbers,
+                wrap_code: self.preferences.wrap_code,
                 keyboard,
                 keyboard_focus: self.transcript.reading_keyboard_focus,
                 spacing,
@@ -317,6 +318,7 @@ impl Shell {
                                 block: TextBlock::Code,
                                 highlights,
                                 fragments,
+                                wrapped_numbers: None,
                             }
                             .into_any_element()
                         })),
@@ -332,6 +334,7 @@ pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement
             block: TextBlock::Plain,
             highlights: Vec::new(),
             fragments,
+            wrapped_numbers: None,
         }
         .into_any_element()
     })
@@ -431,6 +434,7 @@ struct Markdown<'a> {
     font_size: f32,
     code_size: f32,
     code_numbers: bool,
+    wrap_code: bool,
     keyboard: bool,
     keyboard_focus: bool,
     preview_images: ImagePolicy,
@@ -746,7 +750,8 @@ impl Markdown<'_> {
         } else {
             display.split('\n').count()
         };
-        let numbers = (self.code_numbers && lines > 0 && lines <= 10_000).then(|| {
+        let show_numbers = self.code_numbers && (1..=10_000).contains(&lines);
+        let numbers = (show_numbers && !self.wrap_code).then(|| {
             (1..=lines)
                 .map(|line| line.to_string())
                 .collect::<Vec<_>>()
@@ -790,7 +795,8 @@ impl Markdown<'_> {
                 .font_family(CODE_FONT)
                 .text_size(px(code_font_size))
                 .line_height(px(code_font_size * 1.65))
-                .whitespace_nowrap()
+                .when(self.wrap_code, |row| row.whitespace_normal())
+                .when(!self.wrap_code, |row| row.whitespace_nowrap())
                 .when_some(numbers, |row, numbers| {
                     row.child(
                         div()
@@ -805,12 +811,15 @@ impl Markdown<'_> {
                 .child(
                     div()
                         .debug_selector(|| "markdown-code-content".into())
-                        .flex_none()
+                        .when(self.wrap_code, |body| body.flex_1().min_w_0())
+                        .when(!self.wrap_code, |body| body.flex_none())
                         .child(SelectableCode {
                             text: display,
                             block: TextBlock::Code,
                             highlights,
                             fragments: self.fragments.clone(),
+                            wrapped_numbers: (self.wrap_code && show_numbers)
+                                .then_some((lines, self.palette.muted)),
                         }),
                 ),
         };
@@ -1045,18 +1054,24 @@ struct SelectableCode {
     block: TextBlock,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     fragments: SelectionFragments,
+    wrapped_numbers: Option<(usize, gpui::Hsla)>,
 }
 
 impl RenderOnce for SelectableCode {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.fragments.render_text(
+        let source = self.text.clone();
+        let mut layout = None;
+        let text = self.fragments.render_text(
             window,
             cx,
-            self.text.clone(),
+            source.clone(),
             self.block,
             Vec::new(),
             |range, color| {
                 let text = StyledText::new(self.text);
+                if self.wrapped_numbers.is_some() {
+                    layout = Some(text.layout().clone());
+                }
                 if let Some(range) = range {
                     let highlight = HighlightStyle {
                         background_color: Some(color),
@@ -1067,7 +1082,70 @@ impl RenderOnce for SelectableCode {
                     text.with_highlights(self.highlights)
                 }
             },
-        )
+        );
+        let (Some((lines, color)), Some(layout)) = (self.wrapped_numbers, layout) else {
+            return text;
+        };
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let digits = "0".repeat(lines.to_string().len());
+        let run = style.to_run(digits.len());
+        let gutter = window
+            .text_system()
+            .shape_line(digits.into(), font_size, &[run], None)
+            .width
+            .ceil()
+            .max(px(20.));
+        div()
+            .relative()
+            .pl(gutter + px(12.))
+            .child(text)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        // Read positions from the same layout used for selection.
+                        let height = layout.line_height();
+                        let visible = window.content_mask().bounds.intersect(&layout.bounds());
+                        if visible.size.height <= px(0.) {
+                            return;
+                        }
+                        let index = layout
+                            .index_for_position(point(layout.bounds().left(), visible.top()))
+                            .unwrap_or_else(|index| index);
+                        let prefix =
+                            &source.as_ref()[..source.floor_char_boundary(index.min(source.len()))];
+                        let mut start = prefix.rfind('\n').map_or(0, |end| end + 1);
+                        let first = 1 + prefix.bytes().filter(|&byte| byte == b'\n').count();
+                        for (number, line) in (first..).zip(source[start..].split('\n')) {
+                            let Some(position) = layout.position_for_index(start) else {
+                                break;
+                            };
+                            if position.y >= visible.bottom() {
+                                break;
+                            }
+                            if position.y + height > visible.top() {
+                                let number: SharedString = number.to_string().into();
+                                let mut run = style.to_run(number.len());
+                                run.color = color;
+                                let number = window.text_system().shape_line(
+                                    number,
+                                    font_size,
+                                    &[run],
+                                    None,
+                                );
+                                let origin =
+                                    point(bounds.left() + gutter - number.width, position.y);
+                                let _ = number.paint(origin, height, window, cx);
+                            }
+                            start += line.len() + 1;
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
     }
 }
 
@@ -1496,8 +1574,10 @@ mod tests {
 
     #[cfg(feature = "ui-tests")]
     #[gpui::test]
-    fn long_code_blocks_scroll_vertically_with_the_conversation(cx: &mut gpui::TestAppContext) {
-        use gpui::{ScrollDelta, ScrollWheelEvent, point, size};
+    fn long_code_blocks_wrap_by_default_and_scroll_horizontally_when_disabled(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, size};
 
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1505,7 +1585,7 @@ mod tests {
         });
         let code = format!(
             "{}\n{}最后一行\n",
-            "println!(\"long line\");".repeat(40),
+            "长标识符identifier".repeat(55),
             "// 注释\n".repeat(74)
         );
         let mut snapshot = crate::data::Snapshot::fixture();
@@ -1525,17 +1605,32 @@ mod tests {
         });
         cx.simulate_resize(size(px(1080.), px(760.)));
         cx.run_until_parked();
-        let transcript = cx.update(|window, cx| {
+        let (shell, transcript) = cx.update(|window, cx| {
             let shell = crate::Workbench::from_window(window, cx)
                 .unwrap()
                 .read(cx)
                 .active();
-            shell.read(cx).transcript.scroll.clone()
+            assert!(shell.read(cx).preferences.wrap_code);
+            let scroll = shell.read(cx).transcript.scroll.clone();
+            (shell, scroll)
         });
         let bounds =
             |cx: &mut gpui::VisualTestContext, selector| cx.debug_bounds(selector).unwrap();
         let viewport = bounds(cx, "markdown-code-viewport");
+        let wrapped = bounds(cx, "markdown-code-content");
+        assert!(wrapped.right() <= viewport.right());
+        assert!(wrapped.bottom() <= viewport.bottom());
+        assert!(bounds(cx, "markdown-block-1").top() >= viewport.bottom());
+        cx.update(|_, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.preferences.wrap_code = false;
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let viewport = bounds(cx, "markdown-code-viewport");
         let content = bounds(cx, "markdown-code-content");
+        assert!(wrapped.size.height > content.size.height);
         assert!(content.size.height > px(560.));
         assert!(content.bottom() <= viewport.bottom());
         assert!(content.size.width > viewport.size.width);
