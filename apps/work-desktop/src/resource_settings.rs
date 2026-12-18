@@ -1148,18 +1148,17 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut tools = (!self.resource_settings.downloads).then(|| self.catalog_tools(tab, cx));
+        let downloads = self.resource_settings.downloads;
+        let tools = (!downloads).then(|| self.catalog_tools(tab, cx));
         let compact = width < 560.;
         let body = div()
-            .when(!self.resource_settings.downloads, |body| {
-                let beside_filters = if compact && !self.browsing_online() {
-                    tools.take()
-                } else {
-                    None
-                };
-                body.child(self.resource_toolbar(tab, width, beside_filters, window, cx))
+            .when(!downloads, |body| {
+                body.child(self.resource_category_tabs(tab, cx))
             })
-            .child(self.resource_navigation(tab, tools, cx));
+            .child(self.resource_navigation(tab, tools, cx))
+            .when(!downloads, |body| {
+                body.child(self.resource_toolbar(tab, width, window, cx))
+            });
         if self.resource_settings.downloads {
             return body.child(self.resource_downloads(cx));
         }
@@ -1184,8 +1183,8 @@ impl Shell {
                 self.tr("管理已安装的桌面插件", "Manage installed desktop plugins")
             );
             body.child(
-                self.button("catalog-installed-plugins", &label)
-                    .tab_index(0)
+                self.catalog_text_action("catalog-installed-plugins", &label, true)
+                    .gap_2()
                     .mb_2()
                     .child(icon("chevron-right", 14., self.palette.muted))
                     .on_click(cx.listener(|shell, _, _, cx| {
@@ -1194,6 +1193,84 @@ impl Shell {
             )
         })
         .child(self.resource_page_content(tab, compact, cx))
+    }
+
+    fn resource_category_tabs(&self, selected: ResourceTab, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let categories = [
+            (
+                ResourceTab::All,
+                "catalog-type-all",
+                "list",
+                self.tr("全部", "All"),
+            ),
+            (
+                ResourceTab::Packages,
+                "catalog-type-packages",
+                "package",
+                self.tr("软件包", "Packages"),
+            ),
+            (
+                ResourceTab::Extensions,
+                "catalog-type-extensions",
+                "blocks",
+                self.tr("扩展", "Extensions"),
+            ),
+            (
+                ResourceTab::Skills,
+                "catalog-type-skills",
+                "sparkles",
+                self.tr("技能", "Skills"),
+            ),
+            (
+                ResourceTab::Plugins,
+                "catalog-type-plugins",
+                "grid-2x2",
+                self.tr("插件", "Plugins"),
+            ),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .mb_2()
+            .children(categories.into_iter().map(|(tab, id, mark, label)| {
+                let active = tab == selected;
+                self.button_frame(id)
+                    .debug_selector(|| id.into())
+                    .flex_1()
+                    .min_w(px(108.))
+                    .h(px(48.))
+                    .gap_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if active { palette.info } else { palette.line })
+                    .bg(if active {
+                        palette.info.opacity(0.10)
+                    } else {
+                        palette.subtle
+                    })
+                    .when(!active, |button| button.hover(|b| b.bg(palette.hover)))
+                    .focus(|button| button.border_color(palette.info))
+                    .tab_index(0)
+                    .child(icon(
+                        mark,
+                        16.,
+                        if active { palette.info } else { palette.muted },
+                    ))
+                    .child(
+                        self.text(label, 14., palette.text)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        shell.change_catalog_view(
+                            tab,
+                            shell.browsing_online(),
+                            shell.resource_settings.updates_only,
+                            cx,
+                        );
+                    }))
+            }))
     }
 
     fn resource_segments(&self, buttons: impl IntoIterator<Item = gpui::Stateful<Div>>) -> Div {
@@ -1245,8 +1322,8 @@ impl Shell {
             self.tr("搜索插件", "Search plugins")
         } else if self.portal_open() {
             self.tr(
-                "搜索软件包名称、描述或作者",
-                "Search by package name, description or author",
+                "搜索资源名称、描述或作者",
+                "Search by resource name, description or author",
             )
         } else if self.resource_settings.updates_only {
             self.tr("筛选可更新资源", "Filter available updates")
@@ -1259,49 +1336,16 @@ impl Shell {
         &self,
         tab: ResourceTab,
         width: f32,
-        tools: Option<Div>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let palette = self.palette;
         let online = self.browsing_online();
-        let options = [
-            (ResourceTab::All, self.tr("全部类型", "All types")),
-            (ResourceTab::Packages, self.tr("软件包", "Packages")),
-            (ResourceTab::Extensions, self.tr("扩展", "Extensions")),
-            (ResourceTab::Skills, self.tr("技能", "Skills")),
-            (ResourceTab::Plugins, self.tr("插件", "Plugins")),
-        ]
-        .into_iter()
-        .map(|(t, label)| (t, label.to_owned()))
-        .collect();
-        let kinds = self.resource_filter_menu(
-            "catalog-type",
-            self.tr("类型", "Type"),
-            options,
-            tab,
-            |shell, entry, cx| {
-                shell.change_catalog_view(
-                    entry,
-                    shell.browsing_online(),
-                    shell.resource_settings.updates_only,
-                    cx,
-                );
-            },
-            cx,
-        );
-        let filters = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .child(kinds)
-            .when(online && tab != ResourceTab::Plugins, |row| {
-                row.children(self.portal_category_picker(cx))
-            })
-            .when_some(tools, |bar, tools| {
-                bar.flex_wrap().justify_between().child(tools)
-            });
+        let filter = if online && tab != ResourceTab::Plugins {
+            self.portal_category_picker(cx)
+        } else {
+            None
+        };
         let search = div()
             .flex()
             .items_center()
@@ -1331,7 +1375,7 @@ impl Shell {
                     ),
                 )
             });
-        let stacked = width < 720.;
+        let stacked = filter.is_some() && width < 720.;
         let query = div()
             .flex()
             .min_w_0()
@@ -1358,7 +1402,7 @@ impl Shell {
             .mb_2()
             .when(stacked, |bar| bar.flex_col())
             .child(query)
-            .child(filters)
+            .children(filter)
     }
 
     pub(super) fn clear_catalog_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1600,19 +1644,12 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .when(compact, |line| line.flex_wrap().gap_y_1())
+                    .gap_x_2()
                     .min_w_0()
                     .child(
-                        self.text(
-                            if compact {
-                                scope.to_owned()
-                            } else {
-                                format!("{kind} · {scope}")
-                            },
-                            12.,
-                            palette.muted,
-                        )
-                        .flex_none(),
+                        self.text(format!("{kind} · {scope}"), 12., palette.muted)
+                            .flex_none(),
                     )
                     .when(compact, |line| line.child(versions()))
                     .when(!compact && !open, |line| {
@@ -1991,6 +2028,68 @@ mod installed_catalog_tests {
     use super::*;
     use serde_json::json;
     use work_core::api::NativeScope;
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn resource_categories_are_visible_and_clickable_in_narrow_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::updates::Updates::initialize(vec![], cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                Shell::new(
+                    crate::data::Snapshot::fixture(),
+                    None,
+                    window.appearance(),
+                    cx,
+                )
+            });
+            crate::prepare_node_view(&view, window, cx, false);
+            crate::Workbench::root(view, window, cx)
+        });
+        let shell = cx.update(|window, cx| {
+            let view = crate::Workbench::from_window(window, cx)
+                .unwrap()
+                .read(cx)
+                .active();
+            view.update(cx, |shell, cx| {
+                shell.open_resource_catalog_settings(window, cx);
+                shell.change_catalog_view(ResourceTab::All, false, false, cx);
+                shell.resource_search.set_value("review");
+            });
+            view
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(840.)));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("catalog-type-all").unwrap();
+        let last = cx.debug_bounds("catalog-type-plugins").unwrap();
+        assert_eq!(first.top(), last.top());
+
+        cx.simulate_resize(gpui::size(px(520.), px(840.)));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("catalog-type-all").unwrap();
+        let last = cx.debug_bounds("catalog-type-plugins").unwrap();
+        assert!(last.top() > first.top());
+        for (selector, expected) in [
+            ("catalog-type-extensions", ResourceTab::Extensions),
+            ("catalog-type-skills", ResourceTab::Skills),
+            ("catalog-type-plugins", ResourceTab::Plugins),
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.right() <= px(520.));
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let shell = shell.read(cx);
+                assert!(shell.resource_tab == Some(expected));
+                assert!(!shell.browsing_online());
+                assert_eq!(shell.resource_search.buffer.text, "review");
+            });
+        }
+    }
 
     #[test]
     fn batch_tool_never_duplicates_a_single_update_or_loses_running_status() {
