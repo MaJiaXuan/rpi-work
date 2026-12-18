@@ -1024,12 +1024,12 @@ async fn perform(
             } else {
                 Kind::DialogResponse
             };
-            session_operations::perform(&state, id, kind, &body).await?
+            session_operations::perform(w, id, kind, &body).await?
         }
         ("GET", ["sessions", id, "configuration"]) => json!(w.session_configuration(id).await?),
         ("POST", ["sessions", id, "configuration"]) => {
             session_operations::perform(
-                &state,
+                w,
                 id,
                 work_node_api::api::realtime::RealtimeOperationKind::SetConfiguration,
                 &body,
@@ -1120,7 +1120,7 @@ async fn perform(
         }
         ("POST", ["sessions", id, "commands"]) => {
             session_operations::perform(
-                &state,
+                w,
                 id,
                 work_node_api::api::realtime::RealtimeOperationKind::SessionCommand,
                 &body,

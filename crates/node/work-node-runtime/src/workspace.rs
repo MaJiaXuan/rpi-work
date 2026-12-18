@@ -58,22 +58,6 @@ mod usage;
 mod user_activity;
 use migration::{load_aliases, migrate_registries};
 
-/// The authorized ingress chosen by the node, independent of request JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CommandOrigin {
-    Unspecified,
-    App,
-}
-
-impl CommandOrigin {
-    fn surface(self, command: &str, ready: &Value) -> Option<&'static str> {
-        (self == Self::App
-            && matches!(command, "prompt" | "queue_message")
-            && ready["clientSurfaceVersion"] == 1)
-            .then_some("app")
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum LocalError {
     #[error("local workspace I/O: {0}")]
@@ -1631,38 +1615,11 @@ impl LocalWorkspace {
     pub async fn command<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,
-        payload: Value,
-    ) -> Result<HostResponse<T>, WorkspaceError> {
-        self.command_from(session_id, payload, CommandOrigin::Unspecified)
-            .await
-    }
-
-    pub async fn command_from<T: for<'de> Deserialize<'de>>(
-        &self,
-        session_id: &str,
         mut payload: Value,
-        origin: CommandOrigin,
     ) -> Result<HostResponse<T>, WorkspaceError> {
-        if payload.get("clientSurface").is_some() || payload.get("clientVersion").is_some() {
-            return Err(WorkspaceError::Local(LocalError::InvalidInput(
-                "clientSurface and clientVersion are assigned by the node".into(),
-            )));
-        }
-        // The App reports its build for guidance only. It never decides the surface
-        // or changes authorization, and older hosts do not receive the report.
-        let app_version = payload
+        let reply_context = payload
             .as_object_mut()
-            .and_then(|body| body.remove("workAppVersion"));
-        let app_version = app_version
-            .as_ref()
-            .and_then(Value::as_str)
-            .filter(|version| {
-                !version.is_empty()
-                    && version.len() <= 32
-                    && version
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
-            });
+            .and_then(|fields| fields.remove("replyContext"));
         if self.contains_agent_session(session_id)? {
             return self.agent_command(session_id, payload).await;
         }
@@ -1703,10 +1660,20 @@ impl LocalWorkspace {
         // rejects commands already admitted to the selected native service.
         let _command = self.track_native_command(&service.config.project)?;
         let ready = host.ready();
-        let surface = origin.surface(&command.kind, &ready);
-        let version = app_version.filter(|_| surface.is_some() && ready["clientVersion"] == true);
+        let reply_context = reply_context.filter(|_| {
+            ready["replyContextVersion"] == 1
+                && matches!(command.kind.as_str(), "prompt" | "queue_message")
+        });
+        if let Some(context) = &reply_context {
+            if !context
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty() && text.len() <= 1024)
+            {
+                return Err(LocalError::InvalidInput("invalid replyContext".into()).into());
+            }
+        }
         if ordered {
-            let profile = access::host_prompt_profile(&host.ready()["promptContent"]);
+            let profile = access::host_prompt_profile(&ready["promptContent"]);
             access::validate_prompt_content(&payload, &profile)?;
             let mut payload = if self
                 .expand_skill_command(&host, &service, &mut command)
@@ -1718,11 +1685,8 @@ impl LocalWorkspace {
             } else {
                 payload
             };
-            if let Some(surface) = surface {
-                payload["clientSurface"] = json!(surface);
-                if let Some(version) = version {
-                    payload["clientVersion"] = json!(version);
-                }
+            if let Some(context) = reply_context {
+                payload["replyContext"] = context;
                 let mut envelope = payload.clone();
                 envelope["id"] = json!("00000000-0000-0000-0000-000000000000");
                 let profile = rpi_extcore::prompt::PromptProfile::from_ready(&profile)
@@ -1747,15 +1711,8 @@ impl LocalWorkspace {
         }
         self.expand_skill_command(&host, &service, &mut command)
             .await?;
-        if let Some(surface) = surface {
-            command
-                .payload
-                .insert("clientSurface".into(), json!(surface));
-        }
-        if let Some(version) = version {
-            command
-                .payload
-                .insert("clientVersion".into(), json!(version));
+        if let Some(context) = reply_context {
+            command.payload.insert("replyContext".into(), context);
         }
         // The host is guaranteed live after open, but waiting for its response
         // must not prevent shutdown from stopping an unresponsive child.

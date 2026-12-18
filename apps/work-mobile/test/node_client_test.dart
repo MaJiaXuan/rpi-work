@@ -1045,6 +1045,52 @@ void main() {
     expect(jsonDecode(request.body), {'text': text, 'voice': voice});
   });
 
+  test('sends reply context for the session that advertised it', () async {
+    var supportsContext = true;
+    final fixture = await _Fixture.start(
+      reply: (uri, body) {
+        if (uri.pathSegments.last == 'access') {
+          return {
+            'supportedCommands': ['prompt', 'queue_message'],
+            'snapshotLimit': true,
+            'dialogReply': false,
+            if (supportsContext) 'promptContent': {'replyContextVersion': 1},
+          };
+        }
+        if (uri.pathSegments.last != 'commands') return null;
+        final input = jsonDecode(body) as Json;
+        return {
+          'type': 'response',
+          'command': input['type'],
+          'success': true,
+          'data': {'accepted': true},
+        };
+      },
+    );
+    final node = await fixture.connect();
+    await node.access(_sessionId);
+    await node.prompt(_sessionId, 'hello');
+    final text = jsonDecode(fixture.requests.last.body) as Json;
+    expect(text['message'], 'hello');
+    expect(text['replyContext'], contains('WorkrPi App'));
+    const picture = {'type': 'image', 'mimeType': 'image/png', 'data': 'AA=='};
+    await node.promptWithImages(_sessionId, '', [picture]);
+    final images = jsonDecode(fixture.requests.last.body) as Json;
+    expect(images['contentBlocks'], [picture]);
+    expect(images['replyContext'], text['replyContext']);
+    await node.enqueueMessage(_sessionId, 'follow-up');
+    final queued = jsonDecode(fixture.requests.last.body) as Json;
+    expect(queued['message'], 'follow-up');
+    expect(queued['replyContext'], text['replyContext']);
+    supportsContext = false;
+    await node.access(_sessionId);
+    await node.prompt(_sessionId, 'legacy');
+    expect(jsonDecode(fixture.requests.last.body), {
+      'type': 'prompt',
+      'message': 'legacy',
+    });
+  });
+
   test(
     'supports queue mutation and distinguishes resume skip and rejection',
     () async {

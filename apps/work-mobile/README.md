@@ -89,9 +89,9 @@ Search settings for themes, accents, avatars, timestamps, fonts, spacing, width,
 
 Project resources apply to new sessions. Wait for idle to edit existing ones. Choose installed packages, skills, extensions, guidance and tool permissions. Incomplete catalogs limit selection to known tools. Install resources on desktop.
 
-### App-originated turns
+### Replies in the App
 
-In desktop-hosted default native RPI sessions, the App HTTPS entrance marks the origin of sent and queued messages. A compatible rpi runtime offers `app-docs` and `app-tools` alongside the session’s allowed general-purpose tools. Recent App builds report their installed version with a submission so the tools can describe supported previews and navigation. Tap verified file and conversation links in replies. Conversation links open within the current node and project in the App. Desktop turns use the desktop tools. Explicit resource configurations still control tool availability, and older rpi runtimes keep their existing configuration.
+With a compatible node and rpi runtime, the App sends a short reply hint alongside each message. The hint follows queued messages and helps the model give mobile instructions and tappable project links. Older versions accept messages through the existing flow.
 
 ## Local build
 

@@ -606,26 +606,6 @@ class WorkNode {
     }
   }
 
-  static final Future<String?> _installedAppVersion = _readAppVersion();
-
-  static Future<String?> _readAppVersion() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return null;
-    try {
-      final version = await const MethodChannel('rpi_work/app_info')
-          .invokeMethod<String>('version');
-      if (version != null && version.isNotEmpty) return version;
-    } on Exception {
-      // Embedded clients can supply a compile-time version.
-    }
-    const version = String.fromEnvironment('FLUTTER_BUILD_NAME');
-    return version.isEmpty ? null : version;
-  }
-
-  Future<String?> _appVersionFor(String command) async =>
-      usesAppTls && (command == 'prompt' || command == 'queue_message')
-      ? _installedAppVersion
-      : null;
-
   static Future<String> _deviceModel() async {
     try {
       final value = await const MethodChannel('rpi_work/app_info')
@@ -958,11 +938,28 @@ class WorkNode {
     decode: (value) => _checkSessionMutation(value, id),
   );
 
+  final _replyContextSessions = <String>{};
+
+  static const _appReplyContext =
+      'This request comes from WorkrPi App on a phone. Give mobile UI steps '
+      'when asked about the interface. For verified project files, use '
+      'project-relative Markdown links with an optional #L line anchor. '
+      'The App can preview Markdown and source files. The user opens links by tapping them.';
+
   Future<SessionAccess> access(String id) => _request(
     'GET',
     _session(id, 'access'),
     timeout: const Duration(seconds: 8),
-    decode: (value) => SessionAccess._fromJson(_object(value)),
+    decode: (value) {
+      final json = _object(value);
+      final access = SessionAccess._fromJson(json);
+      if (json['promptContent'] case {'replyContextVersion': 1}) {
+        _replyContextSessions.add(id);
+      } else {
+        _replyContextSessions.remove(id);
+      }
+      return access;
+    },
   );
 
   Future<bool> hasGoalCommand(String id) => _request(
@@ -1288,14 +1285,15 @@ class WorkNode {
 
   Future<void> abort(String id) => _command(id, 'abort', const {});
 
-  Future<void> _command(String id, String command, Json data) async => _request(
+  Future<void> _command(String id, String command, Json data) => _request(
     'POST',
     _session(id, 'commands'),
     mutation: true,
     body: {
       'type': command,
       ...data,
-      'workAppVersion': ?await _appVersionFor(command),
+      if (command == 'prompt' && _replyContextSessions.contains(id))
+        'replyContext': _appReplyContext,
     },
     decode: (value) {
       final reply = _object(value);

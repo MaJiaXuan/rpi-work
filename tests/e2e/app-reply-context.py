@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Verify mixed-client tool selection against a local recording provider.
+"""Verify App reply context against a local recording provider.
 
-Usage: python3 tests/e2e/app-tools.py /path/to/rpi /path/to/desktop-extension [--shared-host]
+Usage: python3 tests/e2e/app-reply-context.py /path/to/rpi /path/to/desktop-extension [--shared-host]
 """
 import base64
 import http.server
@@ -16,7 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-import uuid
 import zlib
 
 
@@ -34,29 +33,11 @@ def sample_image():
 def check(runtime, extension, shared_host=False):
     requests = queue.Queue()
     replies = queue.Queue()
-    tool_calls = queue.Queue()
 
     class Provider(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            requests.put(request)
-            latest = request["messages"][-1]
-            if latest["role"] == "user" and "Queued mobile turn" in str(latest["content"]):
-                call = ("app-tools", {"action": "capabilities"})
-            else:
-                try:
-                    call = tool_calls.get_nowait()
-                except queue.Empty:
-                    call = None
-            if call is None:
-                choice = {"delta": {"content": "ok"}, "finish_reason": "stop"}
-            else:
-                name, arguments = call
-                choice = {"delta": {"tool_calls": [{
-                    "index": 0, "id": f"call_{uuid.uuid4().hex}", "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(arguments)},
-                }]}, "finish_reason": "tool_calls"}
-            frame = {"choices": [{"index": 0, **choice}]}
+            requests.put(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            frame = {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}
             body = f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -75,7 +56,6 @@ def check(runtime, extension, shared_host=False):
         for name in ("project", "agent", "home", "sessions"):
             (root / name).mkdir()
         (root / "project/.rpi/extensions").mkdir(parents=True)
-        (root / "project/guide.md").write_text("title\nbody\n")
         (root / "agent/models.json").write_text(json.dumps({"providers": {"fixture": {
             "api": "openai-completions", "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
             "apiKey": "synthetic-test-key", "models": [{"id": "test", "input": ["text", "image"], "contextWindow": 131072, "maxTokens": 256}],
@@ -92,7 +72,7 @@ def check(runtime, extension, shared_host=False):
             client_args = ["--host=work"]
         else:
             client_args = ["--offline", "--no-context-files", "--no-skills", "--extension", extension,
-                           "--tools", "read,desktop-docs,desktop-tools,app-docs,app-tools"]
+                           "--tools", "read,desktop-docs,desktop-tools"]
         with subprocess.Popen([
             runtime, "--provider", "fixture", "--model", "test", "--mode", "rpc", *client_args,
         ], cwd=root / "project", env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as rpc:
@@ -119,64 +99,41 @@ def check(runtime, extension, shared_host=False):
                 assert event["success"], event
                 return event["data"]
 
-            def tools_for(app):
+            def verify_request(hint=None):
                 request = requests.get(timeout=15)
                 names = {tool["function"]["name"] for tool in request["tools"]}
-                app_tools = {"app-docs", "app-tools"}
-                desktop_tools = {"desktop-docs", "desktop-tools"}
-                assert "read" in names, names
-                assert names & (app_tools | desktop_tools) == (app_tools if app else desktop_tools), names
-                system = [message["content"] for message in request["messages"] if message["role"] == "system"]
-                assert ("<rpi_work_app>" if app else "<rpi_work_desktop>") in str(system)
-                assert ("<rpi_work_desktop>" if app else "<rpi_work_app>") not in str(system)
-                return request
-
-            def tool_outputs(request):
-                return [str(message["content"]) for message in request["messages"] if message["role"] == "tool"]
+                assert {"read", "desktop-docs", "desktop-tools"} <= names, names
+                assert not names & {"app-docs", "app-tools"}, names
+                messages = str(request["messages"])
+                if hint:
+                    assert messages.count(hint) == 1, messages
+                else:
+                    assert "[Client context for this reply]" not in messages, messages
+                return messages
 
             try:
                 ready = wait(lambda event: event.get("type") == "ready")
-                assert ready["clientSurfaceVersion"] == 1
-                assert ready["clientVersion"] is True
-                tool_calls.put(("app-tools", {"action": "files.resolve", "arguments": {"path": "guide.md", "line": 2}}))
-                tool_calls.put(("app-tools", {"action": "sessions.resolve"}))
-                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile turn"}, sample_image()], clientSurface="app", clientVersion="0.1.67")
-                image_request = tools_for(app=True)
-                assert "data:image/png;base64," in str(image_request["messages"])
-                result = tools_for(app=True)
-                assert any("guide.md#L2" in content for content in tool_outputs(result)), result
-                result = tools_for(app=True)
-                assert any("workrpi://session/" in content for content in tool_outputs(result)), result
+                assert ready["replyContextVersion"] == 1
+                submit(type="prompt", id="app", contentBlocks=[{"type": "text", "text": "Mobile message"}, sample_image()], replyContext="Mobile hint")
+                assert "data:image/png;base64," in verify_request("Mobile hint")
                 wait(lambda event: event.get("type") == "agent_settled")
-                submit(type="queue_message", id="queued", message="Queued mobile turn", deliverAs="followUp", clientSurface="app", clientVersion="0.1.68")
-                pending = submit(type="get_queue", id="get")["items"]
-                assert pending[0]["message"]["clientSurface"] == "app", pending
-                assert pending[0]["message"]["clientVersion"] == "0.1.68", pending
-                submit(type="prompt", id="desktop", message="Desktop turn")
-                tools_for(app=False)
-                tools_for(app=True)
-                queued_outputs = tool_outputs(tools_for(app=True))
-                assert any("0.1.68" in content and "sessionLinks" in content for content in queued_outputs), queued_outputs
+                if "get_queue" in ready["supportedCommands"]:
+                    submit(type="queue_message", id="queued", message="Queued mobile message", deliverAs="followUp", replyContext="Queued hint")
+                    item = submit(type="get_queue", id="get")["items"][0]
+                    assert item["message"]["replyContext"] == "Queued hint", item
+                    assert item["message"]["content"] == "Queued mobile message", item
+                submit(type="prompt", id="desktop", message="Desktop message")
+                verify_request()
+                if "get_queue" in ready["supportedCommands"]:
+                    assert "Mobile hint" not in verify_request("Queued hint")
                 wait(lambda event: event.get("type") == "agent_settled")
-                tool_calls.put(("app-tools", {"action": "capabilities"}))
-                submit(type="prompt", id="app-version", message="Read this version", clientSurface="app", clientVersion="0.1.69")
-                tools_for(app=True)
-                outputs = tool_outputs(tools_for(app=True))
-                assert any("0.1.69" in content and "markdownPreview" in content for content in outputs), outputs
-                wait(lambda event: event.get("type") == "agent_settled")
-                tool_calls.put(("app-docs", {}))
-                submit(type="prompt", id="desktop-2", message="Next desktop turn")
-                tools_for(app=False)
-                blocked = tools_for(app=False)
-                assert any(
-                    "Tool app-docs not found" in str(message["content"])
-                    for message in blocked["messages"] if message["role"] == "tool"
-                ), blocked["messages"]
+                submit(type="prompt", id="desktop-2", message="Next desktop message")
+                verify_request()
                 wait(lambda event: event.get("type") == "agent_settled")
             finally:
                 rpc.terminate()
                 server.shutdown()
-    print("Verified App, queued App, and desktop tool sets in one native session.")
+    print("Verified App reply context, queued messages and independent desktop turns.")
 
 
 if __name__ == "__main__":

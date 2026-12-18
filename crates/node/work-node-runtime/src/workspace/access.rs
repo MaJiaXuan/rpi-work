@@ -58,6 +58,11 @@ impl LocalWorkspace {
             .filter(|command| host.supports_command(command))
             .map(str::to_owned)
             .collect();
+        let ready = host.ready();
+        let mut prompt_content = host_prompt_profile(&ready["promptContent"]);
+        if ready["replyContextVersion"] == 1 {
+            prompt_content["replyContextVersion"] = json!(1);
+        }
         Ok(SessionAccess {
             descriptor: self.descriptor(),
             dialog_reply: supported_commands
@@ -67,7 +72,7 @@ impl LocalWorkspace {
             // extcore snapshot_with_options always supports a bounded snapshot;
             // older hosts may handle get_messages without advertising it.
             snapshot_limit: true,
-            prompt_content: Some(host_prompt_profile(&host.ready()["promptContent"])),
+            prompt_content: Some(prompt_content),
             supported_commands,
         })
     }

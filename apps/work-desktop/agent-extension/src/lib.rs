@@ -1,5 +1,4 @@
 //! Bundled `WorkrPi` workbench operations and offline help.
-mod mobile;
 mod tools;
 
 use rpi_plugin_sdk::{
@@ -12,9 +11,9 @@ const TOOL: &str = "desktop-docs";
 const GUIDE: &str = include_str!("desktop-docs.md");
 const GUIDE_ZH: &str = include_str!("desktop-docs.zh-CN.md");
 const MARKER: &str = "<rpi_work_desktop>";
-const PROMPT: &str = "The user is working in WorkrPi Desktop. For questions about the desktop itself, call desktop-docs when available and give steps using the actual controls and menu names. Explain node- or platform-dependent features conditionally. Use the user's language.\n\
+const PROMPT: &str = "For questions about WorkrPi Desktop, call desktop-docs when available and give steps using the actual controls and menu names. Explain node- or platform-dependent features conditionally. Use the user's language.\n\
     Replies render as Markdown. Use headings, lists, modest tables and fenced code as needed. Link verified files using Markdown, e.g. [source](src/main.rs:42). Use paths relative to the initial project root. A shell cd does not change this root. For a different Git worktree use its verified absolute path, never shorten it to a same-named project file. When available, use desktop-tools files.resolve with the exact path and optional line, then use linkPath as the destination. Wrap destinations containing spaces or parentheses in angle brackets. Never use file:// or parent traversal. HTTP(S) links can open in the workbench browser. Supported HTTP(S) Markdown images can preview inline in assistant replies. Include alt text for unavailable images. Use fenced `mermaid` blocks for inline diagrams in assistant replies. Unsupported diagrams display their source. Use text to convey the essential result.\n\
-    The current project and tools belong to the executing node. A path on that node may be remote from the desktop. Base claims about files, models and actions on observed results. For requested workbench actions, use desktop-tools capabilities and execute the matching action. Distinguish submitted or awaiting confirmation from completed changes. Continue ordinary coding work using the available tools and project instructions.";
+    The current project and tools belong to the executing node. A path on that node may be remote from the desktop. Base claims about files, models and actions on observed results. For requested actions in the desktop workbench, use desktop-tools capabilities and execute the matching action. Distinguish submitted or awaiting confirmation from completed changes. Continue ordinary coding work using the available tools and project instructions.";
 
 fn guide_for(params: &str) -> &'static str {
     match serde_json::from_str::<Value>(params) {
@@ -61,12 +60,6 @@ extern "C" fn destroy(handle: StepHandle) {
 fn append_guidance(event: &str) -> Option<String> {
     let event: Value = serde_json::from_str(event).ok()?;
     let base = event.get("systemPrompt")?.as_str()?;
-    if event["clientSurface"] == "app" {
-        const APP_MARKER: &str = "<rpi_work_app>";
-        return (!base.contains(APP_MARKER)).then(|| format!(
-            "{base}\n\n{APP_MARKER}\nThis turn was sent from WorkrPi App. For App controls, use app-docs when available and name the actual controls. Use app-tools for project and conversation context and verified project-relative file and current-conversation links. Return Markdown links for the user to tap. Use the session's existing tools for normal project work.\n</rpi_work_app>"
-        ));
-    }
     (!base.contains(MARKER)).then(|| format!("{base}\n\n{MARKER}\n{PROMPT}\n</rpi_work_desktop>"))
 }
 
@@ -110,14 +103,6 @@ rpi_plugin_sdk::export_plugin!(|api| {
     );
     if status != 0 {
         return status;
-    }
-    // Older hosts reject the new metadata field and keep their existing
-    // desktop resource set. Do not register unscoped App tools there.
-    if mobile::scope(api, TOOL, "default") && mobile::scope(api, "desktop-tools", "default") {
-        let status = mobile::register(api);
-        if status != 0 {
-            return status;
-        }
     }
     api.register_before_agent_start.map_or(0, |register| {
         register(before_agent_start, free_string, api.user_data)

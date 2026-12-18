@@ -127,7 +127,7 @@ fn test_node(
 }
 
 #[tokio::test]
-async fn app_origin_is_attached_by_the_authenticated_listener() {
+async fn reply_context_is_forwarded_with_the_queued_message() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     let (owner, config) = test_node(&root, &data);
@@ -147,10 +147,7 @@ async fn app_origin_is_attached_by_the_authenticated_listener() {
     .unwrap();
     let mut plain = HttpServer::start(owner.clone(), config).unwrap();
     plain.sharing_control().set_enabled(true);
-    for (server, scheme, source) in [
-        (&mobile, "https", json!("app")),
-        (&plain, "http", Value::Null),
-    ] {
+    for (server, scheme) in [(&mobile, "https"), (&plain, "http")] {
         let origin = format!("{scheme}://{}", server.address());
         let ticket = server.issue_qr_authorization().unwrap();
         let auth = post(&client, &origin, REDEEM, json!({"ticket":ticket.ticket})).await;
@@ -164,29 +161,20 @@ async fn app_origin_is_attached_by_the_authenticated_listener() {
                 .json(&payload)
                 .send()
         };
-        let reply = send(json!({"type":"queue_message","message":"check-client-surface","workAppVersion":"0.1.67"}))
+        let reply = send(json!({"type":"queue_message","message":"check-reply-context","replyContext":"Mobile reply hint"}))
             .await
             .unwrap();
         assert_eq!(reply.status(), StatusCode::OK);
-        let data = &reply.json::<Value>().await.unwrap()["data"];
-        assert_eq!(data["clientSurface"], source);
         assert_eq!(
-            data["clientVersion"],
-            if scheme == "https" {
-                json!("0.1.67")
-            } else {
-                Value::Null
-            }
+            reply.json::<Value>().await.unwrap()["data"]["replyContext"],
+            "Mobile reply hint"
         );
-        assert!(data["workAppVersion"].is_null());
-        assert_eq!(send(json!({"type":"queue_message","message":"check-client-surface","clientVersion":"0.1.67"})).await.unwrap().status(), StatusCode::BAD_REQUEST);
-        assert_eq!(send(json!({"type":"queue_message","message":"check-client-surface","clientSurface":"app"})).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(send(json!({"type":"queue_message","message":"check-reply-context","replyContext":"a".repeat(1025)})).await.unwrap().status(), StatusCode::BAD_REQUEST);
     }
     mobile.drain().await.unwrap();
     plain.drain().await.unwrap();
     owner.shutdown().await;
 }
-
 async fn open_ws(
     mobile: &HttpServer,
     der: Vec<u8>,
