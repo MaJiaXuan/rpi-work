@@ -1,0 +1,67 @@
+name: WorkrPi iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Build unsigned iOS IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/work-mobile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Prepare Flutter iOS project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          cp ../work-desktop/RELEASE.md assets/release-notes.md
+          flutter --version
+          flutter pub get --enforce-lockfile
+
+      - name: Build unsigned Runner.app (no codesign)
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-pub --no-codesign
+          test -d build/ios/iphoneos/Runner.app
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf build/ios/ipa-unsigned
+          mkdir -p build/ios/ipa-unsigned/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa-unsigned/Payload/Runner.app
+          cd build/ios/ipa-unsigned
+          zip -qry WorkrPi-unsigned.ipa Payload
+          unzip -tq WorkrPi-unsigned.ipa
+          shasum -a 256 WorkrPi-unsigned.ipa > WorkrPi-unsigned.ipa.sha256
+          ls -lh WorkrPi-unsigned.ipa
+          cat WorkrPi-unsigned.ipa.sha256
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: workrpi-ios-unsigned-ipa
+          path: |
+            apps/work-mobile/build/ios/ipa-unsigned/WorkrPi-unsigned.ipa
+            apps/work-mobile/build/ios/ipa-unsigned/WorkrPi-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
