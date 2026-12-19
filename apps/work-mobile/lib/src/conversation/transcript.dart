@@ -261,7 +261,8 @@ class Transcript {
       // Tool-only assistant messages already get their own tool cards.
       if (message.role == 'assistant' &&
           !message._blocks.hasText &&
-          !message._hasThinking) {
+          !message._hasThinking &&
+          message._failure == null) {
         continue;
       }
       final previous = _rows.lastOrNull;
@@ -586,6 +587,14 @@ class Transcript {
     }
     if (role != 'user' && role != 'assistant') return null;
     final content = message['content'] ?? message['blocks'] ?? message['text'];
+    final stopReason = message['stopReason'] ?? message['stop_reason'];
+    final failure =
+        role == 'assistant' && type == 'message_end' && stopReason == 'error'
+        ? (_string(message['errorMessage']) ??
+                  _string(message['error_message']) ??
+                  '')
+              .trim()
+        : null;
     // Some bridges provide only a cumulative partial for a text update.
     // Treat it as a snapshot instead of appending an empty delta.
     final isDelta =
@@ -652,7 +661,8 @@ class Transcript {
           : _MessageBlocks.append(previous?._blocks, slot, text);
     } else {
       final placeholder = content == '' || (content is List && content.isEmpty);
-      if (content == null || (placeholder && type != 'message_end')) {
+      if (content == null ||
+          (placeholder && (type != 'message_end' || failure != null))) {
         blocks = previous?._blocks ?? _MessageBlocks(const {});
         // A content-less acknowledgement can leave the last burst off screen.
         if (type == 'message_end') blocks.flush();
@@ -695,10 +705,8 @@ class Transcript {
       images: images,
       complete: type == 'message_end',
       timestamp: message['timestamp'] ?? previous?._timestamp,
-      successful: !const {
-        'error',
-        'aborted',
-      }.contains(message['stopReason'] ?? message['stop_reason']),
+      successful: !const {'error', 'aborted'}.contains(stopReason),
+      failure: failure,
       usage: message['usage'] is Json
           ? message['usage'] as Json
           : previous?._usage,
@@ -933,6 +941,7 @@ class ChatMessage {
     this._complete = false,
     this._timestamp,
     this._successful = true,
+    this._failure,
     this._usage,
     this._thinking,
     this._goal,
@@ -978,6 +987,7 @@ class ChatMessage {
   final bool _complete;
   final Object? _timestamp;
   final bool _successful;
+  final String? _failure;
   final Json? _usage;
   final Object _displayIdentity;
   final _GoalPhase? _goal;
@@ -1258,7 +1268,26 @@ class ChatMessageTile extends StatelessWidget {
             onExpansionChanged: onToolExpansionChanged,
           )
         : null;
-    if (text.trim().isEmpty) return thinking ?? const SizedBox.shrink();
+    final failure = message._failure;
+    final error = failure == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: SelectableText(
+              failure.isEmpty
+                  ? context.tr('模型回复失败', 'Model reply failed')
+                  : failure,
+              style: theme.textTheme.bodyMedium?.copyWith(color: colors.error),
+              contextMenuBuilder: workEditableMenu,
+            ),
+          );
+    if (text.trim().isEmpty) {
+      if (error == null) return thinking ?? const SizedBox.shrink();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [?thinking, error],
+      );
+    }
     final user = message.role == 'user';
     final copyReply = workCopyItem(
       context,
@@ -1552,6 +1581,7 @@ class ChatMessageTile extends StatelessWidget {
                         ),
                       ),
                 ),
+                ?error,
                 if (message._complete) shortcuts,
               ],
             ),

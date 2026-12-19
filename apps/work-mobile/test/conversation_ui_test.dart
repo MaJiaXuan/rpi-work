@@ -2636,6 +2636,58 @@ void main() {
     },
   );
 
+  testWidgets('model errors appear in the live timeline and history', (
+    t,
+  ) async {
+    const partial = '已经生成的回复';
+    const liveError = 'HTTP 429: insufficient_quota';
+    const historyError = 'HTTP 503: model unavailable';
+    final node = _Node()
+      ..frame = _snapshot(
+        messages: const [
+          {
+            'role': 'assistant',
+            'entryId': 'previous-failure',
+            'stop_reason': 'error',
+            'error_message': historyError,
+            'content': [],
+          },
+          {
+            'role': 'assistant',
+            'entryId': 'failure-without-detail',
+            'stopReason': 'error',
+            'content': [],
+          },
+        ],
+      );
+    await _open(t, node);
+    await t.pumpAndSettle();
+    expect(find.text(historyError), findsOneWidget);
+    expect(find.text('模型回复失败'), findsOneWidget);
+
+    node.emit('agent_start', 8);
+    node.emit('message_start', 9, {
+      'message': {
+        'role': 'assistant',
+        'entryId': 'current',
+        'content': partial,
+      },
+    });
+    node.emit('message_end', 10, {
+      'message': {
+        'role': 'assistant',
+        'entryId': 'current',
+        'stopReason': 'error',
+        'errorMessage': liveError,
+        'content': [],
+      },
+    });
+    node.emit('agent_settled', 11, {'outcome': 'failed'});
+    await t.pumpAndSettle();
+    expect(find.text(partial, findRichText: true), findsOneWidget);
+    expect(find.text(liveError), findsOneWidget);
+  });
+
   testWidgets('reopening a settled conversation restores the completion mark', (
     t,
   ) async {
