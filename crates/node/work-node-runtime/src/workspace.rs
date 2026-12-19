@@ -176,6 +176,7 @@ impl Drop for NativeCommand<'_> {
 struct Inner {
     executable: PathBuf,
     runtime_launcher: Option<PathBuf>,
+    local_host_socket: Option<PathBuf>,
     data: PathBuf,
     control_root: PathBuf,
     projects_root: PathBuf,
@@ -334,6 +335,7 @@ impl LocalWorkspace {
             session_dir,
             std::env::var_os("RPI_WORK_PROJECTS_ROOT"),
             None,
+            None,
         )
     }
 
@@ -350,6 +352,25 @@ impl LocalWorkspace {
             None,
             std::env::var_os("RPI_WORK_PROJECTS_ROOT"),
             Some(launcher),
+            None,
+        )
+    }
+
+    /// Use one native Host socket for all sessions in this workspace.
+    pub fn with_runtime_launcher_and_host(
+        executable: PathBuf,
+        data: PathBuf,
+        launcher: PathBuf,
+        socket: PathBuf,
+        session_dir: Option<PathBuf>,
+    ) -> Result<Self, WorkspaceError> {
+        Self::with_session_dir_and_projects_root(
+            executable,
+            data,
+            session_dir,
+            std::env::var_os("RPI_WORK_PROJECTS_ROOT"),
+            Some(launcher),
+            Some(socket),
         )
     }
 
@@ -359,6 +380,7 @@ impl LocalWorkspace {
         session_dir: Option<PathBuf>,
         projects_root: Option<OsString>,
         runtime_launcher: Option<PathBuf>,
+        local_host_socket: Option<PathBuf>,
     ) -> Result<Self, WorkspaceError> {
         local((|| {
             std::fs::create_dir_all(&data)?;
@@ -405,6 +427,7 @@ impl LocalWorkspace {
                     })?,
                     executable,
                     runtime_launcher,
+                    local_host_socket,
                     data,
                     control_root,
                     projects_root,
@@ -510,8 +533,24 @@ impl LocalWorkspace {
             auto_names: false,
             title_generator: None,
         };
-        let service =
-            Service::new(config).map_err(|e| LocalError::Initialization(e.to_string()))?;
+        let service = if let Some(socket) = &self.inner.local_host_socket {
+            let socket = socket.clone();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| LocalError::Initialization(error.to_string()))?;
+                runtime
+                    .block_on(Service::with_local_host_socket(config, socket))
+                    .map_err(|error| LocalError::Initialization(error.to_string()))
+            })
+            .join()
+            .map_err(|_| {
+                LocalError::Initialization("shared Host service setup panicked".into())
+            })??
+        } else {
+            Service::new(config).map_err(|e| LocalError::Initialization(e.to_string()))?
+        };
         state.services.insert(project.id, service.clone());
         Ok(service)
     }
@@ -2501,6 +2540,7 @@ mod tests {
             fixture.0.join("data"),
             None,
             Some(projects.clone().into_os_string()),
+            None,
             None,
         )
         .unwrap();

@@ -1561,22 +1561,28 @@ class ChatMessageTile extends StatelessWidget {
                       // Keep text selectable without competing with code and table swipes.
                       actions.region(
                         context,
-                        SelectionArea(
-                          contextMenuBuilder: actions.items.isEmpty
-                              ? workReadOnlyMenu
-                              : (context, region) => actions.selectionMenu(
-                                  context,
-                                  region.contextMenuAnchors,
-                                  region.contextMenuButtonItems,
-                                  region.hideToolbar,
-                                ),
-                          child: _ReplyMarkdown(
-                            text: text,
-                            styleSheet: styles.markdown,
-                            preferences: preferences,
-                            openProjectLink: openProjectLink,
-                            loadProjectImage: loadProjectImage,
-                            allowLanImages: message.role == 'assistant',
+                        TextSelectionTheme(
+                          data: TextSelectionTheme.of(context).copyWith(
+                            selectionColor: colors.primaryContainer,
+                            selectionHandleColor: colors.primary,
+                          ),
+                          child: SelectionArea(
+                            contextMenuBuilder: actions.items.isEmpty
+                                ? workReadOnlyMenu
+                                : (context, region) => actions.selectionMenu(
+                                    context,
+                                    region.contextMenuAnchors,
+                                    region.contextMenuButtonItems,
+                                    region.hideToolbar,
+                                  ),
+                            child: _ReplyMarkdown(
+                              text: text,
+                              styleSheet: styles.markdown,
+                              preferences: preferences,
+                              openProjectLink: openProjectLink,
+                              loadProjectImage: loadProjectImage,
+                              allowLanImages: message.role == 'assistant',
+                            ),
                           ),
                         ),
                       ),
