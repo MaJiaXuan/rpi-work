@@ -967,8 +967,7 @@ impl Shell {
                     .as_ref()
                     .and_then(|index| index.as_ref().ok())
                     .and_then(|index| index.update_for(record));
-                self.plugin_card(manifest, self.plugin_remove_button(record, cx))
-                    .child(self.text(label, 13.0, palette.muted))
+                self.plugin_card(manifest, label)
                     .when_some(update, |card, (position, entry)| {
                         if let Some(job) = page
                             .download
@@ -1093,64 +1092,30 @@ impl Shell {
                             )
                         })
                     })
-                    .children(record.inspector_grants.iter().map(|grant| {
-                        let label = self.tr("面板授权", "Panel grant");
-                        self.text(format!("{label} · {grant}"), 12.0, palette.muted)
-                    }))
                     .when(enabled && compatible, |card| {
-                        card.children(self.plugin_entry_settings(manifest, cx))
+                        let entries = self.plugin_entry_settings(manifest, cx);
+                        card.when(!entries.is_empty(), |card| {
+                            card.child(
+                                self.plugin_review_section(
+                                    self.tr("工作台入口", "Workbench entries"),
+                                )
+                                .children(entries),
+                            )
+                        })
                     })
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child({
-                                let record = record.clone();
-                                self.catalog_action_button(
-                                    gpui::SharedString::from(format!(
-                                        "plugin-export-{}",
-                                        manifest.id
-                                    )),
-                                    self.tr("导出 TAR", "Export TAR"),
-                                    "arrow-down",
-                                    !busy,
-                                )
-                                .on_click(cx.listener(
-                                    move |shell, _, _, cx| shell.export_plugin(record.clone(), cx),
-                                ))
-                            })
-                            .when(!record.inspector_grants.is_empty(), |row| {
-                                let record = record.clone();
-                                row.child(
-                                    self.catalog_action_button(
-                                        gpui::SharedString::from(format!(
-                                            "plugin-revoke-{}",
-                                            manifest.id
-                                        )),
-                                        self.tr("撤销面板授权", "Revoke Panel Grants"),
-                                        "x",
-                                        !busy,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |shell, _, _, cx| {
-                                            shell.revoke_plugin_panel_grants(record.clone(), cx)
-                                        },
-                                    )),
-                                )
-                            })
                             .child(
-                                self.catalog_action_button(
-                                    gpui::SharedString::from(format!(
-                                        "plugin-toggle-{}",
-                                        manifest.id
-                                    )),
+                                self.catalog_text_action(
+                                    gpui::SharedString::from(format!("plugin-toggle-{id}")),
                                     if enabled {
-                                        self.tr("停用", "Disable")
+                                        self.tr("停用插件", "Disable plugin")
                                     } else {
-                                        self.tr("启用", "Enable")
+                                        self.tr("启用插件", "Enable plugin")
                                     },
-                                    if enabled { "square" } else { "play" },
                                     !busy && (enabled || compatible),
                                 )
                                 .on_click(cx.listener(
@@ -1158,7 +1123,25 @@ impl Shell {
                                         shell.set_plugin_enabled(id.clone(), !enabled, cx)
                                     },
                                 )),
-                            ),
+                            )
+                            .when(!record.inspector_grants.is_empty(), |row| {
+                                row.child(self.plugin_permissions_button(record, !busy, cx))
+                            })
+                            .child({
+                                let record = record.clone();
+                                self.catalog_text_action(
+                                    gpui::SharedString::from(format!(
+                                        "plugin-export-{}",
+                                        manifest.id
+                                    )),
+                                    self.tr("导出插件归档", "Export plugin archive"),
+                                    !busy,
+                                )
+                                .on_click(cx.listener(
+                                    move |shell, _, _, cx| shell.export_plugin(record.clone(), cx),
+                                ))
+                            })
+                            .child(self.plugin_remove_button(record, cx)),
                     )
             }))
             .children(legacy.map(|plugin| {
@@ -1462,14 +1445,191 @@ impl Shell {
         )
     }
 
+    fn plugin_permissions_button(
+        &self,
+        record: &Record,
+        can_revoke: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let record = record.clone();
+        self.catalog_text_action(
+            gpui::SharedString::from(format!("plugin-permissions-{}", record.manifest.id)),
+            self.tr("查看面板权限", "View panel permissions"),
+            true,
+        )
+        .on_click(cx.listener(move |shell, _, window, cx| {
+            let title = format!(
+                "{} · {}",
+                record.manifest.name,
+                shell.tr("面板权限", "Panel permissions"),
+            );
+            let grants = record
+                .inspector_grants
+                .iter()
+                .map(|grant| format!("• {}", shell.plugin_permission_description(grant)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let detail = format!(
+                "{}\n\n{grants}",
+                shell.tr(
+                    "插件面板打开时可执行以下操作。",
+                    "The plugin can perform these actions while its panel is open."
+                ),
+            );
+            let mut buttons = vec![PromptButton::cancel(shell.tr("关闭", "Close"))];
+            if can_revoke {
+                buttons.push(PromptButton::new(
+                    shell.tr("撤销全部面板权限", "Revoke all panel permissions"),
+                ));
+            }
+            let answer = window.prompt(PromptLevel::Info, &title, Some(&detail), &buttons, cx);
+            let record = record.clone();
+            cx.spawn(async move |this, cx| {
+                if answer.await == Ok(1) {
+                    let _ =
+                        this.update(cx, |shell, cx| shell.revoke_plugin_panel_grants(record, cx));
+                }
+            })
+            .detach();
+        }))
+    }
+
+    fn plugin_permission_description(&self, grant: &str) -> String {
+        let (zh, en) = match grant {
+            "desktop.usageNodes" => (
+                "查看哪些节点提供用量统计",
+                "List nodes that provide usage statistics",
+            ),
+            "desktop.queryUsage" => ("读取节点的用量汇总", "Read a node's usage totals"),
+            "desktop.queryUsageEntries" => (
+                "读取节点的逐条用量记录，包括模型、Token 数及已记录费用",
+                "Read individual usage records, including models, token counts, and recorded costs",
+            ),
+            "desktop.storage.get" => (
+                "读取此插件保存在本机的数据",
+                "Read this plugin's locally stored data",
+            ),
+            "desktop.storage.set" => (
+                "在本机保存或更新此插件的数据",
+                "Save or update this plugin's local data",
+            ),
+            "desktop.storage.delete" => (
+                "删除此插件保存在本机的数据",
+                "Delete this plugin's locally stored data",
+            ),
+            "desktop.browser.observe" => (
+                "查看工作台浏览器标签页及状态",
+                "View workbench browser tabs and their state",
+            ),
+            "desktop.browser.read" => (
+                "读取工作台浏览器中的网页内容",
+                "Read web pages in the workbench browser",
+            ),
+            "desktop.browser.interact" => (
+                "操作工作台浏览器中的网页控件",
+                "Interact with page controls in the workbench browser",
+            ),
+            "desktop.browser.navigate" => (
+                "控制工作台浏览器打开和切换页面",
+                "Navigate pages in the workbench browser",
+            ),
+            "desktop.browser.capture" => (
+                "截取工作台浏览器中的网页画面",
+                "Capture web pages in the workbench browser",
+            ),
+            "desktop.browser.upload" => (
+                "通过工作台浏览器上传文件",
+                "Upload files through the workbench browser",
+            ),
+            "desktop.browser.download" => (
+                "通过工作台浏览器下载文件",
+                "Download files through the workbench browser",
+            ),
+            "desktop.files.list" => ("列出项目文件", "List project files"),
+            "desktop.files.read" => ("读取项目文件", "Read project files"),
+            "desktop.files.search" => ("搜索项目文件", "Search project files"),
+            "desktop.files.save" => ("保存项目文件", "Save project files"),
+            "desktop.git.status" => ("查看项目的 Git 状态", "View project Git status"),
+            "desktop.git.diff" => ("查看项目的 Git 差异", "View project Git diffs"),
+            "desktop.git.history" => ("查看项目的 Git 历史", "View project Git history"),
+            "desktop.tasks.run" => ("运行项目任务", "Run project tasks"),
+            "desktop.tasks.status" => ("查看项目任务状态", "View project task status"),
+            "desktop.network.get" => ("发送网络读取请求", "Make network read requests"),
+            "desktop.agent.run" => ("在项目中运行 Agent", "Run an agent in the project"),
+            "desktop.insertDraft" => ("向会话输入框填入草稿", "Insert a conversation draft"),
+            "desktop.notify" => ("显示桌面通知", "Show desktop notifications"),
+            "desktop.observeTools" => ("查看会话工具调用状态", "View conversation tool activity"),
+            "desktop.setComposerCompletions" => {
+                ("设置输入框的补全建议", "Set composer suggestions")
+            }
+            "desktop.readSessionTrace" => ("读取会话运行追踪", "Read session traces"),
+            "desktop.readLangfuseTrace" => ("读取 Langfuse 追踪", "Read Langfuse traces"),
+            "desktop.setProjectEntries" => (
+                "设置项目菜单中的插件入口",
+                "Set plugin entries in project menus",
+            ),
+            "desktop.openProjectSession" => ("打开项目会话", "Open project conversations"),
+            "desktop.listProjectModels" => ("查看项目可用的模型", "List available project models"),
+            "desktop.observeSession" => ("查看当前会话状态", "View current session state"),
+            "desktop.observeWorkspace" => ("查看当前工作区状态", "View current workspace state"),
+            "desktop.observeChat" => ("查看当前会话消息", "View current conversation messages"),
+            "desktop.observeInput" => ("查看会话输入框状态", "View composer state"),
+            "desktop.observeTheme" => ("查看工作台主题", "View the workbench theme"),
+            "desktop.startAgentFlow" => ("启动 Agent Flow", "Start an Agent Flow"),
+            "desktop.controlAgentFlow" => ("控制 Agent Flow", "Control an Agent Flow"),
+            "desktop.observeAgentFlow" => ("查看 Agent Flow 状态", "View Agent Flow state"),
+            "desktop.openAgentFlowWorker" => (
+                "打开 Agent Flow 子会话",
+                "Open an Agent Flow worker conversation",
+            ),
+            _ => {
+                return format!(
+                    "{}（{grant}）",
+                    self.tr("调用自定义能力", "Call a custom capability")
+                );
+            }
+        };
+        self.tr(zh, en).to_owned()
+    }
+
+    fn plugin_entry_location(&self, slot: UiSlot) -> &'static str {
+        let (zh, en) = match slot {
+            UiSlot::HomeCards => ("工作台首页", "Workbench home"),
+            UiSlot::ProjectCreateActions => ("新建项目菜单", "New project menu"),
+            UiSlot::ProjectTreeActions => ("项目文件树工具栏", "Project file tree toolbar"),
+            UiSlot::ProjectRowMenu => ("侧栏项目菜单", "Sidebar project menu"),
+            UiSlot::SidebarEntries => ("侧栏", "Sidebar"),
+            UiSlot::SidebarRailActions => ("左侧图标栏", "Left icon bar"),
+            UiSlot::SidebarFooterActions => ("侧栏底部", "Sidebar footer"),
+            UiSlot::ConversationMessageActions => ("会话消息菜单", "Conversation message menu"),
+            UiSlot::ConversationTurnAfter => ("会话回复下方", "Below conversation replies"),
+            UiSlot::ConversationToolResult => ("工具结果区域", "Tool result area"),
+            UiSlot::InspectorTabs => ("右侧面板标签栏", "Right panel tab bar"),
+            UiSlot::BrowserMenu => ("浏览器菜单", "Browser menu"),
+            UiSlot::BrowserToolbar => ("浏览器工具栏", "Browser toolbar"),
+            UiSlot::ComposerActions => ("会话输入区操作栏", "Composer action bar"),
+            UiSlot::ComposerCompletions => ("输入框补全列表", "Composer suggestions"),
+            UiSlot::ComposerFooterItems => ("会话输入区底部", "Composer footer"),
+            UiSlot::SettingsMenuItems => ("设置菜单", "Settings menu"),
+            UiSlot::SettingsSections => ("设置页面", "Settings page"),
+            UiSlot::NestedComponents => ("插件面板内", "Inside the plugin panel"),
+            UiSlot::SessionRowMenu => ("侧栏会话菜单", "Sidebar conversation menu"),
+            UiSlot::SessionTitleView => ("会话标题区域", "Conversation title area"),
+            UiSlot::InspectorMenu => ("右侧面板菜单", "Right panel menu"),
+            UiSlot::ComposerControls => ("会话输入区控件栏", "Composer controls"),
+            UiSlot::MarkdownCodeBlock => ("会话代码块", "Conversation code blocks"),
+            UiSlot::MarkdownCodeAfter => ("会话代码块下方", "Below conversation code blocks"),
+        };
+        self.tr(zh, en)
+    }
+
     fn plugin_remove_button(&self, record: &Record, cx: &mut Context<Self>) -> Stateful<Div> {
         let enabled =
             self.resource_settings.plugins.pending.is_none() && !self.plugin_install_pending();
         let record = record.clone();
-        self.catalog_action_button(
+        self.catalog_text_action(
             gpui::SharedString::from(format!("remove-catalog-plugin/{}", record.manifest.id)),
-            self.tr("卸载", "Uninstall"),
-            "trash",
+            self.tr("卸载插件", "Uninstall plugin"),
             enabled,
         )
         .when(enabled, |button| {
@@ -1565,8 +1725,22 @@ impl Shell {
             .iter()
             .filter_map(|item| match item {
                 Contribution::Ui {
-                    id, title, order, ..
-                } => Some(self.plugin_contribution_controls(&manifest.id, id, title, *order, cx)),
+                    id,
+                    title,
+                    slot,
+                    order,
+                    ..
+                } => {
+                    let location = self.plugin_entry_location(*slot);
+                    Some(self.plugin_contribution_controls(
+                        &manifest.id,
+                        id,
+                        title,
+                        location,
+                        *order,
+                        cx,
+                    ))
+                }
                 Contribution::SettingsPanel { title, fields, .. } => Some(
                     div()
                         .flex()
@@ -1595,6 +1769,7 @@ impl Shell {
         plugin: &str,
         contribution: &str,
         title: &str,
+        location: &str,
         default_order: i32,
         cx: &Context<Self>,
     ) -> Div {
@@ -1608,16 +1783,22 @@ impl Shell {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(self.text(title.to_owned(), 13.0, self.palette.text))
             .child(
-                self.catalog_action_button(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(self.text(title.to_owned(), 13.0, self.palette.text))
+                    .child(self.text(location.to_owned(), 12.0, self.palette.muted)),
+            )
+            .child(
+                self.catalog_text_action(
                     visibility_id,
                     if hidden {
-                        self.tr("显示", "Show")
+                        self.tr("显示入口", "Show entry")
                     } else {
-                        self.tr("隐藏", "Hide")
+                        self.tr("隐藏入口", "Hide entry")
                     },
-                    if hidden { "eye" } else { "x" },
                     true,
                 )
                 .on_click(cx.listener({
@@ -1631,40 +1812,39 @@ impl Shell {
                     }
                 })),
             )
-            .child(self.text(
-                format!("{} {order}", self.tr("排序", "Order")),
-                12.0,
-                self.palette.muted,
-            ))
-            .children(
-                [(-1_i32, "chevron-up"), (1_i32, "chevron-down")]
-                    .into_iter()
-                    .map(|(delta, shape)| {
-                        let (plugin, contribution) = (plugin.to_owned(), contribution.to_owned());
-                        let id = gpui::SharedString::from(format!(
-                            "plugin-order/{plugin}/{contribution}/{delta}"
-                        ));
-                        let title = if delta < 0 {
-                            self.tr("减少排序值", "Decrease order")
-                        } else {
-                            self.tr("增加排序值", "Increase order")
-                        };
-                        self.catalog_action_button(id, title, shape, true)
-                            .on_click(cx.listener(move |shell, _, _, cx| {
-                                let (plugin, contribution) = (plugin.clone(), contribution.clone());
-                                shell.save_plugin_preference(
-                                    move || {
-                                        Preferences::set_order(
-                                            &plugin,
-                                            &contribution,
-                                            Some(order.saturating_add(delta)),
-                                        )
-                                    },
-                                    cx,
-                                );
-                            }))
-                    }),
-            )
+            .children([-1_i32, 1_i32].into_iter().map(|delta| {
+                let (plugin, contribution) = (plugin.to_owned(), contribution.to_owned());
+                let id = gpui::SharedString::from(format!(
+                    "plugin-order/{plugin}/{contribution}/{delta}"
+                ));
+                let title = if delta < 0 {
+                    self.tr("提前一档", "Move earlier")
+                } else {
+                    self.tr("延后一档", "Move later")
+                };
+                let help = format!(
+                    "{} {order} · {}",
+                    self.tr("当前顺序值", "Current order"),
+                    self.tr(
+                        "同一位置的入口按数值从小到大排列",
+                        "Entries in the same location are ordered from lowest to highest"
+                    ),
+                );
+                self.navigation_tooltip(self.catalog_text_action(id, title, true), help)
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        let (plugin, contribution) = (plugin.clone(), contribution.clone());
+                        shell.save_plugin_preference(
+                            move || {
+                                Preferences::set_order(
+                                    &plugin,
+                                    &contribution,
+                                    Some(order.saturating_add(delta)),
+                                )
+                            },
+                            cx,
+                        );
+                    }))
+            }))
     }
 
     fn plugin_button(
@@ -1678,7 +1858,7 @@ impl Shell {
             .when(!enabled, |button| button.opacity(0.55))
     }
 
-    fn plugin_card(&self, manifest: &Manifest, uninstall: Stateful<Div>) -> Div {
+    fn plugin_card(&self, manifest: &Manifest, status: &str) -> Div {
         let palette = self.palette;
         div()
             .flex()
@@ -1689,23 +1869,14 @@ impl Shell {
             .border_1()
             .border_color(palette.line)
             .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(self.text(manifest.name.clone(), 15.0, palette.text))
-                            .child(self.text(
-                                format!("{} · {}", manifest.id, manifest.version),
-                                12.0,
-                                palette.muted,
-                            )),
-                    )
-                    .child(uninstall),
+                self.text(manifest.name.clone(), 15.0, palette.text)
+                    .font_weight(FontWeight::SEMIBOLD),
             )
+            .child(self.text(
+                format!("v{} · {status}", manifest.version),
+                12.0,
+                palette.muted,
+            ))
             .children(manifest.resources.iter().map(|resource| {
                 let origin = match &resource.source {
                     Source::Global { .. } => self.tr("复用全局", "Reuse global"),
@@ -1735,16 +1906,11 @@ impl Shell {
                 };
                 self.text(label, 13.0, palette.muted)
             }))
-            .children(manifest.contributions.iter().map(|item| {
-                let title = match item {
-                    Contribution::PromptTemplate { command, label, .. } => {
-                        format!("/{command} · {label}")
-                    }
-                    Contribution::SettingsPanel { title, .. } | Contribution::Ui { title, .. } => {
-                        title.clone()
-                    }
+            .children(manifest.contributions.iter().filter_map(|item| {
+                let Contribution::PromptTemplate { command, label, .. } = item else {
+                    return None;
                 };
-                self.text(title, 13.0, palette.muted)
+                Some(self.text(format!("/{command} · {label}"), 13.0, palette.muted))
             }))
     }
 

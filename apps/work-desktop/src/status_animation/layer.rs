@@ -1,11 +1,15 @@
 //! Paint small moving marks over cached rows without invalidating their layout.
 
-use super::Clock;
+use super::{Clock, animation_phase};
 use gpui::{
     App, Bounds, ContentMask, Entity, Hsla, Negate as _, Pixels, TransformationMatrix, Window,
     canvas, fill, prelude::*, px, radians,
 };
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::shell) enum Mark {
@@ -30,13 +34,17 @@ struct Slot {
 }
 
 impl Slot {
-    fn paint(&self, window: &mut Window, cx: &App) {
-        let seconds = match self.mark {
-            Mark::SessionSpinner => 0.9,
-            Mark::ToolSpinner => 0.8,
-            Mark::ProgressDot => 1.5,
+    fn paint(&self, now: Instant, window: &mut Window, cx: &App) -> bool {
+        let (millis, steady) = match self.mark {
+            Mark::SessionSpinner => (900, 0.0),
+            Mark::ToolSpinner => (800, 0.0),
+            Mark::ProgressDot => (1500, 0.5),
         };
-        let phase = (self.start.elapsed().as_secs_f64() / seconds).fract() as f32;
+        let (phase, animating) = animation_phase(
+            now - self.start,
+            Duration::from_millis(millis),
+            Some(steady),
+        );
         window.with_content_mask(Some(self.clip.clone()), |window| {
             if matches!(self.mark, Mark::ProgressDot) {
                 window.paint_quad(
@@ -52,6 +60,7 @@ impl Slot {
                 let _ = window.paint_svg(self.bounds, "spinner".into(), rotation, self.color, cx);
             }
         });
+        animating
     }
 }
 
@@ -78,7 +87,7 @@ impl Layer {
         canvas(
             move |bounds, window, cx| {
                 let start = *window
-                    .use_keyed_state(id, cx, |_, _| Instant::now())
+                    .use_keyed_state(id, cx, |_, cx| cx.background_executor().now())
                     .read(cx);
                 let clip = window.content_mask();
                 if !clip.bounds.is_empty() && bounds.intersects(&clip.bounds) {
@@ -109,9 +118,13 @@ impl Layer {
                 }
                 #[cfg(all(test, feature = "ui-tests"))]
                 layer.paints.set(layer.paints.get() + 1);
-                clock.update(cx, |clock, cx| clock.request(None, window, cx));
+                let now = cx.background_executor().now();
+                let mut animating = false;
                 for slot in slots.iter() {
-                    slot.paint(window, cx);
+                    animating |= slot.paint(now, window, cx);
+                }
+                if animating {
+                    clock.update(cx, |clock, cx| clock.request(None, window, cx));
                 }
             },
         )

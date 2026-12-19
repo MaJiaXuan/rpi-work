@@ -38,11 +38,14 @@ impl Shell {
         } else if self.overlay_tool_marks() {
             slot.child(self.transcript.indicators.slot(Mark::ToolSpinner, color))
         } else {
-            slot.child(self.status_spinner(
-                "tool-running-spinner",
-                Duration::from_millis(800),
-                icon(shape, 14.0, color),
-            ))
+            slot.child(
+                self.status_spinner(
+                    "tool-running-spinner",
+                    Duration::from_millis(800),
+                    icon(shape, 14.0, color),
+                )
+                .settle_at(0.0),
+            )
         };
         self.navigation_tooltip(slot, label)
     }
@@ -66,6 +69,7 @@ impl Shell {
                         .opacity(Mark::pulse(phase))
                 },
             )
+            .settle_at(0.5)
             .into_any_element()
         };
         self.navigation_tooltip(

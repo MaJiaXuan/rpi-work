@@ -997,6 +997,9 @@ impl Reading {
                                 if position_changed {
                                     shell.schedule_reading_save(cx);
                                 }
+                                if visibility_changed {
+                                    shell.repaint_transcript(cx);
+                                }
                                 if visibility_changed || user_changed || placeholder_visible {
                                     cx.notify();
                                 }
@@ -1132,6 +1135,225 @@ mod tests {
                 compaction_active: None,
                 observed_at: std::time::Instant::now(),
             }
+        }
+    }
+
+    #[cfg(feature = "ui-tests")]
+    #[gpui::test]
+    fn long_tool_code_wraps_and_remains_scrollable_in_every_preview(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = live_window(cx);
+        cx.simulate_resize(gpui::size(px(620.), px(1100.)));
+        let line = format!("    {}TAIL", "source_identifier源".repeat(42));
+        let long_output = format!("{line}\n{}last output line", "ordinary line\n".repeat(32));
+        let observed_patch =
+            format!("--- a/code.rs\n+++ b/code.rs\n@@ -20 +20 @@\n-old\n+{line}\n");
+        let requested = json!({"path":"code.rs","oldText":"old","newText":line});
+        let shell_args = json!({"command":line,"label":line});
+        let shell_details = json!({"stdout":long_output,"stderr":line,"exit_code":1});
+        let code_result = json!({"status":"completed","result":line,"error":line,"logs":[],"calls":[],"durationMs":1}).to_string();
+        let empty = json!({});
+        let path = json!({"path":"code.rs","offset":98});
+        macro_rules! preview {
+            ($id:literal, $tool:literal, $args:expr, $output:expr, $details:expr, $tab:expr) => {{
+                let output: &str = $output;
+                (
+                    $id,
+                    concat!($id, "-content"),
+                    $tool,
+                    $args,
+                    output,
+                    $details,
+                    $tab,
+                )
+            }};
+        }
+        let cases = [
+            preview!("tool-command", "bash", &shell_args, "ok", &empty, None),
+            preview!("tool-result", "bash", &empty, &line, &shell_details, None),
+            preview!(
+                "tool-stderr",
+                "bash",
+                &empty,
+                &line,
+                &json!({"stderr":line,"exit_code":1}),
+                None
+            ),
+            preview!(
+                "tool-primary",
+                "bash",
+                &shell_args,
+                &line,
+                &empty,
+                Some("tool-tab/arguments")
+            ),
+            preview!(
+                "tool-arguments",
+                "bash",
+                &shell_args,
+                &line,
+                &empty,
+                Some("tool-tab/arguments")
+            ),
+            preview!(
+                "tool-read-excerpt",
+                "read",
+                &path,
+                &long_output,
+                &empty,
+                None
+            ),
+            preview!(
+                "inline-read-file",
+                "read",
+                &path,
+                &long_output,
+                &empty,
+                None
+            ),
+            preview!(
+                "tool-write-content",
+                "write",
+                &json!({"path":"code.rs","content":long_output}),
+                "File saved",
+                &empty,
+                None
+            ),
+            preview!(
+                "tool-diff-scroll",
+                "edit",
+                &requested,
+                "Edit requested",
+                &empty,
+                None
+            ),
+            preview!(
+                "tool-diff-scroll",
+                "edit",
+                &requested,
+                &observed_patch,
+                &json!({"patch":observed_patch}),
+                None
+            ),
+            preview!(
+                "tool-result",
+                "custom_tool",
+                &empty,
+                &long_output,
+                &empty,
+                None
+            ),
+            preview!(
+                "tool-raw-result",
+                "custom_tool",
+                &empty,
+                &long_output,
+                &empty,
+                Some("tool-tab/raw")
+            ),
+            preview!(
+                "codemode-result",
+                "codemode",
+                &empty,
+                &code_result,
+                &empty,
+                None
+            ),
+            preview!(
+                "codemode-error",
+                "codemode",
+                &empty,
+                &code_result,
+                &empty,
+                None
+            ),
+        ];
+        let frame = streaming_frames();
+        let bounds = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            cx.debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"))
+        };
+        for (i, (id, content_id, tool, args, output, details, tab)) in cases.into_iter().enumerate()
+        {
+            let tool_id = format!("call-{i}");
+            let mut update = frame("Done");
+            update.event.clear();
+            let content = if id == "inline-read-file" {
+                json!([{"type":"file","name":"code.rs","mimeType":"text/plain","text":output}])
+            } else {
+                json!([{"type":"text","text":output}])
+            };
+            update.history = Arc::new(vec![
+                json!({"entryId":format!("user-{i}"),"role":"user","content":"Inspect output"}),
+                json!({"entryId":format!("assistant-{i}"),"role":"assistant","content":[
+                    {"type":"toolCall","id":tool_id,"name":tool,"arguments":args}
+                ]}),
+                json!({"entryId":format!("result-{i}"),"role":"toolResult","toolCallId":tool_id,
+                    "toolName":tool,"isError":false,"details":details,"content":content}),
+            ]);
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    let session = shell.session;
+                    shell.preferences.wrap_code = true;
+                    shell.preferences.expand_tool_activity = true;
+                    shell.apply_frame(session.unwrap(), update, cx);
+                    shell.show_latest_messages();
+                    shell.repaint_transcript(cx);
+                })
+            });
+            cx.run_until_parked();
+            if let Some(selector) = tab {
+                let button = bounds(cx, selector);
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+            }
+            let viewport = bounds(cx, id);
+            let wrapped = bounds(cx, content_id);
+            assert!(wrapped.right() <= viewport.right(), "wrapped {tool}/{id}");
+            if wrapped.bottom() > viewport.bottom() + px(2.) {
+                let timeline = cx.update(|_, cx| shell.read(cx).transcript.scroll.bounds());
+                let visible = viewport.intersect(&timeline);
+                assert!(
+                    visible.size.height > px(0.),
+                    "visible {tool}/{id}: {viewport:?} vs {timeline:?}"
+                );
+                let position = visible.center();
+                cx.simulate_click(position, Default::default());
+                cx.simulate_mouse_move(position, None, Default::default());
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-4000.))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                let bottom = bounds(cx, content_id).bottom();
+                let viewport = bounds(cx, id);
+                let padding = if id == "inline-read-file" {
+                    px(4.)
+                } else {
+                    px(0.)
+                };
+                assert!(
+                    (bottom + padding - viewport.bottom()).abs() <= px(2.),
+                    "last line for {tool}/{id}: {bottom:?} vs {viewport:?}"
+                );
+            }
+            cx.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.preferences.wrap_code = false;
+                    shell.repaint_transcript(cx);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let single_line = bounds(cx, content_id);
+            assert!(
+                wrapped.size.height > single_line.size.height,
+                "height for {tool}/{id}: {wrapped:?} vs {single_line:?}"
+            );
+            assert!(
+                single_line.size.width > bounds(cx, id).size.width,
+                "horizontal overflow for {tool}/{id}"
+            );
         }
     }
 
@@ -1517,7 +1739,8 @@ mod tests {
             (
                 state.geometry.as_ref().unwrap().rows.clone(),
                 state.measured_rows.as_ref().unwrap().heights.clone(),
-                t.scroll.max_offset().height,
+                t.scroll.max_offset().height + t.scroll.bounds().size.height,
+                t.scroll.bounds().size.height,
             )
         });
         // Moving away from the live edge keeps both cold ends virtualized.
@@ -1567,11 +1790,20 @@ mod tests {
                         "height at {index}"
                     );
                 }
-                assert_eq!(t.scroll.max_offset().height, original_layout.2);
+                assert_eq!(
+                    t.scroll.max_offset().height + t.scroll.bounds().size.height,
+                    original_layout.2
+                );
                 if bottom {
                     assert_eq!(t.scroll.offset().y, -t.scroll.max_offset().height);
+                    assert_eq!(t.scroll.bounds().size.height, original_layout.3);
                 }
             });
+            if !bottom {
+                let button = cx.debug_bounds("transcript-latest").unwrap();
+                let timeline = cx.update(|_, cx| shell.read(cx).transcript.scroll.bounds());
+                assert!(button.top() >= timeline.bottom());
+            }
         }
     }
 

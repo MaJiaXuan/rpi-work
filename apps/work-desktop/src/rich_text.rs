@@ -230,9 +230,8 @@ impl Shell {
         id: &'static str,
         source: &str,
         syntax: ToolSyntax<'_>,
-        wrap: bool,
     ) -> impl IntoElement {
-        self.render_tool_output(id, source, syntax, wrap, None)
+        self.render_tool_output(id, source, syntax, None)
     }
 
     pub(super) fn tool_file_excerpt(
@@ -242,7 +241,7 @@ impl Shell {
         path: &str,
         first_line: u32,
     ) -> impl IntoElement {
-        self.render_tool_output(id, source, ToolSyntax::File(path), false, Some(first_line))
+        self.render_tool_output(id, source, ToolSyntax::File(path), Some(first_line))
     }
 
     fn render_tool_output(
@@ -250,10 +249,10 @@ impl Shell {
         id: &'static str,
         source: &str,
         syntax: ToolSyntax<'_>,
-        wrap: bool,
         first_line: Option<u32>,
     ) -> impl IntoElement {
         let palette = self.palette;
+        let wrap = self.preferences.wrap_code;
         let display = source
             .strip_suffix("\r\n")
             .or_else(|| source.strip_suffix('\n'))
@@ -265,21 +264,28 @@ impl Shell {
                 display.to_owned()
             },
         );
-        let numbers = first_line.and_then(|first| {
+        let lines = first_line.and_then(|first| {
             let count = display
                 .bytes()
                 .filter(|&byte| byte == b'\n')
                 .take(10_000)
                 .count();
             let last = first.checked_add(count as u32)?;
-            (!display.is_empty() && count < 10_000).then(|| {
-                let digits = last.to_string().len();
-                (first..=last)
+            (!display.is_empty() && count < 10_000).then_some(first as usize..=last as usize)
+        });
+        let numbers = if wrap {
+            None
+        } else {
+            lines.as_ref().map(|lines| {
+                let digits = lines.end().to_string().len();
+                lines
+                    .clone()
                     .map(|line| format!("{line:>digits$}"))
                     .collect::<Vec<_>>()
                     .join("\n")
             })
-        });
+        };
+        let wrapped_numbers = lines.filter(|_| wrap).map(|lines| (lines, palette.muted));
         let highlights = tool_highlights(&display, syntax, palette);
         ReadingScroll {
             id,
@@ -287,8 +293,10 @@ impl Shell {
             click_to_scroll: true,
             focus: palette.info,
             viewport: div()
+                .debug_selector(|| id.into())
                 .flex()
                 .items_start()
+                .w_full()
                 .min_w_0()
                 .max_h(px(320.0))
                 .rounded(px(4.0))
@@ -298,6 +306,7 @@ impl Shell {
                 .text_color(palette.text)
                 .text_size(px(self.preferences.code_size()))
                 .line_height(px(self.preferences.code_size() * 1.5))
+                .when(wrap, |viewport| viewport.whitespace_normal())
                 .when(!wrap, |viewport| viewport.whitespace_nowrap())
                 .children(numbers.map(|numbers| {
                     div()
@@ -311,6 +320,7 @@ impl Shell {
                 }))
                 .child(
                     div()
+                        .debug_selector(|| format!("{id}-content").into())
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
                         .child(SelectableRegion::new(palette, |fragments| {
@@ -319,7 +329,7 @@ impl Shell {
                                 block: TextBlock::Code,
                                 highlights,
                                 fragments,
-                                wrapped_numbers: None,
+                                wrapped_numbers,
                             }
                             .into_any_element()
                         })),
@@ -820,7 +830,7 @@ impl Markdown<'_> {
                             highlights,
                             fragments: self.fragments.clone(),
                             wrapped_numbers: (self.wrap_code && show_numbers)
-                                .then_some((lines, self.palette.muted)),
+                                .then_some((1..=lines, self.palette.muted)),
                         }),
                 ),
         };
@@ -1055,7 +1065,7 @@ struct SelectableCode {
     block: TextBlock,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     fragments: SelectionFragments,
-    wrapped_numbers: Option<(usize, gpui::Hsla)>,
+    wrapped_numbers: Option<(std::ops::RangeInclusive<usize>, gpui::Hsla)>,
 }
 
 impl RenderOnce for SelectableCode {
@@ -1089,7 +1099,7 @@ impl RenderOnce for SelectableCode {
         };
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let digits = "0".repeat(lines.to_string().len());
+        let digits = "0".repeat(lines.end().to_string().len());
         let run = style.to_run(digits.len());
         let gutter = window
             .text_system()
@@ -1117,7 +1127,8 @@ impl RenderOnce for SelectableCode {
                         let prefix =
                             &source.as_ref()[..source.floor_char_boundary(index.min(source.len()))];
                         let mut start = prefix.rfind('\n').map_or(0, |end| end + 1);
-                        let first = 1 + prefix.bytes().filter(|&byte| byte == b'\n').count();
+                        let first =
+                            lines.start() + prefix.bytes().filter(|&byte| byte == b'\n').count();
                         for (number, line) in (first..).zip(source[start..].split('\n')) {
                             let Some(position) = layout.position_for_index(start) else {
                                 break;

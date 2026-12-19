@@ -72,7 +72,6 @@ impl Shell {
                 "tool-raw-result",
                 raw,
                 rich_text::ToolSyntax::Output,
-                true,
             )),
             Tab::Arguments => {
                 let (primary, other) = tool_detail_arguments(arguments, shell_tool, read_tool);
@@ -91,7 +90,6 @@ impl Shell {
                             "tool-primary",
                             value,
                             syntax,
-                            true,
                         ))
                     }))
                     .children(other.as_deref().map(|value| {
@@ -99,7 +97,6 @@ impl Shell {
                             "tool-arguments",
                             value,
                             rich_text::ToolSyntax::Output,
-                            true,
                         ))
                     }))
             }
@@ -181,7 +178,6 @@ impl Shell {
                         "tool-command",
                         value,
                         rich_text::ToolSyntax::Shell,
-                        true,
                     )))
                     .child(rich_text::CopyCode {
                         code: SharedString::from(value.to_owned()),
@@ -373,7 +369,6 @@ impl Shell {
                         "tool-result",
                         text,
                         output_syntax,
-                        result.image_result || !read_tool && !shell_tool,
                     )))
             })
             .when_some(stderr, |panel, text| {
@@ -386,7 +381,6 @@ impl Shell {
                         "tool-stderr",
                         text,
                         rich_text::ToolSyntax::Output,
-                        false,
                     )))
             })
             .when_some(
@@ -466,6 +460,7 @@ impl Shell {
                         self.button_frame(SharedString::from(tab.key("tab"))),
                         keyboard,
                     )
+                    .debug_selector(|| tab.key("tool-tab").into())
                     .rounded_b(px(0.0))
                     .border_0()
                     .border_b_2()
@@ -496,6 +491,7 @@ impl Shell {
                                 tab == Tab::Raw,
                             );
                             shell.schedule_reading_save(cx);
+                            shell.repaint_transcript(cx);
                             cx.notify();
                         }
                     }

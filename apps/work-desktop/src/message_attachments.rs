@@ -1127,6 +1127,7 @@ struct BlockCard {
     keyboard: bool,
     project: Option<Arc<Path>>,
     inline_text: bool,
+    wrap_code: bool,
     tiled: bool,
     max_width: f32,
     fallback_name: Option<SharedString>,
@@ -1467,6 +1468,10 @@ impl BlockCard {
                     click_to_scroll: true,
                     focus: palette.info,
                     viewport: div()
+                        .debug_selector(|| "inline-read-file".into())
+                        .flex()
+                        .items_start()
+                        .w_full()
                         .min_w_0()
                         .max_h(px(260.0))
                         .rounded(px(5.0))
@@ -1478,8 +1483,15 @@ impl BlockCard {
                         .font_family(super::rich_text::CODE_FONT)
                         .text_size(px(12.0))
                         .text_color(palette.text)
-                        .whitespace_nowrap()
-                        .child(if body.is_empty() { "空文件" } else { body }.to_owned()),
+                        .when(self.wrap_code, |view| view.whitespace_normal())
+                        .when(!self.wrap_code, |view| view.whitespace_nowrap())
+                        .child(
+                            div()
+                                .debug_selector(|| "inline-read-file-content".into())
+                                .when(self.wrap_code, |body| body.flex_1().min_w_0())
+                                .when(!self.wrap_code, |body| body.flex_none())
+                                .child(if body.is_empty() { "空文件" } else { body }.to_owned()),
+                        ),
                 })
                 .when(truncated, |card| {
                     card.child(
@@ -1888,6 +1900,7 @@ impl Shell {
                                 keyboard,
                                 project: project.clone(),
                                 inline_text,
+                                wrap_code: self.preferences.wrap_code,
                                 tiled,
                                 max_width,
                                 fallback_name: fallback_name.clone(),

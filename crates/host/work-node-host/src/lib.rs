@@ -48,6 +48,8 @@ pub const WORK_NODE_OPERATIONS: &[&str] = &[
 pub struct LaunchOverrides {
     pub rpi_bin: Option<std::path::PathBuf>,
     pub runtime_launcher: Option<std::path::PathBuf>,
+    pub local_host_socket: Option<std::path::PathBuf>,
+    pub local_host_session_dir: Option<std::path::PathBuf>,
     pub data: Option<std::path::PathBuf>,
     pub http: http::LaunchOverrides,
 }
@@ -152,13 +154,20 @@ fn start_claimed(
     // the owner. A returned error leaves no live child or background service.
     let node_id = http::node_identity(&data).map_err(StartupFailure::internal)?;
     let client = Arc::new(
-        match options.runtime_launcher {
-            Some(launcher) => LocalWorkspace::with_runtime_launcher(
+        match (options.runtime_launcher, options.local_host_socket) {
+            (Some(launcher), Some(socket)) => LocalWorkspace::with_runtime_launcher_and_host(
+                runtime.rpi.clone(),
+                runtime.data.clone(),
+                launcher,
+                socket,
+                options.local_host_session_dir,
+            ),
+            (Some(launcher), None) => LocalWorkspace::with_runtime_launcher(
                 runtime.rpi.clone(),
                 runtime.data.clone(),
                 launcher,
             ),
-            None => LocalWorkspace::new(runtime.rpi.clone(), runtime.data.clone()),
+            (None, _) => LocalWorkspace::new(runtime.rpi.clone(), runtime.data.clone()),
         }
         .map_err(|error| StartupFailure::internal(error.to_string()))?,
     );

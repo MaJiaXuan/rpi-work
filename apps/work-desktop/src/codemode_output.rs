@@ -139,8 +139,7 @@ impl Shell {
                                 self.text(call.name.clone(), 12.0, palette.text)
                                     .min_w_0()
                                     .flex_1()
-                                    .font_family(CODE_FONT)
-                                    .truncate(),
+                                    .font_family(CODE_FONT),
                             )
                             .child(
                                 div()
@@ -186,12 +185,7 @@ impl Shell {
                             .py_1()
                             .rounded(px(5.0))
                             .bg(palette.diff_remove_bg)
-                            .child(self.tool_output(
-                                "codemode-error",
-                                error,
-                                ToolSyntax::Output,
-                                true,
-                            )),
+                            .child(self.tool_output("codemode-error", error, ToolSyntax::Output)),
                     )
                 },
             )
@@ -202,7 +196,6 @@ impl Shell {
                         "codemode-result",
                         &result,
                         ToolSyntax::Output,
-                        true,
                     )))
                 },
             )

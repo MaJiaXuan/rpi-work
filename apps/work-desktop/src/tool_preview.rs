@@ -179,6 +179,7 @@ impl Shell {
     pub(super) fn tool_diff_preview(&self, diff: &ToolDiff, click_to_scroll: bool) -> Div {
         let palette = self.palette;
         let keyboard = self.navigation_keyboard_enabled() && self.layout.overlay.is_none();
+        let wrap = self.preferences.wrap_code;
         let gutter = px((diff.digits as f32 * 7.0 + 8.0).max(24.0));
         let rows = diff.rows.iter().map(|row| {
             let (marker, background, accent) = match row.kind {
@@ -216,7 +217,8 @@ impl Shell {
                 })
                 .child(
                     div()
-                        .flex_none()
+                        .when(wrap, |line| line.flex_1().min_w_0())
+                        .when(!wrap, |line| line.flex_none())
                         .when(row.kind == ChangeKind::Header, |line| {
                             line.pl_2().text_color(accent)
                         })
@@ -272,8 +274,10 @@ impl Shell {
                 click_to_scroll,
                 focus: palette.info,
                 viewport: div()
+                    .debug_selector(|| "tool-diff-scroll".into())
                     .flex()
                     .items_start()
+                    .w_full()
                     .min_w_0()
                     .max_h(px(280.0))
                     .when(click_to_scroll, |viewport| {
@@ -283,13 +287,16 @@ impl Shell {
                     .text_size(px(12.0))
                     .line_height(px(20.0))
                     .text_color(palette.text)
-                    .whitespace_nowrap()
+                    .when(wrap, |viewport| viewport.whitespace_normal())
+                    .when(!wrap, |viewport| viewport.whitespace_nowrap())
                     .child(
                         div()
+                            .debug_selector(|| "tool-diff-scroll-content".into())
                             .flex()
                             .flex_col()
                             .flex_none()
-                            .min_w(relative(1.0))
+                            .when(wrap, |body| body.w_full().min_w_0())
+                            .when(!wrap, |body| body.min_w(relative(1.0)))
                             .children(rows),
                     ),
             })

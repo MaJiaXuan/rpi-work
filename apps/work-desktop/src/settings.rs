@@ -1030,8 +1030,8 @@ settings_fields! {
         section: Appearance,
         labels: ("代码块自动换行", "Wrap code blocks"),
         description: (
-            "让长代码行适应消息宽度。关闭后可以横向滚动。",
-            "Fit long code lines to the message width. Turn off to scroll horizontally.",
+            "让消息代码块和工具输出中的长行自动换行。关闭后可以横向滚动。",
+            "Wrap long lines in message code blocks and tool output. Turn off to scroll horizontally.",
         ),
         terms: "代码块 自动换行 横向滚动 code wrap horizontal scroll",
         control: "settings-wrap-code",
@@ -4523,6 +4523,7 @@ impl Shell {
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.preferences.wrap_code = !shell.preferences.wrap_code;
                         shell.save_device_preferences();
+                        shell.repaint_transcript(cx);
                         cx.notify();
                     })),
             ),

@@ -147,6 +147,7 @@ struct Failure {
     message: String,
     can_install: bool,
     phase: Phase,
+    probe_timed_out: bool,
 }
 
 impl Failure {
@@ -155,6 +156,14 @@ impl Failure {
             message,
             can_install: true,
             phase: Phase::Failed,
+            probe_timed_out: false,
+        }
+    }
+
+    fn probe_timeout(message: &str) -> Self {
+        Self {
+            probe_timed_out: true,
+            ..Self::runtime(message.into())
         }
     }
 
@@ -163,6 +172,7 @@ impl Failure {
             message,
             can_install: false,
             phase: Phase::Failed,
+            probe_timed_out: false,
         }
     }
 
@@ -171,6 +181,7 @@ impl Failure {
             message: error.message,
             can_install: error.can_install,
             phase: Phase::Failed,
+            probe_timed_out: false,
         }
     }
 
@@ -179,6 +190,7 @@ impl Failure {
             message: "没有找到 rpi。请选择下载并安装，或指定已有的 rpi 路径。".into(),
             can_install: true,
             phase: Phase::NeedsRuntime,
+            probe_timed_out: false,
         }
     }
 
@@ -187,6 +199,7 @@ impl Failure {
             message: "已取消准备运行环境。可以重新下载，或指定已有的 rpi 路径。".into(),
             can_install: true,
             phase: Phase::Cancelled,
+            probe_timed_out: false,
         }
     }
 }
@@ -465,7 +478,19 @@ impl DesktopSetup {
         status.phase = Phase::Checking;
         status.message = "正在验证 rpi 版本与 RPC 能力…".into();
         self.status.send_replace(status);
-        let version = probe(&path, &mut cancel).await?;
+        let version = match probe(&path, &mut cancel).await {
+            Err(error)
+                if error.probe_timed_out
+                    && matches!(self.node, NodeSource::Desktop(_))
+                    && matches!(selection, Selection::AutomaticInstall)
+                    && prepared.is_none() =>
+            {
+                ensure_running(&cancel)?;
+                self.update(Phase::Checking, "首次验证 rpi 超时，正在重试一次…");
+                probe(&path, &mut cancel).await?
+            }
+            result => result?,
+        };
         if prepared
             .as_ref()
             .is_some_and(|runtime| runtime.release.version != version)
@@ -990,6 +1015,14 @@ fn probe_command(path: &Path, directory: &Path) -> Command {
     command
 }
 
+async fn stop_probe(child: &mut tokio::process::Child) -> Result<(), Failure> {
+    match tokio::time::timeout(Duration::from_secs(1), child.kill()).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(Failure::startup(format!("无法结束 rpi 探测进程：{error}"))),
+        Err(_) => Err(Failure::startup("等待 rpi 探测进程退出超时。".into())),
+    }
+}
+
 async fn probe(path: &Path, cancel: &mut watch::Receiver<bool>) -> Result<String, Failure> {
     let directory = tempfile::tempdir().map_err(|error| Failure::runtime(error.to_string()))?;
     // rpi resolves a model before publishing RPC readiness. An isolated local
@@ -1036,10 +1069,9 @@ async fn probe(path: &Path, cancel: &mut watch::Receiver<bool>) -> Result<String
             let status = child.wait().await.map_err(|error| Failure::runtime(error.to_string()))?;
             if !status.success() { return Err(Failure::runtime("rpi 版本检查失败，请选择可用的程序。".into())); }
             parse_version(&bytes).map_err(Failure::runtime)
-        }) => result.unwrap_or_else(|_| Err(Failure::runtime("rpi 版本检查超时".into()))),
+        }) => result.unwrap_or_else(|_| Err(Failure::probe_timeout("rpi 版本检查超时"))),
     };
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    stop_probe(&mut child).await?;
     let version = version?;
     ensure_running(cancel)?;
     let mut child = probe_command(&path, directory.path())
@@ -1071,12 +1103,11 @@ async fn probe(path: &Path, cancel: &mut watch::Receiver<bool>) -> Result<String
             match result {
                 Ok(Ok(_)) => validate_ready(&line).map_err(Failure::runtime),
                 Ok(Err(error)) => Err(Failure::runtime(format!("rpi RPC 读取失败：{error}"))),
-                Err(_) => Err(Failure::runtime("rpi RPC 就绪检查超时".into())),
+                Err(_) => Err(Failure::probe_timeout("rpi RPC 就绪检查超时")),
             }
         }
     };
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    stop_probe(&mut child).await?;
     result?;
     Ok(version)
 }

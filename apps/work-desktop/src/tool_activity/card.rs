@@ -394,6 +394,7 @@ impl Shell {
                                 .set_open(shell.session, group.clone(), true);
                         }
                         shell.schedule_reading_save(cx);
+                        shell.repaint_transcript(cx);
                         cx.notify();
                     }
                 }))

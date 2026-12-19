@@ -46,14 +46,16 @@ impl Shell {
                 .children((0..3_u32).map(|index| {
                     let dot = div().size(px(4.0)).rounded_full().bg(color);
                     if animate {
+                        let phase_offset = index as f32 / 3.0;
                         self.status_animation(
                             ("reply-wait-dot", index),
                             Duration::from_millis(1150),
                             move |progress| {
-                                let angle = (progress - index as f32 / 3.0) * std::f32::consts::TAU;
+                                let angle = (progress - phase_offset) * std::f32::consts::TAU;
                                 dot.opacity(0.55 + 0.45 * angle.cos())
                             },
                         )
+                        .settle_at(phase_offset)
                         .into_any_element()
                     } else {
                         dot.into_any_element()
@@ -126,11 +128,14 @@ impl Shell {
                 self.navigation_tooltip(
                     badge
                         .child(icon(tool_glyph(name), 14.0, palette.muted))
-                        .child(self.status_spinner(
-                            "composer-tool-spinner",
-                            Duration::from_millis(800),
-                            icon("spinner", 12.0, palette.info),
-                        )),
+                        .child(
+                            self.status_spinner(
+                                "composer-tool-spinner",
+                                Duration::from_millis(800),
+                                icon("spinner", 12.0, palette.info),
+                            )
+                            .settle_at(0.0),
+                        ),
                     format!("{name} · {state}"),
                 ),
             );

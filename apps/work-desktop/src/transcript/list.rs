@@ -757,44 +757,37 @@ impl Shell {
                 !browsing && has_messages && self.transcript.reading.later_content(),
                 |region| {
                     region.child(
-                        div()
-                            .absolute()
-                            .bottom(px(8.0))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(
-                                self.button("transcript-latest", "")
-                                    .h(px(32.0))
-                                    .px_3()
-                                    .gap(px(5.0))
-                                    .rounded_full()
-                                    .bg(palette.bg)
-                                    .border_1()
-                                    .border_color(palette.strong_line)
-                                    .shadow_md()
-                                    .tab_index(0)
-                                    .tab_stop(keyboard)
-                                    .focus(|button| {
-                                        button.bg(palette.hover).border_color(palette.muted)
-                                    })
-                                    .child(icon("chevron-down", 14.0, palette.muted))
-                                    .child(self.text(
-                                        self.tr("回到最新消息", "Jump to Latest Message"),
-                                        12.0,
-                                        palette.text,
-                                    ))
-                                    .on_click(cx.listener(
-                                        |shell, event: &gpui::ClickEvent, window, cx| {
-                                            shell.show_latest_messages();
-                                            shell.transcript.reading_keyboard_focus =
-                                                event.mouse_position().is_none();
-                                            shell.transcript.focus.focus(window);
-                                            cx.notify();
-                                        },
-                                    )),
-                            ),
+                        div().flex().flex_none().justify_center().py_1().child(
+                            self.button("transcript-latest", "")
+                                .debug_selector(|| "transcript-latest".into())
+                                .h(px(28.0))
+                                .px_3()
+                                .gap(px(5.0))
+                                .rounded_full()
+                                .bg(palette.bg)
+                                .border_1()
+                                .border_color(palette.strong_line)
+                                .tab_index(0)
+                                .tab_stop(keyboard)
+                                .focus(|button| {
+                                    button.bg(palette.hover).border_color(palette.muted)
+                                })
+                                .child(icon("chevron-down", 14.0, palette.muted))
+                                .child(self.text(
+                                    self.tr("回到最新消息", "Jump to Latest Message"),
+                                    12.0,
+                                    palette.text,
+                                ))
+                                .on_click(cx.listener(
+                                    |shell, event: &gpui::ClickEvent, window, cx| {
+                                        shell.show_latest_messages();
+                                        shell.transcript.reading_keyboard_focus =
+                                            event.mouse_position().is_none();
+                                        shell.transcript.focus.focus(window);
+                                        cx.notify();
+                                    },
+                                )),
+                        ),
                     )
                 },
             )

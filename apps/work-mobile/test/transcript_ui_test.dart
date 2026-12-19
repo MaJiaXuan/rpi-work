@@ -989,14 +989,14 @@ void main() {
         '-                ${'read_previous_pixels().zip(expected_pixels) ' * 3}';
     final added =
         '+                ${'assert_eq!(actual_pixels, expected_pixels); ' * 3}';
-    const header = '--- a/message_attachments.rs';
-    final patch =
-        '$header\n+++ b/message_attachments.rs\n@@ -2114 +2111 @@\n$removed\n$added\n';
+    final path = '${'nested_directory/' * 4}message_attachments.rs';
+    final header = '--- a/$path';
+    final patch = '$header\n+++ b/$path\n@@ -2114 +2111 @@\n$removed\n$added\n';
     final transcript = _snapshot()
       ..apply(
         _tool('end', 1, {
           'toolName': 'edit',
-          'args': {'path': 'message_attachments.rs'},
+          'args': {'path': path},
           'details': {'patch': patch},
           'result': 'ok',
         }),
@@ -1007,8 +1007,19 @@ void main() {
     final title = _text('变更差异').hitTestable();
     final full = find.byTooltip('全屏').hitTestable();
     expect(tester.getCenter(full).dy, closeTo(tester.getCenter(title).dy, 1));
-    expect(tester.widget<Text>(find.text(header)).maxLines, 1);
+    final headerLine = find.text(header);
+    expect(tester.widget<Text>(headerLine).softWrap, isTrue);
+    expect(tester.widget<Text>(headerLine).maxLines, isNull);
+    expect(tester.getSize(headerLine).height, greaterThan(24));
+    final previewScroll = find
+        .descendant(
+          of: find.byType(Scrollbar),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final scroll = tester.state<ScrollableState>(previewScroll).position;
     final line = find.text(removed);
+    await tester.scrollUntilVisible(line, 48, scrollable: previewScroll);
     expect(tester.widget<Text>(line).softWrap, isTrue);
     expect(tester.getSize(line).width, greaterThan(145));
     final horizontal = find.byWidgetPredicate(
@@ -1017,6 +1028,8 @@ void main() {
           widget.scrollDirection == Axis.horizontal,
     );
     expect(horizontal, findsNothing);
+    scroll.jumpTo(0);
+    await tester.pumpAndSettle();
 
     final messenger = tester.binding.defaultBinaryMessenger;
     String? copied;

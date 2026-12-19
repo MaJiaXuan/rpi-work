@@ -672,18 +672,13 @@ class _CodeRows extends StatelessWidget {
         ),
       ),
     );
-    // Keep patch headers from taking several rows in a short preview.
-    final previewHeader = shrinkWrap && code.isDiff && span;
-    final wrapLine = wrap && !previewHeader;
     Widget body = Text(
       line.replaceAll('\t', '    '),
       style: lineStyle,
       textDirection: TextDirection.ltr,
-      softWrap: wrapLine,
-      maxLines: wrapLine ? null : 1,
-      overflow: previewHeader && wrap
-          ? TextOverflow.ellipsis
-          : TextOverflow.clip,
+      softWrap: wrap,
+      maxLines: wrap ? null : 1,
+      overflow: TextOverflow.clip,
     );
     // A long line on one side must not push the other side off screen.
     if (pairs != null && !wrap) {
