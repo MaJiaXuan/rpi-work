@@ -15,6 +15,7 @@ use gpui::{
     RenderOnce, SharedString, StyledText, Task, TextLayout, TextRun, Window, canvas, div,
     prelude::*, px,
 };
+use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::Palette;
@@ -25,6 +26,7 @@ pub(super) struct SelectionFragments {
     state: Rc<OnceCell<Entity<Selection>>>,
     fragments: Rc<RefCell<Vec<Fragment>>>,
     link_target: LinkTarget,
+    open_external_label: SharedString,
 }
 
 #[derive(Clone, Copy)]
@@ -245,6 +247,7 @@ pub(super) struct SelectableRegion {
 impl SelectableRegion {
     pub(super) fn new(
         palette: Palette,
+        open_external_label: impl Into<SharedString>,
         contents: impl FnOnce(SelectionFragments) -> AnyElement,
     ) -> Self {
         let fragments = SelectionFragments {
@@ -252,6 +255,7 @@ impl SelectableRegion {
             state: Rc::new(OnceCell::new()),
             fragments: Rc::new(RefCell::new(Vec::new())),
             link_target: LinkTarget::External,
+            open_external_label: open_external_label.into(),
         };
         Self {
             contents: contents(fragments.clone()),
@@ -276,6 +280,7 @@ impl RenderOnce for SelectableRegion {
         let fragments = self.fragments.fragments;
         div()
             .track_focus(&focus)
+            .w_full()
             .min_w_0()
             .on_key_down(move |event, window, cx| {
                 let modifiers = event.keystroke.modifiers;
@@ -476,6 +481,7 @@ impl SelectionFragments {
         let layout = text.layout().clone();
         let click_layout = layout.clone();
         let link_layout = layout.clone();
+        let context_layout = layout.clone();
         let cursor_layout = layout.clone();
         let fragments = Rc::clone(&self.fragments);
         let click_state = state.clone();
@@ -484,6 +490,8 @@ impl SelectionFragments {
         let links = (!links.is_empty()).then(|| Rc::new(links));
         let click_links = links.clone();
         let tooltip_links = links.clone();
+        let context_links = links.clone();
+        let open_external_label = self.open_external_label.clone();
         let tooltip_state = state.clone();
         div()
             .id(("selectable-text", index))
@@ -650,6 +658,22 @@ impl SelectionFragments {
                 )
                 .absolute(),
             )
+            .context_menu(move |menu, window, _| {
+                let Some(links) = context_links.as_ref() else {
+                    return menu;
+                };
+                let Some(index) = link_at(&context_layout, links, window.mouse_position()) else {
+                    return menu;
+                };
+                let LinkRef::Url(url) = &links[index].1 else {
+                    return menu;
+                };
+                let url = url.clone();
+                menu.item(
+                    PopupMenuItem::new(open_external_label.clone())
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .into_any_element()
     }
 }

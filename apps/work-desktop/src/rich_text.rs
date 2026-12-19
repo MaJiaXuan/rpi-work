@@ -166,27 +166,31 @@ impl Shell {
                 if self.preferences.compact { 10.0 } else { 15.0 },
             )
         };
-        let selection = SelectableRegion::new(self.palette, |fragments| {
-            let render = Markdown {
-                palette: self.palette,
-                font_size,
-                code_size: self.preferences.code_size(),
-                code_numbers: self.preferences.code_numbers,
-                wrap_code: self.preferences.wrap_code,
-                keyboard,
-                keyboard_focus: self.transcript.reading_keyboard_focus,
-                spacing,
-                fragments: fragments.with_link_target(link_target),
-                preview_images: style.images(),
-                diagram_locale: matches!(style, MarkdownStyle::Answer | MarkdownStyle::User)
-                    .then_some(self.preferences.locale),
-                answer,
-                code_index: &index,
-            };
-            render
-                .blocks(&view.nodes, render.spacing)
-                .into_any_element()
-        });
+        let selection = SelectableRegion::new(
+            self.palette,
+            self.tr("在默认浏览器中打开", "Open in Default Browser"),
+            |fragments| {
+                let render = Markdown {
+                    palette: self.palette,
+                    font_size,
+                    code_size: self.preferences.code_size(),
+                    code_numbers: self.preferences.code_numbers,
+                    wrap_code: self.preferences.wrap_code,
+                    keyboard,
+                    keyboard_focus: self.transcript.reading_keyboard_focus,
+                    spacing,
+                    fragments: fragments.with_link_target(link_target),
+                    preview_images: style.images(),
+                    diagram_locale: matches!(style, MarkdownStyle::Answer | MarkdownStyle::User)
+                        .then_some(self.preferences.locale),
+                    answer,
+                    code_index: &index,
+                };
+                render
+                    .blocks(&view.nodes, render.spacing)
+                    .into_any_element()
+            },
+        );
         div()
             .id(SharedString::from(key.to_owned()))
             .min_w_0()
@@ -323,23 +327,27 @@ impl Shell {
                         .debug_selector(|| format!("{id}-content").into())
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
-                        .child(SelectableRegion::new(palette, |fragments| {
-                            SelectableCode {
-                                text: display,
-                                block: TextBlock::Code,
-                                highlights,
-                                fragments,
-                                wrapped_numbers,
-                            }
-                            .into_any_element()
-                        })),
+                        .child(SelectableRegion::new(
+                            palette,
+                            self.tr("在默认浏览器中打开", "Open in Default Browser"),
+                            |fragments| {
+                                SelectableCode {
+                                    text: display,
+                                    block: TextBlock::Code,
+                                    highlights,
+                                    fragments,
+                                    wrapped_numbers,
+                                }
+                                .into_any_element()
+                            },
+                        )),
                 ),
         }
     }
 }
 
 pub(super) fn selectable_plain(text: &str, palette: Palette) -> impl IntoElement {
-    SelectableRegion::new(palette, |fragments| {
+    SelectableRegion::new(palette, "Open in Default Browser", |fragments| {
         SelectableCode {
             text: text.to_owned().into(),
             block: TextBlock::Plain,
