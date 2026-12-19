@@ -604,12 +604,14 @@ fn stage_file(root: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut target = root.to_owned();
     for component in directory.components() {
         target.push(component);
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         match builder.create(&target) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
