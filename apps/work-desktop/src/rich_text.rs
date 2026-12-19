@@ -1250,7 +1250,12 @@ impl RenderOnce for ReadingScroll {
                 .flex_none()
                 .min_w_0()
                 .child(viewport)
-                .child(Scrollbar::new(&scroll).scrollbar_show(ScrollbarShow::Always))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::new(&scroll).scrollbar_show(ScrollbarShow::Always)),
+                )
                 .into_any_element()
         } else {
             viewport.into_any_element()
@@ -1863,6 +1868,20 @@ mod tests {
             cx.debug_bounds("tool-content").unwrap().top()
                 - cx.debug_bounds("tool-viewport").unwrap().top()
         };
+        let viewport = cx.debug_bounds("tool-viewport").unwrap();
+        let track_x = viewport.right() - px(8.0);
+        let click_track = |cx: &mut gpui::VisualTestContext, y| {
+            cx.simulate_click(point(track_x, y), Default::default());
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        };
+
+        click_track(cx, viewport.bottom() + px(64.0));
+        assert_eq!(inner_offset(cx), px(0.0), "outside the scrollbar");
+        click_track(cx, viewport.bottom() - px(8.0));
+        assert_eq!(inner_offset(cx), px(-300.0), "scrollbar bottom");
+        click_track(cx, viewport.top() + px(8.0));
+        assert_eq!(inner_offset(cx), px(0.0), "scrollbar top");
 
         wheel(cx, -20.0);
         assert_eq!(transcript.offset().y, px(-20.0));
