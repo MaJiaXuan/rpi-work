@@ -238,6 +238,10 @@ pub fn configuration() -> (Option<Configuration>, bool) {
             (Some(s.configuration.clone()), s.restart_required)
         })
 }
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep sharing validation and persisted state updates under one lock"
+)]
 pub fn configure(request: Configure) -> Result<(), String> {
     let mut state = SHARING
         .get()

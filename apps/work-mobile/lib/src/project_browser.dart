@@ -807,7 +807,7 @@ class _BrowserHeader extends StatelessWidget {
                   ),
                 ),
               ),
-              if (trailing != null) trailing,
+              ?trailing,
             ],
           ),
         ),
@@ -827,7 +827,7 @@ class _BrowserHeader extends StatelessWidget {
                   )
                 else
                   const Spacer(),
-                if (navigation != null) navigation!,
+                ?navigation,
               ],
             ),
           ),

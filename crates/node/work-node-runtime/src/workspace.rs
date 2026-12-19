@@ -1651,6 +1651,10 @@ impl LocalWorkspace {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep native command admission, lease handling, and dispatch in one scope"
+    )]
     pub async fn command<T: for<'de> Deserialize<'de>>(
         &self,
         session_id: &str,

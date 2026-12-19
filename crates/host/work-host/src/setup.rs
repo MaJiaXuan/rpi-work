@@ -410,6 +410,10 @@ impl DesktopSetup {
         self.status.send_replace(status);
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "Keep cancellation, startup retries, and owner publication in sequence"
+    )]
     async fn prepare(
         &self,
         selection: Selection,

@@ -216,8 +216,9 @@ void main() {
     addTearDown(tester.view.resetViewPadding);
     await _openConnections(tester);
     for (final button in [
-      find.byType(OutlinedButton),
-      find.byType(FilledButton),
+      find.widgetWithText(OutlinedButton, '粘贴邀请链接'),
+      find.widgetWithText(OutlinedButton, '从相册选取'),
+      find.widgetWithText(FilledButton, '打开相机'),
     ]) {
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();

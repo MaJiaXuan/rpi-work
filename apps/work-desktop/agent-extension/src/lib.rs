@@ -74,15 +74,14 @@ rpi_plugin_sdk::export_plugin!(|api| {
         return status;
     }
     let schema = tools::schema();
-    let status = register(
+    register(
         &raw const schema,
         tools::EXECUTE,
         tools::poll,
         tools::cancel,
         tools::destroy,
         free_string,
-    );
-    status
+    )
 });
 
 #[cfg(test)]

@@ -807,6 +807,10 @@ async fn durable_device_requires_owner_ticket_and_revokes_all_related_tls_leases
 }
 
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Exercise one invitation lifecycle end to end"
+)]
 async fn device_invitations_enforce_expiry_scope_and_revocation_over_tls() {
     use work_node_service::{InvitationBridge, InvitationEndpoint, InvitationRequest};
 

@@ -460,7 +460,7 @@ impl Shell {
                         self.button_frame(SharedString::from(tab.key("tab"))),
                         keyboard,
                     )
-                    .debug_selector(|| tab.key("tool-tab").into())
+                    .debug_selector(|| tab.key("tool-tab"))
                     .rounded_b(px(0.0))
                     .border_0()
                     .border_b_2()

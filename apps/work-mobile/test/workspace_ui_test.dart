@@ -1434,6 +1434,7 @@ void main() {
     await tester.tap(find.text('应用更新'));
     expect(updates, 1);
     expect(selection(), {true});
+    await tester.ensureVisible(flat);
     await tester.tap(flat);
     await tester.pumpAndSettle();
     expect(saved, isFalse);
@@ -1449,6 +1450,7 @@ void main() {
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     expect(selection(), {false});
+    await tester.ensureVisible(grouped);
     await tester.tap(grouped);
     await tester.pumpAndSettle();
     expect(saved, isTrue);

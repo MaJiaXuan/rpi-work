@@ -324,7 +324,7 @@ impl Shell {
                 }))
                 .child(
                     div()
-                        .debug_selector(|| format!("{id}-content").into())
+                        .debug_selector(|| format!("{id}-content"))
                         .when(wrap, |text| text.flex_1().min_w_0())
                         .when(!wrap, |text| text.flex_none())
                         .child(SelectableRegion::new(
