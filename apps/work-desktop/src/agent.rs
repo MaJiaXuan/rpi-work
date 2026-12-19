@@ -21,20 +21,6 @@ pub(crate) fn node_options() -> std::io::Result<LaunchOverrides> {
         runtime_launcher,
         ..LaunchOverrides::default()
     };
-    #[cfg(unix)]
-    if let (Some(runtime), Some(extension)) = (
-        std::env::var_os("RPI_WORK_RPI_BIN").map(PathBuf::from),
-        std::env::var_os(DESKTOP_AGENT_LIBRARY_ENV).map(PathBuf::from),
-    ) {
-        let runtime = work_host::setup::session_runtime_path(runtime, &extension);
-        if let Some((socket, session_dir)) =
-            crate::host_mode::ensure_shared_host(&runtime, &extension)
-                .map_err(std::io::Error::other)?
-        {
-            options.local_host_socket = Some(socket);
-            options.local_host_session_dir = Some(session_dir);
-        }
-    }
     options.http.strict_security_mode =
         std::env::var_os(work_host::node_client::STRICT_SECURITY_ENV)
             .is_some_and(|value| value == "1");

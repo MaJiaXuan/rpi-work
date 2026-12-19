@@ -297,66 +297,6 @@ pub(super) fn launch(
     run(prefs, runtime, args, extension).map_err(|error| format!("WorkrPi Host 启动失败：{error}"))
 }
 
-pub(crate) fn ensure_shared(
-    prefs: &Preferences,
-    runtime: &Path,
-    extension: &Path,
-) -> io::Result<(PathBuf, PathBuf)> {
-    let home = agent_home()?.canonicalize()?;
-    let area = area_root(&home, prefs)?;
-    let policy =
-        json!({"maxAgents": prefs.max_agents, "idleTimeoutSeconds": prefs.idle_timeout_seconds});
-    let library = fs::read(extension)?;
-    let name = host_name(&area, &policy, runtime, Some(&library), "shared")?;
-    let socket = socket(&home, &name);
-    SocketAddr::from_pathname(&socket)?;
-    let generation = area.join(&name);
-    let sessions = generation.join("sessions");
-    private_dir(&home.join(STATE))?;
-    private_dir(&area)?;
-    private_dir(&generation)?;
-    let _guard = lock(&area.join("lock"), false)?;
-    private_dir(&sessions)?;
-    let inbox = bind_inbox(&generation, extension)?;
-    let directory = generation.join("extensions");
-    private_dir(&directory)?;
-    let file = extension
-        .file_name()
-        .ok_or_else(|| io::Error::other("missing desktop extension name"))?;
-    write(&directory.join(file), &library)?;
-    write(
-        &generation.join("policy.json"),
-        &serde_json::to_vec(&policy)?,
-    )?;
-    profile(&home, &name, &policy, true)?;
-    if !ready(&socket) {
-        let extension_dirs = std::env::join_paths([directory]).map_err(io::Error::other)?;
-        let mut command = Command::new(std::env::current_exe()?);
-        configure_client(&mut command);
-        command
-            .env(desktop_tools_protocol::ENV, inbox)
-            .env(crate::agent::SYSTEM_PROMPT_ENV, crate::agent::SYSTEM_PROMPT)
-            .arg(super::SUPERVISOR)
-            .arg(runtime)
-            .arg(&generation)
-            .arg("--shared-rpc")
-            .env(EXTENSION_DIRS, extension_dirs)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let started = Instant::now();
-        while !ready(&socket) {
-            if started.elapsed() > Duration::from_secs(8) {
-                return Err(io::Error::other("shared native Host did not become ready"));
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-    Ok((socket, sessions))
-}
-
 // Only stable inputs belong in the Host name. A node launcher's random
 // directory identifies its desktop inbox, not the version of the extension.
 fn host_name(
@@ -364,11 +304,9 @@ fn host_name(
     policy: &Value,
     runtime: &Path,
     library: Option<&[u8]>,
-    variant: &str,
 ) -> io::Result<String> {
     let key = serde_json::to_vec(&(
         "desktop-inbox-v1",
-        variant,
         area.as_os_str().as_encoded_bytes(),
         std::env::var_os("RPI_WORK_DATA_DIR").map(|value| value.as_encoded_bytes().to_vec()),
         policy,
@@ -415,13 +353,7 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
     } else {
         fs::read(extension)?
     };
-    let name = host_name(
-        &area,
-        &policy,
-        runtime,
-        (!exact).then_some(&library),
-        "isolated",
-    )?;
+    let name = host_name(&area, &policy, runtime, (!exact).then_some(&library))?;
     let socket = socket(&home, &name);
     SocketAddr::from_pathname(&socket)?;
     let generation = area.join(&name);
@@ -521,7 +453,7 @@ fn run(prefs: &Preferences, runtime: &Path, args: &[OsString], extension: &Path)
     Err(command.exec())
 }
 
-pub(super) fn supervise(runtime: &Path, generation: &Path, shared_rpc: bool) -> io::Result<()> {
+pub(super) fn supervise(runtime: &Path, generation: &Path) -> io::Result<()> {
     let home = agent_home()?.canonicalize()?;
     let valid = |path: &Path| -> Option<()> {
         let suffix = path.file_name()?.to_str()?.strip_prefix(AREA_PREFIX)?;
@@ -548,7 +480,6 @@ pub(super) fn supervise(runtime: &Path, generation: &Path, shared_rpc: bool) -> 
     configure_client(&mut command);
     let mut host = command
         .args(["__rpi_local_host", name])
-        .args(shared_rpc.then_some("--shared-rpc"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -596,9 +527,8 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let runtime = root.join("rpi");
         fs::write(&runtime, b"runtime").unwrap();
-        let name = |area: &Path, lib: Option<&[u8]>| {
-            host_name(area, &json!({}), &runtime, lib, "isolated").unwrap()
-        };
+        let name =
+            |area: &Path, lib: Option<&[u8]>| host_name(area, &json!({}), &runtime, lib).unwrap();
         let generation = root.join(name(&root, Some(b"v1")));
         private_dir(&generation).unwrap();
         let mut links = Vec::new();

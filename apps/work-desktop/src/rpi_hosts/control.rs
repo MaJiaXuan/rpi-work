@@ -165,27 +165,6 @@ pub(super) fn current_sessions(prefs: &Preferences) -> Option<u16> {
     }
 }
 
-pub(crate) fn ensure_shared_host(
-    runtime: &Path,
-    extension: &Path,
-) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    #[cfg(unix)]
-    {
-        let prefs = read_preferences()?;
-        if !prefs.enabled || !supported(runtime) {
-            return Ok(None);
-        }
-        return local::ensure_shared(&prefs, runtime, extension)
-            .map(Some)
-            .map_err(|error| format!("WorkrPi Host 启动失败：{error}"));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (runtime, extension);
-        Ok(None)
-    }
-}
-
 pub(crate) fn launch(
     runtime: &Path,
     args: &[std::ffi::OsString],
@@ -221,12 +200,10 @@ pub(crate) fn supervise(mut args: impl Iterator<Item = std::ffi::OsString>) -> i
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(invalid)?;
-    let shared_rpc = match args.next().as_deref() {
-        None => false,
-        Some(flag) if flag == std::ffi::OsStr::new("--shared-rpc") => true,
-        Some(_) => return Err(invalid()),
-    };
-    local::supervise(&runtime, &generation, shared_rpc)
+    if args.next().is_some() {
+        return Err(invalid());
+    }
+    local::supervise(&runtime, &generation)
 }
 
 #[cfg(test)]
