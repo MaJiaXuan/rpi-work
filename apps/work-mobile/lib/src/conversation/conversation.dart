@@ -600,7 +600,6 @@ class _ConversationScreenState extends State<ConversationScreen>
   bool _nodeSupportsFork = false;
   int? _firstPromptRevision;
   int _generation = 0;
-  static const _maxIncrementalReplay = 200;
   int _limit = 80;
   int _targetSeq = 0;
 
@@ -995,11 +994,7 @@ class _ConversationScreenState extends State<ConversationScreen>
               _transcript!.running)) &&
       !_submission._awaitingStop;
 
-  Future<void> _sync({
-    bool resume = false,
-    bool manual = false,
-    bool forceSnapshot = false,
-  }) async {
+  Future<void> _sync({bool resume = false, bool manual = false}) async {
     if (!_active) return;
     if (!_link.available || _link.waiting || _link.blocked != null) {
       _interruptEntry();
@@ -1137,33 +1132,11 @@ class _ConversationScreenState extends State<ConversationScreen>
         _liveFailed(generation, openError);
         return;
       }
-      if (!forceSnapshot &&
-          !_submission.unknown &&
-          access != null &&
-          current != null) {
-        if (_incremental) {
-          _access = access;
-          _targetSeq = current.cursor;
-          _subscribe(generation, current);
-          return;
-        }
-        // The local transcript already owns the content through its cursor.
-        // Check the remote cursor before requesting another message window.
-        // Equal cursors need no history read. A newer cursor can be replayed
-        // through the live subscription, which requests only missing events.
-        final summary = await widget.node.getSession(_id);
-        if (!_current(generation)) return;
-        final gap = summary.lastSeq - current.cursor;
-        if (!const {'offline', 'closed'}.contains(summary.status) &&
-            summary.lastSeq >= current.cursor &&
-            current.cursor > 0 &&
-            _epoch == _link.ownerEpoch &&
-            gap <= _maxIncrementalReplay) {
-          _access = access;
-          _targetSeq = summary.lastSeq;
-          _subscribe(generation, current);
-          return;
-        }
+      if (_incremental && access != null && current != null) {
+        _access = access;
+        _targetSeq = current.cursor;
+        _subscribe(generation, current);
+        return;
       }
       _incremental = false;
       _epoch = null;
@@ -3235,7 +3208,7 @@ class _ConversationScreenState extends State<ConversationScreen>
   Future<void> _openEarlierMessages() async {
     if (!_canOpenEarlierMessages) return;
     _limit = (_limit + 100).clamp(80, 2000);
-    await _sync(forceSnapshot: true);
+    await _sync();
   }
 
   Future<void> _loadHistoryMarks(String? oldestLoaded) async {
