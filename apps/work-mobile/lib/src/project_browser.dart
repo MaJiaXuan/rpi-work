@@ -771,35 +771,70 @@ class _BrowserHeader extends StatelessWidget {
   final Widget? navigation;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      ListTile(
-        minTileHeight: 52,
-        leading: goUp == null
-            ? null
-            : IconButton(
-                onPressed: goUp,
-                tooltip: context.tr('返回上一级', 'Go up one level'),
-                icon: const Icon(Icons.arrow_upward),
+  Widget build(BuildContext context) {
+    final trailing = copyPath && isProjectRelativePath(path)
+        ? _pathActions(context, path, onReference: onReference).button()
+        : refresh == null
+        ? null
+        : IconButton(
+            onPressed: refresh,
+            tooltip: context.tr('刷新', 'Refresh'),
+            icon: const Icon(Icons.refresh),
+          );
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (goUp != null)
+                IconButton(
+                  onPressed: goUp,
+                  tooltip: context.tr('返回上一级', 'Go up one level'),
+                  icon: const Icon(Icons.arrow_upward),
+                )
+              else
+                const SizedBox(width: 48),
+              Expanded(
+                child: Tooltip(
+                  message: path,
+                  child: Text(
+                    path,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
               ),
-        title: Tooltip(
-          message: path,
-          child: Text(path, maxLines: 2, overflow: TextOverflow.ellipsis),
+              if (trailing != null) trailing,
+            ],
+          ),
         ),
-        subtitle: navigation ?? (subtitle == null ? null : Text(subtitle!)),
-        trailing: copyPath && isProjectRelativePath(path)
-            ? _pathActions(context, path, onReference: onReference).button()
-            : refresh == null
-            ? null
-            : IconButton(
-                onPressed: refresh,
-                tooltip: context.tr('刷新', 'Refresh'),
-                icon: const Icon(Icons.refresh),
-              ),
-      ),
-      const Divider(),
-    ],
-  );
+        if (subtitle != null || navigation != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(64, 0, 8, 6),
+            child: Row(
+              children: [
+                if (subtitle != null)
+                  Expanded(
+                    child: Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  )
+                else
+                  const Spacer(),
+                if (navigation != null) navigation!,
+              ],
+            ),
+          ),
+        const Divider(height: 1),
+      ],
+    );
+  }
 }
 
 class _FileSwipe extends StatelessWidget {
