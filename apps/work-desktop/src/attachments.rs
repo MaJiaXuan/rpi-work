@@ -1054,8 +1054,12 @@ mod tests {
         assert!(prepare_steer("检查".into(), items.clone(), None).is_err());
         let text = prepare_steer("检查".into(), items.clone(), Some(&directory)).unwrap();
         let scope = root.path().join(&directory.scope);
-        let png_path = scope.join(format!("{:x}/截图.png", Sha256::digest(&png)));
-        let pdf_path = scope.join(format!("{:x}/doc.pdf", Sha256::digest(pdf)));
+        let png_path = scope
+            .join(format!("{:x}", Sha256::digest(&png)))
+            .join("截图.png");
+        let pdf_path = scope
+            .join(format!("{:x}", Sha256::digest(pdf)))
+            .join("doc.pdf");
         assert_eq!(
             text,
             format!(
